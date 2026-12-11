@@ -9,10 +9,13 @@
 //!
 //! - [`schedule`] - pure due-check, next-fire and boot catch-up math.
 //! - [`subsystem`] - the state, the mutation policy and the fire pass.
+//! - `pairing` (crate-private) - how a fired prompt's row finds the schedule
+//!   it came from.
 //! - [`facade`] - the tools' caller-scoped view over the subsystem.
 //! - [`CronTools`] - the `cron__*` tool provider.
 
 pub mod facade;
+mod pairing;
 pub mod schedule;
 pub mod subsystem;
 mod tools;

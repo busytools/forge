@@ -2590,25 +2590,6 @@ impl Workspace {
                 ),
             }
         }
-        // The fired-prompt pairings had no retention: every fire added a row
-        // and nothing took one away. A boot drops the ones past the window.
-        if let Some(db) = &db {
-            match crate::store::cron_names::prune_expired(db, std::time::SystemTime::now()) {
-                Ok(0) => {}
-                Ok(removed) => tracing::debug!(
-                    target: "forge_workspace::workspace",
-                    event_name = "cron_names_pruned",
-                    removed,
-                    "dropped fired-prompt pairings older than the retention window",
-                ),
-                Err(error) => tracing::warn!(
-                    target: "forge_workspace::workspace",
-                    event_name = "cron_names_prune_failed",
-                    %error,
-                    "sweeping old fired-prompt pairings failed; they stay until the next boot",
-                ),
-            }
-        }
         // The settings table held one row, the `/spinner` override, which went
         // with the spinner.
         if let Some(db) = db.as_mut() {
@@ -2746,6 +2727,26 @@ impl Workspace {
         let db = Arc::new(Mutex::new(db));
         let (cron, cron_ports) =
             crate::crons::build(crons, crons_load_failed, Arc::clone(&db), update_tx.clone());
+        // The fired-prompt pairings had no retention: every fire added a row
+        // and nothing took one away. A boot drops the ones past the window,
+        // through the subsystem's own seam - the prune happens here rather
+        // than with the retired-table drops above because the seam reads the
+        // shared store handle, which exists from this line on.
+        match cron.prune_names(std::time::SystemTime::now()) {
+            Ok(0) => {}
+            Ok(removed) => tracing::debug!(
+                target: "forge_workspace::workspace",
+                event_name = "cron_names_pruned",
+                removed,
+                "dropped fired-prompt pairings older than the retention window",
+            ),
+            Err(error) => tracing::warn!(
+                target: "forge_workspace::workspace",
+                event_name = "cron_names_prune_failed",
+                %error,
+                "sweeping old fired-prompt pairings failed; they stay until the next boot",
+            ),
+        }
         let (slack, slack_ports) = crate::slack::build(
             slack_clients,
             config.slack.clone(),

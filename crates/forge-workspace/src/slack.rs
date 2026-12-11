@@ -701,7 +701,7 @@ impl forge_tools::slack::facade::SlackFacadeHost for Workspace {
     fn identity(&self, caller: &SessionSlot) -> Option<(String, Option<String>, bool)> {
         // The same owner shape gotify records, because a connector
         // subscription's owner is one concept.
-        crate::mcp::gotify::facade::resolve_identity(self, caller)
+        crate::mcp::caller_context::resolve_identity(self, caller)
     }
 }
 

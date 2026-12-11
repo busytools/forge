@@ -80,6 +80,8 @@ pub trait CronStore: Send + Sync {
         &self,
         prompts: &[&str],
     ) -> Result<std::collections::BTreeMap<String, CronName>, String>;
+    /// Drop the pairings past the retention window, answering how many went.
+    fn prune_names(&self, now: SystemTime) -> Result<usize, String>;
 }
 
 /// The frames and notices a cron write or a deferred fire produces.
@@ -335,7 +337,7 @@ impl Cron {
 
     /// The schedules the given fired prompts came from, keyed by the prompt's
     /// own id: the pairing a read attaches to the rows it serves.
-    pub fn cron_names(
+    fn cron_names(
         &self,
         slot: &forge_primitives::SessionSlot,
         uuids: &[&str],
@@ -352,6 +354,39 @@ impl Cron {
             );
             std::collections::BTreeMap::new()
         })
+    }
+
+    /// Attach each fired prompt's schedule block to the user row that prompt
+    /// drew, for a read that serves the rows from a transcript.
+    ///
+    /// **One lookup for the whole read.** The ids are the prompt ids the rows
+    /// name - a queued row's `source_uuid` first, its uuid otherwise - so a
+    /// row no fire produced is absent from the answer and stays untouched.
+    /// The live frame carries the same block, filled from the same record.
+    pub fn attach_cron_blocks(
+        &self,
+        slot: &forge_primitives::SessionSlot,
+        messages: &mut [forge_primitives::Message],
+    ) {
+        let mut uuids: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for message in messages.iter() {
+            if let Some(id) = crate::cron::pairing::row_prompt_id(message) {
+                uuids.insert(id.to_owned());
+            }
+        }
+        if uuids.is_empty() {
+            return;
+        }
+        let asked: Vec<&str> = uuids.iter().map(String::as_str).collect();
+        let names = self.cron_names(slot, &asked);
+        crate::cron::pairing::attach(messages, &names);
+    }
+
+    /// Drop the fired-prompt pairings past the retention window: the boot's
+    /// sweep, through the same store seam the pairings are written and read
+    /// through. The host decides what a failure costs.
+    pub fn prune_names(&self, now: SystemTime) -> Result<usize, String> {
+        self.store.prune_names(now)
     }
 
     /// Advance a fired cron and persist: a recurring cron records

@@ -23,6 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use forge_primitives::SessionSlot;
 use forge_primitives::wire::COMPRESSED_JSON_TAG;
 use futures_util::{SinkExt as _, StreamExt as _};
 use serde_json::{Value, json};
@@ -258,7 +259,7 @@ async fn dial(
     url: &str,
     config: WebSocketConfig,
     seen: Arc<AtomicU64>,
-) -> Result<WebSocketStream<MaybeTlsStream<Counting>>, String> {
+) -> Result<(WebSocketStream<MaybeTlsStream<Counting>>, Option<std::net::SocketAddr>), String> {
     let uri: Uri = url.parse().map_err(|why| format!("{url} is not an address: {why}"))?;
     let secure = uri.scheme_str() == Some("wss");
     let host = uri.host().ok_or_else(|| format!("{url} names no host"))?;
@@ -266,6 +267,12 @@ async fn dial(
     let host = host.trim_start_matches('[').trim_end_matches(']');
     let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
     let tcp = tokio::net::TcpStream::connect((host, port)).await.map_err(|why| why.to_string())?;
+    // **The address the line names.** A drop that cannot say which server it
+    // was dialling is unattributable from the shell's own log, which is what
+    // the 2026-12-10 drops cost (row 16dc664b). **A log-only lookup never
+    // fails a dial**: `getpeername` on an established socket cannot fail in
+    // practice, and this cut adds no new dial failure path for a field.
+    let peer = tcp.peer_addr().ok();
     // **Nagle is left as the OS sets it, as the replaced dial did**: it passed
     // `disable_nagle: false`, so nothing about this socket's latency may move
     // with the dial's rewrite.
@@ -279,7 +286,7 @@ async fn dial(
         tokio_tungstenite::client_async_tls_with_config(request, stream, Some(config), connector)
             .await
             .map_err(|why| why.to_string())?;
-    Ok(ws)
+    Ok((ws, peer))
 }
 
 /// The trust a `wss` dial carries: the OS roots, as tungstenite's own
@@ -1413,11 +1420,26 @@ fn write_failed_line(why: &str) {
 /// called dead is forge's own problem, and the shipping filter keeps only
 /// Info for this module - the line a reader needs to see a drop as it
 /// happens rather than from the page's silence.
-fn liveness_dead_line(waited: Duration) {
+///
+/// **The line names the server and the seat.** A drop that names neither can
+/// only be reconstructed from archives, which is what the 2026-12-10 drops
+/// cost (row 16dc664b).
+fn liveness_dead_line(waited: Duration, peer: Option<std::net::SocketAddr>, seat: Option<&str>) {
+    let peer = peer.map_or_else(|| "<none>".to_owned(), |addr| addr.to_string());
+    let seat = seat.unwrap_or("<none>");
     tauri_plugin_log::log::info!(
-        "no byte answered a probe in {}ms (event_name client_socket_liveness_dead)",
+        "no byte answered a probe in {}ms (event_name client_socket_liveness_dead, peer {peer}, \
+         seat {seat})",
         waited.as_millis(),
     );
+}
+
+/// The seat a `showing` names, as the dead line reads it, through the same
+/// formatter the server's `slot` field uses: `Org/project/label`, or none for
+/// a page showing no seat or a value that is not a slot.
+fn shown_seat(seat: Option<&Value>) -> Option<String> {
+    let slot: SessionSlot = serde_json::from_value(seat?.clone()).ok()?;
+    Some(slot.display())
 }
 
 /// Why one arm's frame never went: the writer's refusal, or the link leaving
@@ -1465,6 +1487,18 @@ async fn run(
     // carries the capability this half can read back.
     let url = declaring_compression(&url);
     let mut held: Vec<Held> = Vec::new();
+    // The seat the page last said it was drawing and the address the link is
+    // dialled to, both named by the liveness-dead line: without them a drop
+    // cannot be tied to a seat or a server from the shell's own log (row
+    // 16dc664b). **The seat is per connection**: it is cleared when the
+    // connection ends, because a page that leaves a seat while the link is
+    // down cannot say so. The page's own state is what outlives the link; its
+    // reconnect `showing` restores this copy.
+    let mut shown: Option<String> = None;
+    // No initial value: a dial assigns it before the connected loop can read
+    // it, and an initial `None` would be dead on every path (a death needs a
+    // successful dial first).
+    let mut peer: Option<std::net::SocketAddr>;
     // The subscribes sent over the wire and not yet answered, oldest first -
     // what a refusal from the core is attributed to.
     let mut awaiting: Vec<String> = Vec::new();
@@ -1513,7 +1547,10 @@ async fn run(
         let seen = Arc::new(AtomicU64::new(0));
         let dial = tokio::time::timeout(DIAL_BOUND, dial(&url, config, Arc::clone(&seen)));
         let ws = match dial.await {
-            Ok(Ok(ws)) => ws,
+            Ok(Ok((ws, addr))) => {
+                peer = addr;
+                ws
+            }
             Ok(Err(why)) => {
                 // A dial that did not land says so, at DEBUG: the shipping
                 // client's filter is Info, so this is read under a raised
@@ -1777,6 +1814,7 @@ async fn run(
                             }
                         }
                         Outbound::Showing { seat } => {
+                            shown = shown_seat(seat.as_ref());
                             if writer
                                 .send(Message::Text(
                                     json!({ "kind": "showing", "seat": seat }).to_string().into(),
@@ -2304,7 +2342,7 @@ async fn run(
                         continue;
                     }
                     if let Some(sent) = probe {
-                        liveness_dead_line(sent.elapsed());
+                        liveness_dead_line(sent.elapsed(), peer, shown.as_deref());
                         break;
                     }
                     // **A pre-liveness server is not asked.** Its refusal
@@ -2342,6 +2380,12 @@ async fn run(
                 }
             }
         }
+        // **The seat goes with the connection it described.** A
+        // `showing(null)` issued while the link was down is dropped by
+        // `apply_offline`, so a seat cached across the drop would name the
+        // page's old seat at the next death. The page re-states a non-null
+        // seat on open (its own re-send), so clearing here loses nothing.
+        shown = None;
         // **The connection left: whatever it was holding answers now**, the
         // role goes back, and the asks a drop killed are forgotten so a later
         // refusal finds its own. A close this side asked for says so, the way
@@ -3881,7 +3925,10 @@ pub(crate) mod tests {
     #[test]
     fn a_dead_link_and_a_stalled_write_are_said_at_info() {
         let _held = crate::log_capture::capture();
-        liveness_dead_line(Duration::from_millis(10_000));
+        let peer: std::net::SocketAddr = "127.0.0.1:8790".parse().expect("an address");
+        let slot = json!({ "org": "Busytools", "project": "forge", "label": "orchestrator" });
+        let seat = shown_seat(Some(&slot));
+        liveness_dead_line(Duration::from_millis(10_000), Some(peer), seat.as_deref());
         write_stalled_line(Duration::from_millis(10));
         write_failed_line("the connection was reset");
         let lines = crate::log_capture::lines();
@@ -3895,6 +3942,44 @@ pub(crate) mod tests {
                 "the {expected} line is not kept by the shipping filter: {lines:?}",
             );
         }
+        // **The dead line names the server and the seat.** A drop that names
+        // neither cannot be tied to a connection or a seat from the shell's
+        // own log, which is what the 2026-12-10 drops cost (row 16dc664b).
+        let dead = lines
+            .iter()
+            .find(|line| line.contains("client_socket_liveness_dead"))
+            .expect("the liveness line is kept");
+        assert!(
+            dead.contains(&peer.to_string()),
+            "the dead line names the server it was dialling: {dead}",
+        );
+        assert!(
+            dead.contains("Busytools/forge/orchestrator"),
+            "the dead line names the seat the page was drawing: {dead}",
+        );
+    }
+
+    /// **The seat the line prints is parsed from the page's own payload.**
+    /// The page sends the bare `SessionSlot` (`org`/`project`/`label`) and
+    /// clears it with null; the dead line formats through the same
+    /// `SessionSlot::display` the server's `slot` field uses, so both sides
+    /// name a seat identically and a payload the shell cannot read says none
+    /// rather than a half-seat.
+    #[test]
+    fn the_shown_seat_parses_the_pages_slot() {
+        let slot = json!({ "org": "Busytools", "project": "forge", "label": "orchestrator" });
+        assert_eq!(
+            shown_seat(Some(&slot)).as_deref(),
+            Some("Busytools/forge/orchestrator"),
+            "the page's slot reads as the server would print it",
+        );
+        assert_eq!(shown_seat(Some(&Value::Null)), None, "a cleared page shows no seat");
+        assert_eq!(
+            shown_seat(Some(&json!({ "org": "Busytools" }))),
+            None,
+            "a value that is not a slot names no seat rather than half of one",
+        );
+        assert_eq!(shown_seat(None), None, "no showing has been said");
     }
 
     /// **A slow write that finishes inside its bound is a success.** The
@@ -4629,14 +4714,68 @@ pub(crate) mod tests {
         })
     }
 
+    /// Releases the capture gate's holder thread however its test ends, a
+    /// panic included, so a failed run cannot strand the gate.
+    struct ReleaseCapture(std::sync::mpsc::Sender<()>);
+
+    impl Drop for ReleaseCapture {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+
     /// **A probe nobody answers ends the connection, and the retry redials.**
     /// A half-open socket gives no other evidence: the stub accepts and reads
     /// but never answers, which is exactly what a peer behind a dead link
     /// looks like from here.
     #[tokio::test(start_paused = true)]
     async fn an_unanswered_probe_drops_the_connection_and_redials() {
+        // **The dead line is the repair for an unattributable drop** (row
+        // 16dc664b), so this test reads the line the run loop wrote: the
+        // server it dialled and the seat the page showed.
+        //
+        // **The capture gate is held by a helper thread**, not by this async
+        // task: the gate serialises capture tests against each other clearing
+        // the buffer, and its std guard cannot be held across this test's
+        // paused-time awaits. The helper blocks on a std channel, never an
+        // executor thread, and exits when the release below drops.
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn(move || {
+            let _held = crate::log_capture::capture();
+            let _ = ready_tx.send(());
+            let _ = release_rx.recv_timeout(Duration::from_secs(60));
+        });
+        let release = ReleaseCapture(release_tx);
+        ready_rx.recv().expect("the capture gate is held");
         let mut stub = stub().await;
-        let (_socket, mut rx) = connected_paused(&stub).await;
+        let peer = stub
+            .url
+            .trim_start_matches("ws://")
+            .split('/')
+            .next()
+            .expect("the stub's address")
+            .to_owned();
+        let (socket, mut rx) = connected_paused(&stub).await;
+        // The page states the seat it draws, as the real page does - twice,
+        // because a switch is the normal case and the cache must be
+        // last-wins: a first-wins cache would name the seat the page left at
+        // exactly the drop this line exists to explain.
+        let first = json!({ "org": "Busytools", "project": "forge", "label": "previous" });
+        socket.showing(Some(first));
+        let _left = stub
+            .heard_until_paused(|frame| {
+                frame["kind"] == "showing" && frame["seat"]["label"] == "previous"
+            })
+            .await;
+        let seat = json!({ "org": "Busytools", "project": "forge", "label": "orchestrator" });
+        socket.showing(Some(seat));
+        let shown = stub
+            .heard_until_paused(|frame| {
+                frame["kind"] == "showing" && frame["seat"]["label"] == "orchestrator"
+            })
+            .await;
+        assert_eq!(shown["seat"]["label"], "orchestrator", "the showing reached the wire");
 
         // The quiet earns a probe, and the probe is watched going out before
         // the link is called dead.
@@ -4654,6 +4793,22 @@ pub(crate) mod tests {
             }
         }
 
+        // **The line names the server and the seat** (row 9ac4cf0c): the drop
+        // joins the server's own connection from the shell log alone.
+        let lines = crate::log_capture::lines();
+        let dead = lines
+            .iter()
+            .find(|line| line.contains("client_socket_liveness_dead") && line.contains(&peer))
+            .unwrap_or_else(|| panic!("no dead line for {peer}; caught: {lines:?}"));
+        assert!(
+            dead.contains("Busytools/forge/orchestrator"),
+            "the dead line names the seat the page showed: {dead}",
+        );
+        assert!(
+            !dead.contains("Busytools/forge/previous"),
+            "the cache is last-wins: the seat the page left is not named: {dead}",
+        );
+
         // And the drop path's retry redials rather than sitting the link out.
         tokio::time::advance(Duration::from_millis(RETRY_MS)).await;
         loop {
@@ -4663,6 +4818,34 @@ pub(crate) mod tests {
                 break;
             }
         }
+
+        // **The seat does not outlive its connection.** The page re-states a
+        // non-null seat on open; one it left while the link was down must not
+        // be named by the next death. This link shows nothing.
+        tokio::time::advance(LIVENESS_EVERY).await;
+        let _probe = stub.heard_until_paused(|frame| frame["kind"] == "ping").await;
+        tokio::time::advance(LIVENESS_DEAD).await;
+        loop {
+            match next_event_paused(&mut rx, "the redialled link's probe expires too").await {
+                SocketEvent::Status(Status::Connecting) => break,
+                SocketEvent::Status(Status::Open) => panic!("a live link was called dead"),
+                _ => {}
+            }
+        }
+        let lines = crate::log_capture::lines();
+        let deaths: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.contains("client_socket_liveness_dead") && line.contains(&peer))
+            .collect();
+        let every = format!("each death of this stub's links wrote one line: {lines:?}");
+        assert_eq!(deaths.len(), 2, "{every}");
+        assert!(
+            !deaths[1].contains("Busytools/forge/orchestrator"),
+            "a seat cleared with its connection is not named by the next death: {}",
+            deaths[1],
+        );
+        drop(release);
+        holder.join().expect("the capture holder ends");
     }
 
     /// **An answered probe keeps the link open across spell after spell.**

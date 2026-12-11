@@ -136,7 +136,8 @@ impl GotifyFacade for ProdGotifyFacade {
         let ws = self.workspace.upgrade().ok_or(GotifySubscribeError::UnknownCallerProject)?;
         let cfg = ws.gotify_config().ok_or(GotifySubscribeError::NotConfigured)?;
         let (project, team_role, durable) =
-            resolve_identity(&ws, caller).ok_or(GotifySubscribeError::UnknownCallerProject)?;
+            crate::mcp::caller_context::resolve_identity(&ws, caller)
+                .ok_or(GotifySubscribeError::UnknownCallerProject)?;
         let sub = GotifySubscription {
             id: Uuid::new_v4(),
             project,
@@ -227,46 +228,6 @@ impl GotifyFacade for ProdGotifyFacade {
         )
         .await
         .map_err(|err| GotifyReadError::Fetch(format!("{err:#}")))
-    }
-}
-
-/// Resolve a caller to `(project_name, team_role, durable)`. `team_role`
-/// is the thread's role label (`None` targets the orchestrator); `durable` is
-/// true for the orchestrator or a thread with a persisted row in the session
-/// store, false for a thread without one.
-pub(crate) fn resolve_identity(
-    ws: &Workspace,
-    caller: &SessionSlot,
-) -> Option<(String, Option<String>, bool)> {
-    let cx = caller_context(ws, caller)?;
-    let thread_label = if cx.is_orchestrator {
-        None
-    } else {
-        ws.list_live_threads(&cx.project_key)
-            .into_iter()
-            .find(|w| w.slot == *caller)
-            .map(|w| w.label)
-    };
-    let dynamic_labels: Vec<String> =
-        ws.thread_rows_for_project(&cx.project_key).into_iter().map(|w| w.label).collect();
-    let (team_role, durable) = durable_identity(thread_label.as_deref(), &dynamic_labels);
-    Some((cx.project_name, team_role, durable))
-}
-
-/// `(team_role, durable)` for a caller's thread label (`None` = the orchestrator
-/// or a plain catalog session). An orchestrator is always durable and targets
-/// itself. A thread is durable when its label holds a persisted row in
-/// the session store, since that row is what brings it back.
-fn durable_identity(
-    thread_label: Option<&str>,
-    dynamic_labels: &[String],
-) -> (Option<String>, bool) {
-    match thread_label {
-        None => (None, true),
-        Some(label) => {
-            let durable = dynamic_labels.iter().any(|t| t == label);
-            (Some(label.to_owned()), durable)
-        }
     }
 }
 
@@ -755,27 +716,6 @@ client_token = "Ctest"
         assert!(
             remaining.contains(&orchestrator_id),
             "the orchestrator's subscription survives the despawn"
-        );
-    }
-
-    #[test]
-    fn thread_is_durable_when_persisted() {
-        let dynamic = vec!["scratch".to_owned()];
-        assert_eq!(durable_identity(Some("scratch"), &dynamic), (Some("scratch".to_owned()), true),);
-    }
-
-    #[test]
-    fn orchestrator_is_durable_and_targets_itself() {
-        assert_eq!(durable_identity(None, &[]), (None, true));
-    }
-
-    #[test]
-    fn thread_without_a_row_is_ephemeral() {
-        // No row means nothing re-spawns the label, so its subscription is
-        // in-memory only rather than written to redb for an absent owner.
-        assert_eq!(
-            durable_identity(Some("scratch"), &["reviewer".to_owned()]),
-            (Some("scratch".to_owned()), false),
         );
     }
 }

@@ -22,6 +22,7 @@ use forge_primitives::slack::{
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+pub mod bundle;
 pub mod facade;
 mod socket;
 pub mod subsystem;

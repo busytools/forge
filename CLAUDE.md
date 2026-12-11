@@ -1,7 +1,7 @@
 # forge - project guide
 
 A Rust workspace around Anthropic's `claude` CLI: a server that runs
-multi-session orchestration, and the clients that draw it. Seventeen crates,
+multi-session orchestration, and the clients that draw it. Eighteen crates,
 layered acyclically:
 
 ```
@@ -14,13 +14,14 @@ forge-system-one ───── leaf (decision-model client; depends on no forg
 forge-terminal   ───── leaf (the PTY and screen model; depends on no forge-* crate)
 forge-supervise  ───── leaf (subsystem supervision; depends on no forge-* crate)
 forge-mcp        ───── leaf (the MCP tool-provider seam; depends on no forge-* crate)
+forge-paths      ───── leaf (machine-local path helpers; depends on no forge-* crate)
 forge-gateway    ───→ primitives
 forge-tools      ───→ primitives + mcp
-forge-sdk        ───→ primitives + mcp
+forge-sdk        ───→ primitives + mcp + paths
 forge-agent      ───→ primitives + sdk + gateway
 forge-workspace  ───→ primitives + agent + sdk + dictate + tts + system-one + terminal + gateway + tools + mcp + supervise + skills
-forge-browser    ───→ primitives + sdk
-forge-server     ───→ primitives + workspace + sdk + browser
+forge-browser    ───→ primitives + paths + supervise
+forge-server     ───→ primitives + workspace + browser + supervise
 forge-test-harness ─→ primitives + sdk + workspace + server
 ```
 
@@ -90,6 +91,15 @@ forge-test-harness ─→ primitives + sdk + workspace + server
   it depends on no forge-* crate and knows nothing about a server, a
   transport or the CLI subprocess, so an owning crate brings its own tools
   without depending on forge-sdk.
+- **`forge-paths`** - the machine-local path helpers: forge's app-support
+  base (the logs, the single-instance lock and the state store sit under
+  it), the config-dir digests the lock and the store key on, and the
+  `projects/` join for a caller that already holds a resolved
+  `config_dir`. A leaf: no forge-* dependency, and per hard rule 14
+  nothing here reads the launch directory. A crate that needs only a
+  path depends on this rather than on `forge-sdk`; the sdk re-exports the
+  three infallible joins and keeps an `app_support_dir` wrapper answering
+  its own error type, for callers that already depend on it.
 - **`forge-tools`** - one module per integration: the Gotify and Slack
   connectors, the cron scheduler's family, the outbound Vaultwarden
   client, and the vault family's own session, thirteen held tools and
@@ -301,6 +311,11 @@ Work top-down; first match wins.
     charter) -> `forge-skills`. Data only: it may not depend on any
     forge-* crate, and the installer, the install paths and the byte
     comparison stay in `forge-workspace`.
+17. **A machine-local path helper?** (forge's app-support base, a
+    config-dir digest, the CLI's `projects/` join) -> `forge-paths`. A
+    leaf: it may not depend on any forge-* crate, and nothing there may
+    read the launch directory (hard rule 14). A crate that needs no
+    other sdk surface depends on this rather than on `forge-sdk`.
 
 **The view surface is built, reads and writes.** A view reads the core
 through named verbs by subject - `roster`, `session`, `agents`,

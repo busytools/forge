@@ -51,7 +51,6 @@ pub mod hooks;
 pub(crate) mod logging;
 pub mod mcp;
 mod options;
-pub mod paths;
 pub(crate) mod permissions;
 pub mod request_id;
 pub mod transport;
@@ -66,7 +65,33 @@ pub use hooks::{
     UserPromptSubmitInput,
 };
 pub use options::{Options, OptionsBuilder, PermissionMode, SystemPromptKind};
-pub use paths::{app_support_dir, config_dir_hash, config_dir_store_key, projects_dir_for};
+// The machine-local path helpers live in their own leaf; re-exported here
+// for the callers that already depend on this crate. A crate that needs
+// only the paths should depend on `forge-paths` directly.
+pub use forge_paths::{config_dir_hash, config_dir_store_key, projects_dir_for};
+
+/// Resolve forge's machine-local application-support directory
+/// (`~/Library/Application Support/forge` on macOS,
+/// `$XDG_DATA_HOME/forge` on Linux). Distinct from the `claude`
+/// config dir: this holds forge's OWN per-machine state - the
+/// diagnostics logs and the single-instance lock both live under
+/// here, and it is never synced across machines.
+///
+/// The resolution lives in `forge-paths`; this wrapper answers this
+/// crate's [`Error`] because that is the contract every fallible API
+/// here states, and because callers that already depend on the sdk
+/// read it that way.
+///
+/// # Errors
+///
+/// [`Error::Connection`] when none of the platform data, cache or home
+/// directories resolve. Per the project's Hard Rule #14 there is no
+/// `current_dir()` fallback - the path must not vary with the launch
+/// directory.
+pub fn app_support_dir() -> Result<std::path::PathBuf, Error> {
+    forge_paths::app_support_dir()
+        .map_err(|error| Error::Connection { reason: error.reason().to_owned() })
+}
 pub use permissions::CanUseToolCallback;
 pub use transport::process::CLOSE_WAIT_TIMEOUT;
 

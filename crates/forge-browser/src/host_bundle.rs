@@ -17,7 +17,7 @@ const EXECUTABLE: &str = "Contents/MacOS/Forge Browser";
 
 /// The app-support base forge's machine-local state sits under.
 pub fn app_support() -> Result<PathBuf, String> {
-    forge_sdk::app_support_dir()
+    forge_paths::app_support_dir()
         .map_err(|why| format!("the app-support directory cannot be resolved: {why}"))
 }
 

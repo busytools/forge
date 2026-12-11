@@ -123,6 +123,9 @@ jobs:
               - 'crates/forge-supervise/**'
               - 'crates/forge-sdk/**'
               - 'crates/forge-primitives/**'
+              # The machine-local path helpers the browser host resolves its
+              # bundle and profile store under, and the sdk's own edge.
+              - 'crates/forge-paths/**'
               - 'Cargo.lock'
               - 'Cargo.toml'
               - 'rust-toolchain.toml'
