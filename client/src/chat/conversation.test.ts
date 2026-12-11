@@ -752,6 +752,41 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
+   * **A hidden trim's cut asks nothing, and is not stranded** (row 193d9eac):
+   * paying it is the whole newest page, ~1 MB re-encoded and parsed for rows
+   * nobody draws, so it waits - and survives - until the column's retry can
+   * pay it on return. (A newest-page answer landing after a standing cut is
+   * the pay itself, by `paysCut`, so this drives the hidden spell instead.)
+   */
+  it("holds a hidden trim's cut for the return, and pays it then", () => {
+    const big = (name: string): string => `${name} ${'x'.repeat(3 << 20)}`;
+    const server = fakeConnection(() => ({
+      snapshot: () => ({
+        conversation: {
+          turns: [turn('t1', big('t1')), turn('t2', big('t2')), turn('t3', big('t3'))],
+          cursor: 'c-seed',
+          handoff: null,
+        },
+      }),
+      dropped: () => 0,
+      compacted: () => false,
+      updates: () => [],
+    }));
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    const asked = server.more().length;
+    // Leaving trims an over-window page: the cut stands armed, and asks
+    // nothing while nobody draws.
+    chat.leaving();
+    expect(server.more().length, 'a hidden trim asked for a page').toBe(asked);
+
+    chat.showing();
+    expect(chat.retryCut(), 'the cut is still payable on return').toBe(true);
+    expect(server.more().at(-1)?.before, 'by the newest page itself').toBe(null);
+    stop();
+  });
+
+  /**
    * **Only the conversation's own frames replay from the store's tail.** A
    * held queue or roster frame is not conversation; folding one would arm the
    * follow off words nobody just sent.
