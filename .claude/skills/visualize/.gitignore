@@ -1,0 +1,8 @@
+node_modules/
+dist/
+examples/*/shots/
+examples/*/voice.json
+fixtures/.gen/
+build/.gen/
+.cache/
+*.tsbuildinfo

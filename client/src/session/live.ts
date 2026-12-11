@@ -989,7 +989,7 @@ function createSeat(
     // Where the stream stood when the ask left, so the answer can be read
     // against what has arrived since.
     seat.askedAt = seat.seen;
-    connection.refresh(subject, { review: scope });
+    connection.refresh(subject, { review: scope, ask: 'reread' });
   }
 
   /** The beat a refused seat is asked again on, or `null` when none is armed. */
@@ -1091,6 +1091,7 @@ function createSeat(
       seat.held = connection.subscribe(subject, {
         answering: seat.answering,
         review: seat.review,
+        ask: 'open',
       });
     }
     // **No answer is coming for an ask the connection did not take**, so no

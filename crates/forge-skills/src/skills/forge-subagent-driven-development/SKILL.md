@@ -17,7 +17,7 @@ writes: the slice list.
 
 ## Step 2
 
-Dispatch one fresh subagent per slice with a brief file holding its exact values, the interfaces earlier slices produced, the conventions and the check; hand artifacts over as files, not pasted context. The subagent self-reviews its diff before reporting, carries the red and green commands with their output, and dispatches none of its own - review comes from the parent. Batch small same-shape slices into one dispatch.
+Dispatch one fresh subagent per slice with a brief file holding its exact values, the interfaces earlier slices produced, the conventions and the check; hand artifacts over as files, not pasted context. Every subagent dispatch runs backgrounded (`run_in_background: true`), never foreground, even when the next step waits on the result: a foreground dispatch keeps your turn open and queues every message sent to you until the subagent returns, while a backgrounded one leaves your turn free and its completion notification brings the result. The subagent self-reviews its diff before reporting, carries the red and green commands with their output, and dispatches none of its own - review comes from the parent. Batch small same-shape slices into one dispatch.
 
 writes: the dispatch records.
 

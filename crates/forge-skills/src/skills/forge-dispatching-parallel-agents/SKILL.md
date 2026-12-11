@@ -23,7 +23,7 @@ writes: the charters.
 
 ## Step 3
 
-Dispatch every agent in one turn so they run concurrently, and collect the reports.
+Dispatch every agent in one turn so they run concurrently. Every subagent dispatch runs backgrounded (`run_in_background: true`), never foreground, even when the next step waits on the result: a foreground dispatch keeps your turn open and queues every message sent to you until the subagent returns, while a backgrounded one leaves your turn free and its completion notification brings the result.
 
 writes: the reports.
 

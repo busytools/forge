@@ -401,9 +401,9 @@ fn the_charter_carries_the_one_shot_rule() {
 /// stage skill and decides the slices, the dispatch step names the
 /// thread's stage shape (all three mappings, not `forge-thread`
 /// alone), and the fan-out line states the threshold, the three
-/// exceptions and the dispatch list. The old "a judgment needing the
-/// chain's context" exception is pinned absent: it read as licence for
-/// any inline build.
+/// exceptions, the backgrounded dispatch rule and the dispatch list.
+/// The old "a judgment needing the chain's context" exception is
+/// pinned absent: it read as licence for any inline build.
 #[test]
 fn the_orchestrator_charter_requires_the_stage_skill_and_the_dispatch_list() {
     for (clause, why) in [
@@ -435,6 +435,16 @@ fn the_orchestrator_charter_requires_the_stage_skill_and_the_dispatch_list() {
              cases (that part stays inline; the rest still fan out); knowing the code \
              better than the subagent would is not a reason.",
             "the fan-out line carries the threshold and the three bounded exceptions",
+        ),
+        (
+            "Every subagent dispatch - a thread's or your own - runs backgrounded \
+             (`run_in_background: true`), never foreground, even when the next step waits on \
+             the result: a foreground dispatch keeps the dispatching session's turn open and \
+             queues every message sent to it until the subagent returns, while a backgrounded \
+             one leaves that turn free and its completion notification brings the result.",
+            "the dispatch parameter, whose dispatches it governs, its no-exception rule, and \
+             the turn a foreground one costs against the completion notice a backgrounded one \
+             brings",
         ),
         (
             "Every thread's report carries its dispatch list: one line per subagent with \
