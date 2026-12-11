@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
+import boardFixture from '../dev/fixtures/board.json';
 import { repoPath } from '../repo';
 import {
   BOARD_VARIANTS,
@@ -386,5 +387,22 @@ describe("the drawer's row", () => {
     expect(boardFrom({ projects: [{}] } as unknown as BoardWire)).toBeNull();
     expect(boardFrom({ projects: [{ project: null }] } as unknown as BoardWire)).toBeNull();
     expect(boardFrom({ projects: [{ project: [] }] } as unknown as BoardWire)).toBeNull();
+  });
+
+  /**
+   * **The server's fixture pins the one field the page reads that is not a
+   * row**: `rows_total`. The copy in `dev/fixtures` is byte-identical to the
+   * server's own (`salvage.test.ts`), so a rename on the server moves this
+   * file too and fails here - rather than leaving the page drawing "N rows"
+   * over a capped board.
+   */
+  it('pins rows_total in the server-built board fixture', () => {
+    const fixture = boardFixture as unknown as BoardWire;
+    const project = fixture.projects[0];
+    expect(project, 'the fixture holds a project').toBeDefined();
+    expect(Object.keys(project ?? {})).toContain('rows_total');
+    // The narrowing keeps the key, so the page's reader sees the server's
+    // number rather than falling back to the drawn count.
+    expect(boardFrom(fixture)?.projects[0]?.rows_total).toBe(project?.rows_total);
   });
 });
