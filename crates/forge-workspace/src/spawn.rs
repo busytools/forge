@@ -721,11 +721,8 @@ fn cron_slot_exists(
     // "wakeable" for a thread the wave will never start - parking the fire
     // in the bucket this path exists to keep empty, with nothing left to
     // drain it.
-    if crate::threads::live_thread_with_label(
-        &workspace.list_live_threads(&view.key),
-        label,
-    )
-    .is_some()
+    if crate::threads::live_thread_with_label(&workspace.list_live_threads(&view.key), label)
+        .is_some()
     {
         return CronOwnerCheck::Exists;
     }
@@ -1247,10 +1244,8 @@ pub(crate) fn deliver_slack_block_with_corrections(
 /// test.
 fn release_unspawned_park(workspace: &Arc<Workspace>, org: &str, project: &str) {
     let slot = crate::SessionSlot::orchestrator(org, project);
-    workspace.expire_parked_for_slot(
-        &slot,
-        crate::peers::PeerFailureReason::TargetConnectionFailed,
-    );
+    workspace
+        .expire_parked_for_slot(&slot, crate::peers::PeerFailureReason::TargetConnectionFailed);
 }
 
 /// [`deliver_slack_block_with_corrections`] with no outstanding set, for the
@@ -1278,11 +1273,8 @@ pub(crate) fn deliver_slack_block(
 /// contents land as fresh turns whenever the thread is next opened.
 fn team_thread_key(workspace: &Arc<Workspace>, project: &str, label: &str) -> Option<SessionSlot> {
     let view = workspace.list_projects().into_iter().find(|v| v.name == project)?;
-    crate::threads::live_thread_with_label(
-        &workspace.list_live_threads(&view.key),
-        label,
-    )
-    .map(|w| w.slot.clone())
+    crate::threads::live_thread_with_label(&workspace.list_live_threads(&view.key), label)
+        .map(|w| w.slot.clone())
 }
 
 /// Emit a typed `PeerEnvelopeAppended` carrying the envelope's typed fields
@@ -1560,8 +1552,7 @@ pub(crate) fn handle_spawn_thread(
 
     // The tree this thread runs in: the CLI's location under the base
     // checkout.
-    let worktree_path =
-        is_git.then(|| crate::threads::thread_tag_dir(&root, label, true));
+    let worktree_path = is_git.then(|| crate::threads::thread_tag_dir(&root, label, true));
 
     // Hold the composed path for the whole spawn, so the claim taken and
     // the registry insert cannot be separated by another project's spawn
@@ -2200,10 +2191,8 @@ fn dismiss_failed_thread(
         let _ = workspace.remove_thread_by_session_key(&entry.slot);
     }
     workspace.announce_release(&slot);
-    workspace.expire_parked_for_slot(
-        &slot,
-        crate::peers::PeerFailureReason::TargetConnectionFailed,
-    );
+    workspace
+        .expire_parked_for_slot(&slot, crate::peers::PeerFailureReason::TargetConnectionFailed);
     if let Some(entry) = entry {
         emit_thread_removed(workspace, project_key, entry);
     }
@@ -2344,9 +2333,7 @@ pub(crate) fn handle_despawn_thread_within(
     let project_view = workspace.list_projects().into_iter().find(|v| v.key == *project_key);
     let spawn_root = recorded_cwd.or_else(|| project_view.as_ref().map(|v| v.path.clone()));
     let worktree_path = if is_git_repo {
-        spawn_root
-            .as_ref()
-            .map(|root| crate::threads::thread_tag_dir(root, label, true))
+        spawn_root.as_ref().map(|root| crate::threads::thread_tag_dir(root, label, true))
     } else {
         None
     };
@@ -7080,10 +7067,7 @@ heal_stable = "30s"
             "the refusal left the bucket alone, so the caller's expiry can still reach it",
         );
 
-        ws.expire_parked_for_slot(
-            &owner,
-            crate::peers::PeerFailureReason::TargetConnectionFailed,
-        );
+        ws.expire_parked_for_slot(&owner, crate::peers::PeerFailureReason::TargetConnectionFailed);
         assert_eq!(
             ws.parked_by_slot.lock().get(&owner).map_or(0, |parked| parked.slack.len()),
             0,
@@ -10347,10 +10331,7 @@ provider = "anthropic"
 
     /// A thread entry for `label`, connected, so the delivery dispatches
     /// now rather than parking on the pre-Connect bucket.
-    fn connected_thread_entry(
-        slot: &SessionSlot,
-        session_id: &str,
-    ) -> crate::threads::ThreadEntry {
+    fn connected_thread_entry(slot: &SessionSlot, session_id: &str) -> crate::threads::ThreadEntry {
         crate::threads::ThreadEntry {
             label: slot.label().to_owned(),
             charter: "c".into(),
