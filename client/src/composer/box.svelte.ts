@@ -185,11 +185,12 @@ export class Box {
    */
   barSending = $state<string | null>(null);
   /**
-   * Whether the bar's leave was skipped because its prompt was crossing: the
-   * crossing's settle runs the release, so a later prompt does not carry a
-   * line the send owned.
+   * The ask whose bar leave was deferred because its prompt was crossing, or
+   * `null`: that crossing's settle runs the release, so a later prompt does
+   * not carry a line the send owned. **The ask's id**: a superseded send's
+   * settle must not move a line a newer send owns.
    */
-  releaseOwed = $state(false);
+  releaseOwed = $state<string | null>(null);
   /**
    * Words the bar's line was holding when it went away, in the chat's draft
    * now - what the parked hand-off's card says so they are not invisible.

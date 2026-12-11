@@ -4300,6 +4300,62 @@ describe('a sent message', () => {
     }
   });
 
+  /**
+   * **Lowering the bar under a crossing carries nothing** (row d182ae95):
+   * the line belongs to the send until its crossing answers, so the lower
+   * path defers to the settle like the ask's leave does.
+   */
+  it('does not carry the bar in-flight words when the bar is lowered', async () => {
+    const key = `forge.dictate.take.${boxKey(SLOT)}`;
+    const shared = wire();
+    try {
+      const ask = browserHandOffAsk();
+      const harness = open({ dictation: true, record: record({ pending_asks: [ask] }) }, shared);
+      action('Open browser').click();
+      await raised();
+      const mic = document.querySelector('.takeover-bar .mic');
+      if (!(mic instanceof HTMLElement)) throw new Error('the bar drew no mic');
+      mic.click();
+      await opened();
+      showTake(harness, { generation: 1 });
+      endTake(harness);
+      harness.page.record = record({
+        pending_asks: [ask],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+
+      shared.deferred = true;
+      try {
+        barAction('send').click();
+        await crossed();
+        // The reader lowers the bar while the prompt is still crossing.
+        barAction('back to chat').click();
+        await vi.waitFor(() => expect(surface.phase, 'the chat is back').toBe('closed'));
+        flushSync();
+        expect(drawn(), 'the in-flight words were carried under the bar').not.toContain(
+          'What you said at the bar',
+        );
+        shared.releaseDispatches();
+        await crossed();
+      } finally {
+        shared.deferred = false;
+      }
+      // The hand-off resolves; the composer's draft holds none of the sent words.
+      harness.page.record = record({
+        pending_asks: [],
+        composer: { take: null, notice: { ...LANDED, generation: 1 }, machine: null },
+      });
+      flushSync();
+      expect(field().value, 'the draft holds a copy of words the prompt sent').toBe('');
+      expect(localStorage.getItem(key), 'the crossed prompt spent its take').toBeNull();
+      shared.releaseDispatches();
+      await crossed();
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
   /// **A shell write the connection took and lost takes the mark back**: the
   /// same door answers after the rejection.
   it('takes the mark back when the shell lost the write', async () => {

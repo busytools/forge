@@ -942,12 +942,18 @@
     }
     box.answeredTake = null;
     box.askKey = key;
+    // **A new prompt must not bind a line an earlier crossing still owns**:
+    // its words go to the draft now rather than under the new ask.
+    if (key !== null && box.releaseOwed !== null) {
+      carryBarWords();
+      box.releaseOwed = null;
+    }
     // **A line whose prompt is still crossing is the send's own** (row
     // d182ae95): the crossing clears it on success and carries it on failure,
     // so the ask's leave must not move words the prompt has already taken
     // into the chat's draft. The release is owed to the crossing's settle.
     if (box.barSending !== null) {
-      box.releaseOwed = true;
+      box.releaseOwed = box.barSending;
       return;
     }
     // **Held words are not dropped with the ask that held them.** The record
@@ -969,7 +975,7 @@
     box.feedbackOpen = false;
     box.feedbackDraft = '';
     box.feedbackLanded = null;
-    box.releaseOwed = false;
+    box.releaseOwed = null;
     barRefused = null;
   });
 
@@ -1196,6 +1202,13 @@
     // lose them.
     if (box.barLanded === null || dockAsk === null) return;
     if (barLineHolds) return;
+    // **A line whose prompt is still crossing is the send's own** (row
+    // d182ae95): lowering the bar must not carry words the prompt took; the
+    // crossing's settle runs the release.
+    if (box.barSending !== null) {
+      box.releaseOwed = box.barSending;
+      return;
+    }
     carryBarWords();
   });
 
@@ -2143,12 +2156,15 @@
         // **Nothing left, so there is nothing to read.** Answering here would
         // tell the session to read a message that never went, and the park
         // would end on words nobody sent; the dock stays live to retry.
-        if (at.barSending === answered) at.barSending = null;
+        // **Only the crossing that owns the line touches it**: a superseded
+        // send's settle must not move a line a newer send holds.
+        const owned = at.barSending === answered;
+        if (owned) at.barSending = null;
         // The ask may have left while the frame was crossing; its words are
         // still unsent, so the release the leave deferred runs now.
-        if (at.releaseOwed) {
+        if (owned && at.releaseOwed === answered) {
           carryBarWords(at);
-          at.releaseOwed = false;
+          at.releaseOwed = null;
         }
         // Another hand-off's send is not this failure's to unmark.
         if (answeredFor === answered) {
@@ -2158,30 +2174,35 @@
         report('the answer was not sent', error);
         return;
       }
-      if (at.barSending === answered) at.barSending = null;
+      // **Only the crossing that owns the line touches it**: a superseded
+      // send's settle must not move a line a newer send holds.
+      const owned = at.barSending === answered;
+      if (owned) at.barSending = null;
       // **The words crossed with the prompt**, so the take they came from is
       // spent here exactly as the draft's own send spends it (row d182ae95):
       // the core can miss a landing the connection wrote early, and the record
       // would otherwise re-hand words the reader already sent. Spending here
       // also covers an ending the core refuses or another view resolves.
       if (atTake !== null) at.landing.sent(atKey, atTake);
-      // **A line still holding exactly what the prompt carried empties
-      // whole**; anything said or landed while the frame crossed keeps only
-      // its own words, with their marks, for the next send.
-      const line = at.dockDraft;
-      if (line.trim() === trimmed) {
-        at.dockTaken = null;
-        at.dockDraft = '';
-        at.barLanded = null;
-        at.carried = null;
-      } else if (line.trimStart().startsWith(trimmed)) {
-        at.dockDraft = line.trimStart().slice(trimmed.length).trimStart();
-      }
-      // The leave's release the crossing deferred runs now; it carries only
-      // what the prompt did not take.
-      if (at.releaseOwed) {
-        carryBarWords(at);
-        at.releaseOwed = false;
+      if (owned) {
+        // **A line still holding exactly what the prompt carried empties
+        // whole**; anything said or landed while the frame crossed keeps only
+        // its own words, with their marks, for the next send.
+        const line = at.dockDraft;
+        if (line.trim() === trimmed) {
+          at.dockTaken = null;
+          at.dockDraft = '';
+          at.barLanded = null;
+          at.carried = null;
+        } else if (line.trimStart().startsWith(trimmed)) {
+          at.dockDraft = line.trimStart().slice(trimmed.length).trimStart();
+        }
+        // The leave's release the crossing deferred runs now; it carries only
+        // what the prompt did not take.
+        if (at.releaseOwed === answered) {
+          carryBarWords(at);
+          at.releaseOwed = null;
+        }
       }
       if (takeoverAsk === null || takeoverAsk.request.id !== answered) return;
     }
