@@ -471,9 +471,9 @@ pub mod wire;
 /// subscription now names one project (`{"board": {"org": .., "name": ..}}`)
 /// and the snapshot's `projects` list carries exactly that one entry. The
 /// attention block loses its `agents` count and rotating `sample` of unasked
-/// agent actions - computing them walked every held seat of every project on
-/// each board read, ~63 s on the live fleet - and keeps `last_look`,
-/// `checked_at` and `delta`. A project entry gains `rows_total`, the live
+/// agent actions - computing them walked the held seats of every project
+/// whenever a copy's content moved, up to ~63 s on the live fleet - and keeps
+/// `last_look`, `checked_at` and `delta`. A project entry gains `rows_total`, the live
 /// row count before the read's 100-row bound (Waiting first, then
 /// InProgress; the client's header total reads it). A v48 client's `board`
 /// subscribe is refused, because its frame no longer decodes and the page

@@ -7103,9 +7103,11 @@ provider = "anthropic"
         );
     }
 
-    /// A board read's cost does not follow held conversation size: with the
-    /// walk deleted, it is the workspace's own counters however large the
-    /// read's own project and another project are. Ignored because it seeds
+    /// A board read's cost does not follow held conversation size: the old
+    /// sample walked the held seats of every project whenever a copy's
+    /// content moved; with the walk deleted it is the workspace's own
+    /// counters, however large the read's own project and another project
+    /// are. Ignored because it seeds
     /// 20k messages; run deliberately:
     /// `cargo nextest run -p forge-server --run-ignored ignored-only \
     ///  the_board_read_does_not_scan_held_conversations --no-capture`.

@@ -327,8 +327,9 @@ what bounds what a claim earns.
 ## Subjects
 
 Everything a client reads is addressed by a subject, and there are eight:
-`home`, `board`, `archived`, `session <org>/<project>/<label>`, `usage`,
-`dictate_models`, `extensions` and `dictate`.
+`home`, `board <org>/<project>` (the wire's `{"board": {"org": .., "name": ..}}`),
+`archived`, `session <org>/<project>/<label>`, `usage`, `dictate_models`,
+`extensions` and `dictate`.
 
 A seat nobody has started is an answer rather than a silence. Subscribing
 to one that is not there comes back as an `error` saying so, so a client
@@ -1310,8 +1311,9 @@ own because a home read used to happen on every update that covered the fleet,
 and these fields were most of a ~708 KB home read for a page that draws none of
 them (#2517). **The subscription names its project** (`{"board": {"org": "..",
 "name": ".."}}`), and a project the server holds no roster entry for is refused
-(#3384). A fleet-wide read walked every held seat of every project on each
-subscribe - ~63 s on the live fleet - and every seat open queued behind it.
+(#3384). A fleet-wide read walked the held seats of every project whenever a
+copy's content moved (the sample's cache missed on any change), up to ~63 s on
+the live fleet, and every seat open queued behind it.
 
 | Field      | What it is                                                                                                                                                                                                                                                               |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

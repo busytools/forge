@@ -31,10 +31,10 @@ pub enum Subject {
     /// of it board data a home page draws none of (#2517).
     ///
     /// **One project per subscription** (#3384): a fleet-wide read built
-    /// every project's detail and walked every held seat of every project on
-    /// the way, which on the live fleet cost ~63 s and delayed every seat
-    /// open behind it. A page draws one project's board, so that is what it
-    /// names.
+    /// every project's detail and walked the held seats of every project
+    /// whenever a copy's content moved, which on the live fleet cost up to
+    /// ~63 s and delayed every seat open behind it. A page draws one
+    /// project's board, so that is what it names.
     Board {
         org: String,
         name: String,
