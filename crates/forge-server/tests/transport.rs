@@ -33,6 +33,11 @@ fn orchestrator_seat() -> SessionSlot {
     SessionSlot::orchestrator("TestOrg", "proj")
 }
 
+/// The board subscription for one of the fixture's projects.
+fn board_subject(project: &str) -> Subject {
+    Subject::Board { org: "TestOrg".to_owned(), name: project.to_owned() }
+}
+
 /// A server over a fresh fixture fleet, the URL to reach it, and the fleet
 /// itself so a test can drive the core as well as the socket.
 ///
@@ -528,7 +533,7 @@ async fn a_board_subscriber_hears_what_the_home_no_longer_carries() {
     let (url, fleet) = a_server().await;
     let mut board = connect(&url).await;
     let mut home = connect(&url).await;
-    for (socket, subject) in [(&mut board, Subject::Board), (&mut home, Subject::Home)] {
+    for (socket, subject) in [(&mut board, board_subject("proj")), (&mut home, Subject::Home)] {
         send(
             socket,
             ClientMessage::Subscribe { what: subject.clone(), answering: true, review: false },
@@ -579,7 +584,7 @@ async fn a_board_subscriber_hears_what_the_home_no_longer_carries() {
 async fn a_late_subscriber_sees_the_same_board_and_home() {
     let (url, fleet) = a_server().await;
     let mut early = connect(&url).await;
-    for subject in [Subject::Board, Subject::Home] {
+    for subject in [board_subject("proj"), Subject::Home] {
         send(
             &mut early,
             ClientMessage::Subscribe { what: subject, answering: true, review: false },
@@ -594,7 +599,7 @@ async fn a_late_subscriber_sees_the_same_board_and_home() {
     // The early subscriber's next board read, once the write has landed.
     let mut early_board = serde_json::Value::Null;
     assert!(
-        snapshot_until(&mut early, Subject::Board, |data| {
+        snapshot_until(&mut early, board_subject("proj"), |data| {
             let rows = data["projects"][0]["rows"].as_array();
             if rows.is_some_and(|rows| !rows.is_empty()) {
                 early_board = data.clone();
@@ -611,7 +616,7 @@ async fn a_late_subscriber_sees_the_same_board_and_home() {
     let mut late = connect(&url).await;
     send(
         &mut late,
-        ClientMessage::Subscribe { what: Subject::Board, answering: true, review: false },
+        ClientMessage::Subscribe { what: board_subject("proj"), answering: true, review: false },
     )
     .await;
     let (_, late_board, _) = snapshot_answering(&mut late).await;
@@ -639,6 +644,78 @@ async fn a_late_subscriber_sees_the_same_board_and_home() {
         Some(task_ids(&late_board).len() as u64),
         "the late home's total does not match the board's rows",
     );
+}
+
+/// **A board subscription is one project's, and it hears only that
+/// project's moves** (#3384): a task write in another project never reaches
+/// it, and its own project's write does.
+#[tokio::test]
+async fn a_board_subscriber_hears_only_its_own_project() {
+    let fleet = Fleet::new(&[("TestOrg", &["proj", "other"])]).expect("the fleet builds");
+    let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
+    fleet.add_task("TestOrg", "proj", "proj's row", "w1", None).expect("the task is seeded");
+    fleet.add_task("TestOrg", "other", "other's row", "w2", None).expect("the task is seeded");
+
+    let mut proj_socket = connect(&url).await;
+    let mut other_socket = connect(&url).await;
+    for (socket, project) in [(&mut proj_socket, "proj"), (&mut other_socket, "other")] {
+        send(
+            socket,
+            ClientMessage::Subscribe {
+                what: board_subject(project),
+                answering: true,
+                review: false,
+            },
+        )
+        .await;
+        let (subject, data, _) = snapshot_answering(socket).await;
+        assert_eq!(subject, board_subject(project), "the subscription's own answer");
+        let projects = data["projects"].as_array().expect("the project list");
+        assert_eq!(projects.len(), 1, "{project}'s board carried another project: {data}");
+        assert_eq!(projects[0]["project"]["name"], project);
+        let rows = projects[0]["rows"].as_array().expect("the project's rows");
+        assert_eq!(rows.len(), 1, "only its own row: {data}");
+        assert_eq!(rows[0]["task"]["subject"], format!("{project}'s row"));
+    }
+
+    // A task write in "other": its own board hears it, and "proj" is not sent
+    // it. The marker is a frame "proj" DOES cover, emitted after the write,
+    // so if the write had been delivered it would arrive before the marker.
+    fleet.emit(SessionUpdate::TasksChanged {
+        key: SessionSlot::orchestrator("TestOrg", "other"),
+        tasks: Vec::new(),
+    });
+    match next_server_within(&mut other_socket, 5_000).await {
+        Some(ServerMessage::Update { update, .. }) => assert!(
+            matches!(*update, SessionUpdate::TasksChanged { .. }),
+            "other's board was sent something else: {update:?}",
+        ),
+        other => panic!("a task write did not reach its own project's board: {other:?}"),
+    }
+    fleet.emit(SessionUpdate::CronSchedulesChanged {
+        key: SessionSlot::orchestrator("TestOrg", "proj"),
+        crons: Vec::new(),
+    });
+    match next_server_within(&mut proj_socket, 5_000).await {
+        Some(ServerMessage::Update { update, .. }) => assert!(
+            matches!(*update, SessionUpdate::CronSchedulesChanged { .. }),
+            "the proj board heard another project's write: {update:?}",
+        ),
+        other => panic!("the proj board heard nothing where the marker was due: {other:?}"),
+    }
+
+    // And a write for "proj" reaches "proj".
+    fleet.emit(SessionUpdate::TasksChanged {
+        key: SessionSlot::orchestrator("TestOrg", "proj"),
+        tasks: Vec::new(),
+    });
+    match next_server_within(&mut proj_socket, 5_000).await {
+        Some(ServerMessage::Update { update, .. }) => assert!(
+            matches!(*update, SessionUpdate::TasksChanged { .. }),
+            "proj's board was sent something else: {update:?}",
+        ),
+        other => panic!("a task write did not reach its own project's board: {other:?}"),
+    }
 }
 
 /// Showing a seat spends the marks the home carries for it - the diamond

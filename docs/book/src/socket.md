@@ -126,7 +126,7 @@ for anything:
 ```json
 {
   "kind": "greeting",
-  "version": 48,
+  "version": 49,
   "forge_version": "1.1.25 · abc1234",
   "forge_version_short": "1.1.25+abc1234",
   "settings": {
@@ -1304,15 +1304,18 @@ facts a row is drawn from.
 | `boot_id`                              | The server run's own identity, minted once per process. **An ask's sequence restarts with the run**, so a client scopes the asks it has announced by this - a mark from a dead run can never match a live one.                                                                                                                                                                                              |
 | `service_status`                       | The statuspage's last answer, `null` for healthy or unreachable.                                                                                                                                                                                                                                                                                                                                             |
 
-**`board`** is every project's board: the rows, schedules and connector sets
-the board page and the session rail draw. It is a subject of its own because a
-home read used to happen on every update that covered the fleet, and these
-three fields were most of a ~708 KB home read for a page that draws none of
-them (#2517).
+**`board {org, name}`** is ONE project's board: the rows, schedules and
+connector sets the board page and the session rail draw. It is a subject of its
+own because a home read used to happen on every update that covered the fleet,
+and these fields were most of a ~708 KB home read for a page that draws none of
+them (#2517). **The subscription names its project** (`{"board": {"org": "..",
+"name": ".."}}`), and a project the server holds no roster entry for is refused
+(#3384). A fleet-wide read walked every held seat of every project on each
+subscribe - ~63 s on the live fleet - and every seat open queued behind it.
 
 | Field      | What it is                                                                                                                                                                                                                                                               |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `projects` | One entry per project: `project` (its identity - `org` and `name`; the rest of a project's view is the home's), `rows` (the project's LIVE rows - a terminal row has left this read - in the window's fields only: each row a task with its worked time, ages, owner liveness and marks, plus its rollup and its epic's subject; a row's `detail` brief and its history are `tasks__get`'s, or a `task_detail` command's when a drawer opens), `crons`, and `connectors` (this project's own gotify and slack subscription sets). |
+| `projects` | Exactly one entry, the project the subscription named: `project` (its identity - `org` and `name`; the rest of a project's view is the home's), `rows` (at most 100 of the project's LIVE rows - a terminal row has left this read - ordered Waiting first, then InProgress, then the rest, each in the window's fields only: a task with its worked time, ages, owner liveness and marks, plus its rollup and its epic's subject; a row's `detail` brief and its history are `tasks__get`'s, or a `task_detail` command's when a drawer opens), `rows_total` (the live row count before that 100-row bound), `crons`, and `connectors` (this project's own gotify and slack subscription sets). |
 
 **`archived`** is the closed view, read once each time the board's
 `archived` toggle opens: one entry per project with `project` and `rows`,
@@ -1324,7 +1327,9 @@ carrying its `archived_at` where it has one.
 `cron_schedules_changed` and `connector_subscriptions_changed`, plus the
 seat events its rows' `stale` mark is read from (`spawning`, `connected`,
 `session_replaced`, `releasing`, `connection_failed`,
-`thread_status_changed`). A row's ages and its time-derived marks move with
+`thread_status_changed`). **Only the project the subscription named counts**:
+each of those frames is delivered, and patches the board, only when the seat
+it names or routes to belongs to that project. A row's ages and its time-derived marks move with
 the clock and no frame announces that; **no beat re-sends the record for
 them** - the page derives them at draw time from the row's own timestamps and
 the instant the record landed (`client/src/board/clock.ts`, whose window is

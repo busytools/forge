@@ -22,14 +22,23 @@ use crate::{Command, SessionUpdate};
 #[serde(rename_all = "snake_case")]
 pub enum Subject {
     Home,
-    /// Every project's board detail: its rows, its schedules and its
-    /// connector subscriptions.
+    /// One project's board detail: its rows, its schedules and its connector
+    /// subscriptions.
     ///
     /// A subject of its own rather than fields of [`Subject::Home`] because
     /// the board is its own page's data: the home is a glance at the fleet,
     /// and carrying every project's rows made a home read about 708 KB, most
     /// of it board data a home page draws none of (#2517).
-    Board,
+    ///
+    /// **One project per subscription** (#3384): a fleet-wide read built
+    /// every project's detail and walked every held seat of every project on
+    /// the way, which on the live fleet cost ~63 s and delayed every seat
+    /// open behind it. A page draws one project's board, so that is what it
+    /// names.
+    Board {
+        org: String,
+        name: String,
+    },
     /// Every project's closed rows: the terminal rows still in the live
     /// set followed by the archive, one read.
     ///
@@ -136,14 +145,25 @@ impl Subject {
                         && !matches!(update, SessionUpdate::ReviewsChanged { .. })))
                     && !board_detail(update)
             }
-            // The board snapshot carries every project's rows, crons and
+            // The board snapshot carries ONE project's rows, crons and
             // connector sets, so the variants that move them - plus the seat
-            // events a row's `stale` mark is read from - belong here. A row's
+            // events a row's `stale` mark is read from - belong here, and only
+            // when the project they move is this subscription's. A row's
             // time-derived marks are the page's own clock, not a frame.
-            Self::Board => {
-                board_detail(update)
-                    || matches!(update, SessionUpdate::TasksChanged { .. })
-                    || seat_liveness(update)
+            //
+            // **A thread's status is routed by its own slot**, not by
+            // `update.slot()`: `ThreadStatusChanged` carries no `key` and
+            // [`SessionUpdate::slot`] answers `None` for it even though its
+            // `status.slot` names the seat.
+            Self::Board { org, name } => {
+                let project = match update {
+                    SessionUpdate::ThreadStatusChanged { status, .. } => Some(&status.slot),
+                    _ => update.slot(),
+                };
+                project.is_some_and(|slot| slot.org() == org && slot.project() == name)
+                    && (board_detail(update)
+                        || matches!(update, SessionUpdate::TasksChanged { .. })
+                        || seat_liveness(update))
             }
             // **Two subjects hear nothing.**
             //
@@ -1634,6 +1654,12 @@ mod tests {
         }
     }
 
+    /// The fixture's own board subscription: one project, `proj` in
+    /// `TestOrg`.
+    fn board_subject() -> Subject {
+        Subject::Board { org: "TestOrg".to_owned(), name: "proj".to_owned() }
+    }
+
     /// The section pushes reach the BOARD, and the task push reaches the home
     /// too (#2517).
     ///
@@ -1652,7 +1678,7 @@ mod tests {
             fleet_news(&tasks).any(),
             "admitted by the redraw arm, not by the wildcard: {tasks:?}",
         );
-        assert!(Subject::Board.covers(&tasks), "the board draws every row: {tasks:?}");
+        assert!(board_subject().covers(&tasks), "the board draws every row: {tasks:?}");
         assert!(
             Subject::Home.covers(&tasks),
             "and the home's fleet counts are derived from the same tasks: {tasks:?}",
@@ -1669,7 +1695,7 @@ mod tests {
                 slack: Vec::new(),
             },
         ] {
-            assert!(Subject::Board.covers(&update), "the board draws both: {update:?}");
+            assert!(board_subject().covers(&update), "the board draws both: {update:?}");
             assert!(
                 !Subject::Home.covers(&update),
                 "the home's snapshot carries neither, so it must not be asked to \
@@ -1678,7 +1704,7 @@ mod tests {
         }
 
         assert!(
-            !Subject::Board.covers(&accounts_changed()),
+            !board_subject().covers(&accounts_changed()),
             "and nothing outside the board's own three reaches it",
         );
     }
@@ -1746,15 +1772,99 @@ mod tests {
             },
         ] {
             assert!(
-                Subject::Board.covers(&update),
+                board_subject().covers(&update),
                 "a row's owner-gone chip is read from these: {update:?}",
             );
         }
 
         assert!(
-            !Subject::Board
+            !board_subject()
                 .covers(&SessionUpdate::TurnComplete { key: seat, terminal_reason: None }),
             "a turn frame moves no board row's marks",
+        );
+    }
+
+    /// **A board subscription is one project's** (#3384): the frames that
+    /// move a board row are only its own when they name the project the
+    /// subscription asked for, so a task write in one project does not cost
+    /// every other project's board a re-read. A thread's status is routed by
+    /// its own slot, because `ThreadStatusChanged` carries no `key` and
+    /// `SessionUpdate::slot` answers `None` for it.
+    #[test]
+    fn a_board_subscription_covers_only_its_own_project() {
+        let own = SessionSlot::orchestrator("TestOrg", "proj");
+        let foreign = SessionSlot::orchestrator("TestOrg", "other");
+        let board = board_subject();
+
+        let moving = |key: SessionSlot| {
+            [
+                SessionUpdate::TasksChanged { key: key.clone(), tasks: Vec::new() },
+                SessionUpdate::TaskDetail {
+                    key: key.clone(),
+                    project: key.project().to_owned(),
+                    row: None,
+                },
+                SessionUpdate::CronSchedulesChanged { key: key.clone(), crons: Vec::new() },
+                SessionUpdate::ConnectorSubscriptionsChanged {
+                    key: key.clone(),
+                    gotify: Vec::new(),
+                    slack: Vec::new(),
+                },
+                SessionUpdate::Spawning { key: key.clone() },
+            ]
+        };
+        for update in moving(own.clone()) {
+            assert!(board.covers(&update), "the subscription's own project moves: {update:?}");
+        }
+        for update in moving(foreign.clone()) {
+            assert!(
+                !board.covers(&update),
+                "another project's move is not this subscription's: {update:?}",
+            );
+        }
+
+        let thread_status = |slot: &SessionSlot| SessionUpdate::ThreadStatusChanged {
+            project_key: forge_workspace::ProjectKey::new(format!(
+                "{}-{}",
+                slot.org(),
+                slot.project()
+            )),
+            action: forge_workspace::protocol::ThreadStatusAction::Removed,
+            status: forge_primitives::ThreadStatus {
+                label: "w1".to_owned(),
+                charter: "a thread".to_owned(),
+                status: forge_primitives::ThreadLiveness::Running,
+                session_id: "s".to_owned(),
+                slot: slot.clone(),
+                spawned_at: std::time::SystemTime::UNIX_EPOCH,
+                spawned_by: slot.clone(),
+                diagnostic: None,
+                heal_attempt: None,
+                heal_next_at: None,
+                activity: None,
+            },
+        };
+        assert!(
+            board.covers(&thread_status(&own)),
+            "its own thread's status moves a row's marks: {:?}",
+            thread_status(&own),
+        );
+        assert!(
+            !board.covers(&thread_status(&foreign)),
+            "another project's thread status is not this subscription's: {:?}",
+            thread_status(&foreign),
+        );
+    }
+
+    /// The board subject's JSON is the client's own contract: externally
+    /// tagged, one project by org and name.
+    #[test]
+    fn a_board_subject_encodes_as_one_project() {
+        let encoded = serde_json::to_value(board_subject()).expect("the subject encodes");
+        assert_eq!(
+            encoded,
+            serde_json::json!({ "board": { "org": "TestOrg", "name": "proj" } }),
+            "the client subscribes with this exact shape",
         );
     }
 
