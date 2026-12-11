@@ -96,6 +96,15 @@ pub struct ClientPerfRecord {
     /// `handoff` for the shell's own stored-record catch-up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<String>,
+    /// The framed message's own kind, on a `snapshot` record: `snapshot` for a
+    /// whole record, `page` for a bounded history page (a `more` answer),
+    /// `patch` for a seat patch.
+    ///
+    /// **Every framed message with a subject used to read `snapshot`**, which
+    /// made a trimmed seat's ~1 MB page re-fetch indistinguishable from a
+    /// whole read (row 193d9eac).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_kind: Option<String>,
     /// What the column measured at a `drawn` mark: the list's own
     /// scroll numbers, the turns it rendered against those with a box, and
     /// whether the foot's pin refused itself on an undrawn newest row. Absent
@@ -598,14 +607,17 @@ mod tests {
         snapshot.subject = Some("session".to_owned());
         snapshot.ask = Some("reread".to_owned());
         snapshot.via = Some("handoff".to_owned());
+        snapshot.frame_kind = Some("page".to_owned());
         append(dir.path(), &[snapshot], MAX_BYTES).expect("append");
 
         let text = std::fs::read_to_string(dir.path().join(PERF_LOG_NAME)).expect("read back");
         let parsed: serde_json::Value = serde_json::from_str(text.trim()).expect("a JSON line");
         let asked = format!("the shell must write why the page asked: {text}");
         let origin = format!("the shell must write a frame's origin: {text}");
+        let kind = format!("the shell must write the frame's kind: {text}");
         assert_eq!(parsed["ask"], "reread", "{asked}");
         assert_eq!(parsed["via"], "handoff", "{origin}");
+        assert_eq!(parsed["frame_kind"], "page", "{kind}");
     }
 
     /// **The column's geometry on a drawn mark survives the write.**

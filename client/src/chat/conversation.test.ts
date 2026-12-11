@@ -693,6 +693,100 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
+   * **A seat nobody is drawing asks for no pages** (row 193d9eac). Its
+   * landing cannot show what a page brings, and on a trimmed seat the walk
+   * pays the cut with the whole newest page - ~1 MB re-encoded and parsed,
+   * three times in 35 s on the measured seat. The gate is the seat's own:
+   * once shown, the walk arms and asks as it always did.
+   */
+  it('walks no page on a seat nobody is drawing, and walks again when shown', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([turn('tail', 'the tail')], null));
+    expect(chat.refresh(), 'the newest page is asked again').toBe(true);
+    // The reader leaves with that ask in flight; its answer is the landing
+    // that used to arm the walk. The refresh's own ask is already on the
+    // list, so the landing's page ask is what the count must not grow by.
+    const asked = server.more().length;
+    chat.leaving();
+    server.send(page([turn('n1', 'a new turn'), turn('n2', 'and another')], 'c0'));
+    expect(server.more().length, 'an unshown seat walked a page').toBe(asked);
+
+    // Shown, the same landing arms the walk and asks from its own cursor.
+    chat.showing();
+    expect(chat.refresh(), 'the shown seat is read again').toBe(true);
+    server.send(page([turn('n3', 'another')], 'c1'));
+    expect(server.more().at(-1)?.before, 'the shown seat walks from its page cursor').toBe('c1');
+    expect(server.more().length, 'and asks exactly one page').toBe(asked + 2);
+
+    // **A walk armed when the page goes closes with it** (row 193d9eac): its
+    // answer lands on a hidden seat and asks nothing further.
+    const walked = server.more().length;
+    chat.leaving();
+    server.send(page([turn('n4', 'still coming')], 'c2'));
+    expect(server.more().length, 'a walk armed when the seat went stepped on hidden').toBe(walked);
+    stop();
+  });
+
+  /**
+   * **An unshown seat's first landing pulls nothing either** (row 193d9eac):
+   * the fresh fill is the reader's, and its page is the domino that arms the
+   * walk on a seat nobody draws. The shown fill stays pinned by the fresh-open
+   * test; this pins the gate.
+   */
+  it('does not fill a fresh landing on a seat nobody is drawing', () => {
+    const server = fakeConnection(() => ({
+      snapshot: () => ({
+        conversation: { turns: [turn('tail', 'the tail')], cursor: 'c-seed', handoff: null },
+      }),
+      dropped: () => 0,
+      compacted: () => false,
+      updates: () => [],
+    }));
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    chat.leaving();
+    const stop = chat.start();
+    expect(server.more(), 'an unshown fresh open pulled a page').toEqual([]);
+    stop();
+  });
+
+  /**
+   * **A hidden trim's cut asks nothing, and is not stranded** (row 193d9eac):
+   * paying it is the whole newest page, ~1 MB re-encoded and parsed for rows
+   * nobody draws, so it waits - and survives - until the column's retry can
+   * pay it on return. (A newest-page answer landing after a standing cut is
+   * the pay itself, by `paysCut`, so this drives the hidden spell instead.)
+   */
+  it("holds a hidden trim's cut for the return, and pays it then", () => {
+    const big = (name: string): string => `${name} ${'x'.repeat(3 << 20)}`;
+    const server = fakeConnection(() => ({
+      snapshot: () => ({
+        conversation: {
+          turns: [turn('t1', big('t1')), turn('t2', big('t2')), turn('t3', big('t3'))],
+          cursor: 'c-seed',
+          handoff: null,
+        },
+      }),
+      dropped: () => 0,
+      compacted: () => false,
+      updates: () => [],
+    }));
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    const asked = server.more().length;
+    // Leaving trims an over-window page: the cut stands armed, and asks
+    // nothing while nobody draws.
+    chat.leaving();
+    expect(server.more().length, 'a hidden trim asked for a page').toBe(asked);
+
+    chat.showing();
+    expect(chat.retryCut(), 'the cut is still payable on return').toBe(true);
+    expect(server.more().at(-1)?.before, 'by the newest page itself').toBe(null);
+    stop();
+  });
+
+  /**
    * **Only the conversation's own frames replay from the store's tail.** A
    * held queue or roster frame is not conversation; folding one would arm the
    * follow off words nobody just sent.

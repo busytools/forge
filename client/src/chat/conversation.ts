@@ -1623,9 +1623,12 @@ export class Chat {
   /**
    * Whether the seat's page was last announced as on screen.
    *
-   * Read only by `showing()`'s own idempotence guard; the DRAW gate is the
-   * column's (a left seat's value lands in `kept`, not on the screen). The
-   * fold never consulted it (the maintainer, 2026-10-09).
+   * Read by `showing()`'s idempotence guard and, since row 193d9eac, by three
+   * fold reads that must not spend work nobody can see: the walk arm and the
+   * fresh-fill pull in `takePage`, and the settle trim's shown branch. The
+   * DRAW gate is still the column's (a left seat's value lands in `kept`, not
+   * on the screen); a synchronous fold may read the flag as long as it only
+   * suppresses asks a hidden seat cannot use.
    */
   private shown = true;
 
@@ -2408,6 +2411,11 @@ export class Chat {
   /** The seat's page has gone: the draw stops, the fold does not. */
   leaving(): void {
     this.shown = false;
+    // **A walk belongs to the seat's reader** (row 193d9eac): one armed when
+    // the page goes would step pages on hidden landings - the whole newest
+    // page when a cut stands - for rows nobody draws. It closes with the
+    // page; the column's fill walks again when the seat is shown.
+    if (this.walkTo !== null) this.stopWalk(this.walkTo, 'hidden');
     // **A seat the reader has left keeps only its newest window** (the maintainer,
     // 2026-10-23): the conversation goes on folding every frame for the seat,
     // but the history read on the way up is not worth holding for a page
@@ -2912,7 +2920,7 @@ export class Chat {
    */
   private stopWalk(
     target: string,
-    why: 'reached' | 'end' | 'limit' | 'cut' | 'replaced' | 'lost' | 'retarget',
+    why: 'reached' | 'end' | 'limit' | 'cut' | 'replaced' | 'lost' | 'retarget' | 'hidden',
   ): void {
     // **A spent budget stays spent against this target.** The same newest
     // landing can recompute it on the next cut pay; the mark is what keeps
@@ -3440,7 +3448,13 @@ export class Chat {
       // **An unasked page does not compute a walk.** Its direction is the
       // default, not an answer, and a newest reading of a crossing page is
       // exactly what re-armed the walk mid-storm on 2026-12-06.
-      if (asked && direction === 'newest' && !reachesHeld) {
+      //
+      // **And a seat nobody is drawing walks nothing** (row 193d9eac): its
+      // landing cannot show the rows a page brings, and on a trimmed seat the
+      // walk pays the cut with the whole newest page - ~1 MB re-encoded on
+      // the server and parsed here, three times in 35 s on the measured seat.
+      // The column's own fill and retry pay when the seat is shown.
+      if (asked && direction === 'newest' && !reachesHeld && this.shown) {
         // **A target that spent its budget is not walked again.** Only the
         // newest carriable turn bounds the gap; if that one is spent, stepping
         // to an older one would fetch past the bound, so the walk stays off.
@@ -3686,7 +3700,10 @@ export class Chat {
       this.walkTo = walk.key;
       this.walkBelow = walk.below;
     }
-    if (asked && this.walkTo !== null) {
+    // **A hidden landing steps nothing**, and `leaving()` closes the walk, so
+    // this is the belt to that brace: an answer for a walk whose seat went
+    // away mid-flight must not ask the next page (row 193d9eac).
+    if (asked && this.shown && this.walkTo !== null) {
       const target = this.walkTo;
       if (walk.reached !== null && walk.reached.has(target)) {
         this.stopWalk(target, 'reached');
@@ -3738,7 +3755,10 @@ export class Chat {
     // know that there is something up. And as I move up, it should start
     // filling up"). The ask guard makes a second call a no-op when the walk
     // above already asked.
-    if (walk.fill) {
+    // **An unshown seat pulls nothing** (row 193d9eac): the fill's purpose is
+    // the reader's fresh open, and its page is the domino that arms the walk
+    // and pays a cut nobody sees. The column fills when the seat is shown.
+    if (walk.fill && this.shown) {
       this.older();
     }
     this.returnIfWanted();

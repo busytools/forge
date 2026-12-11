@@ -1772,7 +1772,16 @@ describe("the connection's own facts", () => {
     vi.mocked(noteSubscribeWritten).mockClear();
 
     fire('client://framed', { subject, bytes: 2_200_000, parse_ms: 38.5 });
-    expect(noteSnapshot).toHaveBeenCalledWith(subject, 2_200_000, 38.5, 'wire');
+    expect(noteSnapshot).toHaveBeenCalledWith(subject, 2_200_000, 38.5, 'wire', 'snapshot');
+    // **The frame's own kind rides the record** (row 193d9eac): a page answer
+    // is not a whole read, and the log must say so.
+    fire('client://framed', {
+      subject,
+      bytes: 990_000,
+      parse_ms: 6.1,
+      kind: 'page',
+    });
+    expect(noteSnapshot).toHaveBeenLastCalledWith(subject, 990_000, 6.1, 'wire', 'page');
 
     fire('client://written', { key: subjectKey(subject), declared: false, waited_ms: 12.5 });
     expect(noteSubscribeWritten).toHaveBeenCalledWith(

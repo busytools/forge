@@ -604,10 +604,14 @@ describe('the connection', () => {
 
     server.send({ kind: 'snapshot', subject, data: { conversation: null } });
     await until(() => mockSnapshot.mock.calls.length === 1, 'the snapshot mark');
-    const [parsed, chars, parseMs] = mockSnapshot.mock.calls[0] ?? [];
+    const [parsed, chars, parseMs, via, frameKind] = mockSnapshot.mock.calls[0] ?? [];
     expect(parsed).toEqual(subject);
     expect(chars).toBeGreaterThan(0);
     expect(parseMs).toBeGreaterThanOrEqual(0);
+    // **The web transport's frame is a wire snapshot, and says so** (row
+    // 193d9eac): this branch runs only for a kind-'snapshot' message.
+    expect(via, 'a parsed frame crossed the wire').toBe('wire');
+    expect(frameKind, 'and every frame this branch logs is a snapshot').toBe('snapshot');
   });
 
   /**

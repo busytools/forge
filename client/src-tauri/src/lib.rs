@@ -76,6 +76,26 @@ mod commands {
 
     use crate::bridge::{Bridge, ClientEvent};
 
+    /// The `client://framed` payload: the frame facts the page's perf log
+    /// reads, with the kind the frame carried (row 193d9eac).
+    ///
+    /// **Factored so a test can hold the key names**: the page reads `kind`
+    /// through a default, so a rename here would silently revert every
+    /// desktop framed record to `snapshot` and no other test would notice.
+    pub(crate) fn framed_payload(
+        subject: Value,
+        bytes: usize,
+        parse_ms: f64,
+        kind: String,
+    ) -> Value {
+        serde_json::json!({
+            "subject": subject,
+            "bytes": bytes,
+            "parse_ms": parse_ms,
+            "kind": kind,
+        })
+    }
+
     /// Push the bridge's events to the page under their own names.
     pub fn pump(app: tauri::AppHandle, mut rx: tokio::sync::mpsc::UnboundedReceiver<ClientEvent>) {
         tauri::async_runtime::spawn(async move {
@@ -85,10 +105,9 @@ mod commands {
                     ClientEvent::Alive => app.emit("client://alive", ()),
                     ClientEvent::Progress => app.emit("client://progress", ()),
                     ClientEvent::Inbound(message) => app.emit("client://inbound", message),
-                    ClientEvent::Framed { subject, bytes, parse_ms } => app.emit(
-                        "client://framed",
-                        serde_json::json!({ "subject": subject, "bytes": bytes, "parse_ms": parse_ms }),
-                    ),
+                    ClientEvent::Framed { subject, bytes, parse_ms, kind } => {
+                        app.emit("client://framed", framed_payload(subject, bytes, parse_ms, kind))
+                    }
                     ClientEvent::Written { key, declared, waited_ms } => app.emit(
                         "client://written",
                         serde_json::json!({ "key": key, "declared": declared, "waited_ms": waited_ms }),
@@ -1332,7 +1351,10 @@ fn record(log_file: Option<&std::path::Path>, line: &str) {
 mod tests {
     #[cfg(target_os = "macos")]
     use super::MIC_AWAKE;
-    use super::{ANDROID_FILE_NAME_PLUGIN, ANDROID_SHARE_PLUGIN, ANDROID_UPDATE_PLUGIN, attention};
+    use super::{
+        ANDROID_FILE_NAME_PLUGIN, ANDROID_SHARE_PLUGIN, ANDROID_UPDATE_PLUGIN, attention,
+        commands::framed_payload,
+    };
 
     /// **The wake route is one string on two sides**, and only the page test
     /// can see the other one: this pins the shell's own value, and
@@ -1341,6 +1363,24 @@ mod tests {
     #[test]
     fn the_wake_route_is_the_pages_own_literal() {
         assert_eq!(MIC_AWAKE, "client://mic-awake");
+    }
+
+    /// **The framed payload names every field the page reads.** The page's
+    /// `FramedPayload` reads `subject`, `bytes`, `parse_ms` and `kind`; the
+    /// last degrades to `snapshot` when absent, so a rename on this side
+    /// would silently restore the row's exact defect (row 193d9eac).
+    #[test]
+    fn the_framed_payload_names_every_field_the_page_reads() {
+        let payload = framed_payload(
+            serde_json::json!({ "session": { "org": "o", "project": "p", "label": "l" } }),
+            1_310_000,
+            7.5,
+            "page".to_owned(),
+        );
+        for key in ["subject", "bytes", "parse_ms", "kind"] {
+            assert!(payload.get(key).is_some(), "the page reads `{key}`");
+        }
+        assert_eq!(payload["kind"], "page", "and the kind crosses as itself");
     }
 
     /// **Every shipped handler list registers the page's own commands.** The
