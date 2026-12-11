@@ -1794,6 +1794,10 @@ mod tests {
     fn a_board_subscription_covers_only_its_own_project() {
         let own = SessionSlot::orchestrator("TestOrg", "proj");
         let foreign = SessionSlot::orchestrator("TestOrg", "other");
+        // The identity is the pair, and a fixture fleet cannot carry two
+        // projects of one name (`config.rs` refuses it), so the org half is
+        // asserted directly.
+        let foreign_org = SessionSlot::orchestrator("OtherOrg", "proj");
         let board = board_subject();
 
         let moving = |key: SessionSlot| {
@@ -1820,6 +1824,12 @@ mod tests {
             assert!(
                 !board.covers(&update),
                 "another project's move is not this subscription's: {update:?}",
+            );
+        }
+        for update in moving(foreign_org.clone()) {
+            assert!(
+                !board.covers(&update),
+                "the same name under another org is not this subscription's: {update:?}",
             );
         }
 
