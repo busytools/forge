@@ -108,7 +108,7 @@ impl Viewer {
 
     /// The page reports its page area and viewport: lay the overlay there,
     /// or move it.
-    pub fn set_rect(&self, rect: Rect, viewport: Viewport) {
+    fn set_rect(&self, rect: Rect, viewport: Viewport) {
         let rect = rect.sane();
         let viewport = viewport.sane();
         let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

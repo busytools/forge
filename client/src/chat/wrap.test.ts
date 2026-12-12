@@ -265,21 +265,18 @@ describe('a long line in the conversation', () => {
     expect(valuesOf(applied, 'white-space'), 'and the header may wrap at its spaces').toEqual([]);
   });
 
-  it('leaves the sheet no sideways scroller at all, save the chips lane and the ending body', () => {
+  it('leaves the sheet no sideways scroller at all, save the ending body', () => {
     // Every one of these was a scroller or a clip before the change, and the
     // smaller block that wrapped a diff line only below 560px was deleted with
     // them: a wrapping rule that has to be repeated inside a media query is a
     // scroller waiting to come back at the width nobody tests.
     //
-    // **Two deliberate exceptions.** The strip's chips take a lane that
-    // scrolls sideways at narrow
-    // widths (the settled redesign) - the chips carry counts and marks rather
-    // than prose, so there is nothing in there for a wrap to save. The ending
-    // row's report table sits in its own scroll door, which sets about a
-    // thousand pixels in a seven-hundred-pixel column while the stacked-table
-    // guard fires only below 760 (#3206). Each exception is the whole
-    // selector, so a scroller admitted anywhere else - including one sneaking
-    // beside it in the same list - still fails.
+    // **One deliberate exception.** The ending row's report table sits in its
+    // own scroll door, which sets about a thousand pixels in a
+    // seven-hundred-pixel column while the stacked-table guard fires only
+    // below 760 (#3206). The exception names the whole selector, so a
+    // scroller admitted anywhere else - including one sneaking beside it in
+    // the same list - still fails.
     expect(sheet, 'the sheet is the one this test read').toContain('.dif .ln .l');
     const code = sheet.replace(/\/\*[\s\S]*?\*\//g, '');
     // The shorthand is the same defect, since it scrolls both axes; an
@@ -289,8 +286,7 @@ describe('a long line in the conversation', () => {
       const selector = (rule[1] ?? '').trim();
       const body = rule[2] ?? '';
       if (!/overflow(?!-y)(?:-x)?:\s*(auto|scroll)/.test(body)) continue;
-      if (selector === '.strip .sg-fill') continue;
-      // **The second exception is the ending row's own body** (#3206). A
+      // **The exception is the ending row's own body** (#3206). A
       // report's six- or seven-column table sets about 1009px in a 784px
       // column while the stacked-table guard fires only at 760, so that one
       // row scrolls its body rather than cutting the right-hand columns off

@@ -416,7 +416,7 @@ describe('the chat column as it draws', () => {
 
     expect(document.querySelector('.pile'), 'the queue snippet did not draw').not.toBeNull();
     expect(
-      document.querySelector('.strip'),
+      document.querySelector('.live-row'),
       'the strip lives in the composer surface now, not in the column',
     ).toBeNull();
   });
