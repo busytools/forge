@@ -114,7 +114,7 @@ const LIFTED = '1px solid color-mix(in srgb, var(--ctl) 90%, var(--text))';
 describe('the controls that draw a boundary nothing else carries', () => {
   /**
    * One assertion per rule, because one can be restyled without the others:
-   * the fields, the drawer's buttons, the dock's buttons and glyph buttons,
+   * the fields, the drawer's buttons and the dock's buttons,
    * the copy button and its handoff twin, the two page searches, the tab
    * bar's pick and buttons, a fleet link, a retry, a take, and the header's
    * way back.
