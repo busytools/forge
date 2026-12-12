@@ -48,12 +48,13 @@
   .surf > :not(.sr) + :not(.sr) { border-top: 1px solid var(--line); }
   .surf:has(.mbox.focus) { border-color: rgba(244,118,0,.85); }
   .surf:has(.mbox.hushed) { border-color: rgba(244,118,0,.25); }
-  /* The strip lane: the running turn's figures, as the real one draws them. */
-  .strip { padding: 8px 13px 9px; }
-  .strip .ti { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; row-gap: 2px;
-    font-family: var(--mono); font-size: var(--fs-base); color: var(--dim); }
-  .strip .ti > span { white-space: nowrap; }
-  .strip .ti .sep { opacity: .5; }
+  /* The live row: the running turn's figures, as the real one draws them. */
+  .live-row { display: flex; align-items: center; gap: 2px; flex-wrap: nowrap;
+    padding: 8px 13px 9px;
+    font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); }
+  .live-fig { display: inline-flex; align-items: center; gap: 6px; flex: none;
+    white-space: nowrap; }
+  .live-fig .sep { color: var(--dim); opacity: .6; }
   .ring { display: inline-block; width: 9px; height: 9px; border-radius: 50%;
     border: 2px solid var(--accent); border-right-color: transparent; }
 
@@ -186,8 +187,8 @@ function foot(tile, spec) {
     `<div class="tcap">${spec.cap}</div>
      <div class="qwrap"><div class="qcount"></div><div class="qstack"></div></div>
      <div class="surf">
-       <div class="strip"><div class="ti"><span class="ring"></span><span>12s</span><span class="sep">&#183;</span>
-         <span>1.2k&#8593; 340&#8595;</span><span class="sep">&#183;</span><span>91% cached</span></div></div>
+       <div class="live-row"><span class="live-fig"><span class="ring"></span><span>12s</span><span class="sep">&#183;</span>
+         <span>1.2k&#8593; 340&#8595;</span><span class="sep">&#183;</span><span>91% cached</span></span></div>
        <div class="mslot"></div>
      </div>`;
   const n = spec.items.length, cur = spec.cur ?? -1;
