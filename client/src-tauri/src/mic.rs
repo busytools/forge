@@ -1175,7 +1175,7 @@ impl Mic {
 /// The same bytes `client/src/composer/capture.svelte.ts` sends from the
 /// browser's microphone, and the server divides by the same 2^15; the two
 /// encoders are pinned to one fixture on both sides.
-pub fn encode_frame(samples: &[f32]) -> Vec<u8> {
+fn encode_frame(samples: &[f32]) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(1 + samples.len() * 2);
     bytes.push(0); // codec: pcm i16
     for sample in samples {

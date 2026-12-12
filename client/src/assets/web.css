@@ -2304,13 +2304,6 @@ details.leaf > summary .sg-fig + .arw { margin-left: 8px; }
 
 /* The sub-agent segment of the strip: the count at the strip's right, and the
    way into each instance. `sg-` namespaced like the row's own fields. */
-/* The strip's segments share one right-hand fill: two rows each carrying
-   their own auto margin would split the free space between them. It WRAPS
-   rather than shrinking to fit: the rows are nowrap, so a fill compressed
-   below their width pushes the last one past the strip's edge instead of
-   moving it, and a narrow strip stacks the rows on their own lines. */
-.sg-fill { margin-left: auto; display: flex; align-items: center; gap: 12px;
-  flex-wrap: wrap; row-gap: 2px; }
 .sg-seg { position: relative; display: inline-flex; margin-left: auto; }
 /* The browser badge's dress lives with the segment (BrowserSegment.svelte):
    it is the same terminal-style pill and takes no sheet-level row rules. */
@@ -3044,43 +3037,6 @@ details.leaf.nrow details.raw pre { margin: 4px 0 2px; padding: 6px 9px; border:
   font-display: swap;
 }
 
-/* ---------- the strip, the surface's first lane ---------- */
-
-/* The running turn's metadata row, drawn in the surface's first lane for as
-   long as the turn is incomplete and through the beat that follows it - one
-   child of `.surf`, hairline-separated from the lane below.
-   Its fields are the settled row's own, under `.turninfo`, and its element is
-   the flex row the fields wrap in - the strip renders no box of its own. */
-.strip { flex: none; padding: 8px 13px 9px; }
-.strip .ti { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; row-gap: 2px;
-  font-family: var(--mono); font-size: var(--fs-base); color: var(--dim); }
-/* Below the width that holds the figures and the chips together, the chips
-   take a lane of their own that scrolls sideways (the maintainer, 2026-10-10: the ragged
-   wrap "does not look great") - deliberate, not accidental, and the turn's
-   figures keep their line. Desktop is untouched: one lane, everything on it. */
-@container (max-width: 720px) {
-  .strip .sg-fill {
-    flex-basis: 100%;
-    margin-left: 0;
-    /* **nowrap is the lane**: without it the chips still wrap (measured: three
-       ragged rows at 400px, and the mask faded the last chip of each), so the
-       scroll never happens and the ragged wrap the redesign replaced stays. */
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
-    padding-right: 26px;
-    -webkit-mask-image: linear-gradient(90deg, #000 84%, transparent);
-    mask-image: linear-gradient(90deg, #000 84%, transparent);
-  }
-  .strip .sg-fill > * { flex: none; }
-  .strip .sg-fill::-webkit-scrollbar { display: none; }
-}
-/* Wrap between fields, never inside one: a broken token pair reads as two
-   numbers rather than as in and out. */
-.strip .ti > span { white-space: nowrap; }
-.strip .ti .sep { opacity: .5; }
-.strip .ti .st.err { color: var(--bad); }
-
 /* ---------- the composer's live row ---------- */
 
 /* What this seat is holding, one line, above the body: the turn's own figures
@@ -3635,11 +3591,6 @@ button.chip:hover { border-color: var(--ctl); color: var(--text); }
    chip's own fill, and a word a screen reader hears. */
 .pop .drow.on { background: color-mix(in srgb, var(--accent) 8%, var(--s1)); }
 .pop .drow.on .nm { color: var(--accent); }
-/* The row's detail text is lifted while the tint is under it: `--dim` on the
-   tint measured 4.48:1, under the text floor, where `--muted` measures 5.97. */
-.pop .drow.on .def { color: var(--muted); }
-.pop .drow .def { margin-left: auto; font-family: var(--mono); font-size: var(--fs-label);
-  color: var(--dim); }
 .pop .ft { padding: 13px 15px 14px; }
 .pop .rst { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
   background: none; border: 0; padding: 0; cursor: pointer; }
@@ -3935,13 +3886,8 @@ button.chip:hover { border-color: var(--ctl); color: var(--text); }
   flex-wrap: wrap; }
 .dock .qrow .notes { flex: 1; min-width: 0; width: auto; caret-color: var(--hot); }
 .dock .qrow:focus-within .n { color: var(--hot); }
-/* The dock's own mic box; the takeover bar wears the shared `.mic`. The send
-   stays bare because both rows draw it. */
-.micb { flex: none; width: 26px; height: 26px; border-radius: 8px;
-  border: 1px solid var(--ctl); background: none; color: var(--dim);
-  display: grid; place-items: center; cursor: pointer; }
-.micb:hover { color: var(--accent); border-color: var(--ctl); }
 .dock .qrow .mic { margin-left: auto; }
+/* The send stays bare because both rows draw it. */
 .sendb { flex: none; width: 26px; height: 26px; border-radius: 8px;
   border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
   background: none; color: var(--accent); display: grid; place-items: center; cursor: pointer; }
@@ -3961,14 +3907,13 @@ button.chip:hover { border-color: var(--ctl); color: var(--text); }
 .dock .blip .dot { width: 9px; height: 9px; flex: 0 0 9px; border-radius: 50%;
   background: var(--accent); animation: pulse 1.05s ease-in-out infinite; }
 .dock .blip .dot.tr { background: var(--blue); animation: none; }
-/* The actions, the mic and the send keep a finger's target under a coarse
-   pointer: the sheet's own button rule gives the height, and the two glyphs
-   are narrower than the floor, so their widths are stated here. */
+/* The actions and the send keep a finger's target under a coarse
+   pointer: the sheet's own button rule gives the height, and the send is
+   narrower than the floor, so its width is stated here. */
 @media (pointer: coarse) {
   .dock .btn { min-height: 44px; }
   /* The fold control is a glyph: its box is ~19px wide without this floor. */
   .dock .chevb { min-width: 44px; min-height: 44px; }
-  .micb { min-height: 44px; min-width: 44px; }
   .sendb { min-height: 44px; min-width: 44px; }
   /* The send-back field is a finger target like every other control. */
   .dock .sendback .notes { min-height: 44px; }

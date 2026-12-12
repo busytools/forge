@@ -383,8 +383,7 @@ describe("the takeover bar's note controls", () => {
       ),
     );
     // **The note line's mic is the shared DictateControl**, so its box is
-    // the composer's own `.mic` and takes the same finger floor; a bespoke
-    // `.micb` here would be the second implementation this cut removes.
+    // the composer's own `.mic` and takes the same finger floor.
     expect(SHEET, 'the shared mic loses its finger floor').toMatch(
       new RegExp(`\\.mic, \\.voice, \\.send, \\.stop \\{ min-height: 44px; min-width: 44px; \\}`),
     );
