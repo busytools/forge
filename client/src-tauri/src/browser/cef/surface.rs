@@ -814,7 +814,7 @@ pub enum Equivalent {
 /// Cmd+Control+W belong to the app, as they do outside the takeover. And only
 /// while the overlay holds first responder: with the bar's feedback field
 /// focused the webview keeps its own menu editing, paste included.
-pub fn route_equivalent(
+fn route_equivalent(
     character: char,
     command: bool,
     shift: bool,

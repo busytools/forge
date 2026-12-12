@@ -1321,8 +1321,6 @@ describe('the band', () => {
     const row = (state: HomeWire['accounts']['loading'][number]['state']) => ({
       display_name: 'Acct',
       state,
-      last_error: null,
-      retry_after: null,
       auth: 'token',
       at_cap: false,
       cooling: false,
