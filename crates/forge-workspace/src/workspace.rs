@@ -23911,8 +23911,11 @@ mod thread_activity_tests {
         assert_eq!(ws.session_activity(&seat), L::Running, "answered, the turn runs again");
     }
 
-    /// `activity` is populated by the `agents__list` read path only; the
-    /// `ThreadStatusChanged` event path leaves it `None`.
+    /// `activity` is derived by `thread_status_snapshot` - the
+    /// `agents__list` read path, the `agents__spawn` reply and a heal's
+    /// restarting `ThreadStatusChanged` use it - while
+    /// `ThreadEntry::to_status`, which the other event paths emit, leaves
+    /// it `None`.
     #[test]
     fn event_path_leaves_activity_none() {
         let (ws, _rx) = Workspace::testing_stub();
