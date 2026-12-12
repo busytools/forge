@@ -415,6 +415,10 @@ describe('the chat column as it draws', () => {
     server.answer([{ key: 't1', messages: [] }]);
 
     expect(document.querySelector('.pile'), 'the queue snippet did not draw').not.toBeNull();
+    expect(
+      document.querySelector('.live-row'),
+      'the strip lives in the composer surface now, not in the column',
+    ).toBeNull();
   });
 
   // **The strip stands in every conversation state** - a seat coming up,
