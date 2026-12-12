@@ -3887,7 +3887,8 @@ button.chip:hover { border-color: var(--ctl); color: var(--text); }
 .dock .qrow .notes { flex: 1; min-width: 0; width: auto; caret-color: var(--hot); }
 .dock .qrow:focus-within .n { color: var(--hot); }
 .dock .qrow .mic { margin-left: auto; }
-/* The send stays bare because both rows draw it. */
+/* The send stays bare because the dock's words row and the takeover bar's
+   note row both draw it. */
 .sendb { flex: none; width: 26px; height: 26px; border-radius: 8px;
   border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
   background: none; color: var(--accent); display: grid; place-items: center; cursor: pointer; }
