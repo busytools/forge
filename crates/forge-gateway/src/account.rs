@@ -857,31 +857,6 @@ mod tests {
     }
 
     #[test]
-    fn seven_day_util_takes_max_across_windows() {
-        // seven_day = 30, seven_day_opus = 80 → binding = max = 80
-        let mut s = snapshot(Some(20.0), Some(30.0));
-        s.seven_day_opus = Some(UsageWindow {
-            utilization: 80.0,
-            resets_at: None,
-            reset_description: None,
-            status: None,
-        });
-        assert_eq!(s.seven_day_util(), Some(80.0), "the most-used 7d window is the binding one");
-    }
-
-    /// An empty fold produced 0.0 with nothing that looked like a
-    /// default, so a 200 carrying only the session window reported the
-    /// account as 0% used across seven days.
-    #[test]
-    fn seven_day_util_is_none_when_every_window_is_absent() {
-        let mut s = snapshot(Some(20.0), None);
-        s.seven_day_opus = None;
-        s.seven_day_sonnet = None;
-        assert_eq!(s.seven_day_util(), None, "no 7d window means no 7d reading");
-        assert_eq!(s.five_hour_util(), Some(20.0), "the window that is present still reports");
-    }
-
-    #[test]
     fn is_rate_limited_fires_on_either_window() {
         assert!(is_rate_limited(&snapshot(Some(100.0), Some(0.0))));
         assert!(is_rate_limited(&snapshot(Some(0.0), Some(100.0))));

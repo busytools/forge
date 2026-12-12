@@ -142,28 +142,6 @@ pub struct UsageSnapshot {
 }
 
 impl UsageSnapshot {
-    /// `None` when the snapshot carries no five-hour window, which is a
-    /// documented steady state on the lenient mapper rather than a zero.
-    pub fn five_hour_util(&self) -> Option<f64> {
-        self.five_hour.as_ref().map(|w| w.utilization)
-    }
-
-    /// Binding 7-day utilisation: max across the three 7-day windows
-    /// (`seven_day`, `seven_day_opus`, `seven_day_sonnet`). Whichever
-    /// is most-used is the binding constraint for "is this account
-    /// 7-day rate-limited."
-    ///
-    /// `None` when all three are absent, which a 200 carrying only the
-    /// session window produces.
-    pub fn seven_day_util(&self) -> Option<f64> {
-        let windows = [
-            self.seven_day.as_ref().map(|w| w.utilization),
-            self.seven_day_opus.as_ref().map(|w| w.utilization),
-            self.seven_day_sonnet.as_ref().map(|w| w.utilization),
-        ];
-        windows.into_iter().flatten().reduce(f64::max)
-    }
-
     /// When a rate-limited account unlocks: the latest `resets_at` among
     /// windows currently at-or-over the cap (per `is_currently_limited`).
     /// `None` when no window is currently capped, so a reset ETA is shown

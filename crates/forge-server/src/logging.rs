@@ -9,8 +9,6 @@ use tracing_appender::non_blocking::WorkerGuard;
 
 pub mod targets {
     pub const APP_LIFECYCLE: &str = "app.lifecycle";
-    pub const APP_PERMISSION: &str = "app.permission";
-    pub const BRIDGE_LIFECYCLE: &str = "bridge.lifecycle";
 }
 
 const DEFAULT_LOG_DIR: &str = "forge";

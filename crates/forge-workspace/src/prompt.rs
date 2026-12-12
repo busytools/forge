@@ -80,17 +80,6 @@ const USAGE: &[(&str, &str)] = &[
 /// answered by the core. A name in both sets is forwarded either way.
 pub const FORWARDED: [&str; 4] = ["/help", "/mcp", "/plugins", "/quit"];
 
-/// Every name forge answers, which a view reads to decide to forward rather
-/// than refuse.
-pub fn forge_prompt_names() -> impl Iterator<Item = &'static str> {
-    USAGE.iter().map(|(name, _)| *name)
-}
-
-/// Whether `name` is one of forge's command names, invoked well or not.
-pub fn is_forge_prompt_name(name: &str) -> bool {
-    usage_for(name).is_some()
-}
-
 /// Whether the CLI resolves `name` itself, advertised or not.
 pub fn is_forwarded_name(name: &str) -> bool {
     FORWARDED.contains(&name)
@@ -235,7 +224,7 @@ mod tests {
             ("/model", "/model sonnet"),
             ("/effort", "/effort high"),
         ];
-        for name in forge_prompt_names() {
+        for &(name, _) in USAGE {
             let Some((_, example)) = examples.iter().find(|(known, _)| *known == name) else {
                 panic!("{name} is offered with no example here, so nothing pins that it runs");
             };
@@ -243,7 +232,6 @@ mod tests {
                 matches!(forge_invocation(example), Some(Invocation::Command(_))),
                 "{name} is offered and cannot be run",
             );
-            assert!(is_forge_prompt_name(name), "{name} is a name a view forwards on");
         }
     }
 
@@ -275,7 +263,7 @@ mod tests {
             names
         };
 
-        let mut answered: Vec<String> = forge_prompt_names().map(str::to_owned).collect();
+        let mut answered: Vec<String> = USAGE.iter().map(|(name, _)| (*name).to_owned()).collect();
         answered.sort();
         assert_eq!(
             set("const ANSWERED = new Set(["),
