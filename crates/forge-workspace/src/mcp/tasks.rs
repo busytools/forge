@@ -1699,7 +1699,11 @@ impl Tool for Approve {
          when the caller is not the orchestrator. The approve is a completion, so it runs the same \
          evidence gate: a commit or path the repository cannot back is refused, while a row \
          carrying the orchestrator's `orchestrator_verified` approves on that word without a repository \
-         check."
+         check. `approval` is the look's attestation, not the completion's evidence: this \
+         verb takes no evidence parameter, so write the claim first with `tasks__update` \
+         (its `evidence` block: commit, path, repo, `orchestrator_verified`, excerpt), then \
+         approve with the version the update returned; an approve of a row carrying no claim \
+         is refused by the same gate."
     }
 
     fn input_schema(&self) -> serde_json::Value {
@@ -2121,6 +2125,34 @@ mod tests {
             approve.input_schema()["required"],
             serde_json::json!(["id", "approval", "version"]),
             "the quote and the version it read are required at the schema",
+        );
+    }
+
+    /// The approve takes no evidence parameter but runs the completion's
+    /// evidence gate: the claim is written first with `tasks__update`, and an
+    /// approve of a row carrying no claim is refused by the same gate.
+    #[test]
+    fn the_approve_description_names_the_claim_written_first() {
+        let approve =
+            Approve { facade: MockTasksFacade::new().into_arc(), slot: orchestrator_slot() };
+        for clause in [
+            "`approval` is the look's attestation, not the completion's evidence",
+            "this verb takes no evidence parameter",
+            "write the claim first with `tasks__update`",
+            "(its `evidence` block: commit, path, repo, `orchestrator_verified`, excerpt)",
+            "approve with the version the update returned",
+            "an approve of a row carrying no claim is refused by the same gate",
+        ] {
+            assert!(
+                approve.description().contains(clause),
+                "tasks__approve does not name the claim written first ({clause}): {}",
+                approve.description(),
+            );
+        }
+        assert!(
+            approve.input_schema()["properties"].get("evidence").is_none(),
+            "the approve schema carries no evidence parameter: {}",
+            approve.input_schema(),
         );
     }
 
