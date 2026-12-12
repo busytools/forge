@@ -1737,10 +1737,11 @@ mod mock_tests {
     }
 }
 
-/// The `agents__list` read path is the only producer of
-/// `ThreadStatus::activity`, so it needs pinning here rather than only
-/// on the projection it calls - reverting this one `map` to
-/// `ThreadEntry::to_status` makes the whole field inert.
+/// The `agents__list` read path derives `ThreadStatus::activity` through
+/// the same snapshot the spawn reply and the heal's status update use,
+/// so it needs pinning here rather than only on the projection it calls -
+/// reverting this one `map` to `ThreadEntry::to_status` makes the list's
+/// field inert.
 #[cfg(test)]
 mod prod_list_threads_tests {
     use super::*;

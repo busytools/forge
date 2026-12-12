@@ -291,9 +291,27 @@ impl Tool for List {
          this. A thread row must be live for the message to land. \
          \
          Rows differ in what they carry - a project's agent reports its \
-         path and liveness, a thread reports its charter, current \
-         activity and session id. Every row carries the slot to pass \
-         back to agents__send_message. \
+         path and liveness; a thread reports its charter, status, \
+         activity, spawned_at, session_id and spawned_by (the spawner's \
+         slot), plus `diagnostic` (the reason when it failed) and \
+         `heal_attempt`/`heal_next_at` when a heal is scheduled. `status` \
+         is the spawn \
+         outcome, not the live activity: a connected thread reads Running \
+         even while idle; a death after connect moves it to Restarting \
+         while a heal has attempts left and to Failed when it does not, \
+         and a failed resume moves it to Failed once no attempt remains; \
+         `activity` is the live field - what forge last observed, not proof \
+         of life: Running (mid-turn or streaming), Idle (no turn in \
+         progress) or Attention (blocked on a human) while the session is \
+         up, and Spawning, Restarting, Failed, Sleeping or AuthRequired \
+         when it is not. `agents__list` derives it, and the \
+         `agents__spawn` reply's `worker` row carries the same field. \
+         `spawned_at` is the spawn \
+         time, so it tells a respawn from the original spawn, and \
+         `session_id` is the id of the session the thread runs, or last \
+         ran, under, which a resume of a thread with a prior session \
+         keeps. Every row carries the slot to pass back to \
+         agents__send_message. \
          \
          CROSS-PROJECT RULE (mutations only): whenever the user asks you \
          to CHANGE state in a project other than your own - edit files, \
@@ -705,7 +723,8 @@ impl Tool for Spawn {
          what was mid-run - rather than that generic continue; it \
          replaces the restart note for a thread whose turn was cut off. \
          Omit it and the generic note is what an interrupted thread gets; \
-         a thread that was idle resumes with neither. `interactive` \
+         a thread that was idle resumes with neither on an automatic \
+         restart. `interactive` \
          defaults to true; a thread talks to the user for its own work. \
          Pass false only for a thread that never talks to the user - a \
          pure sweep or measurement - and say why. A thread with \
@@ -814,7 +833,7 @@ impl Tool for Spawn {
                 },
                 "resume_kick": {
                     "type": "string",
-                    "description": "Optional re-orient message delivered when this thread is RESUMED after a forge restart with a turn that was cut off, in place of the generic 'continue where you left off' note. A thread that was idle when forge stopped resumes with nothing delivered, so this is never handed to a seat that was not working. For a LONG-LIVED thread whose restart needs specific steps - re-read a file, catch up a queue, check whether something was mid-run before re-running it - rather than a generic continue. Stored at spawn rather than delivered now; the first turn of a fresh spawn is `kick`. Non-empty after trim when provided - to keep the generic restart note, OMIT the argument rather than passing an empty string, which is rejected.",
+                    "description": "Optional re-orient message delivered when this thread is RESUMED after an interrupted turn - a forge restart or a heal after a death - in place of the generic 'continue where you left off' note. A thread that was idle when forge stopped resumes with nothing delivered. An explicit `/resume` or `/new` of a seat whose task has exited delivers the stored kick, whatever the row's recorded turn state. For a LONG-LIVED thread whose restart needs specific steps - re-read a file, catch up a queue, check whether something was mid-run before re-running it - rather than a generic continue. Stored at spawn rather than delivered now - kept on the thread's durable row and re-delivered on every interrupted respawn, and it never expires, so write it evergreen: a dated or one-time instruction ('do X, then we are done') becomes a delivery loop. The first turn of a fresh spawn is `kick`. Non-empty after trim when provided - to keep the generic restart note, OMIT the argument rather than passing an empty string, which is rejected.",
                 },
                 "interactive": {
                     "type": "boolean",
@@ -998,8 +1017,12 @@ impl Tool for Despawn {
          branch was kept) or {status:\"blocked\", reason}. This is how you \
          PERMANENTLY remove a durable thread: a spawned thread otherwise \
          survives forge restarts and re-spawns automatically, so despawn \
-         is what makes it stop coming back. Closing the thread's row in \
-         the Projects pane does the same. Despawn once a thread has handed \
+         is what makes it stop coming back. The despawn deletes the \
+         thread's crons and its Gotify and Slack subscriptions, so they \
+         stop firing and do not reload; a forge restart keeps them. \
+         Closing a live thread's row in the Projects pane deletes them too \
+         and removes the thread; closing a failed thread's row keeps them \
+         and keeps the row. Despawn once a thread has handed \
          over what it was spawned to produce: a thread whose output is a \
          PR lives until that PR merges; one whose output is a reviewed \
          local head lives until the PR that carries the reviewed head \
@@ -1194,7 +1217,7 @@ impl Tool for Update {
                 },
                 "resume_kick": {
                     "type": "string",
-                    "description": "Replacement re-orient message delivered when this thread is resumed after a forge restart with a turn that was cut off, in place of the generic restart note. A thread that was idle when forge stopped resumes with nothing delivered. Omit to leave the stored value unchanged. Non-empty after trim when provided.",
+                    "description": "Replacement re-orient message delivered when this thread is resumed after an interrupted turn - a forge restart or a heal after a death - in place of the generic restart note. A thread that was idle when forge stopped resumes with nothing delivered. An explicit `/resume` or `/new` of a seat whose task has exited delivers the stored kick, whatever the row's recorded turn state. Kept on the thread's durable row and re-delivered on every interrupted respawn; it never expires, so write it evergreen. Omit to leave the stored value unchanged. Non-empty after trim when provided.",
                 },
                 "mcp_families": {
                     "type": "array",
@@ -1775,6 +1798,33 @@ mod tests {
         );
     }
 
+    /// The resume kick outlives the restart it re-orients: it rides the
+    /// thread's durable row and is re-delivered on every interrupted
+    /// respawn, so a dated or one-shot instruction becomes a delivery
+    /// loop. The argument text has to say so at the moment it is
+    /// written.
+    #[test]
+    fn spawn_resume_kick_is_pinned_as_stored_and_evergreen() {
+        let host = host();
+        let tool =
+            Spawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
+        let text = tool.input_schema()["properties"]["resume_kick"]["description"]
+            .as_str()
+            .expect("resume_kick carries a description")
+            .to_owned();
+        for clause in [
+            "delivered when this thread is RESUMED after an interrupted turn - a forge restart \
+             or a heal after a death",
+            "An explicit `/resume` or `/new` of a seat whose task has exited delivers the \
+             stored kick, whatever the row's recorded turn state",
+            "kept on the thread's durable row and re-delivered on every interrupted respawn",
+            "it never expires, so write it evergreen",
+            "a dated or one-time instruction ('do X, then we are done') becomes a delivery loop",
+        ] {
+            assert!(text.contains(clause), "the resume_kick argument states {clause}: {text}");
+        }
+    }
+
     /// The spawn text is read at the moment an orchestrator composes a
     /// charter, which is the only chance to shape the thread before it
     /// starts. The stage-skill demand, the slices and the dispatch list
@@ -1969,6 +2019,30 @@ mod tests {
         assert!(schema["properties"].as_object().unwrap().contains_key("force"));
     }
 
+    /// A despawn takes the thread's durable state with it: the crons it
+    /// registered and its Gotify and Slack subscriptions. A restart does
+    /// not - it brings the thread back with them - so a caller who wants
+    /// them stopped must despawn, not wait out a restart.
+    #[test]
+    fn despawn_description_carries_the_durable_state_deletion() {
+        let host = host();
+        let tool =
+            Despawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
+        for clause in [
+            "The despawn deletes the thread's crons and its Gotify and Slack subscriptions",
+            "so they stop firing and do not reload",
+            "a forge restart keeps them",
+            "Closing a live thread's row in the Projects pane deletes them too and removes the \
+             thread; closing a failed thread's row keeps them and keeps the row",
+        ] {
+            assert!(
+                tool.description().contains(clause),
+                "the despawn's durable-state deletion stays stated ({clause}): {}",
+                tool.description()
+            );
+        }
+    }
+
     #[tokio::test]
     async fn a_send_reaches_a_thread_in_another_project() {
         // The reach the merge adds: today this takes two orchestrators and a
@@ -2133,6 +2207,44 @@ mod tests {
             all_projects.contains("every configured project"),
             "the opt-in says what it widens to: {all_projects}"
         );
+    }
+
+    /// The row's fields mean what the row actually carries: `status` is
+    /// the spawn outcome that does not track turn activity, so an idle
+    /// connected thread still reads Running while a death moves it to
+    /// Restarting or Failed; `activity` is the live field `agents__list`
+    /// derives and the `agents__spawn` reply carries; `spawned_at`
+    /// separates a respawn from the original; and `session_id` names the
+    /// session the thread runs, or last ran, under, which a resume of a
+    /// thread with a prior session keeps.
+    #[test]
+    fn list_description_states_the_thread_row_semantics() {
+        let host = host();
+        let tool = List { dispatcher: Arc::clone(&host.dispatcher), slot: caller() };
+        for clause in [
+            "a thread reports its charter, status, activity, spawned_at, session_id and \
+             spawned_by (the spawner's slot), plus `diagnostic` (the reason when it failed) \
+             and `heal_attempt`/`heal_next_at` when a heal is scheduled",
+            "`status` is the spawn outcome, not the live activity: a connected thread reads \
+             Running even while idle; a death after connect moves it to Restarting while a \
+             heal has attempts left and to Failed when it does not, and a failed resume moves \
+             it to Failed once no attempt remains",
+            "`activity` is the live field - what forge last observed, not proof of life: \
+             Running (mid-turn or streaming), Idle (no turn in progress) or Attention (blocked \
+             on a human) while the session is up, and Spawning, Restarting, Failed, Sleeping or \
+             AuthRequired when it is not",
+            "`agents__list` derives it, and the `agents__spawn` reply's `worker` row carries the \
+             same field",
+            "`spawned_at` is the spawn time, so it tells a respawn from the original spawn",
+            "`session_id` is the id of the session the thread runs, or last ran, under, which a \
+             resume of a thread with a prior session keeps",
+        ] {
+            assert!(
+                tool.description().contains(clause),
+                "the thread row's field semantics stay stated ({clause}): {}",
+                tool.description()
+            );
+        }
     }
 
     #[tokio::test]
@@ -2605,6 +2717,31 @@ mod tests {
                 "agents__update drops '{clause}' ({why}): {}",
                 tool.description(),
             );
+        }
+    }
+
+    /// `agents__update` writes the same durable field the spawn sets, so
+    /// its argument carries the same warning: the value never expires and
+    /// re-delivers on every interrupted respawn, so a dated or one-shot
+    /// instruction becomes a loop.
+    #[test]
+    fn update_resume_kick_carries_the_evergreen_warning() {
+        let host = host();
+        let tool =
+            Update { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
+        let text = tool.input_schema()["properties"]["resume_kick"]["description"]
+            .as_str()
+            .expect("resume_kick carries a description")
+            .to_owned();
+        for clause in [
+            "delivered when this thread is resumed after an interrupted turn - a forge restart \
+             or a heal after a death",
+            "An explicit `/resume` or `/new` of a seat whose task has exited delivers the \
+             stored kick, whatever the row's recorded turn state",
+            "Kept on the thread's durable row and re-delivered on every interrupted respawn",
+            "it never expires, so write it evergreen",
+        ] {
+            assert!(text.contains(clause), "the update's resume_kick states {clause}: {text}");
         }
     }
 
