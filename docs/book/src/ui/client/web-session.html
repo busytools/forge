@@ -1177,22 +1177,6 @@
   .turninfo > summary .st.err { color: var(--bad); }
   .turninfo > summary .arw { color: var(--dim); }
   .turninfo[open] > summary .arw { color: var(--accent); }
-  /* The strip LANE of the surface: the running turn's row plus the seat's
-     chips, one lane of `.surf` now - its own frame went with the merge. Its
-     fields are the settled row's own - the row moved to the pin is the same
-     one - so it draws no box of its own, and it can stand with no turn row at
-     all, which is what an idle seat with rows to show draws. */
-  .strip { flex: none; padding: 8px 13px 9px; }
-  .strip .ti { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; row-gap: 2px;
-    font-family: var(--mono); font-size: var(--fs-base); color: var(--dim); }
-  /* Wrap between fields, never inside one: a broken token pair reads as two
-     numbers rather than as in and out. */
-  .strip .ti > span { white-space: nowrap; }
-  .strip .ti .sep { opacity: .5; }
-  .strip .ti .st.err { color: var(--bad); }
-  /* The strip's rows share one right-hand fill, the sheet's own rule. */
-  .sg-fill { margin-left: auto; display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
-    row-gap: 2px; }
   /* The agents row: the count at the strip's right, and the way into each
      instance (the sheet's own `.sg-seg` rules, drawn here as the specimen). */
   .sg-seg { position: relative; display: inline-flex; margin-left: auto; }
