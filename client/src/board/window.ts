@@ -341,16 +341,15 @@ function waitWords(row: BoardRow, rows: BoardRow[]): string {
 
 /** One line per pending row's backlog group: the epic it belongs under. */
 function backlogGroups(pending: BoardRow[], rows: BoardRow[]): BacklogView {
-  const childed = new Set(
-    pending.map((row) => row.task.parent).filter((parent): parent is string => parent !== null),
-  );
   const byKey = new Map<string | null, BacklogGroup>();
   for (const row of pending) {
     const task = row.task;
-    // A row with a parent belongs under it; an epic (a parentless row with
-    // children) is its own area's head, so it stands inside its group; a
-    // parentless row with no children belongs under none.
-    const key = task.parent ?? (childed.has(task.id) ? task.id : null);
+    // A row with a parent belongs under it; an epic is its own area's head,
+    // so it stands inside its group; a parentless row with no children
+    // belongs under none. **`rollup` is the server's has-children fact**, so
+    // an epic whose children all moved on keeps its group instead of
+    // sliding into `no epic` while they run.
+    const key = task.parent ?? (row.rollup !== null ? task.id : null);
     // **The server already names the parent.** A group whose epic is not in
     // the drawn rows (a canceled branch whose child stayed open, a parent
     // past the board's row cap) reads the child's own `parent_subject`

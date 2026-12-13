@@ -495,7 +495,15 @@ describe('the window', () => {
     const ready = row(task('r1', 'pending', { subject: 'the queue head', rank: 1 }), {
       marks: { ready: true, in_review: false, overdue: false, stale: false, to_close: false },
     });
-    const asked = viewOf([row(epic), row(child), row(sibling), row(free), ready]);
+    // The server states has-children as `rollup`; that is what makes an epic
+    // its own group head.
+    const asked = viewOf([
+      row(epic, { rollup: [0, 2] }),
+      row(child),
+      row(sibling),
+      row(free),
+      ready,
+    ]);
     // The ready queue is drawn as NEXT, so it is not repeated in the fold.
     expect(asked.next.map((item) => item.id)).toEqual(['r1']);
     const groups = new Map(asked.backlog.groups.map((group) => [group.name, group]));
@@ -529,11 +537,37 @@ describe('the window', () => {
     const portChildToo = task('p3', 'pending', { subject: 'another port row', parent: 'p1' });
     const vault = task('v1', 'pending', { subject: 'the vault' });
     const free = task('f1', 'pending', { subject: 'a loose row' });
-    const asked = viewOf([row(port), row(portChild), row(portChildToo), row(vault), row(free)]);
+    const asked = viewOf([
+      row(port, { rollup: [0, 2] }),
+      row(portChild),
+      row(portChildToo),
+      row(vault),
+      row(free),
+    ]);
     expect(asked.backlog.groups.map((group) => [group.name, group.count])).toEqual([
       ['the port', 3],
       ['no epic', 2],
     ]);
+  });
+
+  it('keeps an epic its own group while its children are already moving', () => {
+    // None of the epic's children is pending, so a pending-children scan
+    // would file the epic under `no epic` and flip the label as they move.
+    const epic = row(task('e1', 'pending', { subject: 'the port batch' }), {
+      rollup: [0, 1],
+    });
+    const running = row(
+      task('c1', 'in_progress', {
+        subject: 'compose batch 27',
+        parent: 'e1',
+        owner: { org: ORG, project: PROJECT, label: 'builder' },
+      }),
+    );
+    const asked = viewOf([epic, running]);
+    expect(asked.backlog.groups.map((group) => [group.name, group.rows.map((r) => r.id)])).toEqual([
+      ['the port batch', ['e1']],
+    ]);
+    expect(asked.flight.map((line) => line.id)).toEqual(['c1']);
   });
 
   it("lists the ready queue in the orchestrator's dispatch order", () => {
