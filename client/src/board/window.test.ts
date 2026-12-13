@@ -570,6 +570,21 @@ describe('the window', () => {
     expect(asked.flight.map((line) => line.id)).toEqual(['c1']);
   });
 
+  it('never draws a moved row in the ready queue on a stale mark', () => {
+    // A `tasks_changed` frame swaps the task in and keeps the prior row's
+    // marks until the board patch lands; the queue reads the status too.
+    const moved = row(
+      task('r1', 'in_progress', {
+        subject: 'already moving',
+        owner: { org: ORG, project: PROJECT, label: 'builder' },
+      }),
+      { marks: { ready: true, in_review: false, overdue: false, stale: false, to_close: false } },
+    );
+    const asked = viewOf([moved]);
+    expect(asked.next).toEqual([]);
+    expect(asked.flight.map((line) => line.id)).toEqual(['r1']);
+  });
+
   it("lists the ready queue in the orchestrator's dispatch order", () => {
     const queued = (id: string, rank: number, kind: Task['kind']) =>
       row(

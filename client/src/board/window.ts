@@ -457,9 +457,13 @@ export function windowView(
       age: fmtSecs(row.task.waiting_on === null ? row.updated_secs_ago : waitAgeSecs(row, nowSecs)),
     }));
 
-  // NEXT: the ranked ready queue the orchestrator dispatches from.
+  // NEXT: the ranked ready queue the orchestrator dispatches from. The mark
+  // is defined on pending rows only; a `tasks_changed` frame swaps the task
+  // in and keeps the prior marks until the board patch lands, so the status
+  // is required here or a moved row would draw in the queue and its lane at
+  // once.
   const next: NextRow[] = ranked
-    .filter((row) => row.marks.ready && row.task.owner === null)
+    .filter((row) => row.task.status === 'pending' && row.marks.ready && row.task.owner === null)
     .map((row, at) => ({
       id: row.task.id,
       title: shortTitle(row.task.subject),
