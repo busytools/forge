@@ -60,11 +60,16 @@ tick keep them current together.
 
 ## The window
 
-Exceptions first, aggregated by outcome: a reader of a fleet does not want
-one card per agent, they want what needs them, what is moving, what is
-stuck, what is next, and what is waiting in the queue. The window is five
-regions in that order - needs you, in flight, blocked, next, and the
-backlog folded below them - each under its heading and count.
+Ordered by what a reader acts on: a reader of a fleet does not want one
+card per agent, they want what needs them, what is moving, what is stuck,
+what is next, and what is waiting in the queue. The window is five regions
+in that order - needs you, in flight, blocked, next, and the backlog folded
+below them - each under its heading and count.
+
+**The facts a retired exception list used to carry still draw, on the rows
+they are about**: an owner with no session behind it is named `gone` on
+its line, a completion's evidence verdict rides the need card that asks for
+it, and a live thread holding no row is the home fleet's own miss.
 
 **A row's front carries only what a person acts on**: a short title, the
 owner, and how long since it moved - plus the one reason it waits, when it

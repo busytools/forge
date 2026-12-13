@@ -14,7 +14,7 @@
   import { clockOf } from './window';
 
   /**
-   * The window: the board drawn for a person, exceptions first.
+   * The window: the board drawn for a person, what needs them first.
    *
    * Five regions in the order a reader needs them - what needs them, what is
    * moving, what is stuck, what is next, and the backlog folded below. Every

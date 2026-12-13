@@ -1,5 +1,5 @@
 /**
- * The window: the board drawn for a person, exceptions first.
+ * The window: the board drawn for a person, what needs them first.
  *
  * The research the retrofit rests on says a reader of a fleet does not want
  * one card per agent - they want what needs them, what is moving, what is

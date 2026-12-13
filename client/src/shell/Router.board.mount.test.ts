@@ -107,7 +107,7 @@ function boardWithWaiting(): BoardWire {
     // parked; the card holds the approve door without one.
     evidence: {
       orchestrator_verified: null,
-      excerpt: 'the window draws needs, exceptions, live, next',
+      excerpt: 'the window draws needs, flight, blocked, next and the folded backlog',
       verified_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
       problem: null,
     },
