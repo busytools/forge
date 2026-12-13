@@ -1991,7 +1991,7 @@ mod tests {
             "`forge-review` (fresh adversarial lenses + judge)",
             "A bugfix runs the same chain: the reproduction is the brainstorm input and the \
              failing test is the spec's first criterion",
-            "A report or research cut names its researcher or sweep up front \
+            "a report or research cut names its researcher or sweep up front \
              (`forge-source-researcher` for source research, a sweep skill such as \
              `forge-board-sweep` for a sweep)",
             "A cut's charter that omits a stage named here is invalid - the thread's \
