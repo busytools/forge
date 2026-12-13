@@ -841,6 +841,12 @@ button.b-epic-pill { cursor: pointer; }
 .w-line .w-why {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+/* The owner cell yields like its neighbours: a thread label is a reader's
+   own words and can be long, and it must never push the age out of the
+   line. The label rides the title. */
+.w-line .w-who {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .w-gone { color: var(--bad); }
 .w-line .age-r {
   margin: 0; text-align: right; white-space: nowrap;

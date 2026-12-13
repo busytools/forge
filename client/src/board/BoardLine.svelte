@@ -32,13 +32,13 @@
   >
   {#if who !== null}
     {#if who.live && who.href !== null}
-      <a class="w-who" href={who.href}>{who.label}</a>
+      <a class="w-who" href={who.href} title={who.label}>{who.label}</a>
     {:else if who.live}
-      <span class="w-who">{who.label}</span>
+      <span class="w-who" title={who.label}>{who.label}</span>
     {:else}
       <!-- An owner with no session behind it is named, never passed off as
            holding the row. -->
-      <span class="w-who w-gone">{who.label} gone</span>
+      <span class="w-who w-gone" title={who.label}>{who.label} gone</span>
     {/if}
   {:else if reason !== null}
     <!-- The reason clips at a narrow width; the whole of it rides the title,
