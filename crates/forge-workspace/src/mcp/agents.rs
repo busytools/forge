@@ -715,10 +715,11 @@ impl Tool for Spawn {
          the thread reports the skills it used, and a skipped stage is a \
          finding, not a shortcut. When a decision was made in your chat, \
          attach that record as the brainstorm input and still require the \
-         spec, the plan and the user's approval before any code. On a cut, \
-         the orchestrator's only acts are intake, the brief, dispatch, \
+         spec, the plan and the user's approval before any code. On a cut's own work, \
+         your only acts are intake, the brief, dispatch, \
          answering and unblocking, the anchor at the reviewed head, merge \
-         preparation and putting deferred items to the user: never code, \
+         preparation and putting deferred items to the user: the thread owns the design \
+         and the code, and you never code, \
          never decide the design, never test. A reviewable spec or plan a THREAD \
          writes lives under a configured document root - an absolute (or `~/`) \
          entry in the project's `document_roots` in `forge.toml`, such as a \
@@ -888,10 +889,11 @@ impl Tool for Spawn {
                     the thread reports the skills it used, and a skipped stage is a \
                     finding, not a shortcut. When a decision was made in your chat, \
                     attach that record as the brainstorm input and still require the \
-                    spec, the plan and the user's approval before any code. On a cut, \
-                    the orchestrator's only acts are intake, the brief, dispatch, \
+                    spec, the plan and the user's approval before any code. On a cut's own work, \
+                    your only acts are intake, the brief, dispatch, \
                     answering and unblocking, the anchor at the reviewed head, merge \
-                    preparation and putting deferred items to the user: never code, \
+                    preparation and putting deferred items to the user: the thread owns the design \
+         and the code, and you never code, \
                     never decide the design, never test. A reviewable spec or plan \
                     a THREAD writes lives under a configured document root - an \
                     absolute (or `~/`) entry in the project's `document_roots` in \
@@ -1989,7 +1991,10 @@ mod tests {
              and a skipped stage is a finding, not a shortcut",
             "attach that record as the brainstorm input and still require the spec, the plan \
              and the user's approval before any code",
-            "never code, never decide the design, never test",
+            "the thread owns the design and the code, and you never code, never decide the \
+             design, never test",
+            "the anchor at the reviewed head, merge preparation and putting deferred items \
+             to the user",
             "A reviewable spec or plan a THREAD writes lives under a configured document root",
             "an absolute (or `~/`) entry in the project's `document_roots` in `forge.toml`",
             "placed there by the THREAD by absolute path and handed off by the thread itself \

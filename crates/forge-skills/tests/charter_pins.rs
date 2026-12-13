@@ -1590,13 +1590,25 @@ fn the_charter_delegates_live_mutations_and_substantive_evaluation() {
 fn the_orchestrator_charter_carries_the_cut_workflow() {
     for (clause, why) in [
         (
-            "On a cut, your only acts are intake, the brief, dispatch, answering and unblocking",
+            "On a cut's own work, your only acts are intake, the brief, dispatch, answering \
+             and unblocking",
             "the orchestrator's own acts on a cut are enumerated",
         ),
         (
-            "you never code, never decide the design, never test",
-            "the orchestrator's never-acts are stated",
+            "the anchor at the reviewed head, merge preparation and putting deferred items \
+             to the user",
+            "the act list's tail is pinned, not only its head",
         ),
+        (
+            "the thread owns the design and the code, and you never code, never decide the \
+             design, never test",
+            "the design and code belong to the thread, and the never-acts are stated",
+        ),
+        (
+            "your board, schedule, incident and close duties are unchanged",
+            "the acts list cannot be read as the orchestrator's whole job",
+        ),
+        ("NO running tests", "the boundary matches the never-test rule at full strength"),
         (
             "the ask in one paragraph, the acceptance criteria, the scope boundary, the \
              non-goals and the project's constraints",
