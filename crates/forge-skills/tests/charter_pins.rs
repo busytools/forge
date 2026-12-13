@@ -1594,7 +1594,7 @@ fn the_charter_carries_the_zero_waits_goal() {
         ),
         (
             "a hand-over wait is expected while its cut is open",
-            "a hand-over wait is expected while its cut is open",
+            "the expected open wait the zero-rows goal must not read as unattended",
         ),
         (
             "every sweep answers or advances every unparked orchestrator, dependency and \
@@ -1602,12 +1602,12 @@ fn the_charter_carries_the_zero_waits_goal() {
             "the waiting set is the work queue",
         ),
         (
-            "re-surfaces every unparked user ask until it clears",
+            "re-surfaces every unparked, unsnoozed user ask until it clears",
             "an unparked user ask is re-surfaced",
         ),
         (
-            "An ask on the user carries a one-word recommendation in its `detail`, a `due` \
-             and a non-approve `default`",
+            "An ask on the user carries a one-word recommendation in its `detail` when one \
+             exists, a `due` and a non-approve `default`",
             "the user ask's shape",
         ),
         (

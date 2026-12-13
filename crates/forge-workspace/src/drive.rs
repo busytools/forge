@@ -96,6 +96,10 @@ pub(crate) struct DriveClock {
     /// resume lands a new session id, and the new occupant has not seen
     /// the claim the old one was sent.
     pub(crate) last_occupant: Option<forge_primitives::SessionId>,
+    /// Whether the last accepted delivery was held for the successor that
+    /// runs it: that successor already carries the words, so an occupant
+    /// change after it must not re-arm the same claim.
+    pub(crate) last_delivery_held: bool,
     /// Whether the last delivery attempt failed, so a failure episode is
     /// logged once rather than on every retry tick.
     pub(crate) failing: bool,
@@ -695,8 +699,18 @@ impl Workspace {
                 let mut clocks = self.drive_clocks.lock();
                 let clock = clocks.entry(slot.clone()).or_default();
                 if clock.last_occupant != occupant {
-                    *clock =
-                        DriveClock { last_occupant: occupant.clone(), ..DriveClock::default() };
+                    let successor_carries = clock.last_delivery_held;
+                    let first_connect = clock.last_occupant.is_none();
+                    if successor_carries || first_connect {
+                        // The successor already carries the accepted delivery, or the
+                        // first Connected stamped the id of the occupant that ran it:
+                        // adopt the id without re-arming the claim.
+                        clock.last_occupant.clone_from(&occupant);
+                        clock.last_delivery_held = false;
+                    } else {
+                        *clock =
+                            DriveClock { last_occupant: occupant.clone(), ..DriveClock::default() };
+                    }
                 }
                 match clock.last_nudge {
                     None => true,
@@ -756,12 +770,15 @@ impl Workspace {
             };
             let delivery = deliver.to_seat(slot, &text);
             if delivery.accepted() {
+                let held = matches!(&delivery, Delivery::Held);
+                let occupant_after = self.occupant(slot);
                 let recovered = {
                     let mut clocks = self.drive_clocks.lock();
                     clocks.get_mut(slot).is_some_and(|clock| {
                         clock.last_nudge = Some(now);
                         clock.last_claim = Some(stamp);
-                        clock.last_occupant.clone_from(&occupant);
+                        clock.last_occupant = occupant_after;
+                        clock.last_delivery_held = held;
                         std::mem::replace(&mut clock.failing, false)
                     })
                 };
@@ -1029,8 +1046,18 @@ impl Workspace {
                 let mut clocks = self.drive_clocks.lock();
                 let clock = clocks.entry(orchestrator.clone()).or_default();
                 if clock.last_occupant != occupant {
-                    *clock =
-                        DriveClock { last_occupant: occupant.clone(), ..DriveClock::default() };
+                    let successor_carries = clock.last_delivery_held;
+                    let first_connect = clock.last_occupant.is_none();
+                    if successor_carries || first_connect {
+                        // The successor already carries the accepted delivery, or the
+                        // first Connected stamped the id of the occupant that ran it:
+                        // adopt the id without re-arming the claim.
+                        clock.last_occupant.clone_from(&occupant);
+                        clock.last_delivery_held = false;
+                    } else {
+                        *clock =
+                            DriveClock { last_occupant: occupant.clone(), ..DriveClock::default() };
+                    }
                 }
                 match clock.last_nudge {
                     // Nothing outstanding: the next claim may speak at once.
@@ -1052,12 +1079,15 @@ impl Workspace {
             // The orchestrator was reached and the words run there, so the
             // clock moves as for any landing; only the failure arm holds it.
             if delivery.accepted() {
+                let held = matches!(&delivery, Delivery::Held);
+                let occupant_after = self.occupant(&orchestrator);
                 let recovered = {
                     let mut clocks = self.drive_clocks.lock();
                     clocks.get_mut(&orchestrator).is_some_and(|clock| {
                         clock.last_nudge = Some(now);
                         clock.last_claim = Some(stamp);
-                        clock.last_occupant.clone_from(&occupant);
+                        clock.last_occupant = occupant_after;
+                        clock.last_delivery_held = held;
                         std::mem::replace(&mut clock.failing, false)
                     })
                 };
@@ -1147,7 +1177,9 @@ mod tests {
 
     use super::*;
     use crate::chase::{Deliver, Delivery};
-    use forge_primitives::tasks::{Task, TaskId, TaskStatus, Waiting, WaitingKind};
+    use forge_primitives::tasks::{
+        Snooze, SnoozeUntil, Task, TaskId, TaskStatus, Waiting, WaitingKind,
+    };
 
     const PROJECT: &str = "proj";
 
@@ -2271,6 +2303,39 @@ mod tests {
         assert!(deliver.seen.lock().is_empty(), "{:?}", deliver.seen.lock());
     }
 
+    /// **A live thread holding a snoozed user wait is not nudged.** The
+    /// person's deferral is quiet until it passes, so the holder's turn would
+    /// be wasted.
+    #[test]
+    fn a_live_thread_holding_a_snoozed_user_wait_is_not_nudged() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        let mut row = task("t-1", TaskStatus::Waiting, Some(thread));
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: None,
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: Some(Snooze { until: SnoozeUntil::At(epoch(2_000)), since: epoch(0) }),
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 0, "a snoozed wait is quiet");
+        assert!(deliver.seen.lock().is_empty(), "{:?}", deliver.seen.lock());
+    }
+
     /// **A live thread holding a hand-over wait is not nudged.** Custody of
     /// the cut is the orchestrator's, so the holder has nothing to reach out
     /// about; the orchestrator is mid-turn, so this pass's only possible
@@ -2340,6 +2405,42 @@ mod tests {
         let text = &deliver.seen.lock()[0].1;
         assert!(text.contains("waits on the user's look"), "{text}");
         assert!(text.contains("so it re-surfaces the look to the user"), "{text}");
+    }
+
+    /// **A live thread holding a stale park is nudged to clear it.** A
+    /// verification wait under no `verify: user` gate is a stale park, not a
+    /// look, so the holder is told to have its orchestrator clear it.
+    #[test]
+    fn a_live_thread_holding_a_stale_park_is_nudged_to_clear_it() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        let mut row = task("t-1", TaskStatus::Waiting, Some(thread));
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: None,
+            verification: true,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
+        let text = &deliver.seen.lock()[0].1;
+        assert!(text.contains("waits on a stale park"), "{text}");
+        assert!(text.contains("so it clears the stale park"), "{text}");
     }
 
     /// **A verification wait under no gate is a stale park, not a look.**
@@ -2624,6 +2725,29 @@ mod tests {
         assert_eq!(pass(&ws, &deliver, 1_060), 1, "the pooled orchestrator lets the holder speak");
     }
 
+    /// **A thread's clock is dropped with the orchestrator session.** With no
+    /// pooled orchestrator the reach-out is not sent, and the clock that
+    /// recorded the last one goes too; the orchestrator's next start begins a
+    /// fresh claim.
+    #[test]
+    fn a_thread_clock_clears_when_the_orchestrator_session_is_gone() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        ws.seed_test_task(answer_wait("t-1", thread));
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1);
+        let pooled = ws.pool.lock().remove(&orchestrator()).expect("the pooled orchestrator");
+        assert_eq!(pass(&ws, &deliver, 1_060), 0, "no orchestrator session receives it");
+        ws.pool.lock().insert(orchestrator(), pooled);
+        assert_eq!(pass(&ws, &deliver, 1_120), 1, "the clock was dropped, so the claim is fresh");
+    }
+
     /// **A new occupant is nudged for the same claim.** A `/new` or a resume
     /// lands a new session id; the new occupant has not seen the claim the
     /// old one was sent, so the same claim speaks again.
@@ -2636,6 +2760,8 @@ mod tests {
         live_thread(&ws, "w-1");
         let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _trx = ws.install_testing_stub(&thread);
+        ws.domain_session_for(&thread).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-1".to_owned()));
         ws.seed_test_task(answer_wait("t-1", thread.clone()));
         let deliver = Recording::default();
 
@@ -2643,6 +2769,70 @@ mod tests {
         ws.domain_session_for(&thread).expect("domain").lock().session_id =
             Some(forge_primitives::SessionId::new("occupant-2".to_owned()));
         assert_eq!(pass(&ws, &deliver, 1_060), 1, "the same claim speaks to the new occupant");
+    }
+
+    /// **The first Connected is not a new occupant.** It stamps the id of the
+    /// occupant that ran the nudge already, so the clock adopts it rather
+    /// than re-arming the claim.
+    #[test]
+    fn a_first_connected_occupant_is_not_nudged_for_the_same_claim() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        ws.seed_test_task(answer_wait("t-1", thread.clone()));
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1);
+        ws.domain_session_for(&thread).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-1".to_owned()));
+        assert_eq!(pass(&ws, &deliver, 1_060), 0, "the occupant that ran it is adopted");
+        assert_eq!(pass(&ws, &deliver, 1_120), 0);
+    }
+
+    /// **A held delivery is not re-sent to the successor.** `Delivery::Held`
+    /// means the successor already carries the words, so the session id that
+    /// lands after the hold must not re-arm the claim.
+    #[test]
+    fn a_held_delivery_is_not_resent_to_the_successor() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        ws.seed_test_task(answer_wait("t-1", thread.clone()));
+        let deliver = HeldDouble::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "the held nudge is accepted");
+        ws.domain_session_for(&thread).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-2".to_owned()));
+        assert_eq!(pass(&ws, &deliver, 1_060), 0, "the successor carries it already");
+        assert_eq!(pass(&ws, &deliver, 1_120), 0);
+        assert_eq!(deliver.seen.lock().len(), 1, "and nothing was sent again");
+    }
+
+    /// **A real occupant swap re-arms the claim at once.** A delivered (not
+    /// held) nudge was run by the old occupant, so the successor has not seen
+    /// it and the same claim speaks on the next pass.
+    #[test]
+    fn an_orchestrators_new_occupant_is_nudged_for_the_same_claim() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        ws.domain_session_for(&orchestrator()).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-1".to_owned()));
+        ws.seed_test_task(task("t-1", TaskStatus::InProgress, Some(orchestrator())));
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1);
+        ws.domain_session_for(&orchestrator()).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-2".to_owned()));
+        assert_eq!(pass(&ws, &deliver, 1_060), 1, "the new occupant is nudged at once");
     }
 
     /// **A row in flight with no live owner is named.** A despawned thread's

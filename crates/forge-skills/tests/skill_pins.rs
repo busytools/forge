@@ -145,10 +145,10 @@ fn the_board_sweep_skill_holds_a_hand_over_wait() {
         "complete the row at the cut's merge, or cancel it with the close's verdict",
         "a completed row with no children and no epic above it is deleted then",
         "hand-over waits held",
-        "Re-surface every unparked user ask at each sweep until it is answered, withdrawn or \
-         parked",
-        "Advance every dependency or resource wait - move its blocker or resource, or say why \
-         it stays",
+        "Re-surface every unparked, unsnoozed user ask at each sweep until it is answered, \
+         withdrawn, parked or snoozed",
+        "Advance every unparked dependency or resource wait - move its blocker or resource, or \
+         say why it stays",
         "waits advanced",
     ] {
         assert!(

@@ -1423,11 +1423,12 @@ impl Tool for Wait {
          duration with a `default` - escalate, expire or reask - gives an ask on the person a \
          deadline whose NAMED default runs when it passes; the two arrive together, there is no \
          approve default, and every other wait refuses the pair. A user wait that the \
-         orchestrator has not parked (`parked: true`, its recorded deferral) carries its \
-         recommendation in one word in `detail`, and the orchestrator re-surfaces it at each \
-         board sweep - at session start, on a drive nudge, and on demand - until it is \
-         answered, withdrawn or parked. A look, the `verify: user` gate's wait, carries no \
-         recommendation. Acknowledge and snooze are the \
+         orchestrator has not parked (`parked: true`, its recorded deferral) and the person \
+         has not snoozed (`snooze`, their own deferral until it passes) carries its \
+         recommendation in one word in `detail` when one exists, and the orchestrator \
+         re-surfaces it at each board sweep - at session start, on a drive nudge, and on \
+         demand - until it is answered, withdrawn, parked or snoozed. A look, \
+         the `verify: user` gate's wait, carries no recommendation. Acknowledge and snooze are the \
          person's own acts on the board, never tools. A look is not this door's: it is the \
          verify gate's, minted by a `verify: \"user\"` row's completion or by moving that \
          row into `waiting` while it holds no wait, and `tasks__approve` records the look \
@@ -3595,7 +3596,10 @@ mod tests {
         let wait = Wait { facade: MockTasksFacade::new().into_arc(), slot: orchestrator_slot() };
         for clause in [
             "A user wait that the orchestrator has not parked (`parked: true`, its recorded \
-             deferral) carries its recommendation in one word in `detail`",
+             deferral) and the person has not snoozed (`snooze`, their own deferral until it \
+             passes)",
+            "carries its recommendation in one word in `detail` when one exists",
+            "until it is answered, withdrawn, parked or snoozed",
             "re-surfaces it at each board sweep",
             "A look, the `verify: user` gate's wait, carries no recommendation",
             "A blocked row is never a parking spot",

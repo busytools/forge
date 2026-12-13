@@ -17,13 +17,13 @@ writes: the working set.
 
 ## Step 2
 
-Settle user waits through one door: the board's wait surface - attest a look the user already gave, withdraw a moot ask with a reason, park a wait the user deferred, or leave a genuine decision for the user and name it. Re-surface every unparked user ask at each sweep until it is answered, withdrawn or parked.
+Settle user waits through one door: the board's wait surface - attest a look the user already gave, withdraw a moot ask with a reason, park a wait the user deferred, or leave a genuine decision for the user and name it. Re-surface every unparked, unsnoozed user ask at each sweep until it is answered, withdrawn, parked or snoozed.
 
 writes: the answered waits.
 
 ## Step 3
 
-Advance every dependency or resource wait - move its blocker or resource, or say why it stays.
+Advance every unparked dependency or resource wait - move its blocker or resource, or say why it stays.
 
 writes: the advanced waits.
 
