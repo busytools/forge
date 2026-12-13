@@ -202,14 +202,20 @@ fn the_charter_reviews_before_the_push() {
 fn orchestrator_charter_hands_the_users_review_a_document() {
     assert!(
         DEFAULT_ORCHESTRATOR_CHARTER.contains(
-            "when the plan, spec or design is for the USER's own review, deliver it through \
-             `documents__hand_off` with `reviewable: true`"
+            "when a plan, spec or design YOU write is for the USER's own review, deliver it \
+             through `documents__hand_off` with `reviewable: true`"
         ),
         "the plan step hands the USER's review a document: {DEFAULT_ORCHESTRATOR_CHARTER}",
     );
     assert!(
         DEFAULT_ORCHESTRATOR_CHARTER.contains("a path in chat is not a hand-off"),
         "the correction is pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
+    );
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER
+            .contains("the review comes back to the session that handed it off"),
+        "the review returns to the hander, never the orchestrator by default: \
+         {DEFAULT_ORCHESTRATOR_CHARTER}",
     );
 }
 
@@ -1641,8 +1647,13 @@ fn the_orchestrator_charter_carries_the_cut_workflow() {
             "an orchestrator-chat decision still requires the full chain",
         ),
         (
-            "A reviewable spec or plan lives under a configured document root",
+            "A reviewable spec or plan a THREAD writes lives under a configured document root",
             "the document's home is a configured root, not a worktree",
+        ),
+        (
+            "an absolute (or `~/`) entry in the project's `document_roots` in `forge.toml`, \
+             such as a git-excluded reports directory",
+            "the key, its absolute-path rule and the git-excluded example are named",
         ),
         (
             "placed there by the THREAD by absolute path and handed off by the thread itself \

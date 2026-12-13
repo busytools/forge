@@ -717,9 +717,10 @@ impl Tool for Spawn {
          the orchestrator's only acts are intake, the brief, dispatch, \
          answering and unblocking, the anchor at the reviewed head, merge \
          preparation and putting deferred items to the user: never code, \
-         never decide the design, never test. A reviewable spec or plan lives \
-         under a configured document root - the project's `document_roots` \
-         entry, such as `docs/superpowers/reports/`, git-excluded - placed \
+         never decide the design, never test. A reviewable spec or plan a THREAD \
+         writes lives under a configured document root - an absolute (or `~/`) \
+         entry in the project's `document_roots` in `forge.toml`, such as a \
+         git-excluded reports directory - placed \
          there by the THREAD by absolute path and handed off by the thread \
          itself with `documents__hand_off` `reviewable: true`; you present a \
          thread's document only when the thread genuinely cannot reach a \
@@ -888,9 +889,10 @@ impl Tool for Spawn {
                     answering and unblocking, the anchor at the reviewed head, merge \
                     preparation and putting deferred items to the user: never code, \
                     never decide the design, never test. A reviewable spec or plan \
-                    lives under a configured document root - the project's \
-                    `document_roots` entry, such as `docs/superpowers/reports/`, \
-                    git-excluded - placed there by the THREAD by absolute path \
+                    a THREAD writes lives under a configured document root - an \
+                    absolute (or `~/`) entry in the project's `document_roots` in \
+                    `forge.toml`, such as a git-excluded reports directory - placed \
+                    there by the THREAD by absolute path \
                     and handed off by the thread itself with `documents__hand_off` \
                     `reviewable: true`; you present a thread's document only when \
                     the thread genuinely cannot reach a document root - 'the file \
@@ -1981,7 +1983,8 @@ mod tests {
             "attach that record as the brainstorm input and still require the spec, the plan \
              and the user's approval before any code",
             "never code, never decide the design, never test",
-            "A reviewable spec or plan lives under a configured document root",
+            "A reviewable spec or plan a THREAD writes lives under a configured document root",
+            "an absolute (or `~/`) entry in the project's `document_roots` in `forge.toml`",
             "placed there by the THREAD by absolute path and handed off by the thread itself \
              with `documents__hand_off` `reviewable: true`",
             "you present a thread's document only when the thread genuinely cannot reach a \
