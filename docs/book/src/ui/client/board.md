@@ -437,7 +437,8 @@ two, and a phone stacks them;
 the lanes are `minmax(260px, 1fr)` columns, so a phone stacks them too, and
 neither scrolls sideways. A phone's top bar keeps the count that asks something of the reader
 and drops the row totals. **A line row is one line at both widths**, with one
-exception: a blocked row on a phone drops its wait words to a second line,
+exception: a blocked row's wait never clips. On a phone it drops to a second
+line, and wherever the words do not fit it wraps rather than ellipsizing,
 because the seat that clears the wait sits at their end and an ellipsis there
 would cut the fact the row exists to name. Elsewhere at 430 the title
 ellipsizes and its owner and age keep their cells, so a row never wraps into

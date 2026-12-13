@@ -841,6 +841,14 @@ button.b-epic-pill { cursor: pointer; }
 .w-line .w-why {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+/* **A blocked wait wraps rather than clipping.** The clearing seat sits at
+   the end of the words, so an ellipsis there would cut exactly the fact the
+   row exists to name; the row grows instead, at any width where the wait
+   does not fit. Every other reason is a short measure and stays on the
+   line. */
+.w-stack .w-line .w-why {
+  white-space: normal; overflow-wrap: anywhere; overflow: visible; text-overflow: clip;
+}
 /* The owner cell yields like its neighbours: a thread label is a reader's
    own words and can be long, and it must never push the age out of the
    line. **The label clips inside the cell, never the cell itself**: the
