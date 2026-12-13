@@ -12,6 +12,7 @@
    * Test support for the width check; nothing the app ships imports it.
    */
   import Board from '../board/Board.svelte';
+  import { waitOnUser } from '../board/view';
   import { boardFrom, type BoardWire } from '../wire/board';
   import { homeWire } from './fixture.data';
   import sample from './fixtures/board-by-width.json';
@@ -21,6 +22,25 @@
   const boardWire: BoardWire =
     boardFrom(sample as unknown as BoardWire) ?? (sample as unknown as BoardWire);
 
+  // **The header's counts come from the home's fleet row**, so the sample
+  // derives them from its own rows rather than pleading zero beside five
+  // draws: one source, no drift.
+  const rows = boardWire.projects.find((entry) => entry.project.name === 'proj')?.rows ?? [];
+  const wire = {
+    ...homeWire,
+    fleet: homeWire.fleet.map((row) =>
+      row.project === 'proj'
+        ? {
+            ...row,
+            rows: rows.length,
+            waiting_on_user: rows.filter(
+              (entry) => entry.task.status === 'waiting' && waitOnUser(entry.task),
+            ).length,
+          }
+        : row,
+    ),
+  };
+
   // The fixture is the shape the server writes; the page's own clock starts
   // at mount, so the ages draw as the fixture states them.
   const readAt = Date.now();
@@ -28,7 +48,7 @@
 
 <div class="board-specimen">
   <Board
-    wire={homeWire}
+    {wire}
     board={{ wire: boardWire, refused: null, readAt }}
     org="TestOrg"
     project="proj"
