@@ -17,7 +17,7 @@ writes: the classification line in the reply.
 
 ## Step 2
 
-Name the workflow and the first leaf it runs: forge-orchestrate -> forge-cut-brief; forge-thread -> forge-brainstorming on the full track, forge-build on the lite track, forge-spec on the spec/research track; forge-build -> forge-using-git-worktrees; forge-review -> forge-requesting-code-review.
+Name the workflow and the first leaf it runs: forge-orchestrate -> forge-cut-brief; forge-thread -> forge-brainstorming on the full track (every fix included), forge-spec on the spec/research track; forge-build -> forge-using-git-worktrees; forge-review -> forge-requesting-code-review.
 
 writes: the workflow name and the leaf.
 

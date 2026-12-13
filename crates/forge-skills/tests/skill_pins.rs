@@ -1331,3 +1331,29 @@ fn the_thread_skill_gates_the_plan_approval_and_fixes_run_the_full_chain() {
         "the lite track must not come back: {thread}",
     );
 }
+
+/// **No shipped skill offers a lite track.** `forge-thread` no longer has
+/// one, but `forge-router` is the classifier every session runs first and
+/// it must route a fix to the full track too - a track named in any other
+/// skill would resurrect the skip this cut removed.
+#[test]
+fn no_shipped_skill_offers_a_lite_track() {
+    for skill in shipped_skills() {
+        for (file, contents) in skill.files {
+            assert!(
+                !contents.to_lowercase().contains("lite track"),
+                "{}/{} still names a lite track",
+                skill.name,
+                file,
+            );
+        }
+    }
+    let router = body("forge-router").expect("the router skill ships SKILL.md");
+    assert!(
+        router.contains(
+            "forge-thread -> forge-brainstorming on the full track (every fix included), \
+             forge-spec on the spec/research track"
+        ),
+        "the router routes every fix to the full track: {router}",
+    );
+}
