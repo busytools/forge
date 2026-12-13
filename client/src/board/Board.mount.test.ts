@@ -2334,6 +2334,20 @@ describe("the window's ask kinds and its attention", () => {
     expect(await violationsOf(document.body.innerHTML)).toEqual([]);
   });
 
+  it('draws the plain all-clear when the server stamped no check', () => {
+    // A payload older than `checked_at`, or one whose stamp a client cannot
+    // read, carries attention with no time. A clock read here would claim a
+    // check that never happened, and would move with the page's own tick.
+    windowOver([], {
+      last_look: null,
+      checked_at: null,
+      delta: { moved: 0, landed: 0, expired: 0, merged: 0 },
+    });
+    const claim = document.querySelector('.w-claim');
+    if (claim === null) throw new Error('the all-clear is drawn as a blank');
+    expect(claim.textContent).toBe('nothing is waiting on you');
+  });
+
   it('states the all-clear as a claim with its evidence', () => {
     windowOver([], {
       last_look: { secs_since_epoch: 1_000, nanos_since_epoch: 0 },

@@ -1047,7 +1047,7 @@
       },
       "attention": {
         "last_look": null,
-        "checked_at": "<checked-at>",
+        "checked_at": { "secs_since_epoch": 1797174000, "nanos_since_epoch": 0 },
         "delta": {
           "moved": 0,
           "landed": 0,

@@ -105,12 +105,17 @@
    * The all-clear's whole sentence: a claim, and the evidence behind it.
    * One interpolation, so the sentence reads as one line however the markup
    * wraps.
+   *
+   * **A check the server never stamped is not evidence.** `checkedAt` is null
+   * on a payload older than the field (and on a malformed one); a clock read
+   * here would claim a check that did not happen, and it would advance with
+   * the page's own tick. So the null case draws the plain claim, exactly as a
+   * payload with no attention block does.
    */
   function claimLine(view: WindowView): string {
     const attention = view.attention;
-    if (attention === null) return 'nothing is waiting on you';
-    const at = clockOf(attention.checkedAt ?? Math.floor(Date.now() / 1_000));
-    return `nothing needs you - checked ${at}`;
+    if (attention === null || attention.checkedAt === null) return 'nothing is waiting on you';
+    return `nothing needs you - checked ${clockOf(attention.checkedAt)}`;
   }
 
   /** Measure whether an evidence line is clipped, re-checked on resize and
