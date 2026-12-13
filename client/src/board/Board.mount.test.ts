@@ -8,6 +8,7 @@ import type { AttentionWire, BoardWire } from '../wire/board';
 import type { BoardRow, HomeWire, Marks, Task, TaskLinkWire, TaskStatus } from '../wire/home';
 import Board from './Board.svelte';
 import Frames from './testing/Frames.svelte';
+import { clockOf } from './window';
 
 /**
  * The board's controls: every press hands the app one command with its
@@ -2238,16 +2239,60 @@ describe("the window's ask kinds and its attention", () => {
         }),
         { updated_secs_ago: 7_200 },
       ),
+      row(
+        task('h2', 'the vanished thread row', 'in_progress', {
+          owner: { org: 'TestOrg', project: 'proj', label: 'vanished' },
+        }),
+        { owner_live: false },
+      ),
     ]);
     const line = document.querySelector('.w-line');
     if (line === null) throw new Error('the held row is not drawn as a line');
     expect(line.textContent).toContain('the port batch compose');
     expect(line.textContent).toContain('port-convert-27');
     expect(line.textContent).toContain('2h');
+    // The whole subject rides the line for the row's page.
+    expect(line.querySelector('.t')?.getAttribute('title')).toBe('the port batch compose');
+    // An owner with no session behind it is named as gone, in its own state.
+    const dead = [...document.querySelectorAll<HTMLElement>('.w-line')].find((entry) =>
+      entry.textContent?.includes('vanished'),
+    );
+    expect(dead?.textContent).toContain('vanished gone');
+    expect(dead?.querySelector('.w-gone'), 'the gone owner wears the gone mark').not.toBeNull();
     // The line is the door onto the row's own page, where the dossier is.
     line.querySelector<HTMLButtonElement>('.t')?.click();
     flushSync();
     expect(acts.at(-1)).toEqual({ task_detail: { project: 'proj', id: 'h1' } });
+  });
+
+  it('draws the five regions in the reading order, with the queue rank on the line', () => {
+    windowOver([
+      requestRow('a1', 'decision'),
+      row(task('f1', 'a running row', 'in_progress', { owner: orchestrator })),
+      row(
+        task('b1', 'a blocked row', 'waiting', {
+          waiting_on: {
+            kind: 'orchestrator',
+            detail: null,
+            on: null,
+            verification: false,
+            since,
+          },
+        }),
+      ),
+      row(task('r1', 'the queue head', 'pending', { rank: 1 }), {
+        marks: { ready: true, in_review: false, overdue: false, stale: false, to_close: false },
+      }),
+      row(task('p1', 'a backlog row', 'pending')),
+    ]);
+    const heads = [...document.querySelectorAll<HTMLElement>('.w-window > .w-part > .w-h')].map(
+      (head) => head.textContent?.replace(/\s+/g, ' ').trim(),
+    );
+    expect(heads).toEqual(['NEEDS YOU 1', 'IN FLIGHT 1', 'BLOCKED 1', 'NEXT 1', 'BACKLOG 1']);
+    const queue = [...document.querySelectorAll<HTMLElement>('.w-part')].find((section) =>
+      section.querySelector('.w-h')?.textContent?.includes('NEXT'),
+    );
+    expect(queue?.querySelector('.w-line')?.textContent).toContain('rank 1');
   });
 
   it('names a blocked row wait, and never repeats a wait on the user there', () => {
@@ -2356,14 +2401,8 @@ describe("the window's ask kinds and its attention", () => {
     });
     const claim = document.querySelector('.w-claim');
     if (claim === null) throw new Error('the all-clear is drawn as a blank');
-    expect(claim.textContent).toContain('nothing needs you');
-    expect(claim.textContent).toContain('checked');
-    expect(claim.textContent, 'the retired agent count is still in the claim').not.toContain(
-      'agents ran',
-    );
-    expect(claim.textContent, 'the retired sample claim is still in the claim').not.toContain(
-      'sampled',
-    );
+    // The evidence is the server's own stamp, read as the reader's clock.
+    expect(claim.textContent).toBe(`nothing needs you - checked ${clockOf(2_000)}`);
   });
 
   it('stamps the last look when the reader leaves the window', async () => {

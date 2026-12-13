@@ -412,6 +412,33 @@ describe('the window', () => {
     expect(byId.get('t2')?.waits).toBe('waiting on another row');
   });
 
+  it('resolves a dependency by unique prefix and refuses an ambiguous one', () => {
+    const seat = { org: ORG, project: PROJECT, label: 'builder' };
+    const wait = (id: string, on: string) =>
+      task(id, 'waiting', {
+        waiting_on: {
+          kind: 'dependency',
+          detail: null,
+          on,
+          verification: false,
+          since: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+        },
+      });
+    const target = task('gamma-1', 'in_progress', { subject: 'the window store', owner: seat });
+    const byId = new Map(
+      viewOf([
+        row(target),
+        row(task('alpha-1', 'in_progress', { subject: 'one' })),
+        row(task('alpha-2', 'in_progress', { subject: 'two' })),
+        row(wait('w1', 'gam')),
+        row(wait('w2', 'alpha')),
+      ]).blocked.map((line) => [line.id, line]),
+    );
+    expect(byId.get('w1')?.waits).toBe('waiting on the window store (builder)');
+    // Two matches is no target: the wait's own value is drawn, never a guess.
+    expect(byId.get('w2')?.waits).toBe('waiting on alpha');
+  });
+
   it('reads a dead owner on its line rather than passing it as held', () => {
     const dead = task('t1', 'in_progress', {
       owner: { org: ORG, project: PROJECT, label: 'gone' },
