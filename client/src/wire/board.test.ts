@@ -263,6 +263,26 @@ describe('the task fields the board marks', () => {
     expect(held?.snoozed?.until).toBe('activity');
   });
 
+  it('narrows a non-string parent subject to none', () => {
+    // The backlog names a group from it and runs it through a trim; a
+    // non-string must read as none at the boundary, never reach the draw.
+    const raw = {
+      projects: [
+        {
+          project: { org: 'TestOrg', name: 'proj' },
+          rows: [
+            {
+              task: { id: 't', project_name: 'proj', subject: 'a row', status: 'pending' },
+              parent_subject: 42,
+            },
+          ],
+        },
+      ],
+    } as unknown as BoardWire;
+    const parsed = boardFrom(raw);
+    expect(parsed?.projects[0]?.rows[0]?.parent_subject).toBeNull();
+  });
+
   it("carries the orchestrator's verification under its own key", () => {
     const task = parsedTask({
       id: 't-3',

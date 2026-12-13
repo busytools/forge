@@ -345,43 +345,46 @@ function waitWords(row: BoardRow, rows: BoardRow[]): string {
   return 'waiting';
 }
 
+/** A name worth drawing: a string with something in it, else none. */
+function spoken(value: string | null | undefined): string | null {
+  return value !== null && value !== undefined && value.trim() !== '' ? value : null;
+}
+
 /** One line per pending row's backlog group: the epic it belongs under. */
 function backlogGroups(pending: BoardRow[], rows: BoardRow[]): BacklogView {
-  const byKey = new Map<string | null, BacklogGroup>();
+  const byKey = new Map<string | null, BoardRow[]>();
   for (const row of pending) {
-    const task = row.task;
     // A row with a parent belongs under it; an epic is its own area's head,
     // so it stands inside its group; a parentless row with no children
     // belongs under none. **`rollup` is the server's has-children fact**, so
     // an epic whose children all moved on keeps its group instead of
     // sliding into `no epic` while they run.
-    const key = task.parent ?? (row.rollup !== null ? task.id : null);
-    // **The server already names the parent.** A group whose epic is not in
-    // the drawn rows (a canceled branch whose child stayed open, a parent
-    // past the board's row cap) reads the child's own `parent_subject`
-    // before falling back to the bare id.
-    const name =
-      key === null
-        ? 'no epic'
-        : (rows.find((entry) => entry.task.id === key)?.task.subject ?? row.parent_subject ?? key);
-    const group = byKey.get(key) ?? {
-      key,
-      name: key === null ? name : shortTitle(name),
-      count: 0,
-      rows: [],
-    };
-    group.rows.push({
-      id: task.id,
-      title: shortTitle(task.subject),
-      subject: task.subject,
-      age: fmtSecs(row.updated_secs_ago),
-    });
-    group.count = group.rows.length;
-    byKey.set(key, group);
+    const key = row.task.parent ?? (row.rollup !== null ? row.task.id : null);
+    byKey.set(key, [...(byKey.get(key) ?? []), row]);
   }
-  const groups = [...byKey.values()].sort(
-    (a, b) => b.count - a.count || a.name.localeCompare(b.name),
-  );
+  // **A group is named after its rows are gathered**, never after the one
+  // that happened to create it: the drawn epic's subject wins, then the
+  // `parent_subject` the server sent on any child (an epic canceled or
+  // capped out of the read still names its area), then the bare id. A blank
+  // name is no name.
+  const groups: BacklogGroup[] = [...byKey.entries()].map(([key, held]) => {
+    const drawn =
+      key === null ? null : spoken(rows.find((row) => row.task.id === key)?.task.subject);
+    const sent = held.map((row) => spoken(row.parent_subject)).find((name) => name !== null);
+    const name = key === null ? 'no epic' : shortTitle(drawn ?? sent ?? key);
+    return {
+      key,
+      name,
+      count: held.length,
+      rows: held.map((row) => ({
+        id: row.task.id,
+        title: shortTitle(row.task.subject),
+        subject: row.task.subject,
+        age: fmtSecs(row.updated_secs_ago),
+      })),
+    };
+  });
+  groups.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
   return { total: pending.length, groups };
 }
 

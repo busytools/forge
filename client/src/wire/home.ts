@@ -816,7 +816,9 @@ function rowBuilt(entry: unknown): BoardRow {
     forgotten: raw['forgotten'] === true,
     marks: (raw['marks'] as Marks | undefined) ?? NO_MARKS,
     rollup: (raw['rollup'] as [number, number] | null | undefined) ?? null,
-    parent_subject: (raw['parent_subject'] as string | null | undefined) ?? null,
+    // Narrowed like every other string on the row: the backlog names a group
+    // from it, and a non-string must read as none rather than reach a trim.
+    parent_subject: typeof raw['parent_subject'] === 'string' ? raw['parent_subject'] : null,
     // A capture or a server older than the field carries none: an empty
     // history draws the drawer without the section rather than throwing.
     history,

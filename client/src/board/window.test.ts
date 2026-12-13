@@ -585,6 +585,32 @@ describe('the window', () => {
     expect(byName.get('missing-epic')?.rows.map((entry) => entry.id)).toEqual(['c2']);
   });
 
+  it('prefers the drawn parent, then the parent subject, then the id', () => {
+    const epic = row(task('e1', 'pending', { subject: 'the port batch' }), { rollup: [0, 1] });
+    const child = row(task('c1', 'pending', { subject: 'a child', parent: 'e1' }), {
+      parent_subject: 'a stale name',
+    });
+    const blankParent = row(task('b1', 'pending', { subject: 'a child', parent: 'blank' }), {
+      parent_subject: '   ',
+    });
+    const groups = viewOf([epic, child, blankParent]).backlog.groups;
+    const byName = new Map(groups.map((group) => [group.name, group]));
+    expect(byName.get('the port batch')?.rows.map((entry) => entry.id)).toEqual(['e1', 'c1']);
+    // A blank name is no name: the id is more honest than an empty chip.
+    expect(byName.get('blank')?.rows.map((entry) => entry.id)).toEqual(['b1']);
+    expect(byName.has('a stale name'), 'the drawn parent wins').toBe(false);
+  });
+
+  it('falls past a blank drawn subject to the parent subject', () => {
+    const epic = row(task('e1', 'pending', { subject: '   ' }), { rollup: [0, 1] });
+    const child = row(task('c1', 'pending', { subject: 'a child', parent: 'e1' }), {
+      parent_subject: 'the port batch',
+    });
+    expect(viewOf([epic, child]).backlog.groups.map((group) => group.name)).toEqual([
+      'the port batch',
+    ]);
+  });
+
   it('orders backlog groups by size, then name', () => {
     const port = task('p1', 'pending', { subject: 'the port' });
     const portChild = task('p2', 'pending', { subject: 'one port row', parent: 'p1' });
