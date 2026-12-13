@@ -203,6 +203,66 @@ describe('the task fields the board marks', () => {
     expect(wait?.verification, 'a non-boolean verification reads as false').toBe(false);
   });
 
+  it('reads a malformed deadline, deferral and stamp as absent instead of throwing', () => {
+    // The window reads `due.at` and `snoozed.until.at` past a chain that
+    // guards only the outer key; the boundary is where they are made readable
+    // or none.
+    const broken = parsedTask({
+      id: 't-5',
+      project_name: 'proj',
+      subject: 'a broken wait',
+      status: 'waiting',
+      waiting_on: {
+        kind: 'user',
+        detail: null,
+        on: null,
+        verification: false,
+        since: 'soon',
+        due: { at: 5, default: 'explode' },
+        acknowledged_at: { secs_since_epoch: 'x', nanos_since_epoch: 0 },
+        snoozed: { until: {}, since: 'soon' },
+      },
+    });
+    const wait = broken['waiting_on'] as {
+      since?: unknown;
+      due?: unknown;
+      acknowledged_at?: unknown;
+      snoozed?: unknown;
+    } | null;
+    expect(wait?.since ?? null, 'a non-time stamp reads as none').toBeNull();
+    expect(wait?.due ?? null, 'an unreadable deadline reads as none').toBeNull();
+    expect(wait?.acknowledged_at ?? null, 'a malformed stamp reads as none').toBeNull();
+    expect(wait?.snoozed ?? null, 'an unreadable deferral reads as none').toBeNull();
+
+    // A state the wire states readably survives the same narrowing.
+    const stated = parsedTask({
+      id: 't-6',
+      project_name: 'proj',
+      subject: 'a stated wait',
+      status: 'waiting',
+      waiting_on: {
+        kind: 'user',
+        detail: null,
+        on: null,
+        verification: false,
+        due: {
+          at: { secs_since_epoch: 100, nanos_since_epoch: 0 },
+          default: 'escalate',
+        },
+        snoozed: {
+          until: 'activity',
+          since: { secs_since_epoch: 50, nanos_since_epoch: 0 },
+        },
+      },
+    });
+    const held = stated['waiting_on'] as {
+      due?: { default?: string } | null;
+      snoozed?: { until?: unknown } | null;
+    } | null;
+    expect(held?.due?.default).toBe('escalate');
+    expect(held?.snoozed?.until).toBe('activity');
+  });
+
   it("carries the orchestrator's verification under its own key", () => {
     const task = parsedTask({
       id: 't-3',

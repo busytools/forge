@@ -1012,6 +1012,46 @@ function attestedFrom(raw: unknown): { evidence: string; at: WireTime } | null {
  * fallback, and a field that is not a string reads as none - never as a
  * value a renderer would throw on.
  */
+/** A wire time the payload states readably, else none. */
+function timeAt(raw: unknown): WireTime | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const held = raw as Record<string, unknown>;
+  const secs = held['secs_since_epoch'];
+  const nanos = held['nanos_since_epoch'];
+  return typeof secs === 'number' &&
+    Number.isInteger(secs) &&
+    secs >= 0 &&
+    typeof nanos === 'number' &&
+    Number.isInteger(nanos) &&
+    nanos >= 0
+    ? { secs_since_epoch: secs, nanos_since_epoch: nanos }
+    : null;
+}
+
+/** A wait's deadline, where the payload states one this client can run. */
+function deadlineFrom(raw: unknown): DeadlineWire | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const held = raw as Record<string, unknown>;
+  const at = timeAt(held['at']);
+  const fallback = held['default'];
+  if (at === null) return null;
+  if (fallback !== 'escalate' && fallback !== 'expire' && fallback !== 'reask') return null;
+  return { at, default: fallback };
+}
+
+/** The person's deferral, where the payload states one this client can read. */
+function snoozeFrom(raw: unknown): SnoozeWire | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const held = raw as Record<string, unknown>;
+  const since = timeAt(held['since']);
+  if (since === null) return null;
+  const until = held['until'];
+  if (until === 'activity') return { until: 'activity', since };
+  if (typeof until !== 'object' || until === null) return null;
+  const at = timeAt((until as Record<string, unknown>)['at']);
+  return at === null ? null : { until: { at }, since };
+}
+
 function waitingFrom(raw: unknown): WaitingWire | null {
   if (raw === null || raw === undefined) return null;
   const held = raw as WaitingWire;
@@ -1032,6 +1072,14 @@ function waitingFrom(raw: unknown): WaitingWire | null {
     on: typeof held.on === 'string' ? held.on : null,
     verification: held.verification === true,
     parked: held.parked === true,
+    // **The stamped sub-objects are narrowed at the boundary as well.** The
+    // window reads `due.at` and `snoozed.until.at` past an optional chain
+    // that guards only the outer key, so a malformed one would throw inside
+    // the derivation and take the whole window with it.
+    since: timeAt(held.since),
+    due: deadlineFrom(held.due),
+    acknowledged_at: timeAt(held.acknowledged_at),
+    snoozed: snoozeFrom(held.snoozed),
   };
 }
 
