@@ -198,10 +198,16 @@ const TITLE_LIMIT = 72;
 export function shortTitle(subject: string): string {
   const text = subject.trim();
   if (text.length <= TITLE_LIMIT) return text;
+  // **The earliest break wins, never the separator kind's order**: a subject
+  // whose first clause ends at a hyphen must not be cut later at a period
+  // just because periods are checked first.
+  let at: number | null = null;
   for (const separator of ['. ', ' - ', '; ']) {
-    const at = text.indexOf(separator);
-    if (at > 0 && at <= TITLE_LIMIT * 2) return text.slice(0, at).trimEnd();
+    const found = text.indexOf(separator);
+    if (found <= 0 || found > TITLE_LIMIT * 2) continue;
+    if (at === null || found < at) at = found;
   }
+  if (at !== null) return text.slice(0, at).trimEnd();
   const cut = text.slice(0, TITLE_LIMIT);
   const space = cut.lastIndexOf(' ');
   return `${(space > 24 ? cut.slice(0, space) : cut).trimEnd()}\u{2026}`;

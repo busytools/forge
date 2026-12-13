@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import type { BoardWire } from '../wire/board';
 import type { BoardRow, Task } from '../wire/home';
 import type { WindowView } from './window';
-import { windowView } from './window';
+import { shortTitle, windowView } from './window';
 
 const ORG = 'TestOrg';
 const PROJECT = 'proj';
@@ -473,6 +473,33 @@ describe('the window', () => {
       'Board rows read as dossiers and the front should carry only what a person acts on',
     );
     expect(byId.get('t3')?.title).toBe('a short title');
+  });
+
+  it('cuts at the earliest clause break, whatever ends the clause', () => {
+    // The hyphen at 13 ends the first clause; the period at 44 must not win
+    // because its separator kind is checked first.
+    expect(
+      shortTitle(
+        'board window - five regions, one line each. the backlog folds below the queue, and the fold counts it',
+      ),
+    ).toBe('board window');
+    expect(
+      shortTitle('fold the backlog; then wire the row lines. Keep the lanes unchanged after that.'),
+      'a semicolon ends the first clause too',
+    ).toBe('fold the backlog');
+  });
+
+  it('word-cuts with an ellipsis when no clause break falls inside the bound', () => {
+    const long = `${'word '.repeat(40)}tail`;
+    const title = shortTitle(long);
+    expect(title.length, 'the line stays inside its limit plus the ellipsis').toBeLessThanOrEqual(
+      73,
+    );
+    expect(title.endsWith('\u{2026}'), 'a hard cut says so').toBe(true);
+    expect(title.slice(0, -1).endsWith(' '), 'the cut lands between words').toBe(false);
+    expect(long.startsWith(title.slice(0, -1)), 'nothing is composed').toBe(true);
+    // Exactly at the limit is already a line.
+    expect(shortTitle('x'.repeat(72))).toBe('x'.repeat(72));
   });
 
   it('holds a title that is already short, never composing one', () => {
