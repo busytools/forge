@@ -364,7 +364,8 @@ impl Tool for Create {
             "properties": {
                 "subject": {
                     "type": "string",
-                    "description": "The task's row text.",
+                    "description": "The task's row text: one line, the what, and nothing \
+                                    more - the why goes in `detail`.",
                 },
                 "active_form": {
                     "type": "string",
@@ -618,7 +619,10 @@ impl Tool for Update {
                                     one, so a lost update is visible instead of overwriting \
                                     another writer.",
                 },
-                "subject": { "type": "string", "description": "New row text." },
+                "subject": {
+                    "type": "string",
+                    "description": "New row text: one line, the what - the why goes in `detail`.",
+                },
                 "active_form": {
                     "type": "string",
                     "description": "New in-progress wording.",
@@ -3604,6 +3608,33 @@ mod tests {
             ),
         ] {
             assert!(desc.contains(clause), "tasks__create drops '{clause}' ({why}): {desc}");
+        }
+    }
+
+    /// The board's row front draws a short title, so the verbs a caller writes
+    /// a subject through state the convention **at the field it fills**: one
+    /// line, the what, with the why in `detail`. Both doors carry it, since
+    /// either can enter a subject and a caller holding one never sees the
+    /// other.
+    #[test]
+    fn the_create_and_update_subjects_are_stated_as_one_short_line() {
+        let facade = MockTasksFacade::new().into_arc();
+        let slot = orchestrator_slot();
+        let create = Create { facade: facade.clone(), slot: slot.clone() };
+        let update = Update { facade, slot };
+        for (name, schema) in
+            [("tasks__create", create.input_schema()), ("tasks__update", update.input_schema())]
+        {
+            let described = schema["properties"]["subject"]["description"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            for clause in ["one line", "the why goes in `detail`"] {
+                assert!(
+                    described.contains(clause),
+                    "{name}'s subject does not state the convention ({clause}): {described}",
+                );
+            }
         }
     }
 
