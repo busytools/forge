@@ -197,17 +197,22 @@ edge carries the row's rank in the queue, so the order is read as one.
 ### The backlog
 
 Everything pending that is not in the ready queue, folded away: the heading
-counts it and `open` unfolds it. Folded, the region draws only the groups
-it holds, one chip per group with its count; opened, it draws each group's
+counts it and the fold (`show the rows (N)`) unfolds it, reading `show
+less` while open. Folded, the region draws the fold and the groups it
+holds, one chip per group with its count; opened, it draws each group's
 heading and one line per row - the short title and how long since it moved,
 never the dossier.
 
 **A group is the epic a row belongs under**, by the epic's own subject;
-rows with no epic share the `no epic` group. The groups are ordered by size
-and the rows inside each by the queue's order, so the backlog reads as the
-shape it has rather than as an endless list. The rows are the pending set
-the board holds; a row the server capped out of its read is not counted
-here, and the header's `N of M rows` is what says so.
+rows with no epic share the `no epic` group, and an epic whose own
+children have moved on keeps its group rather than sliding into `no epic`.
+A group whose epic is not in the drawn rows (one the server's row cap left
+out, or one that ended while its child stayed open) is named from the
+`parent_subject` the server sends on the child. The groups are ordered by
+size and the rows inside each by the queue's order, so the backlog reads
+as the shape it has rather than as an endless list. The rows are the
+pending set the board holds; a row the server capped out of its read is
+not counted here, and the header's `N of M rows` is what says so.
 
 ## The full board
 

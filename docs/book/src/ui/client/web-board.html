@@ -242,17 +242,8 @@
   margin: 0; text-align: right; white-space: nowrap;
   font-family: var(--mono); font-size: 12.5px; color: var(--dim);
 }
-/* The backlog's fold: its groups are the summary, its rows are behind the
-   press. Never colour alone - the count is in each chip's words. */
-.w-fold {
-  display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
-  background: transparent; border: 0; border-radius: 10px; padding: 9px 2px;
-  font-family: var(--mono); font-size: 12.5px; color: var(--muted); cursor: pointer;
-}
-.w-fold:hover { color: var(--text); }
-.w-fold .nm { color: var(--muted); }
-.w-fold .n { color: var(--dim); }
-.w-fold .rule { flex: 1; height: 1px; background: var(--line); }
+/* The backlog's groups: the summary the fold shows while its rows stay
+   folded. Never colour alone - the count is in each chip's words. */
 .w-groups { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 2px; }
 .w-group {
   background: var(--s2); border-radius: 999px; padding: 5px 11px;
@@ -657,16 +648,15 @@
 
     <section aria-labelledby="d-backlog">
       <h2 class="w-h" id="d-backlog">BACKLOG <span class="w-n">137</span></h2>
-      <!-- Folded, only the groups draw; `open` unfolds the rows. Both states
-           show the counts, so the fold always says how much it holds. -->
-      <button class="w-fold" aria-expanded="true">
-        <span class="nm">grouped by epic</span>
-        <span class="rule"></span>
-        <span class="n">close</span>
-      </button>
+      <!-- Folded by default: the fold control is the board's own quiet fold,
+           and the group chips always count what it holds. -->
+      <button class="b-fold" aria-expanded="false">show the rows (137)</button>
       <div class="w-groups">
         <span class="w-group">port <b>41</b></span><span class="w-group">client <b>36</b></span><span class="w-group">server <b>24</b></span><span class="w-group">board/tasks <b>14</b></span><span class="w-group">browser <b>9</b></span><span class="w-group">vault <b>5</b></span><span class="w-group">dictation <b>4</b></span><span class="w-group">no epic <b>4</b></span>
       </div>
+      <!-- Opened, the same fold draws each group's heading and one line per
+           row: the short title and how long since it moved, never the why. -->
+      <div class="face-cap">the backlog opened: grouped by epic, short titles only</div>
       <h3 class="w-group-h">the port <span class="w-n">41</span></h3>
       <ul class="w-list w-lines">
         <li class="w-line two"><button class="w-link t">MCP argument loss - a fresh session control first</button><span class="age-r">11d</span></li>
