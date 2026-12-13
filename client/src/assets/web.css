@@ -992,7 +992,6 @@ button.b-epic-pill { cursor: pointer; }
   display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline;
   font-size: var(--fs-data); padding: 8px 0; border-bottom: 1px solid var(--line);
 }
-.w-strong { color: var(--text); }
 .w-why { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); }
 .w-who { font-family: var(--mono); font-size: var(--fs-label); color: var(--blue); text-decoration: none; }
 .w-who:hover { text-decoration: underline; }
