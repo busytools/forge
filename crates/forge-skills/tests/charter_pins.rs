@@ -202,7 +202,7 @@ fn the_charter_reviews_before_the_push() {
 fn orchestrator_charter_hands_the_users_review_a_document() {
     assert!(
         DEFAULT_ORCHESTRATOR_CHARTER.contains(
-            "when a plan, spec or design YOU write is for the USER's own review, deliver it \
+            "when a plan or spec YOU write is for the USER's own review, deliver it \
              through `documents__hand_off` with `reviewable: true`"
         ),
         "the plan step hands the USER's review a document: {DEFAULT_ORCHESTRATOR_CHARTER}",
@@ -1677,9 +1677,12 @@ fn the_orchestrator_charter_carries_the_cut_workflow() {
         (
             "an absolute path, `~`, or a `~/` entry in the project's `document_roots` in \
              `forge.toml`, such as a git-excluded reports directory",
+            "the key, its absolute-path rule and the git-excluded example are named",
+        ),
+        (
             "a missing root is added to the project's `document_roots` through the settings \
              tools",
-            "the key, its absolute-path rule and the git-excluded example are named",
+            "a missing root has a named route",
         ),
         (
             "placed there by the THREAD by absolute path and handed off by the thread itself \
