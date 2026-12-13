@@ -1322,6 +1322,7 @@ fn the_thread_skill_gates_the_plan_approval_and_fixes_run_the_full_chain() {
         "put the plan to the user and take their approval in this thread before Step 5",
         "Every fix runs the full track: the reproduction is the brainstorm input and the \
          failing test is the spec's first criterion",
+        "and the skills you ran, one line per stage, naming any stage you skipped",
     ] {
         assert!(thread.contains(clause), "the thread skill drops '{clause}'");
     }

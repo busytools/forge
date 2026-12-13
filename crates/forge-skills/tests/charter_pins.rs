@@ -1659,12 +1659,14 @@ fn the_orchestrator_charter_carries_the_cut_workflow() {
             "the single stage skill and the whole chain are one instruction",
         ),
         (
-            "A spawn charter that omits a stage is invalid; the thread reports the skills it \
-             used, and a skipped stage is a finding, not a shortcut",
-            "an omitted stage is a finding, not a shortcut",
+            "A cut's spawn charter that omits a stage named here is invalid; the thread's \
+             hand-over names the skills it ran, one line per stage, and names any stage it \
+             skipped, and a skipped stage is a finding, not a shortcut",
+            "an omitted stage is a finding with a named report surface, and live mutation is \
+             scoped out by \"a cut's\"",
         ),
         (
-            "the charter attaches that record as the brainstorm input and still requires the \
+            "the charter carries that record as the brainstorm input and still requires the \
              spec, the plan and the user's approval before any code",
             "an orchestrator-chat decision still requires the full chain",
         ),

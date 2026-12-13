@@ -711,10 +711,11 @@ impl Tool for Spawn {
          source research, a sweep skill such as `forge-board-sweep` for a \
          sweep), with the deliverable and its acceptance stated first; a \
          live-mutation thread's charter names the operation, target, \
-         evidence and approval. A charter that omits a stage is invalid - \
-         the thread reports the skills it used, and a skipped stage is a \
-         finding, not a shortcut. When a decision was made in your chat, \
-         attach that record as the brainstorm input and still require the \
+         evidence and approval. A cut's charter that omits a stage named here \
+         is invalid - the thread's hand-over names the skills it ran, one \
+         line per stage, and names any stage it skipped, and a skipped stage \
+         is a finding, not a shortcut. When a decision was made in your chat, \
+         carry that record as the brainstorm input and still require the \
          spec, the plan and the user's approval before any code. On a cut's own work, \
          your only acts are intake, the brief, dispatch, \
          answering and unblocking, the anchor at the reviewed head, merge \
@@ -885,10 +886,11 @@ impl Tool for Spawn {
                     source research, a sweep skill such as `forge-board-sweep` for a \
                     sweep), with the deliverable and its acceptance stated first; a \
                     live-mutation thread's charter names the operation, target, \
-                    evidence and approval. A charter that omits a stage is invalid - \
-                    the thread reports the skills it used, and a skipped stage is a \
-                    finding, not a shortcut. When a decision was made in your chat, \
-                    attach that record as the brainstorm input and still require the \
+                    evidence and approval. A cut's charter that omits a stage named here \
+                    is invalid - the thread's hand-over names the skills it ran, one \
+                    line per stage, and names any stage it skipped, and a skipped stage \
+                    is a finding, not a shortcut. When a decision was made in your chat, \
+                    carry that record as the brainstorm input and still require the \
                     spec, the plan and the user's approval before any code. On a cut's own work, \
                     your only acts are intake, the brief, dispatch, \
                     answering and unblocking, the anchor at the reviewed head, merge \
@@ -1987,9 +1989,10 @@ mod tests {
             "`forge-review` (fresh adversarial lenses + judge)",
             "A bugfix runs the same chain: the reproduction is the brainstorm input and the \
              failing test is the spec's first criterion",
-            "A charter that omits a stage is invalid - the thread reports the skills it used, \
-             and a skipped stage is a finding, not a shortcut",
-            "attach that record as the brainstorm input and still require the spec, the plan \
+            "A cut's charter that omits a stage named here is invalid - the thread's \
+             hand-over names the skills it ran, one line per stage, and names any stage it \
+             skipped, and a skipped stage is a finding, not a shortcut",
+            "carry that record as the brainstorm input and still require the spec, the plan \
              and the user's approval before any code",
             "the thread owns the design and the code, and you never code, never decide the \
              design, never test",

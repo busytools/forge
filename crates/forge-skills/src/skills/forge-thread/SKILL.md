@@ -53,6 +53,6 @@ writes: the final head, the ledger and the deferred list.
 
 ## Step 8
 
-Hand over; the hand-over carries the dispatch list - one line per subagent with its `subagent_type` and what it did, and the reason for any slice that stayed inline, and move your row off in-progress in the same turn, as the always-on block states. On a swap write `threads/<label>.md` with forge-handoff before the seat changes; when a session is stuck, invoke forge-damage-control before the swap.
+Hand over; the hand-over carries the dispatch list - one line per subagent with its `subagent_type` and what it did, and the reason for any slice that stayed inline - and the skills you ran, one line per stage, naming any stage you skipped, and move your row off in-progress in the same turn, as the always-on block states. On a swap write `threads/<label>.md` with forge-handoff before the seat changes; when a session is stuck, invoke forge-damage-control before the swap.
 
 writes: the hand-over message and the thread note.
