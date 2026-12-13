@@ -1323,6 +1323,8 @@ fn the_thread_skill_gates_the_plan_approval_and_fixes_run_the_full_chain() {
         "Every fix runs the full track: the reproduction is the brainstorm input and the \
          failing test is the spec's first criterion",
         "and the skills you ran, one line per stage, naming any stage you skipped",
+        "a spec or plan you write for review is placed under a configured project \
+         `document_roots` entry by absolute path and handed off by you",
     ] {
         assert!(thread.contains(clause), "the thread skill drops '{clause}'");
     }

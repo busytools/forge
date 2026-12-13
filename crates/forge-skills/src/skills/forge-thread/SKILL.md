@@ -1,6 +1,6 @@
 ---
 name: forge-thread
-description: "Runs one line of work end to end - classifies the ask as a feature, a debug, a refactor or a spec/research cut, brainstorms and mocks with the user, writes the spec and the implementation plan, dispatches forge-build for the work, dispatches forge-review for adversarial verification, converges or takes non-convergence to the user, and hands the reviewed head over. Use when a brief or kick arrives, when the user says brainstorm, spec, plan, grill, mock or 'take this feature', or when the session is a thread. Not for supervising other threads or merging (forge-orchestrate), not for writing the code inline (forge-build), not for running the review axes (forge-review)."
+description: "Runs one line of work end to end - classifies the ask as a feature or behaviour change, a debug, a refactor or a spec/research cut, brainstorms and mocks with the user, writes the spec and the implementation plan, dispatches forge-build for the work, dispatches forge-review for adversarial verification, converges or takes non-convergence to the user, and hands the reviewed head over. Use when a brief or kick arrives, when the user says brainstorm, spec, plan, grill, mock or 'take this feature', or when the session is a thread. Not for supervising other threads or merging (forge-orchestrate), not for writing the code inline (forge-build), not for running the review axes (forge-review)."
 ---
 
 # forge-thread
@@ -17,7 +17,7 @@ writes: the track line on the cut's row.
 
 ## Step 2
 
-Brainstorm, mock and grill with forge-brainstorming; for a UI change read forge-design-direction and forge-drawing-first, take tokens from forge-design-system, and use forge-dataviz when data is drawn; deliver a reviewable document with documents__hand_off from your own tree or a configured project `document_roots` entry - a document outside both is handed off by your orchestrator, or the project adds the root. When the work needs another project's agent, invoke forge-peer-handoff.
+Brainstorm, mock and grill with forge-brainstorming; for a UI change read forge-design-direction and forge-drawing-first, take tokens from forge-design-system, and use forge-dataviz when data is drawn; deliver a reviewable document with documents__hand_off: a spec or plan you write for review is placed under a configured project `document_roots` entry by absolute path and handed off by you; other material may come from your own tree, and a document outside both is handed off by your orchestrator, or the project adds the root. When the work needs another project's agent, invoke forge-peer-handoff.
 
 writes: the agreed direction, the mock and the hand-off.
 
