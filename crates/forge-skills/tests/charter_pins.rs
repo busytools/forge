@@ -1641,8 +1641,8 @@ fn the_charter_carries_the_zero_waits_goal() {
             "the thread hands a user ask over",
         ),
         (
-            "every unparked waiting row is answered, advanced, re-surfaced or raised as a \
-             user ask, never merely annotated",
+            "every unparked, unsnoozed waiting row is answered, advanced, re-surfaced or \
+             raised as a user ask, never merely annotated",
             "the drive's demand in the sweep paragraph",
         ),
         (

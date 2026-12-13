@@ -1953,7 +1953,8 @@ impl crate::Workspace {
     /// give its claim back: the domain's by-uuid record first (a routed
     /// delivery's, which the re-hold does not carry), the hold's own copy
     /// second. Every window/held-prompt ending path calls this once
-    /// (#3225, rule B's settlement corollary, P2).
+    /// (#3225, rule B's settlement corollary, P2). The seat's drive clock is
+    /// cleared with it: no successor carries an unrun held prompt.
     pub(crate) fn settle_held_prompt(
         &self,
         slot: &SessionSlot,
@@ -1972,6 +1973,9 @@ impl crate::Workspace {
         } else if let Some(claim) = hold_claim {
             claim.release(self);
         }
+        // A held prompt that will not run is not carried by any successor:
+        // the board clock must not assume one has it.
+        self.drive_clocks.lock().remove(slot);
     }
 
     /// Close `attempt`'s window, if it is still the seat's. **Owner-scoped**:

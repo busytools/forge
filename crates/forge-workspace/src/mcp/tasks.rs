@@ -916,13 +916,24 @@ fn waiting_json(wait: &forge_primitives::tasks::Waiting, compact: bool) -> serde
     // **A spent wait reads spent.** `expire_ask` leaves the wait on the
     // canceled row with this stamp, so a timer that ran cannot serialize
     // like one still ahead. The other wait markers - its start (`since`),
-    // the chase's own marker (`replan`) and the person's acts
-    // (`acknowledged_at`, `snoozed`) - stay off the echo: the board draws
-    // their effect as marks, and none is a field a caller writes.
+    // the chase's own marker (`replan`) and the person's seen stamp
+    // (`acknowledged_at`) - stay off the echo: the board draws their effect
+    // as marks, and none is a field a caller writes. The person's `snoozed`
+    // is the one echoed, below: an orchestrator reading the row can tell a
+    // quiet ask from an active one.
     if let Some(expired_at) = wait.expired_at
         && let Some(object) = waiting.as_object_mut()
     {
         object.insert("expired_at".to_owned(), serde_json::json!(fmt_rfc3339(expired_at)));
+    }
+    // The stored `Snooze` itself - `until`, whether a time or the row's next
+    // activity, and `since`; its only serialization failure is a pre-epoch
+    // instant, which a snooze minted from the clock cannot be.
+    if let Some(snoozed) = wait.snoozed
+        && let Ok(snoozed) = serde_json::to_value(snoozed)
+        && let Some(object) = waiting.as_object_mut()
+    {
+        object.insert("snoozed".to_owned(), snoozed);
     }
     waiting
 }
@@ -1491,8 +1502,8 @@ impl Tool for Wait {
                     "type": "string",
                     "description": "The words: what exactly is being waited for. For a user wait: \
                                     why it needs the user specifically, what is already decided, \
-                                    what is open, the recommendation in one word, what their \
-                                    answer changes, and the links to \
+                                    what is open, the recommendation in one word when one \
+                                    exists, what their answer changes, and the links to \
                                     read - a bare question with no why is its own failure, and \
                                     the flag exists to make the return cheap. Refused beside a \
                                     `kind: orchestrator` wait's `question`, which is the whole \
@@ -1997,8 +2008,8 @@ mod tests {
     };
     use crate::mcp::test_support::{block_text, text_of};
     use forge_primitives::tasks::{
-        AskKind, Attestation, Deadline, DefaultIfIgnored, Estimate, ReservedBy, TaskLink, Verify,
-        Waiting,
+        AskKind, Attestation, Deadline, DefaultIfIgnored, Estimate, ReservedBy, Snooze,
+        SnoozeUntil, TaskLink, Verify, Waiting,
     };
     use std::time::Duration;
 
@@ -3439,7 +3450,8 @@ mod tests {
             .to_owned();
         for clause in [
             "why it needs the user specifically, what is already decided, what is open, the \
-             recommendation in one word, what their answer changes, and the links to read",
+             recommendation in one word when one exists, what their answer changes, and the \
+             links to read",
             "a bare question with no why is its own failure",
             "A wait is a flag, not a stop",
             "unless the user asked for a stop",
@@ -4759,6 +4771,39 @@ mod tests {
                 "the compact wait carries {field} exactly as the whole record does: {compact}",
             );
         }
+    }
+
+    /// **The person's snooze is on the echo.** A deferred ask reads quiet:
+    /// the wait carries the stored `Snooze` itself - its `until` and the
+    /// `since` it was set at - so a reader can tell a snoozed ask from an
+    /// active one, and an unsnoozed wait carries no `snoozed` key at all.
+    #[test]
+    fn waiting_json_echoes_the_persons_snooze() {
+        let until = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let since = SystemTime::UNIX_EPOCH + Duration::from_secs(1_699_999_000);
+        let snoozed = waiting_json(
+            &Waiting {
+                snoozed: Some(Snooze { until: SnoozeUntil::At(until), since }),
+                ..user_wait()
+            },
+            false,
+        );
+        assert_eq!(
+            snoozed["snoozed"]["until"]["at"]["secs_since_epoch"].as_u64(),
+            Some(1_700_000_000),
+            "the snooze's until rides the echo: {snoozed}",
+        );
+        assert_eq!(
+            snoozed["snoozed"]["since"]["secs_since_epoch"].as_u64(),
+            Some(1_699_999_000),
+            "and the stamp it was set at: {snoozed}",
+        );
+
+        let awake = waiting_json(&Waiting { snoozed: None, ..user_wait() }, false);
+        assert!(
+            awake.get("snoozed").is_none(),
+            "an unsnoozed wait carries no snoozed key: {awake}",
+        );
     }
 
     /// **A deadline that has run says so.** `escalate` keeps the wait live

@@ -24,11 +24,11 @@
 //!
 //! The nudge carries those facts and one ask: move each now - continue it, hand
 //! it to a thread, answer, advance, re-surface, withdraw or park a wait, or
-//! raise a blocked row as a user ask - and say why for any that stays. A
-//! waiting row is answered, advanced, re-surfaced or raised as a user ask,
-//! never merely annotated. A wait on the user is a claim like any other: the
-//! drive names it so the orchestrator re-surfaces it at its next sweep or says
-//! why it stays.
+//! raise a blocked row as a user ask - and say why for any that stays. Every
+//! unparked, unsnoozed waiting row is answered, advanced, re-surfaced or raised
+//! as a user ask, never merely annotated. A wait on the user is a claim like
+//! any other: the drive names it so the orchestrator re-surfaces it at its next
+//! sweep or says why it stays.
 //!
 //! A live thread holding a wait on the orchestrator's answer or on the user is
 //! nudged directly, in a turn of its own, to message its orchestrator rather
@@ -453,8 +453,9 @@ impl Claims {
              move every one of these now - continue it, hand it to a thread, answer an \
              orchestrator wait, advance a dependency or resource wait, re-surface, withdraw or \
              park a user wait, or raise a blocked row as a user ask with `tasks__wait` \
-             `kind: user` - and say why for any that stays. A waiting row is answered, \
-             advanced, re-surfaced or raised as a user ask, never merely annotated.",
+             `kind: user` - and say why for any that stays. Every unparked, unsnoozed \
+             waiting row is answered, advanced, re-surfaced or raised as a user ask, never \
+             merely annotated.",
             facts.join("; ")
         )
     }
@@ -772,13 +773,20 @@ impl Workspace {
             if delivery.accepted() {
                 let held = matches!(&delivery, Delivery::Held);
                 let occupant_after = self.occupant(slot);
+                // A Some->Some move during the delivery means the successor
+                // connected and drained the hold already; any other read keeps
+                // the flag so the successor still adopts the claim.
+                let carrier_landed = matches!(
+                    (occupant.as_ref(), occupant_after.as_ref()),
+                    (Some(before), Some(after)) if before != after
+                );
                 let recovered = {
                     let mut clocks = self.drive_clocks.lock();
                     clocks.get_mut(slot).is_some_and(|clock| {
                         clock.last_nudge = Some(now);
                         clock.last_claim = Some(stamp);
-                        clock.last_occupant = occupant_after;
-                        clock.last_delivery_held = held;
+                        clock.last_delivery_held = held && !carrier_landed;
+                        clock.last_occupant = occupant_after.or(occupant.clone());
                         std::mem::replace(&mut clock.failing, false)
                     })
                 };
@@ -1081,13 +1089,20 @@ impl Workspace {
             if delivery.accepted() {
                 let held = matches!(&delivery, Delivery::Held);
                 let occupant_after = self.occupant(&orchestrator);
+                // A Some->Some move during the delivery means the successor
+                // connected and drained the hold already; any other read keeps
+                // the flag so the successor still adopts the claim.
+                let carrier_landed = matches!(
+                    (occupant.as_ref(), occupant_after.as_ref()),
+                    (Some(before), Some(after)) if before != after
+                );
                 let recovered = {
                     let mut clocks = self.drive_clocks.lock();
                     clocks.get_mut(&orchestrator).is_some_and(|clock| {
                         clock.last_nudge = Some(now);
                         clock.last_claim = Some(stamp);
-                        clock.last_occupant = occupant_after;
-                        clock.last_delivery_held = held;
+                        clock.last_delivery_held = held && !carrier_landed;
+                        clock.last_occupant = occupant_after.or(occupant.clone());
                         std::mem::replace(&mut clock.failing, false)
                     })
                 };
@@ -2311,6 +2326,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
         live_thread(&ws, "w-1");
         let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _trx = ws.install_testing_stub(&thread);
@@ -2333,7 +2349,8 @@ mod tests {
         let deliver = Recording::default();
 
         assert_eq!(pass(&ws, &deliver, 1_000), 0, "a snoozed wait is quiet");
-        assert!(deliver.seen.lock().is_empty(), "{:?}", deliver.seen.lock());
+        assert_eq!(pass(&ws, &deliver, 2_001), 1, "past the snooze, the holder speaks");
+        assert_eq!(deliver.seen.lock().len(), 1, "{:?}", deliver.seen.lock());
     }
 
     /// **A live thread holding a hand-over wait is not nudged.** Custody of
@@ -2748,6 +2765,26 @@ mod tests {
         assert_eq!(pass(&ws, &deliver, 1_120), 1, "the clock was dropped, so the claim is fresh");
     }
 
+    /// **A settled, unrun held prompt clears the seat's board clock.** The
+    /// hold will not run in any successor, so the drive must not treat the
+    /// seat as carrying the claim: its next pass speaks again.
+    #[test]
+    fn a_settled_unrun_held_prompt_clears_the_board_clock() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        ws.seed_test_task(answer_wait("t-1", thread.clone()));
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "the holder is nudged");
+        ws.settle_held_prompt(&thread, "some-uuid", None);
+        assert_eq!(pass(&ws, &deliver, 1_060), 1, "the clock is gone, so the claim is fresh");
+    }
+
     /// **A new occupant is nudged for the same claim.** A `/new` or a resume
     /// lands a new session id; the new occupant has not seen the claim the
     /// old one was sent, so the same claim speaks again.
@@ -2805,6 +2842,8 @@ mod tests {
         live_thread(&ws, "w-1");
         let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
         let _trx = ws.install_testing_stub(&thread);
+        ws.domain_session_for(&thread).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-1".to_owned()));
         ws.seed_test_task(answer_wait("t-1", thread.clone()));
         let deliver = HeldDouble::default();
 
@@ -2814,6 +2853,55 @@ mod tests {
         assert_eq!(pass(&ws, &deliver, 1_060), 0, "the successor carries it already");
         assert_eq!(pass(&ws, &deliver, 1_120), 0);
         assert_eq!(deliver.seen.lock().len(), 1, "and nothing was sent again");
+    }
+
+    /// A delivery that connects the seat's successor mid-delivery and holds
+    /// the words for it.
+    struct HeldAfterConnect {
+        ws: Arc<Workspace>,
+        thread: SessionSlot,
+        seen: Mutex<Vec<(SessionSlot, String)>>,
+    }
+
+    impl Deliver for HeldAfterConnect {
+        fn to_seat(&self, slot: &SessionSlot, text: &str) -> Delivery {
+            if slot == &self.thread {
+                self.ws.domain_session_for(&self.thread).expect("domain").lock().session_id =
+                    Some(forge_primitives::SessionId::new("occupant-2".to_owned()));
+            }
+            self.seen.lock().push((slot.clone(), text.to_owned()));
+            Delivery::Held
+        }
+    }
+
+    /// **A hold drained by a mid-delivery connect is not flagged.** The
+    /// successor connected inside the delivery and took the held words, so
+    /// its id is not a carrier to adopt later: the next occupant's own change
+    /// speaks again.
+    #[test]
+    fn a_held_delivery_with_a_mid_delivery_connect_is_not_flagged() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        ws.domain_session_for(&thread).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-1".to_owned()));
+        ws.seed_test_task(answer_wait("t-1", thread.clone()));
+        let deliver = HeldAfterConnect {
+            ws: Arc::clone(&ws),
+            thread: thread.clone(),
+            seen: Mutex::new(Vec::new()),
+        };
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "the held nudge is accepted");
+        assert_eq!(pass(&ws, &deliver, 1_060), 0, "the connected carrier's change is drained");
+        ws.domain_session_for(&thread).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-3".to_owned()));
+        assert_eq!(pass(&ws, &deliver, 1_060), 1, "the next occupant's change speaks again");
+        assert_eq!(deliver.seen.lock().len(), 2, "one delivery per accepted pass");
     }
 
     /// **A real occupant swap re-arms the claim at once.** A delivered (not
@@ -2833,6 +2921,45 @@ mod tests {
         ws.domain_session_for(&orchestrator()).expect("domain").lock().session_id =
             Some(forge_primitives::SessionId::new("occupant-2".to_owned()));
         assert_eq!(pass(&ws, &deliver, 1_060), 1, "the new occupant is nudged at once");
+    }
+
+    /// **An orchestrator's held nudge is not re-sent to the successor.** The
+    /// successor the hold names already carries the words, so the session id
+    /// that lands after it must not re-arm the claim.
+    #[test]
+    fn an_orchestrators_held_delivery_is_not_resent_to_the_successor() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        ws.domain_session_for(&orchestrator()).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-1".to_owned()));
+        ws.seed_test_task(task("t-1", TaskStatus::InProgress, Some(orchestrator())));
+        let deliver = HeldDouble::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "the held nudge is accepted");
+        ws.domain_session_for(&orchestrator()).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-2".to_owned()));
+        assert_eq!(pass(&ws, &deliver, 1_060), 0, "the successor carries it already");
+        assert_eq!(pass(&ws, &deliver, 1_120), 0);
+        assert_eq!(deliver.seen.lock().len(), 1, "and nothing was sent again");
+    }
+
+    /// **An orchestrator's first Connected is not a new occupant.** It stamps
+    /// the id of the occupant that ran the nudge already, so the clock adopts
+    /// it rather than re-arming the claim.
+    #[test]
+    fn an_orchestrators_first_connected_occupant_is_not_nudged() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        ws.seed_test_task(task("t-1", TaskStatus::InProgress, Some(orchestrator())));
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1);
+        ws.domain_session_for(&orchestrator()).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-1".to_owned()));
+        assert_eq!(pass(&ws, &deliver, 1_060), 0, "the occupant that ran it is adopted");
+        assert_eq!(pass(&ws, &deliver, 1_120), 0);
     }
 
     /// **A row in flight with no live owner is named.** A despawned thread's
