@@ -219,8 +219,7 @@
                 >{#if card.kind === 'look'}<Icon name="check" /> a look{:else}{card.kind}{/if}</span
               >
               <span class="w-ctx"
-                >{card.subject}{#if card.owner !== null}
-                  &middot; {card.owner}{/if}</span
+                >{card.subject}{#if card.owner !== null}{' \u{b7} '}{card.owner}{/if}</span
               >
               {#if card.class !== null}<span class="w-chip" title="the class a teaching settles"
                   >{card.class}</span

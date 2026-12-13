@@ -847,7 +847,10 @@ button.b-epic-pill { cursor: pointer; }
 .w-line .w-who {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.w-gone { color: var(--bad); }
+/* A dead owner is a state, not a link: it takes the bad tone and no hover
+   underline, at a specificity the shared `.w-who` link rule cannot beat. */
+.w-line .w-who.w-gone { color: var(--bad); }
+.w-line .w-who.w-gone:hover { text-decoration: none; }
 .w-line .age-r {
   margin: 0; text-align: right; white-space: nowrap;
   font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
