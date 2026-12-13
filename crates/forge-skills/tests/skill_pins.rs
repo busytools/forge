@@ -1326,6 +1326,7 @@ fn the_thread_skill_gates_the_plan_approval_and_fixes_run_the_full_chain() {
         "and the skills you ran, one line per stage, naming any stage you skipped",
         "a spec or plan you write for review is placed under a configured project \
          `document_roots` entry by absolute path and handed off by you",
+        "other material may come from your own tree",
     ] {
         assert!(thread.contains(clause), "the thread skill drops '{clause}'");
     }
@@ -1343,8 +1344,9 @@ fn the_thread_skill_gates_the_plan_approval_and_fixes_run_the_full_chain() {
 fn no_shipped_skill_offers_a_lite_track() {
     for skill in shipped_skills() {
         for (file, contents) in skill.files {
+            let lower = contents.to_lowercase();
             assert!(
-                !contents.to_lowercase().contains("lite track"),
+                !lower.contains("lite track") && !lower.contains("lite-track"),
                 "{}/{} still names a lite track",
                 skill.name,
                 file,

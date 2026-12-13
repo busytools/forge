@@ -1608,7 +1608,16 @@ fn the_orchestrator_charter_carries_the_cut_workflow() {
             "your board, schedule, incident and close duties are unchanged",
             "the acts list cannot be read as the orchestrator's whole job",
         ),
-        ("NO running tests", "the boundary matches the never-test rule at full strength"),
+        (
+            "NO running tests, and NO live service mutation",
+            "the boundary matches the never-test rule at full strength",
+        ),
+        ("links the plan and its audit on the row", "the plan step links the plan and its audit"),
+        (
+            "where the plan is handed off as a reviewable document, the user's approval of \
+             that document is the plan's approval",
+            "a document hand-off's approval is the plan's approval",
+        ),
         (
             "the ask in one paragraph, the acceptance criteria, the scope boundary, the \
              non-goals and the project's constraints",
