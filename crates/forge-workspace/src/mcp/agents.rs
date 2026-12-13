@@ -699,7 +699,7 @@ impl Tool for Spawn {
          runs `forge-brainstorming` (grill the user: concrete options, \
          recommendations, edge cases, UX) -> `forge-spec` (numbered \
          acceptance criteria, the test that proves each, non-goals) -> \
-         `forge-writing-plans` -> the user approves the plan IN THE THREAD \
+         `forge-writing-plans` -> `forge-plan-audit` -> the user approves the thread's implementation plan IN THE THREAD \
          -> `forge-build` (TDD, file-disjoint subagents, targeted checks, \
          GPG commits) -> `forge-review` (fresh adversarial lenses + judge) \
          -> the reviewed head handed back. A bugfix runs the same chain: \
@@ -870,7 +870,7 @@ impl Tool for Spawn {
                     runs `forge-brainstorming` (grill the user: concrete options, \
                     recommendations, edge cases, UX) -> `forge-spec` (numbered \
                     acceptance criteria, the test that proves each, non-goals) -> \
-                    `forge-writing-plans` -> the user approves the plan IN THE THREAD \
+                    `forge-writing-plans` -> `forge-plan-audit` -> the user approves the thread's implementation plan IN THE THREAD \
                     -> `forge-build` (TDD, file-disjoint subagents, targeted checks, \
                     GPG commits) -> `forge-review` (fresh adversarial lenses + judge) \
                     -> the reviewed head handed back. A bugfix runs the same chain: \
@@ -1970,7 +1970,8 @@ mod tests {
             "the brief carries no design decisions and no code, because the orchestrator does \
              not decide the design",
             "NAME THE WHOLE CHAIN, SKILL PER STAGE",
-            "`forge-writing-plans` -> the user approves the plan IN THE THREAD",
+            "`forge-writing-plans` -> `forge-plan-audit` -> the user approves the thread's \
+             implementation plan IN THE THREAD",
             "`forge-brainstorming` (grill the user: concrete options, recommendations, edge \
              cases, UX)",
             "`forge-spec` (numbered acceptance criteria, the test that proves each, non-goals)",

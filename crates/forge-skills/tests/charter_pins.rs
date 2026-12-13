@@ -1608,8 +1608,13 @@ fn the_orchestrator_charter_carries_the_cut_workflow() {
             "the brief's exclusions and their reason are pinned",
         ),
         (
-            "`forge-writing-plans` -> the user approves the plan IN THE THREAD",
-            "the approval point is the plan in the thread",
+            "`forge-writing-plans` -> `forge-plan-audit` -> the user approves the thread's \
+             implementation plan IN THE THREAD",
+            "the approval point is the thread's implementation plan, audited first",
+        ),
+        (
+            "the thread readiness-audits the plan with `forge-plan-audit`",
+            "the plan audit names its owner and its skill",
         ),
         (
             "`forge-brainstorming` (grill the user: concrete options, recommendations, edge \
