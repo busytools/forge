@@ -896,11 +896,11 @@ pub struct Workspace {
     /// prove the write is bound to the generation that was read (#3284).
     #[cfg(any(test, feature = "testing"))]
     pub(crate) slack_edit_settle_gate: Mutex<Option<Box<dyn FnMut() + Send>>>,
-    /// The per-orchestrator clock of the injected board sweep, keyed by the
-    /// orchestrator's slot. In memory only, so a restart re-arms every orchestrator:
-    /// the sweep is a moment, not a schedule the store should own.
-    /// `pub(crate)` so the impl block in [`crate::drive`] can
-    /// reach it.
+    /// The drive's clocks, keyed by seat slot: the orchestrator's clock plus
+    /// each waiting thread's while it holds a reach-out. In memory only, so a
+    /// restart re-arms every seat: the drive is a moment, not a schedule the
+    /// store should own. `pub(crate)` so the impl block in [`crate::drive`]
+    /// can reach it.
     pub(crate) drive_clocks: Mutex<HashMap<SessionSlot, crate::drive::DriveClock>>,
     /// One claim per composed thread-worktree path, held while a spawn's
     /// ensure/insert or a despawn's removal is in flight. The live

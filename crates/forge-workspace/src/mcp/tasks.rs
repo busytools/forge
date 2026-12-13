@@ -1422,9 +1422,11 @@ impl Tool for Wait {
          whose class a policy note already settles is refused with the note quoted. A `due` \
          duration with a `default` - escalate, expire or reask - gives an ask on the person a \
          deadline whose NAMED default runs when it passes; the two arrive together, there is no \
-         approve default, and every other wait refuses the pair. An unparked ask on the user \
-         carries its recommendation in one word in `detail`, and the orchestrator re-surfaces \
-         it at each board sweep until it is answered, withdrawn or parked; a look carries no \
+         approve default, and every other wait refuses the pair. A user wait that the \
+         orchestrator has not parked (`parked: true`, its recorded deferral) carries its \
+         recommendation in one word in `detail`, and the orchestrator re-surfaces it at each \
+         board sweep - at session start, on a drive nudge, and on demand - until it is \
+         answered, withdrawn or parked. A look, the `verify: user` gate's wait, carries no \
          recommendation. Acknowledge and snooze are the \
          person's own acts on the board, never tools. A look is not this door's: it is the \
          verify gate's, minted by a `verify: \"user\"` row's completion or by moving that \
@@ -1450,8 +1452,9 @@ impl Tool for Wait {
          the user's look has not ended, so the chain keeps waiting until the user approves it. \
          The waiting row is not itself waiting on the user: a row's `verify: user` gates its own \
          completion, not its dependency wait, so the row stays movable and deletable. A blocked \
-         row is never a parking spot: park it here and the thread's one row in progress moves \
-         to ready work; a thread holds exactly one row it is actively acting on. Only the \
+         row is never a parking spot: put it in waiting here and take up ready work; a \
+         thread holds exactly one row it is actively acting on. (`parked: true` is the \
+         orchestrator's recorded deferral, not this move.) Only the \
          orchestrator raises a user ask: a thread that believes the call is the person's hands it to its \
          orchestrator. A wait on the user that has gone moot is withdrawn, not stranded: a orchestrator cancels \
          the row with the reason it goes away (`tasks__update`, `detail`), and the row records \
@@ -3591,10 +3594,12 @@ mod tests {
     fn the_wait_description_carries_the_zero_waits_rules() {
         let wait = Wait { facade: MockTasksFacade::new().into_arc(), slot: orchestrator_slot() };
         for clause in [
-            "An unparked ask on the user carries its recommendation in one word in `detail`",
-            "re-surfaces it at each board sweep until it is answered, withdrawn or parked",
-            "a look carries no recommendation",
+            "A user wait that the orchestrator has not parked (`parked: true`, its recorded \
+             deferral) carries its recommendation in one word in `detail`",
+            "re-surfaces it at each board sweep",
+            "A look, the `verify: user` gate's wait, carries no recommendation",
             "A blocked row is never a parking spot",
+            "put it in waiting here and take up ready work",
             "a thread holds exactly one row it is actively acting on",
             "messages its orchestrator about the wait in the same turn",
             "a waiting state is never a resting state",

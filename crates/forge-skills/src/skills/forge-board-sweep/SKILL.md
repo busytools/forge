@@ -17,24 +17,30 @@ writes: the working set.
 
 ## Step 2
 
-Settle user waits through one door: the board's wait surface.
+Settle user waits through one door: the board's wait surface - attest a look the user already gave, withdraw a moot ask with a reason, park a wait the user deferred, or leave a genuine decision for the user and name it. Re-surface every unparked user ask at each sweep until it is answered, withdrawn or parked.
 
 writes: the answered waits.
 
 ## Step 3
 
-Answer `kind: orchestrator` waits, except a hand-over wait (a `kind: orchestrator` wait with no question): leave it waiting; complete the row at the cut's merge, or cancel it with the close's verdict (a completed row with no children and no epic above it is deleted then).
+Advance every dependency or resource wait - move its blocker or resource, or say why it stays.
+
+writes: the advanced waits.
+
+## Step 4
+
+Answer `kind: orchestrator` waits, except a hand-over wait (a `kind: orchestrator` wait with no question): leave it waiting; report it held; complete the row at the cut's merge, or cancel it with the close's verdict (a completed row with no children and no epic above it is deleted then).
 
 writes: the replies and the row moves.
 
-## Step 4
+## Step 5
 
 Close to_close epics.
 
 writes: the closed trees.
 
-## Step 5
+## Step 6
 
-Report one line: rows moved, waits answered, hand-over waits held, epics closed, the next three backlog rows.
+Report one line: rows moved, waits answered, waits advanced, hand-over waits held, epics closed, the next three backlog rows.
 
 writes: the sweep line.

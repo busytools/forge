@@ -141,10 +141,15 @@ fn the_board_sweep_skill_holds_a_hand_over_wait() {
     let body = body("forge-board-sweep").expect("the board sweep ships SKILL.md");
     for clause in [
         "except a hand-over wait (a `kind: orchestrator` wait with no question)",
-        "leave it waiting; complete the row at the cut's merge, or cancel it with the \
-         close's verdict",
+        "leave it waiting; report it held",
+        "complete the row at the cut's merge, or cancel it with the close's verdict",
         "a completed row with no children and no epic above it is deleted then",
         "hand-over waits held",
+        "Re-surface every unparked user ask at each sweep until it is answered, withdrawn or \
+         parked",
+        "Advance every dependency or resource wait - move its blocker or resource, or say why \
+         it stays",
+        "waits advanced",
     ] {
         assert!(
             body.contains(clause),

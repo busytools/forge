@@ -546,26 +546,24 @@ impl Workspace {
         labels
     }
 
-    /// Whether the thread in `slot` will run a row it holds: its registry
-    /// entry is spawning, running or restarting (the heal is resuming it). A
-    /// failed entry will not, and its row is an in-flight row with no live
-    /// owner.
-    pub(crate) fn thread_will_run(&self, slot: &SessionSlot) -> bool {
-        let key = self
-            .list_projects()
+    /// The slots of `project`'s threads that will run a row they hold:
+    /// spawning, running or restarting. One registry read for a whole pass.
+    pub(crate) fn thread_slots_will_run(&self, project: &str) -> Vec<SessionSlot> {
+        let key =
+            self.list_projects().into_iter().find(|view| view.name == project).map(|view| view.key);
+        let Some(key) = key else { return Vec::new() };
+        self.list_live_threads(&key)
             .into_iter()
-            .find(|view| view.name == slot.project())
-            .map(|view| view.key);
-        let Some(key) = key else { return false };
-        self.list_live_threads(&key).iter().any(|entry| {
-            &entry.slot == slot
-                && matches!(
+            .filter(|entry| {
+                matches!(
                     entry.status,
                     forge_primitives::ThreadLiveness::Spawning
                         | forge_primitives::ThreadLiveness::Running
                         | forge_primitives::ThreadLiveness::Restarting
                 )
-        })
+            })
+            .map(|entry| entry.slot)
+            .collect()
     }
 
     /// Live threads of `project` whose turn has ended with a Pending or
@@ -629,16 +627,17 @@ impl Workspace {
         now: SystemTime,
         threshold_secs: u64,
     ) -> Vec<String> {
+        let will_run = self.thread_slots_will_run(project);
         self.tasks_for_project(project)
             .into_iter()
             .filter(|task| matches!(task.status, TaskStatus::Pending | TaskStatus::InProgress))
             .filter(|task| task.reserved.is_none())
             .filter(|task| match task.owner.as_ref() {
                 Some(owner) if owner.is_orchestrator() => false,
-                Some(owner) => !self.thread_will_run(owner),
+                Some(owner) => !will_run.contains(owner),
                 None => task.status == TaskStatus::InProgress,
             })
-            .filter(|task| untouched_secs(task.updated_at, now, threshold_secs) >= threshold_secs)
+            .filter(|task| untouched_secs(task.updated_at, now, threshold_secs) > threshold_secs)
             .map(|task| task.subject.clone())
             .collect()
     }

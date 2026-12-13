@@ -456,10 +456,11 @@ fn the_orchestrator_charter_requires_the_stage_skill_and_the_dispatch_list() {
         ),
         (
             "except a hand-over wait (a `kind: orchestrator` wait with no question), \
-             which is not a question - leave it waiting; advance every dependency or \
-             resource wait - move its blocker or resource, or say why it stays; complete \
-             the row at the cut's merge, or cancel it with the close's verdict (a completed \
-             row with no children and no epic above it is deleted then)",
+             which is not a question - leave it waiting; report it held; advance every \
+             unparked dependency or resource wait - move its blocker or resource, or say \
+             why it stays; complete the row at the cut's merge, or cancel it with the \
+             close's verdict (a completed row with no children and no epic above it is \
+             deleted then)",
             "a hand-over wait is not a question the sweep answers",
         ),
         (
@@ -1592,7 +1593,12 @@ fn the_charter_carries_the_zero_waits_goal() {
             "the goal's meaning: an owed ask or look is expected, not an unattended wait",
         ),
         (
-            "every sweep answers or advances every orchestrator, dependency and resource wait",
+            "a hand-over wait is expected while its cut is open",
+            "a hand-over wait is expected while its cut is open",
+        ),
+        (
+            "every sweep answers or advances every unparked orchestrator, dependency and \
+             resource wait",
             "the waiting set is the work queue",
         ),
         (
@@ -1610,8 +1616,8 @@ fn the_charter_carries_the_zero_waits_goal() {
         ),
         ("a parked wait is left alone", "a parked wait is not re-surfaced"),
         (
-            "Present the user's open asks together in your line, one row per ask, rather \
-             than scattering them across rows",
+            "Present the user's open asks together in your report line, one item per ask, \
+             and keep each ask on its own board row",
             "the batch rule",
         ),
         (
@@ -1629,8 +1635,8 @@ fn the_charter_carries_the_zero_waits_goal() {
             "the thread hands a user ask over",
         ),
         (
-            "every waiting row is answered, advanced, re-surfaced or raised as a user ask, \
-             never merely annotated",
+            "every unparked waiting row is answered, advanced, re-surfaced or raised as a \
+             user ask, never merely annotated",
             "the drive's demand in the sweep paragraph",
         ),
         (
