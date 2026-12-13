@@ -843,10 +843,14 @@ button.b-epic-pill { cursor: pointer; }
 }
 /* The owner cell yields like its neighbours: a thread label is a reader's
    own words and can be long, and it must never push the age out of the
-   line. The label rides the title. */
+   line. **The label clips inside the cell, never the cell itself**: the
+   dead owner's `gone` sits after the clipped span, so a long label
+   ellipsizes while the state word always draws. */
 .w-line .w-who {
-  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  display: inline-flex; align-items: baseline; gap: 4px;
+  min-width: 0; white-space: nowrap;
 }
+.w-line .w-who-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* A dead owner is a state, not a link: it takes the bad tone and no hover
    underline, at a specificity the shared `.w-who` link rule cannot beat. */
 .w-line .w-who.w-gone { color: var(--bad); }

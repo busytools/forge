@@ -2259,6 +2259,10 @@ describe("the window's ask kinds and its attention", () => {
     );
     expect(dead?.textContent).toContain('vanished gone');
     expect(dead?.querySelector('.w-gone'), 'the gone owner wears the gone mark').not.toBeNull();
+    // The state word sits outside the clipped label, so a long label can
+    // never ellipsize `gone` away.
+    expect(dead?.querySelector('.w-who-n')?.textContent).toBe('vanished');
+    expect(dead?.querySelector('.w-gone')?.getAttribute('title')).toBe('vanished gone');
     // The line is the door onto the row's own page, where the dossier is.
     line.querySelector<HTMLButtonElement>('.t')?.click();
     flushSync();

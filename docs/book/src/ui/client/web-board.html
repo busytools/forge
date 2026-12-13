@@ -238,8 +238,10 @@
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .w-line .w-who {
-  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  display: inline-flex; align-items: baseline; gap: 4px;
+  min-width: 0; white-space: nowrap;
 }
+.w-line .w-who-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .w-line .w-who.w-gone { color: var(--bad); }
 .w-line .w-who.w-gone:hover { text-decoration: none; }
 .w-line .age-r {

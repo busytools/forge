@@ -32,13 +32,18 @@
   >
   {#if who !== null}
     {#if who.live && who.href !== null}
-      <a class="w-who" href={who.href} title={who.label}>{who.label}</a>
+      <a class="w-who" href={who.href} title={who.label}><span class="w-who-n">{who.label}</span></a
+      >
     {:else if who.live}
-      <span class="w-who" title={who.label}>{who.label}</span>
+      <span class="w-who" title={who.label}><span class="w-who-n">{who.label}</span></span>
     {:else}
       <!-- An owner with no session behind it is named, never passed off as
-           holding the row. -->
-      <span class="w-who w-gone" title={who.label}>{who.label} gone</span>
+           holding the row. **The state word sits outside the clipped label**:
+           a long label may ellipsize, `gone` never does, so the state is
+           carried in words however narrow the line gets. -->
+      <span class="w-who w-gone" title="{who.label} gone"
+        ><span class="w-who-n">{who.label}</span> gone</span
+      >
     {/if}
   {:else if reason !== null}
     <!-- The reason clips at a narrow width; the whole of it rides the title,
