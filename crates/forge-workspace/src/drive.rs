@@ -103,8 +103,9 @@ pub(crate) struct DriveClock {
     /// held prompt is drained to its successor or settled unrun, matched by
     /// [`Self::last_uuid`].
     pub(crate) last_delivery_held: bool,
-    /// The prompt id the last accepted delivery was made under, so the
-    /// clock can recognise that prompt being drained or settled.
+    /// The prompt id the drive stamped before dispatching its last delivery,
+    /// matched by a drain or settle of that prompt. The next dispatch
+    /// overwrites it whether or not the delivery was accepted.
     pub(crate) last_uuid: Option<String>,
     /// The prompt id [`Self::last_delivery_held`]'s successor drained inside
     /// the delivery itself, before the accepted write ran. That write merges
@@ -2995,6 +2996,72 @@ mod tests {
         assert_eq!(deliver.seen.lock().len(), 2, "one delivery per accepted pass");
     }
 
+    /// A delivery that carries the hold to a successor inside the delivery
+    /// itself: the successor connects and the prompt is drained before the
+    /// accepted write runs.
+    struct CarriesInsideDelivery {
+        ws: Arc<Workspace>,
+        thread: SessionSlot,
+        seen: Mutex<Vec<(SessionSlot, String)>>,
+    }
+
+    impl Deliver for CarriesInsideDelivery {
+        fn to_seat(&self, slot: &SessionSlot, text: &str) -> Delivery {
+            self.seen.lock().push((slot.clone(), text.to_owned()));
+            Delivery::Held
+        }
+
+        fn to_seat_with_id(&self, slot: &SessionSlot, text: &str, uuid: &str) -> Delivery {
+            if slot == &self.thread {
+                self.ws.domain_session_for(&self.thread).expect("domain").lock().session_id =
+                    Some(forge_primitives::SessionId::new("occupant-2".to_owned()));
+                self.ws.held_prompt_carried(&self.thread, uuid);
+            }
+            self.seen.lock().push((slot.clone(), text.to_owned()));
+            Delivery::Held
+        }
+    }
+
+    /// **A hold drained inside the delivery stays answered.** The successor
+    /// connected and took the prompt before the accepted write ran; the
+    /// clock's merge must keep the carrier's occupant and the answered hold
+    /// rather than overwrite them with the delivery's own snapshot. The
+    /// pre-stamped id is what lets the drain find the clock at all.
+    #[test]
+    fn a_mid_delivery_carry_keeps_the_hold_answered() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        ws.domain_session_for(&thread).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-1".to_owned()));
+        ws.seed_test_task(answer_wait("t-1", thread.clone()));
+        let deliver = CarriesInsideDelivery {
+            ws: Arc::clone(&ws),
+            thread: thread.clone(),
+            seen: Mutex::new(Vec::new()),
+        };
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "the held nudge is accepted");
+        let (held, occupant) = {
+            let clocks = ws.drive_clocks.lock();
+            let clock = clocks.get(&thread).expect("the thread's clock");
+            (clock.last_delivery_held, clock.last_occupant.clone())
+        };
+        assert!(!held, "the mid-delivery drain answered the hold");
+        assert_eq!(
+            occupant.as_ref().map(forge_primitives::SessionId::as_str),
+            Some("occupant-2"),
+            "the carrier's occupant, not the pre-delivery one, is recorded",
+        );
+        ws.domain_session_for(&thread).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-3".to_owned()));
+        assert_eq!(pass(&ws, &deliver, 1_060), 1, "the later occupant's change is a real one");
+    }
+
     /// **A carried id the clock never held leaves it alone.** The drain names
     /// the prompt it carries, so an id the clock did not record is a
     /// different prompt: the outstanding hold stays held and the next pass
@@ -3054,6 +3121,53 @@ mod tests {
         ws.domain_session_for(&thread).expect("domain").lock().session_id =
             Some(forge_primitives::SessionId::new("occupant-2".to_owned()));
         assert_eq!(pass(&ws, &deliver, 1_060), 1, "the next occupant's change speaks again");
+    }
+
+    /// A delivery that records the prompt id it is handed: only
+    /// `to_seat_with_id` records, so a caller that reached `to_seat` would
+    /// leave the record empty.
+    #[derive(Default)]
+    struct RecordsId {
+        seen: Mutex<Vec<String>>,
+    }
+
+    impl Deliver for RecordsId {
+        fn to_seat(&self, _slot: &SessionSlot, _text: &str) -> Delivery {
+            Delivery::Delivered
+        }
+
+        fn to_seat_with_id(&self, _slot: &SessionSlot, _text: &str, uuid: &str) -> Delivery {
+            self.seen.lock().push(uuid.to_owned());
+            Delivery::Delivered
+        }
+    }
+
+    /// **The thread nudge reaches the delivery through its stamped id.** The
+    /// clock records the id it stamped before delivering, and the delivery
+    /// is handed that same id through `to_seat_with_id` - not the id-less
+    /// `to_seat` - so a settle or drain can recognise the prompt later.
+    #[test]
+    fn a_thread_nudge_carries_its_stamped_prompt_id() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        ws.seed_test_task(answer_wait("t-1", thread.clone()));
+        let deliver = RecordsId::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "the holder is nudged");
+        let recorded = deliver.seen.lock().clone();
+        assert_eq!(recorded.len(), 1, "the nudge took the id-carrying delivery");
+        let uuid = ws
+            .drive_clocks
+            .lock()
+            .get(&thread)
+            .and_then(|clock| clock.last_uuid.clone())
+            .expect("the clock records its prompt id");
+        assert_eq!(recorded[0], uuid, "the delivery was handed the id the clock stamps");
     }
 
     /// A delivery that finds the seat's session id gone mid-dispatch: the

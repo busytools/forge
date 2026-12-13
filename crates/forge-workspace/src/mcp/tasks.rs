@@ -4768,6 +4768,12 @@ mod tests {
                 period_secs: None,
             }),
             expired_at: Some(at),
+            // A 2023 instant: lapsed at the read's own clock, so the
+            // compact row's `active` is the liveness answer there too.
+            snoozed: Some(Snooze {
+                until: SnoozeUntil::At(at),
+                since: SystemTime::UNIX_EPOCH + Duration::from_secs(1_699_999_000),
+            }),
             ..user_wait()
         });
         let whole = board_row_to_json(&row);
@@ -4796,6 +4802,10 @@ mod tests {
                 "the compact wait carries {field} exactly as the whole record does: {compact}",
             );
         }
+        assert_eq!(
+            compact["waiting"]["snoozed"]["active"], false,
+            "the compact row's lapsed snooze reads quiet: {compact}",
+        );
     }
 
     /// **The person's snooze is on the echo, as live state.** A deferred ask
@@ -4881,8 +4891,10 @@ mod tests {
 
     /// **`task_to_json` hands the snooze check the row's stamp and the
     /// read's clock, in that order.** The echo's `active` is the comparison
-    /// between them, and this call site is the only place the pair is
-    /// chosen: swapped, a lapsed deferral on an old row reads as live.
+    /// between them: swapped, a lapsed deferral on an old row reads as live.
+    /// The pair is chosen at two sites - here, and `board_row_compact`,
+    /// which reads at `SystemTime::now()` - and
+    /// `the_compact_and_whole_waits_are_one_shape` pins the compact side.
     #[test]
     fn task_to_json_reports_the_live_snooze() {
         let task = Task {
