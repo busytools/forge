@@ -1954,7 +1954,9 @@ impl crate::Workspace {
     /// delivery's, which the re-hold does not carry), the hold's own copy
     /// second. Every window/held-prompt ending path calls this once
     /// (#3225, rule B's settlement corollary, P2). The seat's drive clock is
-    /// cleared with it: no successor carries an unrun held prompt.
+    /// cleared with it when it carries this prompt's id: no successor
+    /// carries an unrun held prompt, and a settle of any other prompt
+    /// leaves the clock alone.
     pub(crate) fn settle_held_prompt(
         &self,
         slot: &SessionSlot,
@@ -1974,8 +1976,29 @@ impl crate::Workspace {
             claim.release(self);
         }
         // A held prompt that will not run is not carried by any successor:
-        // the board clock must not assume one has it.
-        self.drive_clocks.lock().remove(slot);
+        // the board clock must not assume one has it. Only this prompt's
+        // clock entry is cleared - a settle of an id the clock never held
+        // leaves it.
+        let mut clocks = self.drive_clocks.lock();
+        if clocks.get(slot).is_some_and(|clock| clock.last_uuid.as_deref() == Some(uuid)) {
+            clocks.remove(slot);
+        }
+    }
+
+    /// A held prompt was drained to its successor and runs there: the board
+    /// clock's hold is answered, and the occupant that took it is recorded
+    /// so a later change is a real one.
+    pub(crate) fn held_prompt_carried(&self, slot: &SessionSlot, uuid: &str) {
+        // Read the occupant before taking the clocks lock, so the domain
+        // lock is never held across it.
+        let occupant = self.occupant(slot);
+        let mut clocks = self.drive_clocks.lock();
+        if let Some(clock) = clocks.get_mut(slot)
+            && clock.last_uuid.as_deref() == Some(uuid)
+        {
+            clock.last_delivery_held = false;
+            clock.last_occupant = occupant;
+        }
     }
 
     /// Close `attempt`'s window, if it is still the seat's. **Owner-scoped**:

@@ -464,8 +464,8 @@ fn the_orchestrator_charter_requires_the_stage_skill_and_the_dispatch_list() {
             "except a hand-over wait (a `kind: orchestrator` wait with no question), \
              which is not a question - leave it waiting; report it held; advance every \
              unparked dependency or resource wait - move its blocker or resource, or say \
-             why it stays; complete the row at the cut's merge, or cancel it with the \
-             close's verdict (a completed row with no children and no epic above it is \
+             why it stays; complete the hand-over row at the cut's merge, or cancel it with \
+             the close's verdict (a completed row with no children and no epic above it is \
              deleted then)",
             "a hand-over wait is not a question the sweep answers",
         ),
@@ -1642,7 +1642,8 @@ fn the_charter_carries_the_zero_waits_goal() {
         ),
         (
             "every unparked, unsnoozed waiting row is answered, advanced, re-surfaced or \
-             raised as a user ask, never merely annotated",
+             raised as a user ask, never merely annotated; a hand-over wait is held only to \
+             its cut's merge or close",
             "the drive's demand in the sweep paragraph",
         ),
         (

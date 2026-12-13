@@ -1715,6 +1715,10 @@ impl SessionTask {
                         format!("a prompt held for a successor could not be delivered: {first}"),
                     );
                 }
+            } else {
+                // The successor took the prompt and runs it: the board
+                // clock's hold is answered.
+                workspace.held_prompt_carried(key, &uuid);
             }
         }
     }

@@ -17,7 +17,7 @@ writes: the working set.
 
 ## Step 2
 
-Settle user waits through one door: the board's wait surface - attest a look the user already gave, withdraw a moot ask with a reason, park a wait the user deferred, or leave a genuine decision for the user and name it. Re-surface every unparked, unsnoozed user ask at each sweep until it is answered, withdrawn, parked or snoozed.
+Settle every unparked, unsnoozed user wait through one door: the board's wait surface - attest a look the user already gave, withdraw a moot ask with a reason, park a wait the user deferred, or leave a genuine decision for the user and name it. Re-surface every unparked, unsnoozed user ask at each sweep until it is answered, withdrawn, parked or snoozed.
 
 writes: the answered waits.
 

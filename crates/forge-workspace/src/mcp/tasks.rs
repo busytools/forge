@@ -23,7 +23,9 @@ use std::time::SystemTime;
 use forge_sdk::mcp::server::McpServerBuilder;
 use forge_sdk::mcp::tool::{Tool, ToolInput, ToolOutput, ToolOutputBlock};
 
-use forge_primitives::tasks::{LinkKind, Task, TaskId, TaskStatus, WaitingKind};
+use forge_primitives::tasks::{
+    LinkKind, SnoozeUntil, Task, TaskId, TaskStatus, Waiting, WaitingKind,
+};
 
 use crate::SessionSlot;
 use crate::mcp::tasks::facade::{AskDraft, TaskDraft, TaskPatch, TasksError, TasksFacade};
@@ -146,7 +148,10 @@ fn task_to_json(task: &Task) -> serde_json::Value {
     // the deadline a call just wrote are confirmed by the answer itself
     // rather than a second read.
     if let Some(wait) = &task.waiting_on {
-        map.insert("waiting".to_owned(), waiting_json(wait, false));
+        map.insert(
+            "waiting".to_owned(),
+            waiting_json(wait, false, task.updated_at, SystemTime::now()),
+        );
     }
     if let Some(evidence) = &task.evidence {
         map.insert(
@@ -878,7 +883,12 @@ fn mark_names(marks: crate::board::Marks) -> Vec<&'static str> {
 /// ask it names, and the deadline it carries. `compact` is the list
 /// row's size: it leaves the words out, because the List description
 /// reserves the detail prose for `detail: true` and tasks__get.
-fn waiting_json(wait: &forge_primitives::tasks::Waiting, compact: bool) -> serde_json::Value {
+fn waiting_json(
+    wait: &Waiting,
+    compact: bool,
+    updated_at: SystemTime,
+    now: SystemTime,
+) -> serde_json::Value {
     let mut waiting = serde_json::json!({
         "kind": wait.kind.map(waiting_kind_str),
         "on": wait.on.as_ref().map(TaskId::as_str),
@@ -926,14 +936,26 @@ fn waiting_json(wait: &forge_primitives::tasks::Waiting, compact: bool) -> serde
     {
         object.insert("expired_at".to_owned(), serde_json::json!(fmt_rfc3339(expired_at)));
     }
-    // The stored `Snooze` itself - `until`, whether a time or the row's next
-    // activity, and `since`; its only serialization failure is a pre-epoch
-    // instant, which a snooze minted from the clock cannot be.
+    // **The person's snooze reads its live state.** The echo carries the
+    // live state and RFC3339 instants, mirroring the wait's other times:
+    // `until` - a time or `"activity"` - `since`, and `active`, whether the
+    // deferral still holds at the read's clock, so a reader can tell a quiet
+    // ask from an active one without deriving it from marks.
     if let Some(snoozed) = wait.snoozed
-        && let Ok(snoozed) = serde_json::to_value(snoozed)
         && let Some(object) = waiting.as_object_mut()
     {
-        object.insert("snoozed".to_owned(), snoozed);
+        let until = match snoozed.until {
+            SnoozeUntil::At(at) => serde_json::json!({ "at": fmt_rfc3339(at) }),
+            SnoozeUntil::Activity => serde_json::json!("activity"),
+        };
+        object.insert(
+            "snoozed".to_owned(),
+            serde_json::json!({
+                "until": until,
+                "since": fmt_rfc3339(snoozed.since),
+                "active": crate::tasks::snooze_active(wait, updated_at, now),
+            }),
+        );
     }
     waiting
 }
@@ -985,7 +1007,10 @@ fn board_row_compact(row: &crate::board::BoardRow) -> serde_json::Value {
     }
     map.insert("marks".to_owned(), serde_json::json!(mark_names(row.marks)));
     if let Some(wait) = &task.waiting_on {
-        map.insert("waiting".to_owned(), waiting_json(wait, true));
+        map.insert(
+            "waiting".to_owned(),
+            waiting_json(wait, true, task.updated_at, SystemTime::now()),
+        );
     }
     if let Some(evidence) = &task.evidence {
         map.insert("evidence".to_owned(), serde_json::json!(evidence_state(evidence)));
@@ -4773,33 +4798,81 @@ mod tests {
         }
     }
 
-    /// **The person's snooze is on the echo.** A deferred ask reads quiet:
-    /// the wait carries the stored `Snooze` itself - its `until` and the
-    /// `since` it was set at - so a reader can tell a snoozed ask from an
-    /// active one, and an unsnoozed wait carries no `snoozed` key at all.
+    /// **The person's snooze is on the echo, as live state.** A deferred ask
+    /// reads quiet: the wait carries the snooze's `until` - an RFC3339
+    /// instant or `"activity"` - the `since` it was set at, and `active`,
+    /// whether the deferral still holds at the read's clock, so a reader can
+    /// tell a quiet ask from an active one. An unsnoozed wait carries no
+    /// `snoozed` key at all.
     #[test]
     fn waiting_json_echoes_the_persons_snooze() {
-        let until = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let since = SystemTime::UNIX_EPOCH + Duration::from_secs(1_699_999_000);
-        let snoozed = waiting_json(
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let updated_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_699_999_500);
+        let active = waiting_json(
             &Waiting {
-                snoozed: Some(Snooze { until: SnoozeUntil::At(until), since }),
+                snoozed: Some(Snooze {
+                    until: SnoozeUntil::At(now + Duration::from_secs(3_600)),
+                    since: now - Duration::from_secs(1_000),
+                }),
                 ..user_wait()
             },
             false,
+            updated_at,
+            now,
         );
         assert_eq!(
-            snoozed["snoozed"]["until"]["at"]["secs_since_epoch"].as_u64(),
-            Some(1_700_000_000),
-            "the snooze's until rides the echo: {snoozed}",
+            active["snoozed"]["until"]["at"], "2023-11-14T23:13:20Z",
+            "the snooze's until rides the echo as an RFC3339 instant: {active}",
         );
         assert_eq!(
-            snoozed["snoozed"]["since"]["secs_since_epoch"].as_u64(),
-            Some(1_699_999_000),
-            "and the stamp it was set at: {snoozed}",
+            active["snoozed"]["since"], "2023-11-14T21:56:40Z",
+            "and the stamp it was set at: {active}",
+        );
+        assert_eq!(
+            active["snoozed"]["active"], true,
+            "the deferral still holds at the read's clock: {active}",
         );
 
-        let awake = waiting_json(&Waiting { snoozed: None, ..user_wait() }, false);
+        let lapsed = waiting_json(
+            &Waiting {
+                snoozed: Some(Snooze {
+                    until: SnoozeUntil::At(now - Duration::from_secs(60)),
+                    since: now - Duration::from_secs(1_000),
+                }),
+                ..user_wait()
+            },
+            false,
+            updated_at,
+            now,
+        );
+        assert_eq!(
+            lapsed["snoozed"]["until"]["at"], "2023-11-14T22:12:20Z",
+            "a lapsed snooze still carries its instant: {lapsed}",
+        );
+        assert_eq!(
+            lapsed["snoozed"]["active"], false,
+            "but the deferral no longer holds: {lapsed}",
+        );
+
+        let activity = waiting_json(
+            &Waiting {
+                snoozed: Some(Snooze { until: SnoozeUntil::Activity, since: updated_at }),
+                ..user_wait()
+            },
+            false,
+            updated_at,
+            now,
+        );
+        assert_eq!(
+            activity["snoozed"]["until"], "activity",
+            "an activity snooze names what ends it: {activity}",
+        );
+        assert_eq!(
+            activity["snoozed"]["active"], true,
+            "the row has not moved since it was set: {activity}",
+        );
+
+        let awake = waiting_json(&Waiting { snoozed: None, ..user_wait() }, false, updated_at, now);
         assert!(
             awake.get("snoozed").is_none(),
             "an unsnoozed wait carries no snoozed key: {awake}",

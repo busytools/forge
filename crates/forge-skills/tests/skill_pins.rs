@@ -157,6 +157,10 @@ fn the_board_sweep_skill_holds_a_hand_over_wait() {
         );
     }
     assert!(
+        body.contains("Settle every unparked, unsnoozed user wait through one door:"),
+        "the sweep settles every unparked, unsnoozed user wait through one door: {body}",
+    );
+    assert!(
         body.contains(
             "List the board with tasks__list - the default read carries pending, \
              in-progress, waiting and failed rows"

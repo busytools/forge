@@ -85,6 +85,13 @@ impl Delivery {
 /// without a live session; the production impl injects a prompt.
 pub trait Deliver: Send + Sync {
     fn to_seat(&self, slot: &SessionSlot, text: &str) -> Delivery;
+
+    /// Deliver `text` as the prompt `uuid`, for a caller that must recognise
+    /// the prompt later (the board clock). The default ignores the id.
+    fn to_seat_with_id(&self, slot: &SessionSlot, text: &str, uuid: &str) -> Delivery {
+        let _ = uuid;
+        self.to_seat(slot, text)
+    }
 }
 
 /// One message the sweep decided to send.
@@ -1136,11 +1143,15 @@ pub(crate) struct PromptDeliver {
 impl Deliver for PromptDeliver {
     fn to_seat(&self, slot: &SessionSlot, text: &str) -> Delivery {
         let uuid = forge_sdk::request_id::next_forged_prompt_id();
+        self.to_seat_with_id(slot, text, &uuid)
+    }
+
+    fn to_seat_with_id(&self, slot: &SessionSlot, text: &str, uuid: &str) -> Delivery {
         match self.workspace.dispatch_workspace_prompt_under(
             slot,
             text.to_owned(),
             crate::protocol::PromptSource::Board,
-            &uuid,
+            uuid,
         ) {
             Ok(crate::workspace::PromptDisposition::Routed) => Delivery::Delivered,
             Ok(crate::workspace::PromptDisposition::Held) => Delivery::Held,
