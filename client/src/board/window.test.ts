@@ -281,6 +281,73 @@ describe('the window', () => {
     expect(asked.needs.map((card) => card.id)).toEqual(['t1']);
   });
 
+  it('draws a waiting row with no wait as blocked, never dropped', () => {
+    // A store written before the doorless-wait rule can still hold this row,
+    // and the core keeps it editable so its owner can reach `tasks__wait`.
+    const doorless = row(task('t1', 'waiting', { subject: 'the doorless wait' }), {
+      updated_secs_ago: 5_400,
+    });
+    const asked = viewOf([doorless]);
+    expect(asked.blocked.map((line) => line.id)).toEqual(['t1']);
+    expect(asked.blocked[0]?.waits).toBe('waiting - no wait stated');
+    expect(asked.blocked[0]?.age, 'a row with no wait ages from its last move').toBe('1h');
+  });
+
+  it('draws every live row in exactly one region, never dropped', () => {
+    const seat = { org: ORG, project: PROJECT, label: 'builder' };
+    const ready = { ready: true, in_review: false, overdue: false, stale: false, to_close: false };
+    const epic = task('e1', 'pending', { subject: 'the epic' });
+    const readyRow = row(task('r1', 'pending', { subject: 'the queue head' }), { marks: ready });
+    const owned = task('o1', 'pending', {
+      subject: 'an owned pending row',
+      owner: seat,
+    });
+    const child = task('c1', 'pending', { subject: 'an epic child', parent: 'e1' });
+    const running = task('f1', 'in_progress', { subject: 'a running row', owner: seat });
+    const ask = task('w1', 'waiting', {
+      subject: 'an ask',
+      waiting_on: {
+        kind: 'user',
+        detail: null,
+        on: null,
+        verification: false,
+        since: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+      },
+    });
+    const blockedWait = task('w2', 'waiting', {
+      subject: 'a blocked row',
+      waiting_on: {
+        kind: 'orchestrator',
+        detail: null,
+        on: null,
+        verification: false,
+        since: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+      },
+    });
+    const doorless = task('w3', 'waiting', { subject: 'the doorless wait' });
+    const rows = [
+      row(epic),
+      readyRow,
+      row(owned),
+      row(child),
+      row(running),
+      row(ask),
+      row(blockedWait),
+      row(doorless),
+    ];
+    const asked = viewOf(rows);
+    const drawn = [
+      ...asked.needs.map((card) => card.id),
+      ...asked.flight.map((line) => line.id),
+      ...asked.blocked.map((line) => line.id),
+      ...asked.next.map((line) => line.id),
+      ...asked.backlog.groups.flatMap((group) => group.rows.map((line) => line.id)),
+    ];
+    const live = rows.map((entry) => entry.task.id);
+    expect(new Set(drawn).size, 'a row was drawn in two regions').toBe(drawn.length);
+    expect([...drawn].sort(), 'a live row was drawn in no region').toEqual([...live].sort());
+  });
+
   it('names what a blocked row waits on, and who clears it, with its own age', () => {
     const target = task('target', 'in_progress', {
       subject: 'the window store',

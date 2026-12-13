@@ -322,7 +322,10 @@ function subjectOfId(rows: BoardRow[], id: string): BoardRow | null {
 /** What a blocked row waits on, in its own terms. */
 function waitWords(row: BoardRow, rows: BoardRow[]): string {
   const wait = row.task.waiting_on;
-  if (wait === null) return 'waiting';
+  // **A waiting row with no wait is drawn, not dropped.** Older stores hold
+  // them (the core keeps them editable so `tasks__wait` can repair one), and
+  // the line says exactly that rather than inventing a reason.
+  if (wait === null) return 'waiting - no wait stated';
   if (wait.kind === 'orchestrator') return 'waiting on the orchestrator';
   if (wait.kind === 'resource') return 'waiting on a resource';
   if (wait.kind === 'dependency') {
@@ -434,19 +437,19 @@ export function windowView(
     }));
 
   // BLOCKED: the waits that are not the reader's - another row, a resource,
-  // the orchestrator's answer. A row waiting on the reader is a NEEDS YOU
-  // card, never repeated here.
+  // the orchestrator's answer, or a wait nobody has stated yet. A row waiting
+  // on the reader is a NEEDS YOU card, never repeated here, and every other
+  // waiting row lands here so none is dropped off the window.
   const blocked: BlockedRow[] = ranked
-    .filter(
-      (row) =>
-        row.task.status === 'waiting' && row.task.waiting_on !== null && !waitOnUser(row.task),
-    )
+    .filter((row) => row.task.status === 'waiting' && !waitOnUser(row.task))
     .map((row) => ({
       id: row.task.id,
       title: shortTitle(row.task.subject),
       subject: row.task.subject,
       waits: waitWords(row, rows),
-      age: fmtSecs(waitAgeSecs(row, nowSecs)),
+      // A stated wait is aged from its own start; a row with no wait has no
+      // such start, so its line carries the server's last-move age instead.
+      age: fmtSecs(row.task.waiting_on === null ? row.updated_secs_ago : waitAgeSecs(row, nowSecs)),
     }));
 
   // NEXT: the ranked ready queue the orchestrator dispatches from.
