@@ -17,7 +17,7 @@ writes: the track line on the cut's row.
 
 ## Step 2
 
-Brainstorm, mock and grill with forge-brainstorming; for a UI change read forge-design-direction and forge-drawing-first, take tokens from forge-design-system, and use forge-dataviz when data is drawn; deliver a reviewable document with documents__hand_off: a spec or plan you write for review is placed under a configured project `document_roots` entry by absolute path and handed off by you; other material may come from your own tree, and a document outside both is handed off by your orchestrator, or the project adds the root. When the work needs another project's agent, invoke forge-peer-handoff.
+Brainstorm, mock and grill with forge-brainstorming; for a UI change read forge-design-direction and forge-drawing-first, take tokens from forge-design-system, and use forge-dataviz when data is drawn; deliver a reviewable document with documents__hand_off: a spec or plan you write for review is placed under a configured project `document_roots` entry by absolute path and handed off by you; other material may come from your own tree; a document under neither a configured root nor your own tree is handed off by your orchestrator, or its root is added to the project's `document_roots` through the settings tools. When the work needs another project's agent, invoke forge-peer-handoff.
 
 writes: the agreed direction, the mock and the hand-off.
 

@@ -414,7 +414,7 @@ fn the_charter_carries_the_one_shot_rule() {
 fn the_orchestrator_charter_requires_the_stage_skill_and_the_dispatch_list() {
     for (clause, why) in [
         (
-            "For a cut that builds, the plan names the cut's stage skill and the expected \
+            "For a cut that builds, the brief names the cut's stage skill and the expected \
              file-disjoint build slices, or the named reason it cannot split, so the \
              fan-out is decided before the branch is cut.",
             "the plan step decides the stage skill and the slices before the branch",
@@ -506,7 +506,7 @@ fn the_charter_settles_a_product_change_in_the_plan() {
         (
             "A change to what a person SEES - what appears, which rows, counts, visibility, \
              copy - and any capability the cut adds, removes or restores is decided in the \
-             plan with the user, before the branch is cut",
+             brief with the user, before the branch is cut",
             "the tested surfaces, the capability half and the plan-time decision are one \
              sentence",
         ),
@@ -1659,9 +1659,9 @@ fn the_orchestrator_charter_carries_the_cut_workflow() {
             "the single stage skill and the whole chain are one instruction",
         ),
         (
-            "A cut's spawn charter that omits a stage named here is invalid; the thread's \
-             hand-over names the skills it ran, one line per stage, and names any stage it \
-             skipped, and a skipped stage is a finding, not a shortcut",
+            "A cut's spawn charter that omits a stage its track runs is invalid; the \
+             thread's hand-over names the skills it ran, one line per stage, and names any \
+             stage it skipped, and a skipped stage is a finding, not a shortcut",
             "an omitted stage is a finding with a named report surface, and live mutation is \
              scoped out by \"a cut's\"",
         ),
@@ -1675,8 +1675,10 @@ fn the_orchestrator_charter_carries_the_cut_workflow() {
             "the document's home is a configured root, not a worktree",
         ),
         (
-            "an absolute (or `~/`) entry in the project's `document_roots` in `forge.toml`, \
-             such as a git-excluded reports directory",
+            "an absolute path, `~`, or a `~/` entry in the project's `document_roots` in \
+             `forge.toml`, such as a git-excluded reports directory",
+            "a missing root is added to the project's `document_roots` through the settings \
+             tools",
             "the key, its absolute-path rule and the git-excluded example are named",
         ),
         (

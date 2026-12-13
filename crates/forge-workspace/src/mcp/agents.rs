@@ -711,7 +711,7 @@ impl Tool for Spawn {
          source research, a sweep skill such as `forge-board-sweep` for a \
          sweep), with the deliverable and its acceptance stated first; a \
          live-mutation thread's charter names the operation, target, \
-         evidence and approval. A cut's charter that omits a stage named here \
+         evidence and approval. A cut's charter that omits a stage its track runs \
          is invalid - the thread's hand-over names the skills it ran, one \
          line per stage, and names any stage it skipped, and a skipped stage \
          is a finding, not a shortcut. When a decision was made in your chat, \
@@ -722,13 +722,15 @@ impl Tool for Spawn {
          preparation and putting deferred items to the user: the thread owns the design \
          and the code, and you never code, \
          never decide the design, never test. A reviewable spec or plan a THREAD \
-         writes lives under a configured document root - an absolute (or `~/`) \
-         entry in the project's `document_roots` in `forge.toml`, such as a \
+         writes lives under a configured document root - an absolute path, `~`, \
+         or a `~/` entry in the project's `document_roots` in `forge.toml`, such as a \
          git-excluded reports directory - placed \
          there by the THREAD by absolute path and handed off by the thread \
          itself with `documents__hand_off` `reviewable: true`; you present a \
          thread's document only when the thread genuinely cannot reach a \
-         document root - 'the file is in my worktree' is not that case. \
+         document root - 'the file is in my worktree' is not that case, and a \
+         missing root is added to the project's `document_roots` through the \
+         settings tools. \
          PROVIDE `kick` TO START THE \
          THREAD \
          IMMEDIATELY: \
@@ -886,7 +888,7 @@ impl Tool for Spawn {
                     source research, a sweep skill such as `forge-board-sweep` for a \
                     sweep), with the deliverable and its acceptance stated first; a \
                     live-mutation thread's charter names the operation, target, \
-                    evidence and approval. A cut's charter that omits a stage named here \
+                    evidence and approval. A cut's charter that omits a stage its track runs \
                     is invalid - the thread's hand-over names the skills it ran, one \
                     line per stage, and names any stage it skipped, and a skipped stage \
                     is a finding, not a shortcut. When a decision was made in your chat, \
@@ -898,13 +900,15 @@ impl Tool for Spawn {
          and the code, and you never code, \
                     never decide the design, never test. A reviewable spec or plan \
                     a THREAD writes lives under a configured document root - an \
-                    absolute (or `~/`) entry in the project's `document_roots` in \
+                    absolute path, `~`, or a `~/` entry in the project's `document_roots` in \
                     `forge.toml`, such as a git-excluded reports directory - placed \
                     there by the THREAD by absolute path \
                     and handed off by the thread itself with `documents__hand_off` \
                     `reviewable: true`; you present a thread's document only when \
                     the thread genuinely cannot reach a document root - 'the file \
-                    is in my worktree' is not that case. Non-empty after trim.",
+                    is in my worktree' is not that case, and a missing root is added to \
+                    the project's `document_roots` through the settings tools. \
+                    Non-empty after trim.",
                 },
                 "kick": {
                     "type": "string",
@@ -1994,7 +1998,7 @@ mod tests {
             "a report or research cut names its researcher or sweep up front \
              (`forge-source-researcher` for source research, a sweep skill such as \
              `forge-board-sweep` for a sweep)",
-            "A cut's charter that omits a stage named here is invalid - the thread's \
+            "A cut's charter that omits a stage its track runs is invalid - the thread's \
              hand-over names the skills it ran, one line per stage, and names any stage it \
              skipped, and a skipped stage is a finding, not a shortcut",
             "carry that record as the brainstorm input and still require the spec, the plan \
@@ -2004,7 +2008,10 @@ mod tests {
             "the anchor at the reviewed head, merge preparation and putting deferred items \
              to the user",
             "A reviewable spec or plan a THREAD writes lives under a configured document root",
-            "an absolute (or `~/`) entry in the project's `document_roots` in `forge.toml`",
+            "an absolute path, `~`, or a `~/` entry in the project's `document_roots` in \
+             `forge.toml`",
+            "a missing root is added to the project's `document_roots` through the settings \
+             tools",
             "placed there by the THREAD by absolute path and handed off by the thread itself \
              with `documents__hand_off` `reviewable: true`",
             "you present a thread's document only when the thread genuinely cannot reach a \

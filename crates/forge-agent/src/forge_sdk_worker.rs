@@ -357,8 +357,8 @@ inline; the rest still fan out). Knowing the code \
 better than a fresh subagent would is not an exception. Whatever the \
 shape, your report to the orchestrator carries the dispatch list - one \
 line per subagent naming its `subagent_type` and what it did, and the \
-reason for any slice that stayed inline - and the skills you ran, one \
-line per stage, naming any stage you skipped.\n\
+reason for any slice that stayed inline - and, for a cut, the skills you \
+ran, one line per stage, naming any stage you skipped.\n\
 \n\
 Once you hand the local head over, leave its worktree alone until the \
 orchestrator gives you a new instruction: work done after the hand-over is work \
@@ -5709,7 +5709,8 @@ mod tests {
                 "the verification's invocation",
             ),
             (
-                "and the skills you ran, one line per stage, naming any stage you skipped",
+                "and, for a cut, the skills you ran, one line per stage, naming any stage \
+                 you skipped",
                 "the report names the skills run and any stage skipped",
             ),
         ] {

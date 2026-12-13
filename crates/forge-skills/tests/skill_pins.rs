@@ -1354,8 +1354,8 @@ fn no_shipped_skill_offers_a_lite_track() {
     let router = body("forge-router").expect("the router skill ships SKILL.md");
     assert!(
         router.contains(
-            "forge-thread -> forge-brainstorming on the full track (every fix included), \
-             forge-spec on the spec/research track"
+            "forge-thread -> forge-brainstorming on the full track (every fix included) and \
+             on the spec/research track"
         ),
         "the router routes every fix to the full track: {router}",
     );
