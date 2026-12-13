@@ -1975,6 +1975,8 @@ mod tests {
             .expect("the charter argument carries a description");
         for clause in [
             "INTAKE FIRST: classify the ask with `forge-router`",
+            "the ask in one paragraph, the acceptance criteria, the scope boundary, the \
+             non-goals and the project's constraints",
             "the brief carries no design decisions and no code, because the orchestrator does \
              not decide the design",
             "NAME THE WHOLE CHAIN, SKILL PER STAGE",
@@ -1989,6 +1991,9 @@ mod tests {
             "`forge-review` (fresh adversarial lenses + judge)",
             "A bugfix runs the same chain: the reproduction is the brainstorm input and the \
              failing test is the spec's first criterion",
+            "A report or research cut names its researcher or sweep up front \
+             (`forge-source-researcher` for source research, a sweep skill such as \
+             `forge-board-sweep` for a sweep)",
             "A cut's charter that omits a stage named here is invalid - the thread's \
              hand-over names the skills it ran, one line per stage, and names any stage it \
              skipped, and a skipped stage is a finding, not a shortcut",
