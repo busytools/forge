@@ -351,8 +351,14 @@ function backlogGroups(pending: BoardRow[], rows: BoardRow[]): BacklogView {
     // children) is its own area's head, so it stands inside its group; a
     // parentless row with no children belongs under none.
     const key = task.parent ?? (childed.has(task.id) ? task.id : null);
+    // **The server already names the parent.** A group whose epic is not in
+    // the drawn rows (a canceled branch whose child stayed open, a parent
+    // past the board's row cap) reads the child's own `parent_subject`
+    // before falling back to the bare id.
     const name =
-      key === null ? 'no epic' : (rows.find((entry) => entry.task.id === key)?.task.subject ?? key);
+      key === null
+        ? 'no epic'
+        : (rows.find((entry) => entry.task.id === key)?.task.subject ?? row.parent_subject ?? key);
     const group = byKey.get(key) ?? {
       key,
       name: key === null ? name : shortTitle(name),

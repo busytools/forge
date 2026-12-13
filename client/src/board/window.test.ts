@@ -505,6 +505,24 @@ describe('the window', () => {
     expect(asked.backlog.total).toBe(4);
   });
 
+  it("names a group from the server's parent subject when the epic is not drawn", () => {
+    // A canceled branch's open child, or a parent past the board's row cap:
+    // the epic is not in `rows`, but the server named it on the child.
+    const orphan = row(task('c1', 'pending', { subject: 'a child', parent: 'gone-epic' }), {
+      parent_subject: 'the port batch',
+    });
+    const nameless = row(
+      task('c2', 'pending', { subject: 'another child', parent: 'missing-epic' }),
+    );
+    const groups = viewOf([orphan, nameless]).backlog.groups;
+    // Equal counts, so the name orders them: `missing-epic` first.
+    expect(groups.map((group) => group.name)).toEqual(['missing-epic', 'the port batch']);
+    const byName = new Map(groups.map((group) => [group.name, group]));
+    expect(byName.get('the port batch')?.rows.map((entry) => entry.id)).toEqual(['c1']);
+    // A parent the server named neither keeps its id, never a composed title.
+    expect(byName.get('missing-epic')?.rows.map((entry) => entry.id)).toEqual(['c2']);
+  });
+
   it('orders backlog groups by size, then name', () => {
     const port = task('p1', 'pending', { subject: 'the port' });
     const portChild = task('p2', 'pending', { subject: 'one port row', parent: 'p1' });
