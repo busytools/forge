@@ -529,6 +529,21 @@ describe('the window', () => {
     expect(shortTitle('x'.repeat(72))).toBe('x'.repeat(72));
   });
 
+  it('ignores a clause break past the bound and never cuts to an empty title', () => {
+    // A period past twice the limit is no first clause a line can use; the
+    // word cut with its ellipsis is the answer.
+    const late = `${'word '.repeat(30)}done. tail`;
+    const title = shortTitle(late);
+    expect(title.endsWith('\u{2026}')).toBe(true);
+    expect(title.length).toBeLessThanOrEqual(73);
+    // A subject that OPENS with a separator must not cut to nothing.
+    const opening =
+      '. then the rest of a much longer subject that keeps going and going past the limit';
+    const cut = shortTitle(opening);
+    expect(cut.length).toBeGreaterThan(0);
+    expect(cut.startsWith('.')).toBe(true);
+  });
+
   it('holds a title that is already short, never composing one', () => {
     const asked = viewOf([
       row(
