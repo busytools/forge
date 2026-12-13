@@ -1,0 +1,1065 @@
+{
+  "projects": [
+    {
+      "project": {
+        "org": "TestOrg",
+        "name": "proj"
+      },
+      "rows": [
+        {
+          "task": {
+            "id": "look-1",
+            "project_name": "proj",
+            "subject": "retrofit the task board",
+            "active_form": null,
+            "detail": null,
+            "status": "waiting",
+            "kind": "finite",
+            "owner": {
+              "org": "TestOrg",
+              "project": "proj",
+              "label": "orchestrator"
+            },
+            "parent": null,
+            "waiting_on": {
+              "kind": "user",
+              "detail": null,
+              "on": null,
+              "verification": true,
+              "since": {
+                "secs_since_epoch": 0,
+                "nanos_since_epoch": 0
+              }
+            },
+            "request": null,
+            "estimate": null,
+            "cadence": null,
+            "rank": null,
+            "verify": "user",
+            "links": [
+              {
+                "kind": "pr",
+                "label": "PR #3086",
+                "target": "https://example.invalid/pull/3086"
+              }
+            ],
+            "evidence": {
+              "orchestrator_verified": "read the report outside git; all five port rows pass on the new engine, and it holds",
+              "excerpt": "212 client tests pass; the window draws needs, flight, blocked, next and the folded backlog",
+              "verified_at": {
+                "secs_since_epoch": 0,
+                "nanos_since_epoch": 0
+              },
+              "problem": null
+            },
+            "version": 0,
+            "archived_at": null,
+            "created_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            },
+            "updated_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            }
+          },
+          "worked_secs": 0,
+          "updated_secs_ago": 3600,
+          "owner_live": true,
+          "wait_secs": 3600,
+          "marks": {
+            "ready": false,
+            "in_review": false,
+            "overdue": false,
+            "stale": false,
+            "to_close": false
+          },
+          "rollup": null,
+          "parent_subject": null,
+          "history": [],
+          "history_total": 0
+        },
+        {
+          "task": {
+            "id": "decision-1",
+            "project_name": "proj",
+            "subject": "the board window",
+            "active_form": null,
+            "detail": null,
+            "status": "waiting",
+            "kind": "finite",
+            "owner": {
+              "org": "TestOrg",
+              "project": "proj",
+              "label": "orchestrator"
+            },
+            "parent": null,
+            "waiting_on": {
+              "kind": "user",
+              "detail": null,
+              "on": null,
+              "verification": false,
+              "since": {
+                "secs_since_epoch": 0,
+                "nanos_since_epoch": 0
+              }
+            },
+            "request": {
+              "kind": "decision",
+              "question": "Ship the window with the full board one toggle away?",
+              "options": [
+                "ship it",
+                "iterate on the look first"
+              ],
+              "class": null
+            },
+            "estimate": null,
+            "cadence": null,
+            "rank": null,
+            "verify": null,
+            "links": [],
+            "evidence": null,
+            "version": 0,
+            "archived_at": null,
+            "created_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            },
+            "updated_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            }
+          },
+          "worked_secs": 0,
+          "updated_secs_ago": 10800,
+          "owner_live": true,
+          "wait_secs": 10800,
+          "marks": {
+            "ready": false,
+            "in_review": false,
+            "overdue": false,
+            "stale": false,
+            "to_close": false
+          },
+          "rollup": null,
+          "parent_subject": null,
+          "history": [],
+          "history_total": 0
+        },
+        {
+          "task": {
+            "id": "clarify-1",
+            "project_name": "proj",
+            "subject": "seed the look's data",
+            "active_form": null,
+            "detail": null,
+            "status": "waiting",
+            "kind": "finite",
+            "owner": {
+              "org": "TestOrg",
+              "project": "proj",
+              "label": "orchestrator"
+            },
+            "parent": null,
+            "waiting_on": {
+              "kind": "user",
+              "detail": null,
+              "on": null,
+              "verification": false,
+              "since": {
+                "secs_since_epoch": 0,
+                "nanos_since_epoch": 0
+              }
+            },
+            "request": {
+              "kind": "clarification",
+              "question": "Which store should the window draw from?",
+              "options": [],
+              "class": null
+            },
+            "estimate": null,
+            "cadence": null,
+            "rank": null,
+            "verify": null,
+            "links": [],
+            "evidence": null,
+            "version": 0,
+            "archived_at": null,
+            "created_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            },
+            "updated_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            }
+          },
+          "worked_secs": 0,
+          "updated_secs_ago": 7200,
+          "owner_live": true,
+          "wait_secs": 7200,
+          "marks": {
+            "ready": false,
+            "in_review": false,
+            "overdue": false,
+            "stale": false,
+            "to_close": false
+          },
+          "rollup": null,
+          "parent_subject": null,
+          "history": [],
+          "history_total": 0
+        },
+        {
+          "task": {
+            "id": "exception-1",
+            "project_name": "proj",
+            "subject": "flaky transport test",
+            "active_form": null,
+            "detail": null,
+            "status": "waiting",
+            "kind": "finite",
+            "owner": {
+              "org": "TestOrg",
+              "project": "proj",
+              "label": "reviewer"
+            },
+            "parent": null,
+            "waiting_on": {
+              "kind": "user",
+              "detail": null,
+              "on": null,
+              "verification": false,
+              "since": {
+                "secs_since_epoch": 0,
+                "nanos_since_epoch": 0
+              }
+            },
+            "request": {
+              "kind": "exception",
+              "question": "The transport test failed twice on a cold target; how should the run go on?",
+              "options": [],
+              "class": null
+            },
+            "estimate": null,
+            "cadence": null,
+            "rank": null,
+            "verify": null,
+            "links": [],
+            "evidence": null,
+            "version": 0,
+            "archived_at": null,
+            "created_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            },
+            "updated_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            }
+          },
+          "worked_secs": 0,
+          "updated_secs_ago": 14400,
+          "owner_live": true,
+          "wait_secs": 14400,
+          "marks": {
+            "ready": false,
+            "in_review": false,
+            "overdue": false,
+            "stale": false,
+            "to_close": false
+          },
+          "rollup": null,
+          "parent_subject": null,
+          "history": [],
+          "history_total": 0
+        },
+        {
+          "task": {
+            "id": "teaching-1",
+            "project_name": "proj",
+            "subject": "push before the full suite",
+            "active_form": null,
+            "detail": null,
+            "status": "waiting",
+            "kind": "finite",
+            "owner": {
+              "org": "TestOrg",
+              "project": "proj",
+              "label": "orchestrator"
+            },
+            "parent": null,
+            "waiting_on": {
+              "kind": "user",
+              "detail": null,
+              "on": null,
+              "verification": false,
+              "since": {
+                "secs_since_epoch": 0,
+                "nanos_since_epoch": 0
+              }
+            },
+            "request": {
+              "kind": "teaching",
+              "question": "Why does a push keep landing before the suite has run?",
+              "options": [],
+              "class": "pre-push-suite"
+            },
+            "estimate": null,
+            "cadence": null,
+            "rank": null,
+            "verify": null,
+            "links": [],
+            "evidence": null,
+            "version": 0,
+            "archived_at": null,
+            "created_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            },
+            "updated_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            }
+          },
+          "worked_secs": 0,
+          "updated_secs_ago": 3600,
+          "owner_live": true,
+          "wait_secs": 3600,
+          "marks": {
+            "ready": false,
+            "in_review": false,
+            "overdue": false,
+            "stale": false,
+            "to_close": false
+          },
+          "rollup": null,
+          "parent_subject": null,
+          "history": [],
+          "history_total": 0
+        },
+        {
+          "task": {
+            "id": "flight-1",
+            "project_name": "proj",
+            "subject": "batch 27 compose",
+            "active_form": "re-running the full gate after a fix",
+            "detail": null,
+            "status": "in_progress",
+            "kind": "finite",
+            "owner": {
+              "org": "TestOrg",
+              "project": "proj",
+              "label": "port-convert-27"
+            },
+            "parent": null,
+            "waiting_on": null,
+            "request": null,
+            "estimate": {
+              "words": "2h",
+              "secs": 7200
+            },
+            "cadence": null,
+            "rank": null,
+            "verify": null,
+            "links": [],
+            "evidence": null,
+            "version": 0,
+            "archived_at": null,
+            "created_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            },
+            "updated_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            }
+          },
+          "worked_secs": 5400,
+          "updated_secs_ago": 7200,
+          "owner_live": true,
+          "wait_secs": null,
+          "marks": {
+            "ready": false,
+            "in_review": false,
+            "overdue": false,
+            "stale": false,
+            "to_close": false
+          },
+          "rollup": null,
+          "parent_subject": null,
+          "history": [],
+          "history_total": 0
+        },
+        {
+          "task": {
+            "id": "flight-2",
+            "project_name": "proj",
+            "subject": "batch 27 verification",
+            "active_form": "ready for the candidate",
+            "detail": null,
+            "status": "in_progress",
+            "kind": "finite",
+            "owner": {
+              "org": "TestOrg",
+              "project": "proj",
+              "label": "port-verify-26"
+            },
+            "parent": null,
+            "waiting_on": null,
+            "request": null,
+            "estimate": {
+              "words": "4h",
+              "secs": 14400
+            },
+            "cadence": null,
+            "rank": null,
+            "verify": null,
+            "links": [],
+            "evidence": null,
+            "version": 0,
+            "archived_at": null,
+            "created_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            },
+            "updated_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            }
+          },
+          "worked_secs": 1800,
+          "updated_secs_ago": 3420,
+          "owner_live": true,
+          "wait_secs": null,
+          "marks": {
+            "ready": false,
+            "in_review": false,
+            "overdue": false,
+            "stale": false,
+            "to_close": false
+          },
+          "rollup": null,
+          "parent_subject": null,
+          "history": [],
+          "history_total": 0
+        },
+        {
+          "task": {
+            "id": "flight-3",
+            "project_name": "proj",
+            "subject": "project handoff",
+            "active_form": "second research round",
+            "detail": null,
+            "status": "in_progress",
+            "kind": "finite",
+            "owner": {
+              "org": "TestOrg",
+              "project": "proj",
+              "label": "orchestrator"
+            },
+            "parent": null,
+            "waiting_on": null,
+            "request": null,
+            "estimate": null,
+            "cadence": null,
+            "rank": null,
+            "verify": null,
+            "links": [],
+            "evidence": null,
+            "version": 0,
+            "archived_at": null,
+            "created_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            },
+            "updated_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            }
+          },
+          "worked_secs": 900,
+          "updated_secs_ago": 300,
+          "owner_live": true,
+          "wait_secs": null,
+          "marks": {
+            "ready": false,
+            "in_review": false,
+            "overdue": false,
+            "stale": false,
+            "to_close": false
+          },
+          "rollup": null,
+          "parent_subject": null,
+          "history": [],
+          "history_total": 0
+        },
+        {
+          "task": {
+            "id": "flight-dead",
+            "project_name": "proj",
+            "subject": "the parked thread's row",
+            "active_form": null,
+            "detail": null,
+            "status": "in_progress",
+            "kind": "finite",
+            "owner": { "org": "TestOrg", "project": "proj", "label": "vanished" },
+            "parent": null,
+            "waiting_on": null,
+            "request": null,
+            "estimate": null,
+            "cadence": null,
+            "rank": null,
+            "verify": null,
+            "links": [],
+            "evidence": null,
+            "version": 0,
+            "archived_at": null,
+            "created_at": { "secs_since_epoch": 0, "nanos_since_epoch": 0 },
+            "updated_at": { "secs_since_epoch": 0, "nanos_since_epoch": 0 }
+          },
+          "worked_secs": 0,
+          "updated_secs_ago": 3600,
+          "owner_live": false,
+          "wait_secs": null,
+          "marks": { "ready": false, "in_review": false, "overdue": false, "stale": true, "to_close": false },
+          "rollup": null,
+          "parent_subject": null,
+          "history": [],
+          "history_total": 0
+        },
+        {
+          "task": {
+            "id": "blocked-1",
+            "project_name": "proj",
+            "subject": "seed the look's data",
+            "active_form": null,
+            "detail": null,
+            "status": "waiting",
+            "kind": "finite",
+            "owner": {
+              "org": "TestOrg",
+              "project": "proj",
+              "label": "steward"
+            },
+            "parent": null,
+            "waiting_on": {
+              "kind": "dependency",
+              "detail": null,
+              "on": "flight-2",
+              "verification": false,
+              "since": {
+                "secs_since_epoch": 0,
+                "nanos_since_epoch": 0
+              }
+            },
+            "request": null,
+            "estimate": null,
+            "cadence": null,
+            "rank": null,
+            "verify": null,
+            "links": [],
+            "evidence": null,
+            "version": 0,
+            "archived_at": null,
+            "created_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            },
+            "updated_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            }
+          },
+          "worked_secs": 0,
+          "updated_secs_ago": 10800,
+          "owner_live": true,
+          "wait_secs": 10800,
+          "marks": {
+            "ready": false,
+            "in_review": false,
+            "overdue": false,
+            "stale": false,
+            "to_close": false
+          },
+          "rollup": null,
+          "parent_subject": null,
+          "history": [],
+          "history_total": 0
+        },
+        {
+          "task": {
+            "id": "blocked-2",
+            "project_name": "proj",
+            "subject": "the additive wire shape",
+            "active_form": null,
+            "detail": null,
+            "status": "waiting",
+            "kind": "finite",
+            "owner": {
+              "org": "TestOrg",
+              "project": "proj",
+              "label": "vault-secrets"
+            },
+            "parent": null,
+            "waiting_on": {
+              "kind": "orchestrator",
+              "detail": null,
+              "question": "Does the new field need a PROTOCOL_VERSION bump?",
+              "on": null,
+              "verification": false,
+              "since": {
+                "secs_since_epoch": 0,
+                "nanos_since_epoch": 0
+              }
+            },
+            "request": null,
+            "estimate": null,
+            "cadence": null,
+            "rank": null,
+            "verify": null,
+            "links": [],
+            "evidence": null,
+            "version": 0,
+            "archived_at": null,
+            "created_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            },
+            "updated_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            }
+          },
+          "worked_secs": 0,
+          "updated_secs_ago": 18000,
+          "owner_live": true,
+          "wait_secs": 18000,
+          "marks": {
+            "ready": false,
+            "in_review": false,
+            "overdue": false,
+            "stale": false,
+            "to_close": false
+          },
+          "rollup": null,
+          "parent_subject": null,
+          "history": [],
+          "history_total": 0
+        },
+        {
+          "task": {
+            "id": "next-1",
+            "project_name": "proj",
+            "subject": "Socket Mode liveness is log-only",
+            "active_form": null,
+            "detail": null,
+            "status": "pending",
+            "kind": "finite",
+            "owner": null,
+            "parent": null,
+            "waiting_on": null,
+            "request": null,
+            "estimate": {
+              "words": "2h",
+              "secs": 7200
+            },
+            "cadence": null,
+            "rank": 1,
+            "verify": null,
+            "links": [],
+            "evidence": null,
+            "version": 0,
+            "archived_at": null,
+            "created_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            },
+            "updated_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            }
+          },
+          "worked_secs": 0,
+          "updated_secs_ago": 7200,
+          "owner_live": true,
+          "wait_secs": null,
+          "marks": {
+            "ready": true,
+            "in_review": false,
+            "overdue": false,
+            "stale": false,
+            "to_close": false
+          },
+          "rollup": null,
+          "parent_subject": null,
+          "history": [],
+          "history_total": 0
+        },
+        {
+          "task": {
+            "id": "next-2",
+            "project_name": "proj",
+            "subject": "a seat open's catch_up waits tens of seconds",
+            "active_form": null,
+            "detail": null,
+            "status": "pending",
+            "kind": "finite",
+            "owner": null,
+            "parent": null,
+            "waiting_on": null,
+            "request": null,
+            "estimate": {
+              "words": "4h",
+              "secs": 14400
+            },
+            "cadence": null,
+            "rank": 2,
+            "verify": null,
+            "links": [],
+            "evidence": null,
+            "version": 0,
+            "archived_at": null,
+            "created_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            },
+            "updated_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            }
+          },
+          "worked_secs": 0,
+          "updated_secs_ago": 7200,
+          "owner_live": true,
+          "wait_secs": null,
+          "marks": {
+            "ready": true,
+            "in_review": false,
+            "overdue": false,
+            "stale": false,
+            "to_close": false
+          },
+          "rollup": null,
+          "parent_subject": null,
+          "history": [],
+          "history_total": 0
+        },
+        {
+          "task": {
+            "id": "next-3",
+            "project_name": "proj",
+            "subject": "watch the live board",
+            "active_form": null,
+            "detail": null,
+            "status": "pending",
+            "kind": "standing",
+            "owner": null,
+            "parent": null,
+            "waiting_on": null,
+            "request": null,
+            "estimate": null,
+            "cadence": {
+              "words": "1d",
+              "secs": 86400
+            },
+            "rank": 3,
+            "verify": null,
+            "links": [],
+            "evidence": null,
+            "version": 0,
+            "archived_at": null,
+            "created_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            },
+            "updated_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            }
+          },
+          "worked_secs": 0,
+          "updated_secs_ago": 7200,
+          "owner_live": true,
+          "wait_secs": null,
+          "marks": {
+            "ready": true,
+            "in_review": false,
+            "overdue": false,
+            "stale": false,
+            "to_close": false
+          },
+          "rollup": null,
+          "parent_subject": null,
+          "history": [],
+          "history_total": 0
+        },
+        {
+          "task": {
+            "id": "epic-1",
+            "project_name": "proj",
+            "subject": "the port batch",
+            "active_form": null,
+            "detail": null,
+            "status": "pending",
+            "kind": "finite",
+            "owner": {
+              "org": "TestOrg",
+              "project": "proj",
+              "label": "orchestrator"
+            },
+            "parent": null,
+            "waiting_on": null,
+            "request": null,
+            "estimate": null,
+            "cadence": null,
+            "rank": 10,
+            "verify": null,
+            "links": [],
+            "evidence": null,
+            "version": 0,
+            "archived_at": null,
+            "created_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            },
+            "updated_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            }
+          },
+          "worked_secs": 0,
+          "updated_secs_ago": 86400,
+          "owner_live": true,
+          "wait_secs": null,
+          "marks": {
+            "ready": false,
+            "in_review": false,
+            "overdue": false,
+            "stale": false,
+            "to_close": false
+          },
+          "rollup": [
+            0,
+            2
+          ],
+          "parent_subject": null,
+          "history": [],
+          "history_total": 0
+        },
+        {
+          "task": {
+            "id": "epic-child-1",
+            "project_name": "proj",
+            "subject": "MCP argument loss - a fresh session control first",
+            "active_form": null,
+            "detail": null,
+            "status": "pending",
+            "kind": "finite",
+            "owner": null,
+            "parent": "epic-1",
+            "waiting_on": null,
+            "request": null,
+            "estimate": {
+              "words": "2h",
+              "secs": 7200
+            },
+            "cadence": null,
+            "rank": 11,
+            "verify": null,
+            "links": [],
+            "evidence": null,
+            "version": 0,
+            "archived_at": null,
+            "created_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            },
+            "updated_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            }
+          },
+          "worked_secs": 0,
+          "updated_secs_ago": 950400,
+          "owner_live": true,
+          "wait_secs": null,
+          "marks": {
+            "ready": false,
+            "in_review": false,
+            "overdue": false,
+            "stale": false,
+            "to_close": false
+          },
+          "rollup": null,
+          "parent_subject": "the port batch",
+          "history": [],
+          "history_total": 0
+        },
+        {
+          "task": {
+            "id": "epic-child-2",
+            "project_name": "proj",
+            "subject": "stale leaf lockout on a resumed session",
+            "active_form": null,
+            "detail": null,
+            "status": "pending",
+            "kind": "finite",
+            "owner": null,
+            "parent": "epic-1",
+            "waiting_on": null,
+            "request": null,
+            "estimate": null,
+            "cadence": null,
+            "rank": 12,
+            "verify": null,
+            "links": [],
+            "evidence": null,
+            "version": 0,
+            "archived_at": null,
+            "created_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            },
+            "updated_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            }
+          },
+          "worked_secs": 0,
+          "updated_secs_ago": 1209600,
+          "owner_live": true,
+          "wait_secs": null,
+          "marks": {
+            "ready": false,
+            "in_review": false,
+            "overdue": false,
+            "stale": false,
+            "to_close": false
+          },
+          "rollup": null,
+          "parent_subject": "the port batch",
+          "history": [],
+          "history_total": 0
+        },
+        {
+          "task": {
+            "id": "loose-1",
+            "project_name": "proj",
+            "subject": "the vault update accepts fields the item's type cannot carry",
+            "active_form": null,
+            "detail": null,
+            "status": "pending",
+            "kind": "finite",
+            "owner": null,
+            "parent": null,
+            "waiting_on": null,
+            "request": null,
+            "estimate": null,
+            "cadence": null,
+            "rank": 20,
+            "verify": null,
+            "links": [],
+            "evidence": null,
+            "version": 0,
+            "archived_at": null,
+            "created_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            },
+            "updated_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            }
+          },
+          "worked_secs": 0,
+          "updated_secs_ago": 777600,
+          "owner_live": true,
+          "wait_secs": null,
+          "marks": {
+            "ready": false,
+            "in_review": false,
+            "overdue": false,
+            "stale": true,
+            "to_close": false
+          },
+          "rollup": null,
+          "parent_subject": null,
+          "history": [],
+          "history_total": 0
+        },
+        {
+          "task": {
+            "id": "loose-2",
+            "project_name": "proj",
+            "subject": "board rows are dossiers and every row carries its why, its links and its evidence; the front should carry only what a person acts on, and the rest should load when the row opens",
+            "active_form": null,
+            "detail": null,
+            "status": "pending",
+            "kind": "finite",
+            "owner": {
+              "org": "TestOrg",
+              "project": "proj",
+              "label": "steward"
+            },
+            "parent": null,
+            "waiting_on": null,
+            "request": null,
+            "estimate": null,
+            "cadence": null,
+            "rank": 21,
+            "verify": null,
+            "links": [],
+            "evidence": null,
+            "version": 0,
+            "archived_at": null,
+            "created_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            },
+            "updated_at": {
+              "secs_since_epoch": 0,
+              "nanos_since_epoch": 0
+            }
+          },
+          "worked_secs": 0,
+          "updated_secs_ago": 172800,
+          "owner_live": true,
+          "wait_secs": null,
+          "marks": {
+            "ready": false,
+            "in_review": false,
+            "overdue": false,
+            "stale": false,
+            "to_close": false
+          },
+          "rollup": null,
+          "parent_subject": null,
+          "history": [],
+          "history_total": 0
+        }
+      ],
+      "rows_total": 19,
+      "crons": [],
+      "connectors": {
+        "gotify": [],
+        "slack": []
+      },
+      "attention": {
+        "last_look": null,
+        "checked_at": "<checked-at>",
+        "delta": {
+          "moved": 0,
+          "landed": 0,
+          "expired": 0,
+          "merged": 0,
+          "moved_items": [],
+          "landed_items": [],
+          "expired_items": [],
+          "merged_items": [],
+          "refused": null
+        }
+      }
+    }
+  ]
+}
