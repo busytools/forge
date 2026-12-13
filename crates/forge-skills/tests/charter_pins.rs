@@ -456,9 +456,10 @@ fn the_orchestrator_charter_requires_the_stage_skill_and_the_dispatch_list() {
         ),
         (
             "except a hand-over wait (a `kind: orchestrator` wait with no question), \
-             which is not a question - leave it waiting; complete the row at the cut's \
-             merge, or cancel it with the close's verdict (a completed row with no \
-             children and no epic above it is deleted then)",
+             which is not a question - leave it waiting; advance every dependency or \
+             resource wait - move its blocker or resource, or say why it stays; complete \
+             the row at the cut's merge, or cancel it with the close's verdict (a completed \
+             row with no children and no epic above it is deleted then)",
             "a hand-over wait is not a question the sweep answers",
         ),
         (
@@ -1575,8 +1576,9 @@ fn the_charter_delegates_live_mutations_and_substantive_evaluation() {
 
 /// The zero-waits standing goal ships beside the board sweep, with the
 /// accountability rule it carries: the waiting set is the orchestrator's work
-/// queue, every user wait is re-surfaced with its recommendation, due and
-/// default, and a blocked row is never a parking spot.
+/// queue, an unparked user ask is re-surfaced with its recommendation, due and
+/// default until it clears, a look carries no recommendation, and a blocked
+/// row is never a parking spot.
 #[test]
 fn the_charter_carries_the_zero_waits_goal() {
     for (clause, why) in [
@@ -1586,21 +1588,30 @@ fn the_charter_carries_the_zero_waits_goal() {
             "the standing goal in the user's words",
         ),
         (
+            "Zero means no wait sits unattended",
+            "the goal's meaning: an owed ask or look is expected, not an unattended wait",
+        ),
+        (
             "every sweep answers or advances every orchestrator, dependency and resource wait",
             "the waiting set is the work queue",
         ),
         (
-            "every user wait is re-surfaced at each sweep until it clears",
-            "a user wait is re-surfaced",
+            "re-surfaces every unparked user ask until it clears",
+            "an unparked user ask is re-surfaced",
         ),
         (
-            "A user wait carries a one-word recommendation, a `due` and a non-approve \
-             `default`",
-            "the user wait's shape",
+            "An ask on the user carries a one-word recommendation in its `detail`, a `due` \
+             and a non-approve `default`",
+            "the user ask's shape",
         ),
         (
-            "you present the user's open asks as one batch rather than scattering them \
-             across rows",
+            "a look carries the `due` and default and no recommendation",
+            "a look carries a deadline but no recommendation",
+        ),
+        ("a parked wait is left alone", "a parked wait is not re-surfaced"),
+        (
+            "Present the user's open asks together in your line, one row per ask, rather \
+             than scattering them across rows",
             "the batch rule",
         ),
         (
@@ -1618,14 +1629,14 @@ fn the_charter_carries_the_zero_waits_goal() {
             "the thread hands a user ask over",
         ),
         (
-            "every waiting row is answered, advanced or handed into an ask, never merely \
-             annotated",
+            "every waiting row is answered, advanced, re-surfaced or raised as a user ask, \
+             never merely annotated",
             "the drive's demand in the sweep paragraph",
         ),
         (
-            "A thread whose row is waiting messages its orchestrator with `agents__send_message` \
-             in the same turn rather than sitting idle - a waiting state is never a resting \
-             state.",
+            "A thread whose row waits on your answer or on the user messages its orchestrator \
+             with `agents__send_message` in the same turn rather than sitting idle - a waiting \
+             state is never a resting state.",
             "the blocked thread reaches out rather than sitting",
         ),
     ] {

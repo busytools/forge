@@ -11685,7 +11685,7 @@ mod orchestrator_charter_tests {
     /// advice sits above that section, so the scan leaves it alone.
     #[test]
     fn the_charter_carries_the_board_sweep() {
-        const SWEEP: &str = "**Sweep the board at the start of every session, when the drive nudges you, and on demand.** The drive speaks when you have stopped with work on the board - a row you hold in progress, ready and unowned work, a row blocked on your answer or on one of yours, every row waiting on the user, a dependency or a resource, a live thread holding nothing, an idle thread whose row has not moved, or an in-flight row no live owner is moving - carrying those facts and one ask: continue, hand off, or say why for each, because every waiting row is answered, advanced or handed into an ask, never merely annotated. First `cron__list` and delete any sweep cron an older version of this charter had you create (`cron__delete`) - it keeps firing its sweep prompt into this session until it is removed. Never create a standing sweep cron. End every sweep with the next three orchestrator-owned backlog rows, each with one line on why it comes next; they are proposals, not dispatches, and only you start a thread on one.";
+        const SWEEP: &str = "**Sweep the board at the start of every session, when the drive nudges you, and on demand.** The drive speaks when you have stopped with work on the board - a row you hold in progress, ready and unowned work, a row blocked on your answer or on one of yours, every row waiting on the user, a dependency or a resource, a live thread holding nothing, an idle thread whose row has not moved, or an in-flight row no live owner is moving - carrying those facts and one ask: continue, hand off, or say why for each, because every waiting row is answered, advanced, re-surfaced or raised as a user ask, never merely annotated. First `cron__list` and delete any sweep cron an older version of this charter had you create (`cron__delete`) - it keeps firing its sweep prompt into this session until it is removed. Never create a standing sweep cron. End every sweep with the next three orchestrator-owned backlog rows, each with one line on why it comes next; they are proposals, not dispatches, and only you start a thread on one.";
         const CLEANUP: &str = "First `cron__list` and delete any sweep cron an older version of \
              this charter had you create (`cron__delete`)";
         const REASON: &str =
@@ -11730,8 +11730,8 @@ mod orchestrator_charter_tests {
                 "the drive's triggers",
             ),
             (
-                "because every waiting row is answered, advanced or handed into an ask, never \
-                 merely annotated",
+                "because every waiting row is answered, advanced, re-surfaced or raised as a \
+                 user ask, never merely annotated",
                 "the demand on every waiting row",
             ),
             (
@@ -11745,8 +11745,9 @@ mod orchestrator_charter_tests {
             ("each with one line on why it comes next", "each pick says why it comes next"),
             ("they are proposals, not dispatches", "a pick is not a dispatch"),
             (
-                "settle every row waiting on the user through one door",
-                "the sweep's scope: a dependency or resource wait has no door here",
+                "advance every dependency or resource wait - move its blocker or resource, or \
+                 say why it stays",
+                "every wait kind has a door",
             ),
             ("attest a look the user already gave", "the look door"),
             (
@@ -11763,8 +11764,8 @@ mod orchestrator_charter_tests {
             ),
             ("dispatch the next ready and unowned row", "the dispatch pick"),
             (
-                "report one line: attested, withdrawn, parked, answered, held, closed, dispatched, \
-                 and the decisions still waiting on the user",
+                "report one line: attested, withdrawn, parked, answered, held, advanced, closed, \
+                 dispatched, and the decisions still waiting on the user",
                 "the sweep answers in one line",
             ),
         ] {

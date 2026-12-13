@@ -592,9 +592,9 @@ pub(crate) fn crossings(
         }
     }
 
-    // **A wait on the user is never chased by an agent.** The board shows
-    // it, the drive excludes it, and no rung names it: a decision, and a
-    // look, are the user's to give when they come back.
+    // **The chase never chases a wait on the user.** The board shows it, the
+    // drive names it to a stopped orchestrator, and no rung names it: a
+    // decision, and a look, are the user's to give when they come back.
 
     for label in unaccounted {
         // **The log is the whole slate**, this rung's included: the newest
@@ -3489,10 +3489,11 @@ mod tests {
         );
     }
 
-    /// **A wait on the user is never chased by an agent.** A decision and a
+    /// **A wait on the user is never chased by the chase.** A decision and a
     /// look are the user's to give when they come back: however old, however
-    /// many, no nudge names them, no rung is logged for them, and a live orchestrator
-    /// is not asked to confirm them.
+    /// many, no chase rung names them, no rung is logged for them, and a live
+    /// orchestrator is not asked to confirm them. The drive names them to a
+    /// stopped orchestrator on its own account.
     #[test]
     fn a_wait_on_the_user_is_never_chased() {
         let dir = tempdir().expect("tempdir");

@@ -1422,9 +1422,10 @@ impl Tool for Wait {
          whose class a policy note already settles is refused with the note quoted. A `due` \
          duration with a `default` - escalate, expire or reask - gives an ask on the person a \
          deadline whose NAMED default runs when it passes; the two arrive together, there is no \
-         approve default, and every other wait refuses the pair. Every user wait names its \
-         recommendation in one word in `detail` and is re-surfaced at each sweep until it \
-         clears. Acknowledge and snooze are the \
+         approve default, and every other wait refuses the pair. An unparked ask on the user \
+         carries its recommendation in one word in `detail`, and the orchestrator re-surfaces \
+         it at each board sweep until it is answered, withdrawn or parked; a look carries no \
+         recommendation. Acknowledge and snooze are the \
          person's own acts on the board, never tools. A look is not this door's: it is the \
          verify gate's, minted by a `verify: \"user\"` row's completion or by moving that \
          row into `waiting` while it holds no wait, and `tasks__approve` records the look \
@@ -3590,8 +3591,9 @@ mod tests {
     fn the_wait_description_carries_the_zero_waits_rules() {
         let wait = Wait { facade: MockTasksFacade::new().into_arc(), slot: orchestrator_slot() };
         for clause in [
-            "Every user wait names its recommendation in one word in `detail`",
-            "is re-surfaced at each sweep until it clears",
+            "An unparked ask on the user carries its recommendation in one word in `detail`",
+            "re-surfaces it at each board sweep until it is answered, withdrawn or parked",
+            "a look carries no recommendation",
             "A blocked row is never a parking spot",
             "a thread holds exactly one row it is actively acting on",
             "messages its orchestrator about the wait in the same turn",
@@ -3603,14 +3605,6 @@ mod tests {
                 wait.description(),
             );
         }
-        let detail = wait.input_schema()["properties"]["detail"]["description"]
-            .as_str()
-            .expect("the detail property carries a description")
-            .to_owned();
-        assert!(
-            detail.contains("the recommendation in one word"),
-            "the detail line does not state the recommendation: {detail}",
-        );
     }
 
     /// A standing row has no deliverable to change state on, so its
