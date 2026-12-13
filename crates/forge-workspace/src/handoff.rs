@@ -1998,6 +1998,10 @@ impl crate::Workspace {
         {
             clock.last_delivery_held = false;
             clock.last_occupant = occupant;
+            // **A drain can land inside the delivery itself.** The accepted
+            // write that follows reads this id and merges instead of
+            // overwriting the carrier and the answered hold written here.
+            clock.last_carried = Some(uuid.to_owned());
         }
     }
 

@@ -106,6 +106,11 @@ pub(crate) struct DriveClock {
     /// The prompt id the last accepted delivery was made under, so the
     /// clock can recognise that prompt being drained or settled.
     pub(crate) last_uuid: Option<String>,
+    /// The prompt id [`Self::last_delivery_held`]'s successor drained inside
+    /// the delivery itself, before the accepted write ran. That write merges
+    /// rather than overwrites when it sees this id, so the carrier's occupant
+    /// and answered hold survive it; cleared once it has.
+    pub(crate) last_carried: Option<String>,
     /// Whether the last delivery attempt failed, so a failure episode is
     /// logged once rather than on every retry tick.
     pub(crate) failing: bool,
@@ -776,6 +781,13 @@ impl Workspace {
                 )
             };
             let uuid = forge_sdk::request_id::next_forged_prompt_id();
+            // **The id is stamped before the delivery.** A successor can be
+            // drained inside the delivery itself, and the drain matches on
+            // this id: without the stamp it would find no clock to answer.
+            {
+                let mut clocks = self.drive_clocks.lock();
+                clocks.entry(slot.clone()).or_default().last_uuid = Some(uuid.clone());
+            }
             let delivery = deliver.to_seat_with_id(slot, &text, &uuid);
             if delivery.accepted() {
                 let held = matches!(&delivery, Delivery::Held);
@@ -783,11 +795,18 @@ impl Workspace {
                 let recovered = {
                     let mut clocks = self.drive_clocks.lock();
                     clocks.get_mut(slot).is_some_and(|clock| {
+                        // A mid-delivery drain already wrote the carrier and
+                        // answered the hold; the stale snapshot must not
+                        // overwrite either.
+                        let carried = clock.last_carried.as_deref() == Some(uuid.as_str());
                         clock.last_nudge = Some(now);
                         clock.last_claim = Some(stamp);
                         clock.last_uuid = Some(uuid);
-                        clock.last_delivery_held = held;
-                        clock.last_occupant = occupant_after.or(occupant.clone());
+                        if !carried {
+                            clock.last_delivery_held = held;
+                            clock.last_occupant = occupant_after.or(occupant.clone());
+                        }
+                        clock.last_carried = None;
                         std::mem::replace(&mut clock.failing, false)
                     })
                 };
@@ -1084,6 +1103,13 @@ impl Workspace {
                 continue;
             }
             let uuid = forge_sdk::request_id::next_forged_prompt_id();
+            // **The id is stamped before the delivery.** A successor can be
+            // drained inside the delivery itself, and the drain matches on
+            // this id: without the stamp it would find no clock to answer.
+            {
+                let mut clocks = self.drive_clocks.lock();
+                clocks.entry(orchestrator.clone()).or_default().last_uuid = Some(uuid.clone());
+            }
             let delivery = deliver.to_seat_with_id(&orchestrator, &text, &uuid);
             // **A held nudge is accepted for the orchestrator's successor.**
             // The orchestrator was reached and the words run there, so the
@@ -1094,11 +1120,18 @@ impl Workspace {
                 let recovered = {
                     let mut clocks = self.drive_clocks.lock();
                     clocks.get_mut(&orchestrator).is_some_and(|clock| {
+                        // A mid-delivery drain already wrote the carrier and
+                        // answered the hold; the stale snapshot must not
+                        // overwrite either.
+                        let carried = clock.last_carried.as_deref() == Some(uuid.as_str());
                         clock.last_nudge = Some(now);
                         clock.last_claim = Some(stamp);
                         clock.last_uuid = Some(uuid);
-                        clock.last_delivery_held = held;
-                        clock.last_occupant = occupant_after.or(occupant.clone());
+                        if !carried {
+                            clock.last_delivery_held = held;
+                            clock.last_occupant = occupant_after.or(occupant.clone());
+                        }
+                        clock.last_carried = None;
                         std::mem::replace(&mut clock.failing, false)
                     })
                 };
@@ -2962,17 +2995,78 @@ mod tests {
         assert_eq!(deliver.seen.lock().len(), 2, "one delivery per accepted pass");
     }
 
-    /// A delivery that finds the thread's session id gone mid-dispatch: the
+    /// **A carried id the clock never held leaves it alone.** The drain names
+    /// the prompt it carries, so an id the clock did not record is a
+    /// different prompt: the outstanding hold stays held and the next pass
+    /// stays quiet.
+    #[test]
+    fn a_carried_uuid_that_does_not_match_leaves_the_clock() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        ws.seed_test_task(answer_wait("t-1", thread.clone()));
+        let deliver = HeldDouble::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "the held nudge is accepted");
+        assert!(
+            ws.drive_clocks.lock().get(&thread).is_some_and(|clock| clock.last_delivery_held),
+            "the accepted hold is on the clock",
+        );
+        ws.held_prompt_carried(&thread, "not-the-drive");
+        assert!(
+            ws.drive_clocks.lock().get(&thread).is_some_and(|clock| clock.last_delivery_held),
+            "a drain of another prompt leaves the hold standing",
+        );
+        assert_eq!(pass(&ws, &deliver, 1_060), 0, "so the same claim stays quiet");
+    }
+
+    /// **A drain then a real successor re-arms.** The successor that took
+    /// the held words answered the hold, not the claim: when a different
+    /// occupant lands after it, the words it carries are not that occupant's
+    /// and the claim speaks again.
+    #[test]
+    fn a_same_id_drain_then_a_new_occupant_rearms() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        ws.domain_session_for(&thread).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-1".to_owned()));
+        ws.seed_test_task(answer_wait("t-1", thread.clone()));
+        let deliver = HeldDouble::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "the held nudge is accepted");
+        let uuid = ws
+            .drive_clocks
+            .lock()
+            .get(&thread)
+            .and_then(|clock| clock.last_uuid.clone())
+            .expect("the clock records its prompt id");
+        ws.held_prompt_carried(&thread, &uuid);
+        assert_eq!(pass(&ws, &deliver, 1_060), 0, "the carrier already has the claim");
+        ws.domain_session_for(&thread).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-2".to_owned()));
+        assert_eq!(pass(&ws, &deliver, 1_060), 1, "the next occupant's change speaks again");
+    }
+
+    /// A delivery that finds the seat's session id gone mid-dispatch: the
     /// occupant is cleared while the prompt is in flight.
     struct ClearsOccupant {
         ws: Arc<Workspace>,
-        thread: SessionSlot,
+        seat: SessionSlot,
     }
 
     impl Deliver for ClearsOccupant {
         fn to_seat(&self, slot: &SessionSlot, _text: &str) -> Delivery {
-            if slot == &self.thread {
-                self.ws.domain_session_for(&self.thread).expect("domain").lock().session_id = None;
+            if slot == &self.seat {
+                self.ws.domain_session_for(&self.seat).expect("domain").lock().session_id = None;
             }
             Delivery::Delivered
         }
@@ -2994,10 +3088,33 @@ mod tests {
         ws.domain_session_for(&thread).expect("domain").lock().session_id =
             Some(forge_primitives::SessionId::new("occupant-1".to_owned()));
         ws.seed_test_task(answer_wait("t-1", thread.clone()));
-        let deliver = ClearsOccupant { ws: Arc::clone(&ws), thread: thread.clone() };
+        let deliver = ClearsOccupant { ws: Arc::clone(&ws), seat: thread.clone() };
 
         assert_eq!(pass(&ws, &deliver, 1_000), 1, "the holder is nudged");
         ws.domain_session_for(&thread).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-2".to_owned()));
+        assert_eq!(
+            pass(&ws, &deliver, 1_060),
+            1,
+            "the successor that lands after the cleared id is a real change",
+        );
+    }
+
+    /// **The orchestrator's own seat lost its id mid-delivery.** The thread's
+    /// case on the orchestrator slot: the clock falls back to the
+    /// pre-delivery occupant, so the id that lands next speaks again.
+    #[test]
+    fn an_orchestrator_seat_losing_its_id_mid_flight_rearms_the_successor() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        ws.domain_session_for(&orchestrator()).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-1".to_owned()));
+        ws.seed_test_task(task("t-1", TaskStatus::InProgress, Some(orchestrator())));
+        let deliver = ClearsOccupant { ws: Arc::clone(&ws), seat: orchestrator() };
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "the orchestrator is nudged");
+        ws.domain_session_for(&orchestrator()).expect("domain").lock().session_id =
             Some(forge_primitives::SessionId::new("occupant-2".to_owned()));
         assert_eq!(
             pass(&ws, &deliver, 1_060),
@@ -3023,6 +3140,28 @@ mod tests {
         ws.domain_session_for(&orchestrator()).expect("domain").lock().session_id =
             Some(forge_primitives::SessionId::new("occupant-2".to_owned()));
         assert_eq!(pass(&ws, &deliver, 1_060), 1, "the new occupant is nudged at once");
+    }
+
+    /// **An orchestrator delivery records the id it was made under.** The
+    /// clock is settled by that id, so a settle of it clears the outstanding
+    /// claim and the next pass speaks afresh.
+    #[test]
+    fn an_orchestrator_delivery_records_its_uuid() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        ws.seed_test_task(task("t-1", TaskStatus::InProgress, Some(orchestrator())));
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1);
+        let uuid = ws
+            .drive_clocks
+            .lock()
+            .get(&orchestrator())
+            .and_then(|clock| clock.last_uuid.clone())
+            .expect("the clock records its prompt id");
+        ws.settle_held_prompt(&orchestrator(), &uuid, None);
+        assert_eq!(pass(&ws, &deliver, 1_060), 1, "the clock is gone, so the claim is fresh");
     }
 
     /// **An orchestrator's held nudge is not re-sent to the successor.** The

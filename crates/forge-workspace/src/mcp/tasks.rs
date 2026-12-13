@@ -4879,6 +4879,36 @@ mod tests {
         );
     }
 
+    /// **`task_to_json` hands the snooze check the row's stamp and the
+    /// read's clock, in that order.** The echo's `active` is the comparison
+    /// between them, and this call site is the only place the pair is
+    /// chosen: swapped, a lapsed deferral on an old row reads as live.
+    #[test]
+    fn task_to_json_reports_the_live_snooze() {
+        let task = Task {
+            status: TaskStatus::Waiting,
+            updated_at: SystemTime::UNIX_EPOCH,
+            waiting_on: Some(Waiting {
+                snoozed: Some(Snooze {
+                    // A 2023 instant, so it has passed at the read's own
+                    // clock; the row's stamp sits before it, so the swapped
+                    // pair would read it as still holding.
+                    until: SnoozeUntil::At(
+                        SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000),
+                    ),
+                    since: SystemTime::UNIX_EPOCH,
+                }),
+                ..user_wait()
+            }),
+            ..sample_task()
+        };
+        let json = task_to_json(&task);
+        assert_eq!(
+            json["waiting"]["snoozed"]["active"], false,
+            "a deferral whose until has passed is not live: {json}",
+        );
+    }
+
     /// **A deadline that has run says so.** `escalate` keeps the wait live
     /// past its due; the read carries `ran_at` so a consumer can tell the
     /// default already fired from one still ahead. Both reads carry all

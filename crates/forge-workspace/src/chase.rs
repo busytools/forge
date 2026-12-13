@@ -4247,6 +4247,29 @@ mod tests {
         );
     }
 
+    /// **A caller's prompt id is the id the delivery routes.** The drive
+    /// stamps its id before the delivery and settles the clock by it, so the
+    /// id `to_seat_with_id` is given must be the one the session receives.
+    #[test]
+    fn prompt_deliver_uses_the_given_id() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project(PROJECT, "/tmp/tp-chase");
+        let key = SessionSlot::orchestrator("TestOrg", PROJECT);
+        ws.enable_test_dispatch_intercept();
+        let deliver = PromptDeliver { workspace: Arc::clone(&ws) };
+
+        assert_eq!(deliver.to_seat_with_id(&key, "words", "fixed-id"), Delivery::Delivered);
+
+        match ws.drain_test_dispatch_buffer().as_slice() {
+            [crate::protocol::Command::PromptUnder { uuid, text, .. }] => {
+                assert_eq!(uuid.as_str(), "fixed-id", "the given id is the routed id");
+                assert_eq!(text, "words", "and the words ride under it");
+            }
+            other => panic!("the delivery wires one prompt; got {other:?}"),
+        }
+    }
+
     /// The markers travel with the wait, not the seat that restates it. An
     /// identical restate keeps the chase's `replan` and the owner's
     /// `parked` together, so a deferral is not silently cleared; a wait

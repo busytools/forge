@@ -1603,9 +1603,16 @@ fn the_charter_carries_the_zero_waits_goal() {
             "the expected open wait the zero-rows goal must not read as unattended",
         ),
         (
-            "every sweep answers or advances every unparked orchestrator, dependency and \
-             resource wait",
+            "answers every unparked orchestrator answer wait",
+            "an orchestrator answer wait is answered",
+        ),
+        (
+            "advances every unparked dependency and resource wait",
             "the waiting set is the work queue",
+        ),
+        (
+            "holds every hand-over wait to its cut's merge or close",
+            "a hand-over wait is held, not answered",
         ),
         (
             "re-surfaces every unparked, unsnoozed user ask until it clears",
