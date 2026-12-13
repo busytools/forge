@@ -1572,3 +1572,96 @@ fn the_charter_delegates_live_mutations_and_substantive_evaluation() {
         );
     }
 }
+
+/// A cut's whole workflow is named in the charter, stage by stage: the
+/// orchestrator's own acts and its never-acts, what the brief carries
+/// and what it may not, the approval point in the thread, and the full
+/// chain a feature or bugfix runs - with the report, research and
+/// live-mutation shapes beside it. A charter that omits a stage is
+/// invalid, so every clause is pinned and a reword drops none of them
+/// silently.
+#[test]
+fn the_orchestrator_charter_carries_the_cut_workflow() {
+    for (clause, why) in [
+        (
+            "On a cut, your only acts are intake, the brief, dispatch, answering and unblocking",
+            "the orchestrator's own acts on a cut are enumerated",
+        ),
+        (
+            "you never code, never decide the design, never test",
+            "the orchestrator's never-acts are stated",
+        ),
+        (
+            "the ask in one paragraph, the acceptance criteria, the scope boundary, the \
+             non-goals and the project's constraints",
+            "the brief's contents are pinned",
+        ),
+        (
+            "the brief carries no design decisions and no code, because the orchestrator does \
+             not decide the design",
+            "the brief's exclusions and their reason are pinned",
+        ),
+        (
+            "`forge-writing-plans` -> the user approves the plan IN THE THREAD",
+            "the approval point is the plan in the thread",
+        ),
+        (
+            "`forge-brainstorming` (grill the user: concrete options, recommendations, edge \
+             cases, UX)",
+            "the brainstorm stage and what it grills are named",
+        ),
+        (
+            "`forge-spec` (numbered acceptance criteria, the test that proves each, non-goals)",
+            "the spec stage and its contents are named",
+        ),
+        (
+            "`forge-build` (TDD, file-disjoint subagents, targeted checks, GPG commits)",
+            "the build stage and its rules are named",
+        ),
+        ("`forge-review` (fresh adversarial lenses + judge)", "the review stage is named"),
+        (
+            "A bugfix runs the same chain: the reproduction is the brainstorm input and the \
+             failing test is the spec's first criterion",
+            "the bugfix's place in the chain is stated",
+        ),
+        (
+            "A report or research cut names its researcher or sweep up front - \
+             `forge-source-researcher` for source research, a sweep skill such as \
+             `forge-board-sweep` for a sweep",
+            "the report and research shapes name their worker",
+        ),
+        (
+            "A spawn charter that omits a stage is invalid; the thread reports the skills it \
+             used, and a skipped stage is a finding, not a shortcut",
+            "an omitted stage is a finding, not a shortcut",
+        ),
+        (
+            "the charter attaches that record as the brainstorm input and still requires the \
+             spec, the plan and the user's approval before any code",
+            "an orchestrator-chat decision still requires the full chain",
+        ),
+        (
+            "A reviewable spec or plan lives under a configured document root",
+            "the document's home is a configured root, not a worktree",
+        ),
+        (
+            "placed there by the THREAD by absolute path and handed off by the thread itself \
+             with `documents__hand_off` `reviewable: true`",
+            "the thread places and hands off its own document",
+        ),
+        (
+            "you present a thread's document only when the thread genuinely cannot reach a \
+             document root",
+            "the orchestrator is the fallback, not the default hander",
+        ),
+        (
+            "'the file is in my worktree' is not that case",
+            "a worktree file is not a reason to route the hand-off through the orchestrator",
+        ),
+    ] {
+        assert!(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
+            "the orchestrator charter does not carry the cut workflow ({why}): {clause}",
+        );
+    }
+}

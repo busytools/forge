@@ -1309,3 +1309,24 @@ fn an_ordinary_word_skill_reference_is_caught_and_a_compound_is_not() {
         );
     }
 }
+
+/// **Every fix runs the full chain, and the plan is approved by the user
+/// in the thread before it builds.** The lite track is gone - a fix's
+/// reproduction is the brainstorm input and its failing test is the
+/// spec's first criterion - and Step 4 puts the plan to the user and
+/// takes their approval in this thread, not the orchestrator's.
+#[test]
+fn the_thread_skill_gates_the_plan_approval_and_fixes_run_the_full_chain() {
+    let thread = body("forge-thread").expect("the thread skill ships SKILL.md");
+    for clause in [
+        "put the plan to the user and take their approval in this thread before Step 5",
+        "Every fix runs the full track: the reproduction is the brainstorm input and the \
+         failing test is the spec's first criterion",
+    ] {
+        assert!(thread.contains(clause), "the thread skill drops '{clause}'");
+    }
+    assert!(
+        !thread.contains("the lite track (a small fix"),
+        "the lite track must not come back: {thread}",
+    );
+}

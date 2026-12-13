@@ -11,7 +11,7 @@ Board: the cut row's spec link, plan link and ledger.
 
 ## Step 1
 
-Classify with forge-router; pick the full track (a feature, a debug or a refactor: spec and plan), the lite track (a small fix: the brief, the build and the verification, with no spec), or the spec/research track (a report or set: spec, plan and the set itself; its gate is the user's look, it never merges, and it carries a ledger only where a review loop runs).
+Classify with forge-router; pick the full track (a feature, a behaviour change, a debug or a refactor: spec and plan), or the spec/research track (a report or set: spec, plan and the set itself; its gate is the user's look, it never merges, and it carries a ledger only where a review loop runs). Every fix runs the full track: the reproduction is the brainstorm input and the failing test is the spec's first criterion.
 
 writes: the track line on the cut's row.
 
@@ -29,9 +29,9 @@ writes: the spec, its risk section and the row link.
 
 ## Step 4
 
-Plan with forge-writing-plans, then audit the plan with forge-plan-audit; link both on the row.
+Plan with forge-writing-plans, then audit the plan with forge-plan-audit; put the plan to the user and take their approval in this thread before Step 5; link both on the row.
 
-writes: the audit result and the plan link.
+writes: the audit result, the user's plan approval and the plan link.
 
 ## Step 5
 
