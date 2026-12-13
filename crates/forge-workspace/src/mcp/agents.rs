@@ -695,7 +695,9 @@ impl Tool for Spawn {
          the acceptance criteria, the scope boundary, the non-goals and the \
          project's constraints; the brief carries no design decisions and \
          no code, because the orchestrator does not decide the design. NAME \
-         THE WHOLE CHAIN, SKILL PER STAGE: a feature or behaviour change \
+         THE WHOLE CHAIN, SKILL PER STAGE: the charter names `forge-thread` \
+         as the cut's stage skill and repeats the chain it runs: a feature \
+         or behaviour change \
          runs `forge-brainstorming` (grill the user: concrete options, \
          recommendations, edge cases, UX) -> `forge-spec` (numbered \
          acceptance criteria, the test that proves each, non-goals) -> \
@@ -866,7 +868,9 @@ impl Tool for Spawn {
                     the acceptance criteria, the scope boundary, the non-goals and the \
                     project's constraints; the brief carries no design decisions and \
                     no code, because the orchestrator does not decide the design. NAME \
-                    THE WHOLE CHAIN, SKILL PER STAGE: a feature or behaviour change \
+                    THE WHOLE CHAIN, SKILL PER STAGE: the charter names `forge-thread` \
+                    as the cut's stage skill and repeats the chain it runs: a feature \
+                    or behaviour change \
                     runs `forge-brainstorming` (grill the user: concrete options, \
                     recommendations, edge cases, UX) -> `forge-spec` (numbered \
                     acceptance criteria, the test that proves each, non-goals) -> \
@@ -1970,6 +1974,8 @@ mod tests {
             "the brief carries no design decisions and no code, because the orchestrator does \
              not decide the design",
             "NAME THE WHOLE CHAIN, SKILL PER STAGE",
+            "the charter names `forge-thread` as the cut's stage skill and repeats the chain \
+             it runs",
             "`forge-writing-plans` -> `forge-plan-audit` -> the user approves the thread's \
              implementation plan IN THE THREAD",
             "`forge-brainstorming` (grill the user: concrete options, recommendations, edge \

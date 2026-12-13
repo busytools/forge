@@ -1642,6 +1642,11 @@ fn the_orchestrator_charter_carries_the_cut_workflow() {
             "the report and research shapes name their worker",
         ),
         (
+            "The charter names `forge-thread` as the cut's stage skill and repeats the chain \
+             it runs",
+            "the single stage skill and the whole chain are one instruction",
+        ),
+        (
             "A spawn charter that omits a stage is invalid; the thread reports the skills it \
              used, and a skipped stage is a finding, not a shortcut",
             "an omitted stage is a finding, not a shortcut",
