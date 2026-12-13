@@ -690,7 +690,49 @@ impl Tool for Spawn {
          subagent with its `subagent_type` and what it did, and the reason \
          for any slice that stayed inline. A charter that names none \
          of these leaves the thread's shape to the always-on block, which is \
-         not the shape you meant. PROVIDE `kick` TO START THE THREAD \
+         not the shape you meant. INTAKE FIRST: classify the ask with \
+         `forge-router` and write the brief - the ask in one paragraph, \
+         the acceptance criteria, the scope boundary, the non-goals and the \
+         project's constraints; the brief carries no design decisions and \
+         no code, because the orchestrator does not decide the design. NAME \
+         THE WHOLE CHAIN, SKILL PER STAGE: the charter names `forge-thread` \
+         as the cut's stage skill and repeats the chain it runs: a feature \
+         or behaviour change \
+         runs `forge-brainstorming` (grill the user: concrete options, \
+         recommendations, edge cases, UX) -> `forge-spec` (numbered \
+         acceptance criteria, the test that proves each, non-goals) -> \
+         `forge-writing-plans` -> `forge-plan-audit` -> the user approves the thread's implementation plan IN THE THREAD \
+         -> `forge-build` (TDD, file-disjoint subagents, targeted checks, \
+         GPG commits) -> `forge-review` (fresh adversarial lenses + judge) \
+         -> the reviewed head handed back. A bugfix runs the same chain: \
+         the reproduction is the brainstorm input and the failing test is \
+         the spec's first criterion; a report or research cut names its \
+         researcher or sweep up front (`forge-source-researcher` for \
+         source research, a sweep skill such as `forge-board-sweep` for a \
+         sweep), with the deliverable and its acceptance stated first; a \
+         live-mutation thread's charter names the operation, target, \
+         evidence and approval. A cut's charter that omits a stage its track runs \
+         is invalid - the thread's hand-over names the skills it ran, one \
+         line per stage, and names any stage it skipped, and a skipped stage \
+         is a finding, not a shortcut. When a decision was made in your chat, \
+         carry that record as the brainstorm input and still require the \
+         spec, the plan and the user's approval before any code. On a cut's own work, \
+         your only acts are intake, the brief, dispatch, \
+         answering and unblocking, the anchor at the reviewed head, merge \
+         preparation and putting deferred items to the user: the thread owns the design \
+         and the code, and you never code, \
+         never decide the design, never test. A reviewable spec or plan a THREAD \
+         writes lives under a configured document root - an absolute path, `~`, \
+         or a `~/` entry in the project's `document_roots` in `forge.toml`, such as a \
+         git-excluded reports directory - placed \
+         there by the THREAD by absolute path and handed off by the thread \
+         itself with `documents__hand_off` `reviewable: true`; you present a \
+         thread's document only when the thread genuinely cannot reach a \
+         document root - 'the file is in my worktree' is not that case, and a \
+         missing root is added to the project's `document_roots` through the \
+         settings tools. \
+         PROVIDE `kick` TO START THE \
+         THREAD \
          IMMEDIATELY: \
          the kick is delivered as the thread's first user-turn the moment \
          it connects, so it begins working at once. WITHOUT a kick the \
@@ -825,7 +867,48 @@ impl Tool for Spawn {
                 },
                 "charter": {
                     "type": "string",
-                    "description": "The thread's mission, threaded into the new session's system prompt. This is what defines the thread, so say what it is responsible for and how it should work. It must name the stage skill the thread invokes before its work (`forge-thread` for a cut's whole chain, `forge-build` for a build-only thread, and `forge-review` for a review-only thread, which is the long-lived reviewer) - a live-mutation thread has no cut, so its charter names the operation, its target, the evidence to hand back and the approval the change needs instead - for a thread that builds, the expected file-disjoint build slices or the named reason the build cannot be split, and the requirement that the thread's report carry its dispatch list: one line per subagent with its `subagent_type` and what it did, and the reason for any slice that stayed inline. Non-empty after trim.",
+                    "description": "The thread's mission, threaded into the new session's system prompt. This is what defines the thread, so say what it is responsible for and how it should work. It must name the stage skill the thread invokes before its work (`forge-thread` for a cut's whole chain, `forge-build` for a build-only thread, and `forge-review` for a review-only thread, which is the long-lived reviewer) - a live-mutation thread has no cut, so its charter names the operation, its target, the evidence to hand back and the approval the change needs instead - for a thread that builds, the expected file-disjoint build slices or the named reason the build cannot be split, and the requirement that the thread's report carry its dispatch list: one line per subagent with its `subagent_type` and what it did, and the reason for any slice that stayed inline. INTAKE FIRST: classify the ask with \
+                    `forge-router` and write the brief - the ask in one paragraph, \
+                    the acceptance criteria, the scope boundary, the non-goals and the \
+                    project's constraints; the brief carries no design decisions and \
+                    no code, because the orchestrator does not decide the design. NAME \
+                    THE WHOLE CHAIN, SKILL PER STAGE: the charter names `forge-thread` \
+                    as the cut's stage skill and repeats the chain it runs: a feature \
+                    or behaviour change \
+                    runs `forge-brainstorming` (grill the user: concrete options, \
+                    recommendations, edge cases, UX) -> `forge-spec` (numbered \
+                    acceptance criteria, the test that proves each, non-goals) -> \
+                    `forge-writing-plans` -> `forge-plan-audit` -> the user approves the thread's implementation plan IN THE THREAD \
+                    -> `forge-build` (TDD, file-disjoint subagents, targeted checks, \
+                    GPG commits) -> `forge-review` (fresh adversarial lenses + judge) \
+                    -> the reviewed head handed back. A bugfix runs the same chain: \
+                    the reproduction is the brainstorm input and the failing test is \
+                    the spec's first criterion; a report or research cut names its \
+                    researcher or sweep up front (`forge-source-researcher` for \
+                    source research, a sweep skill such as `forge-board-sweep` for a \
+                    sweep), with the deliverable and its acceptance stated first; a \
+                    live-mutation thread's charter names the operation, target, \
+                    evidence and approval. A cut's charter that omits a stage its track runs \
+                    is invalid - the thread's hand-over names the skills it ran, one \
+                    line per stage, and names any stage it skipped, and a skipped stage \
+                    is a finding, not a shortcut. When a decision was made in your chat, \
+                    carry that record as the brainstorm input and still require the \
+                    spec, the plan and the user's approval before any code. On a cut's own work, \
+                    your only acts are intake, the brief, dispatch, \
+                    answering and unblocking, the anchor at the reviewed head, merge \
+                    preparation and putting deferred items to the user: the thread owns the design \
+         and the code, and you never code, \
+                    never decide the design, never test. A reviewable spec or plan \
+                    a THREAD writes lives under a configured document root - an \
+                    absolute path, `~`, or a `~/` entry in the project's `document_roots` in \
+                    `forge.toml`, such as a git-excluded reports directory - placed \
+                    there by the THREAD by absolute path \
+                    and handed off by the thread itself with `documents__hand_off` \
+                    `reviewable: true`; you present a thread's document only when \
+                    the thread genuinely cannot reach a document root - 'the file \
+                    is in my worktree' is not that case, and a missing root is added to \
+                    the project's `document_roots` through the settings tools. \
+                    Non-empty after trim.",
                 },
                 "kick": {
                     "type": "string",
@@ -1876,6 +1959,70 @@ mod tests {
             "the requirement that the thread's report carry its dispatch list",
             "one line per subagent with its `subagent_type` and what it did",
         ] {
+            assert!(charter.contains(clause), "the charter argument drops '{clause}': {charter}");
+        }
+    }
+
+    /// The cut workflow is what the orchestrator runs on every feature,
+    /// bugfix, report and live-mutation ask, and the spawn text is read
+    /// at the moment a charter is composed - so the chain, the brief's
+    /// content and the orchestrator's own limits are pinned in both the
+    /// tool description and the charter argument.
+    #[test]
+    fn spawn_text_carries_the_cut_workflow() {
+        let host = host();
+        let tool =
+            Spawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
+        let schema = tool.input_schema();
+        let charter = schema["properties"]["charter"]["description"]
+            .as_str()
+            .expect("the charter argument carries a description");
+        for clause in [
+            "INTAKE FIRST: classify the ask with `forge-router`",
+            "the ask in one paragraph, the acceptance criteria, the scope boundary, the \
+             non-goals and the project's constraints",
+            "the brief carries no design decisions and no code, because the orchestrator does \
+             not decide the design",
+            "NAME THE WHOLE CHAIN, SKILL PER STAGE",
+            "the charter names `forge-thread` as the cut's stage skill and repeats the chain \
+             it runs",
+            "`forge-writing-plans` -> `forge-plan-audit` -> the user approves the thread's \
+             implementation plan IN THE THREAD",
+            "`forge-brainstorming` (grill the user: concrete options, recommendations, edge \
+             cases, UX)",
+            "`forge-spec` (numbered acceptance criteria, the test that proves each, non-goals)",
+            "`forge-build` (TDD, file-disjoint subagents, targeted checks, GPG commits)",
+            "`forge-review` (fresh adversarial lenses + judge)",
+            "A bugfix runs the same chain: the reproduction is the brainstorm input and the \
+             failing test is the spec's first criterion",
+            "a report or research cut names its researcher or sweep up front \
+             (`forge-source-researcher` for source research, a sweep skill such as \
+             `forge-board-sweep` for a sweep)",
+            "A cut's charter that omits a stage its track runs is invalid - the thread's \
+             hand-over names the skills it ran, one line per stage, and names any stage it \
+             skipped, and a skipped stage is a finding, not a shortcut",
+            "carry that record as the brainstorm input and still require the spec, the plan \
+             and the user's approval before any code",
+            "the thread owns the design and the code, and you never code, never decide the \
+             design, never test",
+            "the anchor at the reviewed head, merge preparation and putting deferred items \
+             to the user",
+            "A reviewable spec or plan a THREAD writes lives under a configured document root",
+            "an absolute path, `~`, or a `~/` entry in the project's `document_roots` in \
+             `forge.toml`",
+            "a missing root is added to the project's `document_roots` through the settings \
+             tools",
+            "placed there by the THREAD by absolute path and handed off by the thread itself \
+             with `documents__hand_off` `reviewable: true`",
+            "you present a thread's document only when the thread genuinely cannot reach a \
+             document root",
+            "'the file is in my worktree' is not that case",
+        ] {
+            assert!(
+                tool.description().contains(clause),
+                "the spawn description drops '{clause}': {}",
+                tool.description(),
+            );
             assert!(charter.contains(clause), "the charter argument drops '{clause}': {charter}");
         }
     }
