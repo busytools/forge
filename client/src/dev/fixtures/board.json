@@ -496,6 +496,40 @@
         },
         {
           "task": {
+            "id": "flight-dead",
+            "project_name": "proj",
+            "subject": "the parked thread's row",
+            "active_form": null,
+            "detail": null,
+            "status": "in_progress",
+            "kind": "finite",
+            "owner": { "org": "TestOrg", "project": "proj", "label": "vanished" },
+            "parent": null,
+            "waiting_on": null,
+            "request": null,
+            "estimate": null,
+            "cadence": null,
+            "rank": null,
+            "verify": null,
+            "links": [],
+            "evidence": null,
+            "version": 0,
+            "archived_at": null,
+            "created_at": { "secs_since_epoch": 0, "nanos_since_epoch": 0 },
+            "updated_at": { "secs_since_epoch": 0, "nanos_since_epoch": 0 }
+          },
+          "worked_secs": 0,
+          "updated_secs_ago": 3600,
+          "owner_live": false,
+          "wait_secs": null,
+          "marks": { "ready": false, "in_review": false, "overdue": false, "stale": true, "to_close": false },
+          "rollup": null,
+          "parent_subject": null,
+          "history": [],
+          "history_total": 0
+        },
+        {
+          "task": {
             "id": "blocked-1",
             "project_name": "proj",
             "subject": "seed the look's data",
@@ -1005,7 +1039,7 @@
           "history_total": 0
         }
       ],
-      "rows_total": 18,
+      "rows_total": 19,
       "crons": [],
       "connectors": {
         "gotify": [],
