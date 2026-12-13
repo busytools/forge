@@ -896,7 +896,9 @@ always. What it asks, and on what clock, is a constant in the code:
   from its age again. **A dependency wait whose chain of `waiting.on`
   ends on a wait on the user asks nobody, however many links deep**: the
   blocker is a question only the person can answer, so neither the
-  dependency ask nor the stopped-project summary names it, parked or not.
+  dependency ask nor the drive names the dependency row; the user wait it
+  ends on is the drive's to name on its own account, unless the
+  orchestrator parked it.
 - **An orchestrator wait asks the orchestrator directly, or hands the cut over.** A row waiting on the project
   orchestrator's own answer carries the question; a questionless one is the hand-over
   shape, custody of the cut held to its merge or close, chased to land the cut, or say
@@ -914,6 +916,17 @@ always. What it asks, and on what clock, is a constant in the code:
   window, are not named; a parked row is the wait facts' to carry, not a
   stall. That clock is the drive's, which runs while the orchestrator is stopped;
   the chase above is the 30-minute cadence.
+- **The drive names every waiting row by kind and every stalled row.** A
+  stopped project's orchestrator is told the rows waiting on the user, on
+  a dependency and on a resource, alongside its own blockers, each user
+  wait carrying the named default its deadline runs; an in-flight row
+  with no live owner and untouched past the stall window is named too. The
+  ask is that every one of them moves now - continued, handed to a thread,
+  answered, or handed into an ask - and that any row which stays says why.
+  A waiting row is answered, advanced or handed into an ask, never merely
+  annotated. A live thread holding an orchestrator or user wait is nudged
+  directly, by a delivered turn, to message its orchestrator rather than sit
+  idle - a waiting state is never a resting state.
 - **An in-progress row past its estimate asks its owner once** and is
   parked waiting on the owner; a restated estimate (a different duration)
   arms the nudge again once the row is back in progress; a wait that
@@ -931,13 +944,13 @@ always. What it asks, and on what clock, is a constant in the code:
 - **A thread holding no row is named when it drifts, again every 30
   minutes while it stays drifted**, and at once after it accounts and
   drifts again.
-- **Each row waiting on the user, untouched for 30 minutes, gets one
-  nudge of its own per wait episode** - one message per row, naming the
-  row's ask, and never a repeat while that wait holds. A row the orchestrator
-  acts on (attested, withdrawn or parked by design) leaves the set, and a
-  row that leaves waiting and comes back is a new episode with a new
-  nudge. A tick that finds every seat asleep spends nothing: the nudge
-  waits for a live orchestrator.
+- **A user wait carries a deadline whose named default runs when it
+  passes**: escalate tells the orchestrator the ask went unanswered, reask
+  re-notifies it and re-arms the deadline, and expire ends the row canceled
+  with the reason kept. When the asker names none, the row is minted with
+  escalate one day out. The drive's waiting set names the row until the
+  orchestrator answers it, advances it, withdraws it with a reason or parks
+  it by design.
 
 ## `[server]`
 

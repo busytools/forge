@@ -591,6 +591,41 @@ impl Workspace {
         stalled.sort_by(|a, b| a.label.cmp(&b.label));
         stalled
     }
+
+    /// Rows a project has in flight with no live owner: Pending or
+    /// InProgress, owned by a thread whose session is gone (or, in progress,
+    /// owned by nobody), and untouched past `threshold_secs`. The board's
+    /// stale mark draws them; the drive names them because no thread will
+    /// move them.
+    pub(crate) fn unmoved_rows(
+        &self,
+        project: &str,
+        now: SystemTime,
+        threshold_secs: u64,
+    ) -> Vec<String> {
+        let key =
+            self.list_projects().into_iter().find(|view| view.name == project).map(|view| view.key);
+        let Some(key) = key else { return Vec::new() };
+        let live: Vec<String> = self
+            .list_live_threads(&key)
+            .into_iter()
+            .filter(crate::ThreadEntry::is_live)
+            .map(|entry| entry.slot.label().to_owned())
+            .collect();
+        self.tasks_for_project(project)
+            .into_iter()
+            .filter(|task| matches!(task.status, TaskStatus::Pending | TaskStatus::InProgress))
+            .filter(|task| match task.owner.as_ref() {
+                Some(owner) if owner.is_orchestrator() => false,
+                Some(owner) => !live.iter().any(|label| label == owner.label()),
+                None => task.status == TaskStatus::InProgress,
+            })
+            .filter(|task| {
+                now.duration_since(task.updated_at).map_or(0, |age| age.as_secs()) >= threshold_secs
+            })
+            .map(|task| task.subject.clone())
+            .collect()
+    }
 }
 
 #[cfg(test)]

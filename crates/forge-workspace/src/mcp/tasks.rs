@@ -1422,7 +1422,9 @@ impl Tool for Wait {
          whose class a policy note already settles is refused with the note quoted. A `due` \
          duration with a `default` - escalate, expire or reask - gives an ask on the person a \
          deadline whose NAMED default runs when it passes; the two arrive together, there is no \
-         approve default, and every other wait refuses the pair. Acknowledge and snooze are the \
+         approve default, and every other wait refuses the pair. Every user wait names its \
+         recommendation in one word in `detail` and is re-surfaced at each sweep until it \
+         clears. Acknowledge and snooze are the \
          person's own acts on the board, never tools. A look is not this door's: it is the \
          verify gate's, minted by a `verify: \"user\"` row's completion or by moving that \
          row into `waiting` while it holds no wait, and `tasks__approve` records the look \
@@ -1442,10 +1444,13 @@ impl Tool for Wait {
          and a teaching when a class keeps recurring and a lesson settles it. Do not use any of \
          them to park work the decision model, your peers or the review can settle. A thread \
          whose next step is blocked on its orchestrator's answer parks the row with `kind: orchestrator` and \
-         its `question`; a thread handing over a change with no look gate holds the row with `kind: orchestrator` and no question, and the orchestrator completes it at the cut's merge or cancels it with the close's verdict - the thread instructions carry the rest. A dependency wait is on the task it names, not on the user. A blocker parked on \
+         its `question`, and messages its orchestrator about the wait in the same turn - a waiting \
+         state is never a resting state; a thread handing over a change with no look gate holds the row with `kind: orchestrator` and no question, and the orchestrator completes it at the cut's merge or cancels it with the close's verdict - the thread instructions carry the rest. A dependency wait is on the task it names, not on the user. A blocker parked on \
          the user's look has not ended, so the chain keeps waiting until the user approves it. \
          The waiting row is not itself waiting on the user: a row's `verify: user` gates its own \
-         completion, not its dependency wait, so the row stays movable and deletable. Only the \
+         completion, not its dependency wait, so the row stays movable and deletable. A blocked \
+         row is never a parking spot: park it here and the thread's one row in progress moves \
+         to ready work; a thread holds exactly one row it is actively acting on. Only the \
          orchestrator raises a user ask: a thread that believes the call is the person's hands it to its \
          orchestrator. A wait on the user that has gone moot is withdrawn, not stranded: a orchestrator cancels \
          the row with the reason it goes away (`tasks__update`, `detail`), and the row records \
@@ -1481,7 +1486,8 @@ impl Tool for Wait {
                     "type": "string",
                     "description": "The words: what exactly is being waited for. For a user wait: \
                                     why it needs the user specifically, what is already decided, \
-                                    what is open, what their answer changes, and the links to \
+                                    what is open, the recommendation in one word, what their \
+                                    answer changes, and the links to \
                                     read - a bare question with no why is its own failure, and \
                                     the flag exists to make the return cheap. Refused beside a \
                                     `kind: orchestrator` wait's `question`, which is the whole \
@@ -3427,8 +3433,8 @@ mod tests {
             .expect("the detail property carries a description")
             .to_owned();
         for clause in [
-            "why it needs the user specifically, what is already decided, what is open, what \
-             their answer changes, and the links to read",
+            "why it needs the user specifically, what is already decided, what is open, the \
+             recommendation in one word, what their answer changes, and the links to read",
             "a bare question with no why is its own failure",
             "A wait is a flag, not a stop",
             "unless the user asked for a stop",
@@ -3575,6 +3581,36 @@ mod tests {
                 wait.description(),
             );
         }
+    }
+
+    /// The zero-waits rules reach the caller where a user wait is minted: the
+    /// one-word recommendation and the sweep's re-surface duty, and the blocked
+    /// row that is never a parking spot.
+    #[test]
+    fn the_wait_description_carries_the_zero_waits_rules() {
+        let wait = Wait { facade: MockTasksFacade::new().into_arc(), slot: orchestrator_slot() };
+        for clause in [
+            "Every user wait names its recommendation in one word in `detail`",
+            "is re-surfaced at each sweep until it clears",
+            "A blocked row is never a parking spot",
+            "a thread holds exactly one row it is actively acting on",
+            "messages its orchestrator about the wait in the same turn",
+            "a waiting state is never a resting state",
+        ] {
+            assert!(
+                wait.description().contains(clause),
+                "tasks__wait does not carry the zero-waits rule ({clause}): {}",
+                wait.description(),
+            );
+        }
+        let detail = wait.input_schema()["properties"]["detail"]["description"]
+            .as_str()
+            .expect("the detail property carries a description")
+            .to_owned();
+        assert!(
+            detail.contains("the recommendation in one word"),
+            "the detail line does not state the recommendation: {detail}",
+        );
     }
 
     /// A standing row has no deliverable to change state on, so its

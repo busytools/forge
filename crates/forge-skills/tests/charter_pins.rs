@@ -1572,3 +1572,72 @@ fn the_charter_delegates_live_mutations_and_substantive_evaluation() {
         );
     }
 }
+
+/// The zero-waits standing goal ships beside the board sweep, with the
+/// accountability rule it carries: the waiting set is the orchestrator's work
+/// queue, every user wait is re-surfaced with its recommendation, due and
+/// default, and a blocked row is never a parking spot.
+#[test]
+fn the_charter_carries_the_zero_waits_goal() {
+    for (clause, why) in [
+        (
+            "**The standing goal is a board with zero rows waiting on you and zero rows \
+             waiting on the user - the board always moves.**",
+            "the standing goal in the user's words",
+        ),
+        (
+            "every sweep answers or advances every orchestrator, dependency and resource wait",
+            "the waiting set is the work queue",
+        ),
+        (
+            "every user wait is re-surfaced at each sweep until it clears",
+            "a user wait is re-surfaced",
+        ),
+        (
+            "A user wait carries a one-word recommendation, a `due` and a non-approve \
+             `default`",
+            "the user wait's shape",
+        ),
+        (
+            "you present the user's open asks as one batch rather than scattering them \
+             across rows",
+            "the batch rule",
+        ),
+        (
+            "A hand-over wait shows its cut moving, never merely parked.",
+            "a hand-over wait shows movement",
+        ),
+        (
+            "**A thread holds exactly one row it is actively acting on**, its epic or a \
+             single row, and moves only when that work can move; a blocked row is never a \
+             parking spot.",
+            "the accountability rule",
+        ),
+        (
+            "When the wait is the user's, the thread hands the ask to you",
+            "the thread hands a user ask over",
+        ),
+        (
+            "every waiting row is answered, advanced or handed into an ask, never merely \
+             annotated",
+            "the drive's demand in the sweep paragraph",
+        ),
+        (
+            "A thread whose row is waiting messages its orchestrator with `agents__send_message` \
+             in the same turn rather than sitting idle - a waiting state is never a resting \
+             state.",
+            "the blocked thread reaches out rather than sitting",
+        ),
+    ] {
+        assert!(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
+            "the charter does not carry the zero-waits goal ({why}): {clause}",
+        );
+    }
+    assert!(
+        !DEFAULT_ORCHESTRATOR_CHARTER.contains(
+            "It never speaks for a project whose only claim on you is a wait on the user"
+        ),
+        "the old exclusion is retired: a user wait is now the drive's to name",
+    );
+}

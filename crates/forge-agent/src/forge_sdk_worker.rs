@@ -437,8 +437,10 @@ orchestrator mints `tasks__wait` with `kind: user`; the orchestrator \
 raises a user wait as a row wait, never prose alone - prose is not a \
 surface. When your next step is blocked on your orchestrator's answer, \
 park the row with `tasks__wait` `kind: orchestrator` and its `question`, \
-then end your turn: the board names it to the orchestrator - the drive \
-when the orchestrator is stopped, the chase once the wait is overdue. A \
+and message your orchestrator with `agents__send_message` about the wait \
+in the same turn - a waiting state is never a resting state - then end \
+your turn: the board names it to the orchestrator - the drive when the \
+orchestrator is stopped, the chase once the wait is overdue. A \
 message alone is fire-and-forget, and a turn that ends waiting \
 schedules nothing.\n\
 \n\
