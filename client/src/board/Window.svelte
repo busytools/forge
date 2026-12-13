@@ -492,7 +492,9 @@
     {#if view.blocked.length === 0}
       <p class="w-quiet">nothing is blocked</p>
     {:else}
-      <ul class="w-list w-lines">
+      <!-- `w-stack`: on a phone the wait drops to its own line, so the seat
+           that clears it stays whole. -->
+      <ul class="w-list w-lines w-stack">
         {#each view.blocked as line (line.id)}
           <BoardLine row={line} reason={line.waits} right={line.age} {onopen} />
         {/each}
