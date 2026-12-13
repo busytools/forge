@@ -792,7 +792,7 @@ button.b-epic-pill { cursor: pointer; }
   .b-btn, .b-pick, .b-in, .b-seat, .b-item, button.b-chip, .b-fold { min-height: 44px; }
 }
 
-/* ---------- the window: the board drawn for a person, exceptions first ---------- */
+/* ---------- the window: needs, flight, blocked, next, backlog ---------- */
 
 .w-switch { display: flex; gap: 6px; margin: 22px 0 20px; flex-wrap: wrap; }
 .w-tab {
@@ -810,38 +810,54 @@ button.b-epic-pill { cursor: pointer; }
 }
 .w-n { background: var(--s3); color: var(--text); border-radius: 999px; padding: 1px 8px; }
 .w-quiet { margin: 0; color: var(--dim); font-size: var(--fs-data); }
-/* **The all-clear is a claim with its evidence**, never a blank: when it was
-   checked, who acted, what was sampled, what moved. */
+/* **The all-clear is a claim with its evidence**, never a blank: when the
+   board was checked. */
 .w-claim {
   margin: 0; color: var(--muted); font-family: var(--mono); font-size: var(--fs-label);
   line-height: 1.6;
 }
-/* The since-last-look strip: counts on one line, the sampled actions behind
-   an expand. It summarizes, so it sits above the parts and stays quiet. */
-.w-digest {
-  border: 1px solid var(--line); border-radius: var(--r); background: var(--s2);
-  padding: 9px 12px;
+/* rows: one line each, carrying only what a person acts on - the title, who
+   holds it, how long since it moved, and the one reason it waits. The why,
+   the links and the evidence live behind the row, on open. A long subject
+   draws its first clause and ellipsizes; it never wraps into the paragraph
+   it replaced. */
+.w-lines { display: flex; flex-direction: column; }
+.w-line {
+  display: grid; grid-template-columns: minmax(120px, 1fr) minmax(0, auto) auto;
+  gap: 14px; align-items: baseline;
+  padding: 8px 2px; border-bottom: 1px solid var(--line);
 }
-.w-digest-title {
-  margin: 0 0 4px; font-family: var(--mono); font-size: var(--fs-label); color: var(--text);
+.w-line.two { grid-template-columns: minmax(0, 1fr) auto; }
+.w-line:last-child { border-bottom: 0; }
+/* The title is the line's door: it opens the row's own page, where the whole
+   subject and the rest of the dossier are read. **The title keeps a floor and
+   the reason yields**: at a phone's width a long wait would otherwise take
+   the whole line and leave the title with nothing, so both ellipsize and the
+   age keeps its cell. */
+.w-line .t {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: var(--fs-data); color: var(--text); text-align: left;
 }
-.w-digest-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-.w-digest-row { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-/* One line per count: a quiet pill-shaped press, aligned as a column of
-   rows rather than a paragraph. A line with no items behind it is text. */
-.w-digest-line {
-  display: inline-flex; align-items: center; gap: 8px; align-self: flex-start;
-  min-height: 24px; padding: 0 8px; margin-left: -8px; border: 1px solid transparent;
-  border-radius: 999px; background: none;
-  font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); cursor: pointer;
+.w-line .w-why {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.w-digest-line:hover { color: var(--text); background: var(--s3); }
-.w-digest-line:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
-.w-digest-static, .w-digest-static:hover { color: var(--dim); background: none; cursor: default; }
-.w-digest-label { color: var(--muted); }
-.w-digest-caret { color: var(--dim); }
-.w-sample { padding: 4px 0 4px 8px; }
-.w-digest-warn { margin: 4px 0 0; font-family: var(--mono); font-size: var(--fs-label); color: var(--warn); }
+.w-gone { color: var(--bad); }
+.w-line .age-r {
+  margin: 0; text-align: right; white-space: nowrap;
+  font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
+}
+/* The backlog's groups: the summary the fold shows while its rows stay
+   folded. Never colour alone - the count is in each chip's words. */
+.w-groups { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 2px; }
+.w-group {
+  background: var(--s2); border-radius: 999px; padding: 5px 11px;
+  font-family: var(--mono); font-size: var(--fs-label); color: var(--muted);
+}
+.w-group b { color: var(--text); font-weight: 500; }
+.w-group-h {
+  margin: 14px 0 2px; display: flex; gap: 8px; align-items: baseline;
+  font-family: var(--mono); font-size: var(--fs-label); font-weight: 400; color: var(--muted);
+}
 .w-needs { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 10px; }
 /* The warm surface the strip used, now per card: an ask on the reader is
    the one thing on this page that is theirs to answer. **A card is an ask,
@@ -966,7 +982,7 @@ button.b-epic-pill { cursor: pointer; }
 }
 .b-pick.w-foot-pill.w-foot-on { background: var(--s3); color: var(--text); }
 .w-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-.w-exc, .w-live {
+.w-exc {
   display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline;
   font-size: var(--fs-data); padding: 8px 0; border-bottom: 1px solid var(--line);
 }
@@ -983,7 +999,7 @@ button.b-epic-pill { cursor: pointer; }
 .w-restore { margin-left: auto; }
 @media (pointer: coarse) {
   .w-tab, .w-primary, .w-secondary, .w-ghost, .w-more, .w-foot-link, .w-door, .w-note,
-  .w-link, .w-digest-line, .w-who, .w-exc .w-link {
+  .w-link, .w-who, .w-exc .w-link, .w-line .t {
     min-height: 44px;
   }
   /* The expander is a short word, so its target needs the width too. */
@@ -994,7 +1010,7 @@ button.b-epic-pill { cursor: pointer; }
 }
 @media (max-width: 560px) {
   .w-needs { grid-template-columns: 1fr; }
-  .w-exc, .w-live { flex-direction: column; gap: 2px; align-items: flex-start; }
+  .w-exc { flex-direction: column; gap: 2px; align-items: flex-start; }
   /* A phone's top bar keeps the one count that asks something of the
      reader; the row totals wrap into noise at this width. */
   .b-read-counts { display: none; }

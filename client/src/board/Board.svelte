@@ -507,7 +507,7 @@
   /** The window's own derivation: needs, exceptions, live, next. Not named
    *  `window`: that is the global the pop's history and the drop's motion
    *  read. */
-  const windowed = $derived(windowView(wire, aged, org, project, nowSecs));
+  const windowed = $derived(windowView(aged, org, project, nowSecs));
 
   /**
    * **The last look is stamped when the person leaves the window**, never
