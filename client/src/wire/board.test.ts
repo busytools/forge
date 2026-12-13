@@ -184,18 +184,23 @@ describe('the task fields the board marks', () => {
         kind: 'something-new',
         detail: 9,
         question: 7,
-        on: null,
-        verification: false,
+        on: 5,
+        verification: 'yes',
       },
     });
     const wait = task['waiting_on'] as {
       kind?: string | null;
       detail?: string | null;
       question?: string | null;
+      on?: string | null;
+      verification?: boolean;
     } | null;
     expect(wait?.kind, 'an unknown kind reads as none').toBeNull();
     expect(wait?.detail, 'a non-string detail reads as none').toBeNull();
     expect(wait?.question, 'a non-string question reads as none').toBeNull();
+    // The blocked line words `on`; a non-string must never reach it.
+    expect(wait?.on, 'a non-string on reads as none').toBeNull();
+    expect(wait?.verification, 'a non-boolean verification reads as false').toBe(false);
   });
 
   it("carries the orchestrator's verification under its own key", () => {

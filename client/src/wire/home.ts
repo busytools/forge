@@ -1027,6 +1027,10 @@ function waitingFrom(raw: unknown): WaitingWire | null {
     kind,
     detail: typeof held.detail === 'string' ? held.detail : null,
     question: typeof held.question === 'string' ? held.question : null,
+    // The fields this client words on a line are narrowed here too: a
+    // malformed `on` would otherwise draw `waiting on undefined`.
+    on: typeof held.on === 'string' ? held.on : null,
+    verification: held.verification === true,
     parked: held.parked === true,
   };
 }
