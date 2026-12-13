@@ -2,8 +2,8 @@
 
 One project's board, opened as a takeover at
 `/board/{org}/{project}`. It opens on the **window**: what needs the
-reader, what looks wrong, who is doing what, and what is next, in that
-order. The **full board** of lanes and the **archive** of closed rows are
+reader, what is moving, what is stuck, and what is next, with the backlog
+folded below, in that order. The **full board** of lanes and the **archive** of closed rows are
 one toggle away on the same page, never the front door. The fleet stays the
 glance; this is the world, and nothing of any other project appears here.
 The drawing it is held against is [web-board.html](./web-board.html),
@@ -61,26 +61,23 @@ tick keep them current together.
 ## The window
 
 Exceptions first, aggregated by outcome: a reader of a fleet does not want
-one card per agent, they want what needs them, what looks wrong, who is
-doing what, and what is next. Above the four regions sits **since your last
-look**, the digest strip; the four follow in order, each under its heading
-and count.
+one card per agent, they want what needs them, what is moving, what is
+stuck, what is next, and what is waiting in the queue. The window is five
+regions in that order - needs you, in flight, blocked, next, and the
+backlog folded below them - each under its heading and count.
 
-### Since your last look
+**A row's front carries only what a person acts on**: a short title, the
+owner, and how long since it moved - plus the one reason it waits, when it
+is blocked. The why, the links, the evidence and the history live in the
+row's own page, which a press opens (`task_detail`). Nothing is dropped:
+the front is the sentence, the page is the paragraph.
 
-The digest strip summarizes what changed while the reader was away: **one
-line per count** - merged, moved, landed, expired - each line opening onto
-the rows it counts. A moved item names what happened to the row (`answered:
-ship it`), a landed one names how it ended, and an expired ask keeps its
-record on the expired line, drawn as expired rather than as a bare cancel.
-The facts are the task store's, read as metadata: the board read carries no
-conversation content and no per-seat scan, so the strip is bounded by the
-rows that moved rather than by the fleet's history.
-
-**The last look is the server's stamp**, recorded when the reader leaves
-the window rather than when it opens - a stamp on open would erase the
-delta before it drew. Nothing in the strip is urgent; the urgent things
-stay in the regions below it.
+**A long subject draws its first clause.** Subjects are short by
+convention - `tasks__create` states it: one line, the what, with the why
+in `detail` - but a row written before that convention keeps its whole
+text. The window draws its first clause, cut at the sentence or a spaced
+hyphen, and the full subject rides the line: it is the row's own words,
+never a title composed for it, and the row's page reads it whole.
 
 ### Needs you
 
@@ -167,40 +164,50 @@ radius, one 8px gap, folding onto a second row on a narrow card rather than
 splitting a label - `discuss`, `open the row`, `mark seen` (or the pressed
 `seen`), and the `snooze` menu.
 
-### Exceptions
+### In flight
 
-What contradicts the state, each a labelled fact rather than a badge:
+One line per row a seat is holding: the short title, the owner, and how
+long since the row moved. The owner's label is a door into that seat's
+session when the project holds it, and an owner with no session behind it
+reads `<owner> gone` rather than passing as held. The line is the whole
+front: the row's running words, what it last touched and the measure it is
+next judged by are the row's page's, one press away.
 
-| Line | Means | Read from |
-|---|---|---|
-| `forge could not confirm its evidence: <why> - no change since HH:MM` | the row carries an evidence claim the repository could not back | the row's `evidence.problem` and its last touch |
-| `<owner> has no session behind it - no change since HH:MM` | the owner is gone | `owner_live` and the last touch |
-| `no change since HH:MM` | a held row nobody has touched past the band | the `stale` mark and the last touch |
-| `<thread> holds no row since HH:MM - feed it or despawn it` | a live thread with nothing to do | the fleet row's `unaccounted_thread` miss and the seat's last activity |
+### Blocked
 
-A row that is also an ask is drawn under needs you and not here: the ask's
-own card already states the fact. A seat with no recorded activity says
-`holds no row` without a time rather than borrowing the last touch.
+The rows waiting on something that is not the reader: another row, a
+resource, or the orchestrator's answer. Each line names what it waits on
+and, where the wait is a row this board holds, who holds that row - the
+seat who clears it - as `waiting on <row> (<owner>)`. A dependency the
+board does not carry falls back to the wait's own `on` value, then to
+`another row`. The wait's own age rides the line, counted from the wait's
+start, never the row's last edit. Zero is the goal, and an empty region
+says so rather than disappearing.
 
-**Staleness is a timestamp, not an adjective.** The line says when the row
-last changed, in the reader's own clock, because motion is not progress
-and a bare `stale` asks the reader to do the arithmetic.
-
-### Live
-
-One line per seat HOLDING work on this project, saying what it holds: the
-seat's label (its door into the session), the row's running words and when
-the seat was last active, what the row last touched, the measure the row is
-next judged by, and how many more rows the seat holds when it holds more
-than one. A seat holding nothing is the fleet's own count and the stopped
-thread's exception, not a line here. What cannot be known is drawn as
-unknown, never as progress.
+A row waiting on the reader is not here: it is a card under needs you,
+because the ask is the reader's to answer.
 
 ### Next
 
 The ranked ready queue: the ready and unowned rows in the order the orchestrator
 would dispatch them (rank, then creation), each with its estimate - or its
-cadence, marked `standing`, for work that never finishes.
+cadence, marked `standing`, for work that never finishes. The line's right
+edge carries the row's rank in the queue, so the order is read as one.
+
+### The backlog
+
+Everything pending that is not in the ready queue, folded away: the heading
+counts it and `open` unfolds it. Folded, the region draws only the groups
+it holds, one chip per group with its count; opened, it draws each group's
+heading and one line per row - the short title and how long since it moved,
+never the dossier.
+
+**A group is the epic a row belongs under**, by the epic's own subject;
+rows with no epic share the `no epic` group. The groups are ordered by size
+and the rows inside each by the queue's order, so the backlog reads as the
+shape it has rather than as an endless list. The rows are the pending set
+the board holds; a row the server capped out of its read is not counted
+here, and the header's `N of M rows` is what says so.
 
 ## The full board
 
@@ -383,8 +390,8 @@ refused edit says so on the service line rather than silently reverting.
   create line - a row filed there would name a project `forge.toml` has no
   entry for.
 - **Empty**: a project with no live rows draws the window's all-clear as a
-  claim with its evidence - when the board was checked and the delta since
-  the last look - and its four regions say what they hold none of; the full
+  claim with its evidence - when the board was checked - and its five
+  regions say what they hold none of; the full
   board draws its three empty lanes and the create line. A payload from a
   server older than the attention fields says `nothing is waiting on you`
   plainly rather than inventing evidence.
@@ -419,7 +426,10 @@ need cards are a grid of `minmax(330px, 1fr)` columns, so 1600 sets four
 two, and a phone stacks them;
 the lanes are `minmax(260px, 1fr)` columns, so a phone stacks them too, and
 neither scrolls sideways. A phone's top bar keeps the count that asks something of the reader
-and drops the row totals. Every control on the window takes a 44px target
-under `@media (pointer: coarse)` - the full board's owner and reference links
-are the pre-existing exception, and nothing here claims them - and the drag is
-a pointer gesture, so it is the same one under a finger.
+and drops the row totals. **A line row is one line at both widths**: at 430
+its title ellipsizes and its owner and age keep their cells, so the row
+never wraps into the paragraph it replaced. Every control on the window takes
+a 44px target under `@media (pointer: coarse)` - the full board's owner and
+reference links are the pre-existing exception, and nothing here claims
+them - and the drag is a pointer gesture, so it is the same one under a
+finger.
