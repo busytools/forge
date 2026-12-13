@@ -532,7 +532,7 @@
           "task": {
             "id": "blocked-1",
             "project_name": "proj",
-            "subject": "seed the look's data",
+            "subject": "seed the window's store",
             "active_form": null,
             "detail": null,
             "status": "waiting",
