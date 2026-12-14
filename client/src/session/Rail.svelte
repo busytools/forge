@@ -17,6 +17,7 @@
     engineLabel,
     failedLine,
     fleetCount,
+    pendingLine,
     railFooter,
     railGroups,
     railMark,
@@ -167,6 +168,7 @@
         {/if}
         {#each project.threads as thread (thread.slot.label)}
           {@const failed = failedLine(thread)}
+          {@const pending = pendingLine(thread)}
           <div class="wk" class:on={project.shown === thread.slot.label}>
             <!-- No closing arm here: a closed thread folds into the sleeper
                  fold on the grouping, so this each never draws one. -->
@@ -185,10 +187,16 @@
             <AttentionMark waits={thread.waits} org={project.org} project={project.name} {now} />
             <CloseChip name={thread.slot.label} onclose={() => close(thread.slot)} />
           </div>
-          <!-- The failure draws under the row that failed, dim the way the
-               view this client replaced drew its sub-row: the row's own
-               failed dot carries the colour, and on the project's line the
-               diagnostic would read as the orchestrator's. -->
+          <!-- The ask and the failure both draw under the row they belong
+               to, dim the way the view this client replaced drew its sub-row:
+               the row's own mark carries the colour, and on the project's
+               line the words would read as the orchestrator's. They are
+               independent - the ask leads, the failure follows - so a failing
+               thread keeps both its ask and the reason it failed, and a heal
+               keeps its attempt count. -->
+          {#if pending !== null}
+            <div class="why">{pending}</div>
+          {/if}
           {#if failed !== null}
             <div class="why">{failed}</div>
           {/if}

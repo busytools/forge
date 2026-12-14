@@ -248,7 +248,14 @@ describe('the copy control', () => {
 });
 
 describe('the rail', () => {
-  it('groups a project by its strongest row, not by its orchestrator alone', () => {
+  /**
+   * **A thread's ask lifts the project but writes on the thread's own row.**
+   * The group is the strongest row's, so a held thread still moves the
+   * project to needs-you; the words name the seat that raised the ask, and
+   * only the orchestrator's own ask writes on the project line. A reader must
+   * not see "asked you a question" under an orchestrator that asked nothing.
+   */
+  it('lifts a project by its strongest row, but names a thread on the thread', () => {
     const thread: AgentRow = {
       ...orchestratorRow(),
       slot: { ...orchestratorRow().slot, label: 'held-thread' },
@@ -264,9 +271,24 @@ describe('the rail', () => {
     );
     const needs = groups.find((group) => group.heading === 'needs you');
     expect(
-      needs?.projects[0]?.why?.line,
+      needs?.projects.map((entry) => entry.name),
       'a held thread did not lift its project out of working',
-    ).toBe('asked you a question');
+    ).toEqual(['proj']);
+    expect(needs?.projects[0]?.why, "a thread's ask wrote on the orchestrator's line").toBeNull();
+    expect(
+      needs?.projects[0]?.threads.map((row) => [row.slot.label, row.pending]),
+      'the ask is carried on the thread row that raised it',
+    ).toEqual([['held-thread', 'question']]);
+  });
+
+  /// **The orchestrator's own ask keeps the project line.** Only a genuine
+  /// orchestrator ask may read on the orchestrator's row; a thread's ask
+  /// reads on the thread's own row.
+  it("writes the orchestrator's own ask on the project line", () => {
+    const held: AgentRow = { ...orchestratorRow(), pending: 'question', reason: null };
+    const groups = railGroups(withHome({ agents: [held] }), ORCHESTRATOR);
+    const needs = groups.find((group) => group.heading === 'needs you');
+    expect(needs?.projects[0]?.why).toEqual({ line: 'asked you a question', bad: false });
   });
 
   /// **A wait whose seat has no row stays a mark, not a lift.** A sleeping
@@ -406,7 +428,7 @@ describe('the rail', () => {
     expect(asleep?.name, "a closed orchestrator's project stayed out of asleep").toBe('proj');
 
     // A closing seat writes on no line: a thread closed while its ask was up
-    // does not keep the project's line alive under the asleep block.
+    // draws no row, so its ask is neither on the project's line nor on its own.
     const held: AgentRow = { ...thread, pending: 'question' };
     const closed = block(
       railGroups(
@@ -416,6 +438,7 @@ describe('the rail', () => {
       ),
     );
     expect(closed?.why, 'a closed seat still wrote on the project line').toBeNull();
+    expect(closed?.threads, 'a closing thread still drew its own row').toEqual([]);
   });
 
   /**
