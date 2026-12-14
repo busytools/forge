@@ -1786,10 +1786,12 @@ pub fn all_turns(messages: &[Message], rendered: &Rendered) -> Vec<TurnWire> {
 /// the first page. The message the page's first turn opens at is the one thing
 /// that always names it.
 ///
-/// **`dropped` is how many messages the held conversation has lost off the
-/// front**, and it is what makes that position survive a drop: the held list
-/// is renumbered by one and the conversation is not, so a page carries the
-/// conversation's numbering and this is the offset between the two.
+/// **`dropped` is the base that position is measured from** - the messages the
+/// held conversation has lost off the front, or the positive base a rebuilt
+/// tail carries for a front it cannot count below - and it is what makes the
+/// position survive a drop: the held list is renumbered by one and the
+/// conversation is not, so a page carries the conversation's numbering and
+/// this is the offset between the two.
 pub fn page(
     messages: &[Message],
     rendered: &Rendered,
