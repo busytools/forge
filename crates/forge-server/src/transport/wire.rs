@@ -1842,6 +1842,13 @@ pub fn page(
 /// empty page carries `cursor: null`, which a client reads as the end of the
 /// history. `usize::MAX` is no budget.
 ///
+/// **A cursor at or under `dropped` is not this function's to answer.** The
+/// `more` walk intercepts those and reads the transcript below the window's
+/// oldest row (`below_the_floor`), which is what lets `dropped` be a base a
+/// copy cannot count from. Handed one here, `named - dropped` is zero or
+/// under and the page comes back empty with its own cursor, which a client
+/// reads as the end of the history.
+///
 /// `budget_key` is the `forge.toml` key the budget came from, named on a cut:
 /// two caps share the default, and a line that did not say which one moved
 /// would mislead.
@@ -1867,11 +1874,15 @@ pub fn page_within(
     // started and the two meet exactly.
     //
     // **A cursor can name a row inside a turn**, which is what a page cut
-    // inside an oversized turn hands back. `dropped` is what the cap has taken
-    // off the front, so a cursor written before a drop still names the row it
-    // meant. A cursor below the floor never arrives here - the `more` walk
-    // answers those from the transcript - and one naming a row this
-    // conversation does not have keeps the fallback it always had.
+    // inside an oversized turn hands back. `dropped` is the base the cursor is
+    // measured from, so a cursor written before a drop still names the row it
+    // meant. **A cursor at or under the base never arrives here**: the `more`
+    // walk intercepts those and answers them from the transcript by the
+    // window's oldest row (`below_the_floor`), which is what makes any
+    // positive base exact for a copy that cannot count below its front. A
+    // caller that bypasses that routing and hands one here gets the empty
+    // self-naming page; one naming a row this conversation does not have keeps
+    // the fallback it always had.
     let end = match before.and_then(|cursor| cursor.parse::<usize>().ok()) {
         None => messages.len(),
         Some(named) => match named.checked_sub(dropped) {
@@ -2963,20 +2974,20 @@ fn fill_seat(
             );
             return Err(NotReady::AwaitsSeal);
         }
-        let mut conversation = Conversation::empty();
+        // **A front past the seat's first frame is claimed as a cut.** The
+        // ring starts above it, so the rebuilt copy is a tail whose pages must
+        // carry a cursor that crosses into the transcript rather than the
+        // `null` a client reads as the conversation's first page. **The test
+        // is an over-approximation, and safely so**: frames below the front
+        // that were unringed epoch seals carried no rows, so a copy marked a
+        // tail it is not pays one transcript read that answers empty - never a
+        // gap - and the client's paced retry stops on it.
+        let mut conversation = if from > 1 { Conversation::tail() } else { Conversation::empty() };
         conversation.set_occupant(occupant);
         // **The count BEFORE the window's front.** The applies below count the
         // window's own boundaries through `Conversation::push`, so seeding
         // with the running total would count them twice.
         conversation.set_compaction_count(surface.seat_compaction_count_before(slot, from));
-        // **A front past the seat's first frame is a cut.** The ring starts
-        // above it and the transcript keeps the rows below it, so the rebuilt
-        // copy is a tail: its pages must carry a cursor that crosses into the
-        // transcript rather than the `null` a client reads as the
-        // conversation's first page.
-        if from > 1 {
-            conversation.mark_front_cut();
-        }
         conversations.replace(slot, conversation);
     }
     for frame in &frames {
@@ -10002,11 +10013,10 @@ mode = \"toggle\"
         fleet.start("TestOrg", "proj").expect("a live orchestrator session");
         let state = a_budgeted_transport(&fleet, usize::MAX);
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
-        let mut rebuilt = crate::transport::conversation::Conversation::empty();
+        let mut rebuilt = crate::transport::conversation::Conversation::tail();
         for at in 0..30u32 {
             rebuilt.append(opens_turn_at(at));
         }
-        rebuilt.mark_front_cut();
         state.conversations.insert(&seat, rebuilt);
         let held = state.conversations.get(&seat).expect("the seat is held");
 

@@ -12520,9 +12520,8 @@ mod tests {
             "message": {"role": "user", "content": "turn 5"},
         }))
         .expect("a user frame");
-        let mut rebuilt = crate::transport::conversation::Conversation::empty();
+        let mut rebuilt = crate::transport::conversation::Conversation::tail();
         rebuilt.append(newest);
-        rebuilt.mark_front_cut();
         state.conversations.insert(&seat, rebuilt);
 
         let answered = more_page(&state, seat.clone(), Some("1".to_owned()), 4).await;

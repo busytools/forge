@@ -69,8 +69,8 @@ pub struct Conversation {
     rendered: Rendered,
     compaction_count: u32,
     /// The base a page cursor is measured from: the messages the cap has
-    /// dropped off the front, ever - or a positive base when the front is a
-    /// cut with the conversation continuing below it ([`Self::mark_front_cut`]).
+    /// dropped off the front, ever - or the positive base a [`Self::tail`]
+    /// copy carries when its front is a cut.
     ///
     /// **A page cursor is measured against this rather than against the held
     /// list.** A cursor names a message in the conversation's own numbering,
@@ -206,22 +206,28 @@ impl Conversation {
         Self::new(Vec::new(), 0, 0)
     }
 
-    /// Say the window's front is a CUT: the conversation continues below it.
+    /// The conversation a rebuilt copy answers as when its front is a CUT:
+    /// the ring's frames start above the seat's first frame, so the
+    /// transcript keeps rows below the window this copy will hold.
     ///
-    /// **The base a page cursor is measured from, not a measurement.** A copy
-    /// rebuilt from the ring holds none of the messages the transcript keeps
-    /// below its front, so their count is unknowable here - and any positive
-    /// base is exact for every cursor this copy mints, because a cursor at or
-    /// under the base is answered from the transcript by the window's own
-    /// oldest row rather than by arithmetic on the number (`below_the_floor`).
-    /// Without it the page reaching the front hands `cursor: null`, which a
-    /// client reads as the conversation's first page: a seat whose window was
-    /// evicted then opens on its last few turns with no way to page above
-    /// them, and the loaded window stays shorter than the viewport.
-    pub fn mark_front_cut(&mut self) {
-        if self.dropped == 0 {
-            self.dropped = 1;
-        }
+    /// **The base is a positive number, not a count.** The copy holds none of
+    /// the messages below its front, so their count is unknowable here - and
+    /// any positive base is exact for every cursor this copy mints, because a
+    /// cursor at or under the base is answered from the transcript by the
+    /// window's own oldest row rather than by arithmetic on the number
+    /// (`below_the_floor`). Without it the page reaching the front hands
+    /// `cursor: null`, which a client reads as the conversation's first page:
+    /// a seat whose window was evicted then opens on its last few turns with
+    /// no way to page above them, and the loaded window stays shorter than the
+    /// viewport.
+    ///
+    /// **The state is the constructor's, not a later mark's**, so a rebuild
+    /// path cannot apply frames before saying the front is a cut and leave the
+    /// page claiming the conversation's front again.
+    pub fn tail() -> Self {
+        let mut conversation = Self::empty();
+        conversation.dropped = 1;
+        conversation
     }
 
     /// The occupant this copy was last seeded for.
@@ -430,8 +436,14 @@ impl Conversation {
         self.compaction_count = count;
     }
 
-    /// How many messages the cap has dropped off the front, which is what
-    /// turns a held index into the one a page's cursor carries.
+    /// The base a page's cursor is measured from: the messages the cap has
+    /// dropped off the front, or the positive base a [`Self::tail`] copy
+    /// carries for a front that is a cut.
+    ///
+    /// **A base, never a count.** Every reader uses it as the subtraction a
+    /// cursor's index is resolved with or as the threshold a below-floor ask
+    /// is compared against, so a copy that cannot know how many messages lie
+    /// below its front still mints exact cursors.
     pub fn dropped(&self) -> usize {
         self.dropped
     }
