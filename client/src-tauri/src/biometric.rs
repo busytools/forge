@@ -224,13 +224,70 @@ mod tests {
             "the command's answers are a session's own work: {lines:?}",
         );
         assert!(
-            ours.iter().any(|line| line.message.contains("outcome=refused")
-                && line.message.contains("reason=the gesture was cancelled")),
+            ours.iter().all(|line| line.message.contains("purpose=vault")),
+            "every line says which consumer failed: {lines:?}",
+        );
+        for outcome in ["outcome=released", "outcome=refused", "outcome=not_enrolled"] {
+            assert!(
+                ours.iter().any(|line| line.message.contains(outcome)),
+                "each ending is named as itself: {outcome} missing from {lines:?}",
+            );
+        }
+        assert!(
+            ours.iter().any(|line| line.message.contains("reason=the gesture was cancelled")),
             "a refusal carries the platform's words: {lines:?}",
         );
         assert!(
-            !ours.iter().any(|line| line.message.contains(blob)),
-            "the released blob never reaches a log line: {lines:?}",
+            !lines.iter().any(|line| line.message.contains(blob)),
+            "the released blob never reaches any log line: {lines:?}",
+        );
+    }
+
+    /// **The commands are the seam, not just the helpers**: a release and an
+    /// availability answer each leave their line through the bridge the app
+    /// installs, so deleting a call site cannot pass the suite. A purpose with
+    /// nothing stored is the one release a test can drive without a gesture.
+    ///
+    /// **The call runs inside the scoped subscriber**, on a runtime of its
+    /// own: `with_default` does not reach an await, and installing the global
+    /// bridge here would make the shell's own install test order-dependent.
+    /// The keychain read itself runs on the blocking pool, so its line is
+    /// pinned where it is written, in the macos tests.
+    #[test]
+    fn the_commands_leave_their_lines_through_the_shipped_bridge() {
+        let _held = log_capture::capture();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime for the commands");
+        let purpose = format!("wiring-test-{}", std::process::id());
+        let mut answers = None;
+        let lines = through_bridge(|| {
+            answers = Some(runtime.block_on(async {
+                let answer = biometric_release(purpose.clone()).await;
+                let availability = biometric_availability().await;
+                (answer, availability)
+            }));
+        });
+        let (answer, availability) = answers.expect("the commands answered");
+        let needle = format!("purpose={purpose}");
+        let outcome = match answer {
+            Release::Released { .. } => "released",
+            Release::Refused { .. } => "refused",
+            Release::NotEnrolled => "not_enrolled",
+        };
+        assert!(
+            lines.iter().any(|line| line.message.contains(&needle)
+                && line.message.contains("event_name=biometric_release_answered")
+                && line.message.contains(&format!("outcome={outcome}"))),
+            "the release command leaves its line and its answer: {lines:?}",
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.message.contains("event_name=biometric_availability_answered")
+                    && line.message.contains(&format!("available={}", availability.available))),
+            "the availability command leaves its answer: {lines:?}",
         );
     }
 

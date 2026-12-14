@@ -678,8 +678,10 @@ const DEBUG_LEVEL: tauri_plugin_log::log::LevelFilter = tauri_plugin_log::log::L
 /// The targets kept at [`DEBUG_LEVEL`]: the mic's press line and the
 /// biometric gate's answers are a session's own work rather than forge's, and
 /// they are what a slow open and a gesture that could not land are answered
-/// from. A refusal the person can act on is raised to `Info` at the gate's
-/// own status line, so the demotion here never hides one.
+/// from. On macOS a refusal the person can act on is raised to `Info` at the
+/// keychain's own status line, so the demotion here never hides one; the
+/// phone's gate logs no status line, so there it stays `debug`, which this
+/// target keeps readable.
 pub(crate) const DEBUG_TARGETS: &[&str] = &[mic::LOG_TARGET, biometric::LOG_TARGET];
 
 /// The highest level any target is kept at. The logger's own facade filter

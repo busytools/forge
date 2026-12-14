@@ -100,7 +100,9 @@ impl Visit for Fields {
 /// **A test pins a line's level, target and fields through this seam rather
 /// than a double**: the bridge is what the app installs, so a line kept here
 /// is a line `forge.log` writes. Hold a [`crate::log_capture::capture`] guard
-/// around it, or a parallel test's lines land in the same buffer.
+/// around it and assert on the lines you emitted: the guard serialises
+/// capture tests, but one that logs without holding it can still add to the
+/// same buffer.
 #[cfg(test)]
 pub(crate) fn through_bridge(event: impl FnOnce()) -> Vec<crate::log_capture::Line> {
     let subscriber = tracing_subscriber::registry().with(Bridge);
