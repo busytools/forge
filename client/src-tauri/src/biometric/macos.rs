@@ -11,10 +11,11 @@
 //! **A Mac whose biometry is a removable accessory carries the sensor with
 //! it**: a desktop's Magic Keyboard with Touch ID takes its enrolled prints
 //! along to whichever Mac it is paired to, so while it is paired elsewhere
-//! the item cannot be read at all - the framework meets
-//! `LAErrorBiometryDisconnected` and answers the app `errSecAuthNeeded`
-//! (measured 2026-12-14). The policy is still the right one; the refusal is
-//! what the card has to name, and [`message`] is where it is named.
+//! the item cannot be read at all - coreauthd reports
+//! `LAErrorBiometryDisconnected` and secd hands the app `-25330` (observed
+//! 2026-12-14; no SDK header binds that number). The policy is still the
+//! right one; the refusal is what the card has to name, and [`message`] is
+//! where it is named.
 //!
 //! **The item is in the data protection keychain.** `kSecAttrAccessControl`
 //! is supported there only, so the add and every query name
@@ -64,11 +65,14 @@ const ERR_SEC_INTERACTION_NOT_ALLOWED: OSStatus = -25308;
 /// The process is not signed for the data protection keychain.
 const ERR_SEC_MISSING_ENTITLEMENT: OSStatus = -34018;
 /// The item's access control could not be satisfied: the framework asked for
-/// a gesture that could not be raised. On a Mac whose biometry lives on a
-/// removable accessory - a Magic Keyboard's Touch ID - this is what a read
-/// answers while that keyboard is paired to another machine: secd's ACL
-/// evaluation meets `LAErrorBiometryDisconnected` and hands the app
-/// `errSecAuthNeeded`.
+/// a gesture that could not be raised.
+///
+/// **The number is an observation, not a bound name.** Neither the macOS SDK
+/// headers nor `security-framework-sys` carries -25330, and the framework's
+/// own message table answers its generic fallback for it. On 2026-12-14 secd
+/// logged it for forge-client's `copy_matching` while coreauthd reported
+/// `LAErrorBiometryDisconnected`, on a Mac whose only biometry was a Magic
+/// Keyboard paired to another machine.
 const ERR_SEC_AUTH_NEEDED: OSStatus = -25330;
 
 // `kSecUseOperationPrompt` is a stable Security constant that
@@ -317,7 +321,7 @@ fn message(status: OSStatus) -> String {
         }
         ERR_SEC_AUTH_NEEDED => {
             "the keychain needed a Touch ID gesture it could not raise; if this Mac's Touch ID is \
-             on a keyboard, check it is connected, or use the Vaultwarden password"
+             on a keyboard, check it is paired to this Mac"
                 .to_owned()
         }
         SEC_AUTH_FAILED => "the authenticator refused the gesture".to_owned(),
@@ -475,16 +479,21 @@ mod tests {
     }
 
     /// **The refusal a removable accessory produces is named.** A Mac whose
-    /// biometry is a keyboard's Touch ID answers `errSecAuthNeeded` while that
-    /// keyboard is paired to another machine (measured 2026-12-14: secd's ACL
-    /// evaluation met `LAErrorBiometryDisconnected`, and the card drew a bare
-    /// number). The words name the accessory and the password path.
+    /// biometry is a keyboard's Touch ID answers -25330 while that keyboard is
+    /// paired to another machine (observed 2026-12-14: secd's ACL evaluation
+    /// met `LAErrorBiometryDisconnected`, and the card drew a bare number).
+    /// The words name the accessory and where to check it; the password is the
+    /// card's own link, so the shared status map stays purpose-agnostic.
     #[test]
     fn the_removable_accessory_refusal_is_named() {
         let reason = message(ERR_SEC_AUTH_NEEDED);
         assert!(reason.contains("keyboard"), "the accessory is named: {reason}");
-        assert!(reason.contains("Vaultwarden"), "the password path is named: {reason}");
+        assert!(reason.contains("paired to this Mac"), "and where to check it: {reason}");
         assert!(!reason.contains("-25330"), "the card does not draw a bare status: {reason}");
+        assert!(
+            !reason.contains("Vaultwarden"),
+            "the status map serves every purpose, so it names no consumer's remedy: {reason}",
+        );
     }
 
     /// The classifier the probe relies on: the named refusals skip with their
