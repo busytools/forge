@@ -23,6 +23,11 @@ pub mod android;
 #[cfg(target_os = "macos")]
 pub mod macos;
 
+/// The gate's log target, kept at [`crate::DEBUG_LEVEL`]: what the platform
+/// answered is per card rather than forge's health, and it is the first place
+/// a gesture that could not land is visible.
+pub(crate) const LOG_TARGET: &str = module_path!();
+
 /// Whether this platform can answer at all, and with which gesture.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Availability {
@@ -124,14 +129,49 @@ impl Gate for Unsupported {
 /// The page's door to the gate: what this device can do, and with what.
 #[tauri::command]
 pub async fn biometric_availability() -> Availability {
-    platform().availability().await
+    let answer = platform().availability().await;
+    // **Always on**: the card offers its gesture on this answer, so a card
+    // that could not land one is answered here before it is drawn.
+    tracing::debug!(
+        event_name = "biometric_availability_answered",
+        available = answer.available,
+        biometric = answer.biometric,
+        reason = answer.reason.as_deref().unwrap_or(""),
+        "the gate answered what this device can do",
+    );
+    answer
 }
 
 /// Release one purpose's blob, asking the platform authenticator first.
 /// **Async**, because the OS prompt blocks this call until the person answers.
 #[tauri::command]
 pub async fn biometric_release(purpose: String) -> Release {
-    platform().release(&purpose).await
+    let answer = platform().release(&purpose).await;
+    // **Always on, on every platform**: this command is the one place a
+    // release's ending exists whatever the gate is, and a refusal is a
+    // condition the person can act on rather than the session's own work.
+    match &answer {
+        Release::Released { .. } => tracing::debug!(
+            event_name = "biometric_release_answered",
+            %purpose,
+            outcome = "released",
+            "the gate released the purpose's blob",
+        ),
+        Release::Refused { reason } => tracing::info!(
+            event_name = "biometric_release_answered",
+            %purpose,
+            outcome = "refused",
+            %reason,
+            "the gate refused the purpose's blob",
+        ),
+        Release::NotEnrolled => tracing::debug!(
+            event_name = "biometric_release_answered",
+            %purpose,
+            outcome = "not_enrolled",
+            "the gate holds nothing for the purpose",
+        ),
+    }
+    answer
 }
 
 /// Drop one purpose's blob.

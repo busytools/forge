@@ -8,6 +8,14 @@
 //! other process meets the same wall, and a fingerprint set changed under the
 //! item makes it unreadable, which is the OS's own invalidation.
 //!
+//! **A Mac whose biometry is a removable accessory carries the sensor with
+//! it**: a desktop's Magic Keyboard with Touch ID takes its enrolled prints
+//! along to whichever Mac it is paired to, so while it is paired elsewhere
+//! the item cannot be read at all - the framework meets
+//! `LAErrorBiometryDisconnected` and answers the app `errSecAuthNeeded`
+//! (measured 2026-12-14). The policy is still the right one; the refusal is
+//! what the card has to name, and [`message`] is where it is named.
+//!
 //! **The item is in the data protection keychain.** `kSecAttrAccessControl`
 //! is supported there only, so the add and every query name
 //! `kSecUseDataProtectionKeychain`.
@@ -55,6 +63,13 @@ const ERR_SEC_USER_CANCELED: OSStatus = -128;
 const ERR_SEC_INTERACTION_NOT_ALLOWED: OSStatus = -25308;
 /// The process is not signed for the data protection keychain.
 const ERR_SEC_MISSING_ENTITLEMENT: OSStatus = -34018;
+/// The item's access control could not be satisfied: the framework asked for
+/// a gesture that could not be raised. On a Mac whose biometry lives on a
+/// removable accessory - a Magic Keyboard's Touch ID - this is what a read
+/// answers while that keyboard is paired to another machine: secd's ACL
+/// evaluation meets `LAErrorBiometryDisconnected` and hands the app
+/// `errSecAuthNeeded`.
+const ERR_SEC_AUTH_NEEDED: OSStatus = -25330;
 
 // `kSecUseOperationPrompt` is a stable Security constant that
 // security-framework-sys 2.17 does not bind. Declared here rather than
@@ -200,7 +215,7 @@ impl KeychainGate {
         // and `out` is a valid place for the framework to write the item's
         // data.
         let status = unsafe { SecItemCopyMatching(dictionary_ref(&query), &raw mut out) };
-        match status {
+        let release = match status {
             SEC_SUCCESS => {
                 // SAFETY: a successful read returns a create-rule CFData,
                 // which wrapping and dropping releases exactly once.
@@ -211,7 +226,28 @@ impl KeychainGate {
             }
             SEC_ITEM_NOT_FOUND => Release::NotEnrolled,
             other => Release::Refused { reason: message(other) },
+        };
+        // **Always on**: the framework's status is the only place the
+        // platform's own answer exists, and it is what names a refusal the
+        // card draws. A refused gesture is a condition the person can act on,
+        // so it is information; a release that landed is the session's own
+        // work.
+        match &release {
+            Release::Refused { reason } => tracing::info!(
+                event_name = "biometric_gate_read",
+                purpose,
+                %status,
+                %reason,
+                "the keychain refused the purpose's blob",
+            ),
+            Release::Released { .. } | Release::NotEnrolled => tracing::debug!(
+                event_name = "biometric_gate_read",
+                purpose,
+                %status,
+                "the keychain answered the purpose's read",
+            ),
         }
+        release
     }
 }
 
@@ -278,6 +314,11 @@ fn message(status: OSStatus) -> String {
         }
         ERR_SEC_MISSING_ENTITLEMENT => {
             "the app is not signed for the keychain it stores the blob in".to_owned()
+        }
+        ERR_SEC_AUTH_NEEDED => {
+            "the keychain needed a Touch ID gesture it could not raise; if this Mac's Touch ID is \
+             on a keyboard, check it is connected, or use the Vaultwarden password"
+                .to_owned()
         }
         SEC_AUTH_FAILED => "the authenticator refused the gesture".to_owned(),
         other => format!("the keychain answered {other}"),
@@ -431,6 +472,19 @@ mod tests {
         assert_eq!(access_flags(true), kSecAccessControlBiometryCurrentSet);
         assert_ne!(access_flags(true), kSecAccessControlUserPresence);
         assert_eq!(access_flags(false), kSecAccessControlUserPresence);
+    }
+
+    /// **The refusal a removable accessory produces is named.** A Mac whose
+    /// biometry is a keyboard's Touch ID answers `errSecAuthNeeded` while that
+    /// keyboard is paired to another machine (measured 2026-12-14: secd's ACL
+    /// evaluation met `LAErrorBiometryDisconnected`, and the card drew a bare
+    /// number). The words name the accessory and the password path.
+    #[test]
+    fn the_removable_accessory_refusal_is_named() {
+        let reason = message(ERR_SEC_AUTH_NEEDED);
+        assert!(reason.contains("keyboard"), "the accessory is named: {reason}");
+        assert!(reason.contains("Vaultwarden"), "the password path is named: {reason}");
+        assert!(!reason.contains("-25330"), "the card does not draw a bare status: {reason}");
     }
 
     /// The classifier the probe relies on: the named refusals skip with their

@@ -675,9 +675,11 @@ mod commands {
 const LOG_BASELINE: tauri_plugin_log::log::LevelFilter = tauri_plugin_log::log::LevelFilter::Info;
 const DEBUG_LEVEL: tauri_plugin_log::log::LevelFilter = tauri_plugin_log::log::LevelFilter::Debug;
 
-/// The targets kept at [`DEBUG_LEVEL`]: the mic's press line is a session's
-/// own work rather than forge's, and it is what a slow open is answered from.
-pub(crate) const DEBUG_TARGETS: &[&str] = &[mic::LOG_TARGET];
+/// The targets kept at [`DEBUG_LEVEL`]: the mic's press line and the
+/// biometric gate's answers are a session's own work rather than forge's, and
+/// they are what a slow open and a gesture that could not land are answered
+/// from.
+pub(crate) const DEBUG_TARGETS: &[&str] = &[mic::LOG_TARGET, biometric::LOG_TARGET];
 
 /// The highest level any target is kept at. The logger's own facade filter
 /// must allow at least this much, or it drops a record [`keeps`] would keep -
