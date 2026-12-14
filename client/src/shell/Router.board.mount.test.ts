@@ -107,7 +107,7 @@ function boardWithWaiting(): BoardWire {
     // parked; the card holds the approve door without one.
     evidence: {
       orchestrator_verified: null,
-      excerpt: 'the window draws needs, exceptions, live, next',
+      excerpt: 'the window draws needs, flight, blocked, next and the folded backlog',
       verified_at: { secs_since_epoch: 0, nanos_since_epoch: 0 },
       problem: null,
     },
@@ -188,8 +188,8 @@ describe('a board edit through the router', () => {
     expect(document.querySelector('.b-top')).not.toBeNull();
     expect(document.body.textContent).toContain('proj');
     // The window opens on the app's board route: the look is drawn as a card
-    // under "needs you", with the ask itself as its title.
-    expect(document.body.textContent).toContain('needs you');
+    // under the NEEDS YOU heading, with the ask itself as its title.
+    expect(document.body.textContent).toContain('NEEDS YOU');
     expect(document.body.textContent).toContain('a look');
     expect(document.body.textContent).toContain(ORCHESTRATOR.label);
   });
@@ -219,7 +219,7 @@ describe('a board edit through the router', () => {
     stores.open(BOARD).set(boardWithWaiting());
     deliver({ kind: 'snapshot', subject: BOARD, data: boardWithWaiting() });
     flushSync();
-    expect(document.body.textContent, 'the late read drew').toContain('needs you');
+    expect(document.body.textContent, 'the late read drew').toContain('NEEDS YOU');
     await unmount(app);
     app = null;
     expect(sent.at(-1), 'the read landed, so the leave stamps').toEqual({

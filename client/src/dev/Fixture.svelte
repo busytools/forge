@@ -2,7 +2,7 @@
   import { DEFAULT_ADDRESS } from '../connect/attempt';
   import Home from '../home/Home.svelte';
   import ChatFixture from './ChatFixture.svelte';
-  import { loadComposerStates, loadFixtureHome } from './fixture';
+  import { loadBoardStates, loadComposerStates, loadFixtureHome } from './fixture';
 
   /**
    * The home drawn from the server's own fixture, reached only in a
@@ -15,6 +15,8 @@
   const loaded = loadFixtureHome();
   /** The composer's states below it, which is what the composer's by-width check reads. */
   const states = loadComposerStates();
+  /** The board's window from the fixture, in every region it draws. */
+  const board = loadBoardStates();
 </script>
 
 {#await loaded then wire}
@@ -32,5 +34,13 @@
 {#await states then States}
   {#if States}
     <States />
+  {/if}
+{/await}
+
+<!-- The board's window, so the by-width check reads the shipped page rather
+     than a lookalike. A harness rather than a page: nothing ships it. -->
+{#await board then BoardStates}
+  {#if BoardStates}
+    <BoardStates />
   {/if}
 {/await}

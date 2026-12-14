@@ -6,19 +6,21 @@
   import type { SessionSlot } from '../wire/types';
   import Icon from '../components/Icon.svelte';
   import BoardField from './BoardField.svelte';
+  import BoardLine from './BoardLine.svelte';
   import Picker from './Picker.svelte';
-  import { digestLines } from './digest';
   import type { BoardVoice } from './voice';
   import { DISPOSITIONS } from './view';
-  import type { NeedCard, WindowView } from './window';
+  import type { FlightRow, NeedCard, WindowView } from './window';
   import { clockOf } from './window';
 
   /**
-   * The window: the board drawn for a person, exceptions first.
+   * The window: the board drawn for a person, what needs them first.
    *
-   * Four regions in the order a reader needs them - what needs them, what
-   * looks wrong, who is doing what, and what is next. Every fact is the
-   * server's own: this component orders and words, it never derives.
+   * Five regions in the order a reader needs them - what needs them, what is
+   * moving, what is stuck, what is next, and the backlog folded below. Every
+   * fact is the server's own: this component orders and words, it never
+   * derives. A row's front carries only what a person acts on; the why, the
+   * links and the evidence are the row's page's, one press away.
    *
    * Everything the reader presses goes out through `onact`, the page's own
    * dispatch, and a row's id opens the drawer through `onopen`.
@@ -44,8 +46,8 @@
   const noteOpen: Record<string, boolean> = $state({});
   /** Whether a card's evidence is expanded: one line until asked. */
   const evidenceOpen: Record<string, boolean> = $state({});
-  /** Which digest line is open on its items, by the line's own key. */
-  const digestOpen: Record<string, boolean> = $state({});
+  /** Whether the backlog fold is open. Folded, its groups still count it. */
+  let backlogOpen = $state(false);
   /** The deferral the person chose, per row, so the control names it. */
   const snoozeChoice: Record<string, string> = $state({});
   /** Whether a card's evidence line is actually clipped at its width: the
@@ -103,12 +105,17 @@
    * The all-clear's whole sentence: a claim, and the evidence behind it.
    * One interpolation, so the sentence reads as one line however the markup
    * wraps.
+   *
+   * **A check the server never stamped is not evidence.** `checkedAt` is null
+   * on a payload older than the field (and on a malformed one); a clock read
+   * here would claim a check that did not happen, and it would advance with
+   * the page's own tick. So the null case draws the plain claim, exactly as a
+   * payload with no attention block does.
    */
   function claimLine(view: WindowView): string {
     const attention = view.attention;
-    if (attention === null) return 'nothing is waiting on you';
-    const at = clockOf(attention.checkedAt ?? Math.floor(Date.now() / 1_000));
-    return `nothing needs you - checked ${at}`;
+    if (attention === null || attention.checkedAt === null) return 'nothing is waiting on you';
+    return `nothing needs you - checked ${clockOf(attention.checkedAt)}`;
   }
 
   /** Measure whether an evidence line is clipped, re-checked on resize and
@@ -156,6 +163,17 @@
     return hrefForSlot(seat);
   }
 
+  /** The owner cell a flight line draws: `unclaimed` when no seat holds it,
+   *  and `gone` when the label has no live session behind it. */
+  function whoOf(line: FlightRow): { label: string; live: boolean; href: string | null } {
+    if (line.owner === null) return { label: 'unclaimed', live: true, href: null };
+    return {
+      label: line.owner,
+      live: line.ownerLive,
+      href: line.ownerLive && line.seat !== null ? hrefForSlot(line.seat) : null,
+    };
+  }
+
   /** The chip an evidence state draws; `null` for a row carrying none. */
   function evidenceChip(state: 'verified' | 'unchecked' | 'failed' | null): {
     label: string;
@@ -169,72 +187,13 @@
 </script>
 
 <section class="w-window" aria-label="the board window">
-  {#if view.attention !== null}
-    <section class="w-digest" aria-label="since your last look">
-      <p class="w-digest-title">since your last look</p>
-      <!-- **One line per count, each opening onto the rows it counts.** A
-           line with nothing behind it is still drawn - a fact about the
-           window, not an absence - and an expired ask keeps its record
-           here, drawn as expired. -->
-      <ul class="w-digest-lines">
-        {#each digestLines(view.attention) as line (line.key)}
-          {@const open = digestOpen[line.key] === true}
-          <li class="w-digest-row">
-            {#if line.items.length > 0}
-              <button
-                type="button"
-                class="w-digest-line"
-                aria-expanded={open}
-                aria-label="{line.label}: {line.countLabel}"
-                onclick={() => (digestOpen[line.key] = !open)}
-              >
-                <span class="w-digest-label">{line.label}</span>
-                <span class="w-n">{line.countLabel}</span>
-                <span class="w-digest-caret" aria-hidden="true">{open ? '-' : '+'}</span>
-              </button>
-            {:else}
-              <span class="w-digest-line w-digest-static">
-                <span class="w-digest-label">{line.label}</span>
-                <span class="w-n">{line.countLabel}</span>
-              </span>
-            {/if}
-            {#if open}
-              <ul class="w-list w-sample" aria-label="the {line.label} items">
-                {#each line.items as item, index (item.id ?? `${line.key}:${index}`)}
-                  <li class="w-exc">
-                    {#if item.id !== null}
-                      <button
-                        type="button"
-                        class="w-link"
-                        onclick={() => onopen?.(item.id as string)}>{item.subject}</button
-                      >
-                    {:else}
-                      <span class="w-strong">{item.subject}</span>
-                    {/if}
-                    <span class="w-why">{item.word}</span>
-                    <span class="w-why">{clockOf(item.at)}</span>
-                  </li>
-                {/each}
-              </ul>
-            {/if}
-          </li>
-        {/each}
-      </ul>
-      {#if view.attention.refused !== null && view.attention.refused !== undefined}
-        <!-- **A count the store could not read is not a zero.** The strip
-             says which half is missing rather than drawing an absence. -->
-        <p class="w-digest-warn">{view.attention.refused}</p>
-      {/if}
-    </section>
-  {/if}
   <section class="w-part" aria-labelledby="w-needs-h">
     <h2 id="w-needs-h" class="w-h">
-      needs you {#if view.needs.length > 0}<span class="w-n">{view.needs.length}</span>{/if}
+      NEEDS YOU {#if view.needs.length > 0}<span class="w-n">{view.needs.length}</span>{/if}
     </h2>
     {#if view.needs.length === 0}
       <!-- **The empty state is a claim with its evidence**, not an absence:
-           when it was checked and what changed since the person last
-           looked. -->
+           when it was checked. -->
       {#if view.attention !== null}
         <p class="w-claim">{claimLine(view)}</p>
       {:else}
@@ -260,8 +219,7 @@
                 >{#if card.kind === 'look'}<Icon name="check" /> a look{:else}{card.kind}{/if}</span
               >
               <span class="w-ctx"
-                >{card.subject}{#if card.owner !== null}
-                  &middot; {card.owner}{/if}</span
+                >{card.subject}{#if card.owner !== null}{' \u{b7} '}{card.owner}{/if}</span
               >
               {#if card.class !== null}<span class="w-chip" title="the class a teaching settles"
                   >{card.class}</span
@@ -507,90 +465,96 @@
     {/if}
   </section>
 
-  <section class="w-part" aria-labelledby="w-exceptions-h">
-    <h2 id="w-exceptions-h" class="w-h">
-      exceptions {#if view.exceptions.length > 0}<span class="w-n">{view.exceptions.length}</span
-        >{/if}
+  <!-- IN FLIGHT: one line per row a seat holds - what it is, who holds it,
+       how long since it moved. -->
+  <section class="w-part" aria-labelledby="w-flight-h">
+    <h2 id="w-flight-h" class="w-h">
+      IN FLIGHT {#if view.flight.length > 0}<span class="w-n">{view.flight.length}</span>{/if}
     </h2>
-    {#if view.exceptions.length === 0}
-      <p class="w-quiet">nothing contradicts the board</p>
+    {#if view.flight.length === 0}
+      <p class="w-quiet">no seat is holding work</p>
     {:else}
-      <ul class="w-list">
-        {#each view.exceptions as item (item.id ?? `thread:${item.subject}`)}
-          <li class="w-exc">
-            {#if item.id !== null}
-              <button type="button" class="w-link" onclick={() => onopen?.(item.id as string)}
-                >{item.subject}</button
-              >
-            {:else}
-              <span class="w-strong">{item.subject}</span>
-            {/if}
-            <span class="w-why">{item.line}</span>
-          </li>
+      <ul class="w-list w-lines">
+        {#each view.flight as line (line.id)}
+          <BoardLine row={line} who={whoOf(line)} right={line.age} {onopen} />
         {/each}
       </ul>
     {/if}
   </section>
 
-  <section class="w-part" aria-labelledby="w-live-h">
-    <h2 id="w-live-h" class="w-h">
-      live {#if view.live.length > 0}<span class="w-n">{view.live.length}</span>{/if}
+  <!-- BLOCKED: the waits that are not the reader's, each named with what it
+       waits on. Zero is the goal. -->
+  <section class="w-part" aria-labelledby="w-blocked-h">
+    <h2 id="w-blocked-h" class="w-h">
+      BLOCKED {#if view.blocked.length > 0}<span class="w-n">{view.blocked.length}</span>{/if}
     </h2>
-    {#if view.live.length === 0}
-      <p class="w-quiet">no seats are open on this project</p>
+    {#if view.blocked.length === 0}
+      <p class="w-quiet">nothing is blocked</p>
     {:else}
-      <ul class="w-list">
-        {#each view.live as line (line.label)}
-          <li class="w-live">
-            <a class="w-who" href={discussHref(line.seat)}>{line.label}</a>
-            {#if line.doing === null}
-              <span class="w-why">holds nothing</span>
-            {:else}
-              <span class="w-strong">{line.doing}</span>
-              {#if line.since !== null}
-                <span class="w-why">since {clockOf(line.since)}</span>
-              {:else}
-                <span class="w-why">since unknown</span>
-              {/if}
-              {#if line.artifact !== null}
-                <span class="w-why">{line.artifact}</span>
-              {:else}
-                <span class="w-why">nothing touched yet</span>
-              {/if}
-              <span class="w-why">{line.next === null ? 'no estimate' : `next ${line.next}`}</span>
-              {#if line.held > 1}
-                <span class="w-why">and {line.held - 1} more held</span>
-              {/if}
-            {/if}
-          </li>
+      <!-- `w-stack`: on a phone the wait drops to its own line, so the seat
+           that clears it stays whole. -->
+      <ul class="w-list w-lines w-stack">
+        {#each view.blocked as line (line.id)}
+          <BoardLine row={line} reason={line.waits} right={line.age} {onopen} />
         {/each}
       </ul>
     {/if}
   </section>
 
+  <!-- NEXT: the ranked ready queue, right edge carrying its place. -->
   <section class="w-part" aria-labelledby="w-next-h">
     <h2 id="w-next-h" class="w-h">
-      next {#if view.next.length > 0}<span class="w-n">{view.next.length}</span>{/if}
+      NEXT {#if view.next.length > 0}<span class="w-n">{view.next.length}</span>{/if}
     </h2>
     {#if view.next.length === 0}
       <p class="w-quiet">the queue is empty</p>
     {:else}
-      <ol class="w-list w-next">
+      <ol class="w-list w-lines">
         {#each view.next as row (row.id)}
-          <li>
-            <button type="button" class="w-link" onclick={() => onopen?.(row.id)}
-              >{row.subject}</button
-            >
-            {#if row.standing}
-              <span class="w-why"
-                >standing{row.measure === null ? '' : ` \u{b7} every ${row.measure}`}</span
-              >
-            {:else if row.measure !== null}
-              <span class="w-why">{row.measure}</span>
-            {/if}
-          </li>
+          <BoardLine
+            {row}
+            reason={row.standing
+              ? `standing${row.measure === null ? '' : ` \u{b7} every ${row.measure}`}`
+              : row.measure}
+            right="rank {row.rank}"
+            {onopen}
+          />
         {/each}
       </ol>
+    {/if}
+  </section>
+
+  <!-- THE BACKLOG: folded, its groups count it; opened, it draws short
+       titles only - the rows' dossiers stay on their pages. -->
+  <section class="w-part" aria-labelledby="w-backlog-h">
+    <h2 id="w-backlog-h" class="w-h">
+      BACKLOG {#if view.backlog.total > 0}<span class="w-n">{view.backlog.total}</span>{/if}
+    </h2>
+    {#if view.backlog.total === 0}
+      <p class="w-quiet">the backlog is empty</p>
+    {:else}
+      <button
+        type="button"
+        class="b-fold"
+        aria-expanded={backlogOpen}
+        onclick={() => (backlogOpen = !backlogOpen)}
+        >{backlogOpen ? 'show less' : `show the rows (${view.backlog.total})`}</button
+      >
+      <div class="w-groups">
+        {#each view.backlog.groups as group (group.key ?? 'no-epic')}
+          <span class="w-group">{group.name} <b>{group.count}</b></span>
+        {/each}
+      </div>
+      {#if backlogOpen}
+        {#each view.backlog.groups as group (group.key ?? 'no-epic')}
+          <h3 class="w-group-h">{group.name} <span class="w-n">{group.count}</span></h3>
+          <ul class="w-list w-lines">
+            {#each group.rows as row (row.id)}
+              <BoardLine {row} right={row.age} {onopen} />
+            {/each}
+          </ul>
+        {/each}
+      {/if}
     {/if}
   </section>
 </section>

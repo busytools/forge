@@ -247,7 +247,7 @@ describe("one project's board", () => {
     const aged = agedRow(waited, skewedNow + 60, skewedNow * 1_000);
     const wire = wireWith([aged]);
     const strip = boardView(wire.home, wire.board, 'TestOrg', 'proj').waiting[0];
-    const card = windowView(wire.home, wire.board, 'TestOrg', 'proj', skewedNow + 60).needs[0];
+    const card = windowView(wire.board, 'TestOrg', 'proj', skewedNow + 60).needs[0];
     expect(strip?.age).toBe('11m');
     expect(card?.age, 'the strip and the card split one ask into two ages').toBe('11m');
 
@@ -259,8 +259,7 @@ describe("one project's board", () => {
     const oldWire = wireWith([agedRow({ ...waited, wait_secs: null }, serverNow + 60, 0)]);
     const oldStrip = boardView(oldWire.home, oldWire.board, 'TestOrg', 'proj', serverNow + 60)
       .waiting[0];
-    const oldCard = windowView(oldWire.home, oldWire.board, 'TestOrg', 'proj', serverNow + 60)
-      .needs[0];
+    const oldCard = windowView(oldWire.board, 'TestOrg', 'proj', serverNow + 60).needs[0];
     expect(oldStrip?.age, 'the degraded fallback differs between the strip and the card').toBe(
       oldCard?.age,
     );

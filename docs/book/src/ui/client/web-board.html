@@ -215,22 +215,52 @@
   .w-quiet { color: var(--dim); font-size: 14px; }
   .w-claim { margin: 0; color: var(--muted); font-family: var(--mono); font-size: 12.5px;
     line-height: 1.6; }
-  .w-digest { border: 1px solid var(--line); border-radius: var(--r); background: var(--s2);
-    padding: 9px 12px; }
-  .w-digest-title { margin: 0 0 4px; font-family: var(--mono); font-size: 12.5px;
-    color: var(--text); }
-  .w-digest-lines { list-style: none; margin: 0; padding: 0; display: flex;
-    flex-direction: column; gap: 2px; }
-  .w-digest-row { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-  .w-digest-line { display: inline-flex; align-items: center; gap: 8px; align-self: flex-start;
-    min-height: 24px; padding: 0 8px; margin-left: -8px; border: 1px solid transparent;
-    border-radius: 999px; background: none; cursor: pointer;
-    font-family: var(--mono); font-size: 12.5px; color: var(--dim); }
-  .w-digest-static { cursor: default; }
-  .w-digest-label { color: var(--muted); }
-  .w-digest-caret { color: var(--dim); }
-  .w-sample { padding: 4px 0 4px 8px; }
-  .w-needs { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 10px; }
+  /* rows: one line each, carrying only what a person acts on - the title, who
+   holds it, and how long since it moved. The why, the links and the evidence
+   live behind the row, on open. A long subject draws its first clause and
+   ellipsizes; it never wraps into the paragraph it replaced. */
+.w-lines { display: flex; flex-direction: column; }
+.w-line {
+  display: grid; grid-template-columns: minmax(120px, 1fr) minmax(0, auto) auto;
+  gap: 14px; align-items: baseline;
+  padding: 8px 2px; border-bottom: 1px solid var(--line);
+}
+.w-line.two { grid-template-columns: minmax(0, 1fr) auto; }
+.w-line:last-child { border-bottom: 0; }
+/* The title keeps a floor and the reason yields: at a phone's width a long
+   wait would otherwise take the whole line and leave the title nothing. Both
+   ellipsize; the age keeps its cell. */
+.w-line .t {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 14.5px; color: var(--text); text-align: left;
+}
+.w-line .w-why {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.w-line .w-who {
+  display: inline-flex; align-items: baseline; gap: 4px;
+  min-width: 0; white-space: nowrap;
+}
+.w-line .w-who-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.w-line .w-who.w-gone { color: var(--bad); }
+.w-line .w-who.w-gone:hover { text-decoration: none; }
+.w-line .age-r {
+  margin: 0; text-align: right; white-space: nowrap;
+  font-family: var(--mono); font-size: 12.5px; color: var(--dim);
+}
+/* The backlog's groups: the summary the fold shows while its rows stay
+   folded. Never colour alone - the count is in each chip's words. */
+.w-groups { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 2px; }
+.w-group {
+  background: var(--s2); border-radius: 999px; padding: 5px 11px;
+  font-family: var(--mono); font-size: 12.5px; color: var(--muted);
+}
+.w-group b { color: var(--text); font-weight: 500; }
+.w-group-h {
+  margin: 14px 0 2px; display: flex; gap: 8px; align-items: baseline;
+  font-family: var(--mono); font-size: 12.5px; font-weight: 400; color: var(--muted);
+}
+.w-needs { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 10px; }
   .w-need { background: var(--sel); border-radius: var(--r); padding: 12px 14px 10px; position: relative; }
   .w-need::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 2px;
     background: var(--accent); border-radius: var(--r) 0 0 var(--r); opacity: .8; }
@@ -289,9 +319,9 @@
   .w-foot-pill.w-foot-on { background: var(--s3); color: var(--text); }
   .w-chip.warn { color: var(--warn); }
   .w-list { list-style: none; }
-  .w-exc, .w-live { display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline;
+  .w-exc {
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: baseline;
     font-size: 14px; padding: 8px 0; border-bottom: 1px solid var(--line); }
-  .w-strong { color: var(--text); }
   .w-why { font-family: var(--mono); font-size: 12.5px; color: var(--dim); }
   .w-who { font-family: var(--mono); font-size: 12.5px; color: var(--blue); text-decoration: none; }
   .w-link { background: none; border: none; color: var(--text); font: inherit;
@@ -409,33 +439,11 @@
     <button class="w-tab" role="tab" aria-selected="false">archived</button>
   </div>
 
-  <!-- The window: needs, exceptions, live, next. The front door on every
-       address this page is opened at. -->
+  <!-- The window: needs you, in flight, blocked, next, and the backlog folded
+       below them. The front door on every address this page is opened at. -->
   <section class="w-window" aria-label="the board window">
-    <section class="w-digest" aria-label="since your last look">
-      <p class="w-digest-title">since your last look</p>
-      <ul class="w-digest-lines">
-        <li class="w-digest-row"><span class="w-digest-line w-digest-static"><span class="w-digest-label">merged</span><span class="w-n">2</span></span></li>
-        <li class="w-digest-row">
-          <button class="w-digest-line" aria-expanded="true" aria-label="moved: 3">
-            <span class="w-digest-label">moved</span><span class="w-n">3</span><span class="w-digest-caret">-</span>
-          </button>
-          <ul class="w-list w-sample" aria-label="the moved items">
-            <li class="w-exc"><a class="w-link" href="./web-session.html">the retrofit's board window</a><span class="w-why">answered: ship it</span><span class="w-why">14:02</span></li>
-            <li class="w-exc"><span class="w-strong">the chase's cadence check</span><span class="w-why">moved to in progress</span><span class="w-why">13:41</span></li>
-          </ul>
-        </li>
-        <li class="w-digest-row"><span class="w-digest-line w-digest-static"><span class="w-digest-label">landed</span><span class="w-n">1</span></span></li>
-        <li class="w-digest-row">
-          <button class="w-digest-line" aria-expanded="false" aria-label="expired: 1">
-            <span class="w-digest-label">expired</span><span class="w-n">1</span><span class="w-digest-caret">+</span>
-          </button>
-        </li>
-      </ul>
-    </section>
-
     <section aria-labelledby="d-needs">
-      <h2 class="w-h" id="d-needs">needs you <span class="w-n">6</span></h2>
+      <h2 class="w-h" id="d-needs">NEEDS YOU <span class="w-n">6</span></h2>
       <div class="w-needs">
         <article class="w-need seen">
           <div class="w-meta">
@@ -454,7 +462,7 @@
             <span class="w-ev-marker">orchestrator-verified:</span>
             <span class="w-ev-text">read the report outside git; all five port rows pass on the new engine, and it holds</span>
             <button class="w-more" aria-expanded="true">less</button>
-            <span class="w-ev-text w-ev-excerpt">212 client tests pass; the window draws needs, exceptions, live, next</span>
+            <span class="w-ev-text w-ev-excerpt">212 client tests pass; the window draws needs, flight, blocked, next and the folded backlog</span>
           </div>
           <div class="w-actions">
             <button class="w-primary">approve</button>
@@ -486,7 +494,7 @@
                because a press would re-render the same string. -->
           <div class="w-ev">
             <span class="b-chip blue">evidence verified</span>
-            <span class="w-ev-text">the window drew 2 needs, 1 exception, 1 live line and 1 next row</span>
+            <span class="w-ev-text">the window drew 6 needs, 5 in flight, 2 blocked, 3 next and the backlog folded</span>
           </div>
           <div class="w-actions">
             <div class="w-options" role="group" aria-label="answer with one of">
@@ -585,52 +593,98 @@
       </div>
     </section>
 
-    <section aria-labelledby="d-exc">
-      <h2 class="w-h" id="d-exc">exceptions <span class="w-n">2</span></h2>
-      <ul class="w-list">
-        <li class="w-exc"><button class="w-link">fold the session rail</button>
-          <span class="w-why">no change since 19:36</span></li>
-        <li class="w-exc"><span class="w-strong">reviewer</span>
-          <span class="w-why">holds no row since 17:08 - feed it or despawn it</span></li>
+    <section aria-labelledby="d-flight">
+      <h2 class="w-h" id="d-flight">IN FLIGHT <span class="w-n">5</span></h2>
+      <ul class="w-list w-lines">
+        <li class="w-line">
+          <button class="w-link t">batch 27 compose - full gate re-running after a fix</button>
+          <a class="w-who" href="./web-session.html">port-convert-27</a>
+          <span class="age-r">2h</span></li>
+        <li class="w-line">
+          <button class="w-link t">batch 27 verification - ready for the candidate</button>
+          <a class="w-who" href="./web-session.html">port-verify-26</a>
+          <span class="age-r">57m</span></li>
+        <li class="w-line">
+          <button class="w-link t">convergence - widening above the pinned pair (clean pass 1)</button>
+          <a class="w-who" href="./web-session.html">port-converge-14</a>
+          <span class="age-r">22m</span></li>
+        <li class="w-line">
+          <button class="w-link t">zero-waits reminder - charter + drive text, draft PR</button>
+          <a class="w-who" href="./web-session.html">zero-waits-reminder</a>
+          <span class="age-r">5m</span></li>
+        <li class="w-line">
+          <button class="w-link t">project handoff - second research round, report for approval</button>
+          <a class="w-who" href="./web-session.html">orchestrator</a>
+          <span class="age-r">3d</span></li>
       </ul>
     </section>
 
-    <section aria-labelledby="d-live">
-      <h2 class="w-h" id="d-live">live <span class="w-n">1</span></h2>
-      <ul class="w-list">
-        <li class="w-live"><a class="w-who" href="./web-session.html">orchestrator</a>
-          <span class="w-strong">fold the session rail</span>
-          <span class="w-why">since unknown</span>
-          <span class="w-why">nothing touched yet</span>
-          <span class="w-why">next 2h</span>
-          <span class="w-why">and 1 more held</span></li>
+    <section aria-labelledby="d-blocked">
+      <h2 class="w-h" id="d-blocked">BLOCKED <span class="w-n">2</span></h2>
+      <ul class="w-list w-lines">
+        <li class="w-line">
+          <button class="w-link t">the additive wire shape</button>
+          <span class="w-why">waiting on the orchestrator</span>
+          <span class="age-r">5h</span></li>
+        <li class="w-line">
+          <button class="w-link t">seed the look's data</button>
+          <span class="w-why">waiting on the window store (steward)</span>
+          <span class="age-r">3h</span></li>
       </ul>
     </section>
 
     <section aria-labelledby="d-next">
-      <h2 class="w-h" id="d-next">next <span class="w-n">3</span></h2>
-      <ol class="w-list">
-        <li><button class="w-link">write the archive toggle's test</button> <span class="w-why">2h</span></li>
-        <li><button class="w-link">watch the live board</button> <span class="w-why">standing &middot; every 1d</span></li>
-        <li><button class="w-link">draw the chase's cadence check</button> <span class="w-why">1d</span></li>
+      <h2 class="w-h" id="d-next">NEXT <span class="w-n">3</span></h2>
+      <ol class="w-list w-lines">
+        <li class="w-line">
+          <button class="w-link t">Socket Mode liveness is log-only</button>
+          <span class="w-why">2h</span>
+          <span class="age-r">rank 1</span></li>
+        <li class="w-line">
+          <button class="w-link t">a seat open's catch_up waits tens of seconds</button>
+          <span class="w-why">4h</span>
+          <span class="age-r">rank 2</span></li>
+        <li class="w-line">
+          <button class="w-link t">watch the live board</button>
+          <span class="w-why">standing &middot; every 1d</span>
+          <span class="age-r">rank 3</span></li>
       </ol>
+    </section>
+
+    <section aria-labelledby="d-backlog">
+      <h2 class="w-h" id="d-backlog">BACKLOG <span class="w-n">137</span></h2>
+      <!-- Folded by default: the fold control is the board's own quiet fold,
+           and the group chips always count what it holds. -->
+      <button class="b-fold" aria-expanded="false">show the rows (137)</button>
+      <div class="w-groups">
+        <span class="w-group">port <b>41</b></span><span class="w-group">client <b>36</b></span><span class="w-group">server <b>24</b></span><span class="w-group">board/tasks <b>14</b></span><span class="w-group">browser <b>9</b></span><span class="w-group">vault <b>5</b></span><span class="w-group">dictation <b>4</b></span><span class="w-group">no epic <b>4</b></span>
+      </div>
+      <!-- Opened, the same fold reads `show less` and draws each group's
+           heading and one line per row: the short title and how long since
+           it moved, never the why. -->
+      <div class="face-cap">the backlog opened: grouped by epic, short titles only</div>
+      <button class="b-fold" aria-expanded="true">show less</button>
+      <h3 class="w-group-h">the port <span class="w-n">41</span></h3>
+      <ul class="w-list w-lines">
+        <li class="w-line two"><button class="w-link t">MCP argument loss - a fresh session control first</button><span class="age-r">11d</span></li>
+        <li class="w-line two"><button class="w-link t">stale leaf lockout on a resumed session</button><span class="age-r">14d</span></li>
+      </ul>
+      <h3 class="w-group-h">the client <span class="w-n">36</span></h3>
+      <ul class="w-list w-lines">
+        <li class="w-line two"><button class="w-link t">dictation pickup lags ~1s on Android and web</button><span class="age-r">16d</span></li>
+      </ul>
+      <h3 class="w-group-h">no epic <span class="w-n">4</span></h3>
+      <ul class="w-list w-lines">
+        <li class="w-line two"><button class="w-link t">the vault update accepts fields the item cannot carry</button><span class="age-r">9d</span></li>
+      </ul>
     </section>
   </section>
 
   <div class="face-cap">the window when nothing needs the reader: the all-clear is a claim with its evidence</div>
 
   <section class="w-window" aria-label="the board window with nothing waiting">
-    <section class="w-digest" aria-label="since your last look">
-      <p class="w-digest-title">since your last look</p>
-      <ul class="w-digest-lines">
-        <li class="w-digest-row"><span class="w-digest-line w-digest-static"><span class="w-digest-label">merged</span><span class="w-n">2</span></span></li>
-        <li class="w-digest-row"><span class="w-digest-line w-digest-static"><span class="w-digest-label">moved</span><span class="w-n">3</span></span></li>
-        <li class="w-digest-row"><span class="w-digest-line w-digest-static"><span class="w-digest-label">landed</span><span class="w-n">1</span></span></li>
-        <li class="w-digest-row"><span class="w-digest-line w-digest-static"><span class="w-digest-label">expired</span><span class="w-n">0</span></span></li>
-      </ul>
-    </section>
     <section aria-labelledby="d-needs-empty">
-      <h2 class="w-h" id="d-needs-empty">needs you</h2>
+      <h2 class="w-h" id="d-needs-empty">NEEDS YOU</h2>
       <p class="w-claim">nothing needs you - checked 13:48</p>
     </section>
   </section>

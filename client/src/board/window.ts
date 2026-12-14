@@ -1,21 +1,24 @@
 /**
- * The window: the board drawn for a person, exceptions first.
+ * The window: the board drawn for a person, what needs them first.
  *
  * The research the retrofit rests on says a reader of a fleet does not want
- * one card per agent - they want what needs them, what looks wrong, who is
- * doing what, and what is next. So this module derives exactly those four
- * regions from the server's own facts, and it derives nothing the server
- * already decided: the marks, the wait, the evidence's verdict and the agent
- * rows arrive computed, and this file only orders and words them.
+ * one card per agent - they want what needs them, what is moving, what is
+ * stuck, what is next, and what is waiting in the queue. So this module
+ * derives exactly those five regions from the server's own facts, and it
+ * derives nothing the server already decided: the marks, the wait, the
+ * evidence's verdict and the owner's liveness arrive computed, and this file
+ * only orders and words them.
  *
- * **Staleness is a timestamp, never an adjective.** A row that has not moved
- * reads `no change since 14:02`, because "stale" asks the reader to do the
- * arithmetic and motion is not progress either.
+ * **A row's front carries what a person acts on**: a short title, the owner,
+ * how long since it moved, and the one reason it waits when it is blocked.
+ * The why, the links, the evidence and the history are the row page's, one
+ * press away - the window never repeats them on the line.
  */
 
 import { artifactOf, waitAgeSecs, waitAt, waitOnUser } from './view';
-import type { BoardWire, DeltaItemWire } from '../wire/board';
-import type { BoardRow, HomeWire, MissRow, Task } from '../wire/home';
+import type { BoardWire } from '../wire/board';
+import type { BoardRow, Task } from '../wire/home';
+import type { SessionSlot } from '../wire/types';
 
 /** The ask kinds a card can be: a look, or one of the four requests. */
 export type NeedKind = 'look' | 'decision' | 'clarification' | 'exception' | 'teaching';
@@ -66,68 +69,77 @@ export interface NeedCard {
   dueDefault: 'escalate' | 'expire' | 'reask' | null;
 }
 
-/** One row behind a digest count, so the line opens onto what it counts. */
-export interface DeltaItemView {
-  id: string | null;
-  subject: string;
-  /** What happened to it, in the board's own words. */
-  word: string;
-  at: number;
-}
-
-/** The window's attention facts: last look, and what changed since. */
+/** The window's attention fact: when the board was last checked, for the
+ *  all-clear's evidence. The delta itself is the drive's business now: the
+ *  window draws what is, not what changed. */
 export interface AttentionView {
-  lastLook: number | null;
   checkedAt: number | null;
-  moved: number;
-  landed: number;
-  expired: number;
-  merged: number;
-  /** Why the archive half of the counts is missing; absent when whole. */
-  refused?: string | null;
-  /** What each count holds; absent items on a payload older than the field. */
-  items: {
-    moved: DeltaItemView[];
-    landed: DeltaItemView[];
-    expired: DeltaItemView[];
-    merged: DeltaItemView[];
-  };
 }
 
-/** One row under EXCEPTIONS: a fact that contradicts the state, not a badge. */
-export interface ExceptionCard {
-  /** The row, or `null` for a fleet-level exception (a stopped thread). */
-  id: string | null;
+/** One line under IN FLIGHT: a row a seat is holding. */
+export interface FlightRow {
+  id: string;
+  /** The first clause of the subject, for the line. */
+  title: string;
+  /** The whole subject, which the row's page reads. */
   subject: string;
-  /** What is wrong, in one line, with the evidence behind it. */
-  line: string;
   owner: string | null;
+  /** Whether the owner has a session behind it. A dead owner is named, never
+   *  passed off as holding the row. */
+  ownerLive: boolean;
+  /** The owner's seat, when the line can open its session. */
+  seat: SessionSlot | null;
+  /** How long since the row moved, in the board's words. */
+  age: string;
 }
 
-/** One line under LIVE: a seat and what it is actually doing. */
-export interface LiveLine {
-  label: string;
-  seat: { org: string; project: string; label: string };
-  /** The row it holds, in the row's own running words; null when it holds none. */
-  doing: string | null;
-  /** When the seat was last active, in epoch seconds; null is unknown. */
-  since: number | null;
-  /** The artifact the held row last touched, by name. */
-  artifact: string | null;
-  /** The row's estimate or cadence, the next thing it is measured by. */
-  next: string | null;
-  /** How many rows the seat holds in progress: one line, all of them. */
-  held: number;
+/** One line under BLOCKED: a row waiting on something that is not the reader. */
+export interface BlockedRow {
+  id: string;
+  title: string;
+  subject: string;
+  /** What it waits on, in its own terms, naming the seat who clears it where
+   *  the wire carries one. */
+  waits: string;
+  /** The wait's own age, from the wait's start. */
+  age: string;
 }
 
 /** One row of the ranked ready queue. */
 export interface NextRow {
   id: string;
+  title: string;
   subject: string;
-  owner: string | null;
   /** The estimate (finite) or cadence (standing), as the row words it. */
   measure: string | null;
   standing: boolean;
+  /** The row's place in the queue, one-based, as the line's right edge. */
+  rank: number;
+}
+
+/** One row behind the folded backlog. */
+export interface BacklogRow {
+  id: string;
+  title: string;
+  subject: string;
+  /** How long since the row moved, in the board's words. */
+  age: string;
+}
+
+/** One backlog group: an epic and the rows that belong under it. */
+export interface BacklogGroup {
+  /** The epic's id, or `null` for the rows that belong under none. */
+  key: string | null;
+  /** The epic's short title, or `no epic`. */
+  name: string;
+  count: number;
+  rows: BacklogRow[];
+}
+
+/** The folded backlog: its size and its groups. */
+export interface BacklogView {
+  total: number;
+  groups: BacklogGroup[];
 }
 
 export interface WindowView {
@@ -135,11 +147,11 @@ export interface WindowView {
   /** `unknown` is a project this snapshot does not carry - never `empty`. */
   state: 'unknown' | 'empty' | 'known';
   needs: NeedCard[];
-  exceptions: ExceptionCard[];
-  live: LiveLine[];
+  flight: FlightRow[];
+  blocked: BlockedRow[];
   next: NextRow[];
-  /** When it was checked and what changed; `null` for a payload older than
-   *  the field. */
+  backlog: BacklogView;
+  /** When it was checked; `null` for a payload older than the field. */
   attention: AttentionView | null;
   counts: {
     /** Rows the server marks in progress. */
@@ -148,8 +160,6 @@ export interface WindowView {
     ready: number;
     /** Rows waiting on the reader. */
     onYou: number;
-    /** Live threads holding no row. */
-    stopped: number;
   };
 }
 
@@ -167,14 +177,40 @@ export function clockOf(secs: number): string {
   return `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
 }
 
-/** A delta's items as the window reads them; an older payload carries none. */
-function deltaItems(items: DeltaItemWire[] | undefined): DeltaItemView[] {
-  return (items ?? []).map((item) => ({
-    id: item.id,
-    subject: item.subject,
-    word: item.word,
-    at: item.at.secs_since_epoch,
-  }));
+/**
+ * The most of a subject a line draws before it is shortened.
+ *
+ * A subject is short by convention now - `tasks__create` states it - but a
+ * row written before that convention keeps its whole text, and the line must
+ * stay a line. The first clause is drawn and the whole subject rides the
+ * line for the row's page.
+ */
+const TITLE_LIMIT = 72;
+
+/**
+ * A subject as the line draws it: its first clause, never a composed title.
+ *
+ * The cut is the earliest sentence break, spaced hyphen or semicolon that
+ * falls inside twice the line's limit - a first clause longer than that is
+ * no line either, so the text is cut at a word and ellipsised. Nothing is
+ * ever added but the ellipsis, and the full subject is the caller's to keep.
+ */
+export function shortTitle(subject: string): string {
+  const text = subject.trim();
+  if (text.length <= TITLE_LIMIT) return text;
+  // **The earliest break wins, never the separator kind's order**: a subject
+  // whose first clause ends at a hyphen must not be cut later at a period
+  // just because periods are checked first.
+  let at: number | null = null;
+  for (const separator of ['. ', ' - ', '; ']) {
+    const found = text.indexOf(separator);
+    if (found <= 0 || found > TITLE_LIMIT * 2) continue;
+    if (at === null || found < at) at = found;
+  }
+  if (at !== null) return text.slice(0, at).trimEnd();
+  const cut = text.slice(0, TITLE_LIMIT);
+  const space = cut.lastIndexOf(' ');
+  return `${(space > 24 ? cut.slice(0, space) : cut).trimEnd()}\u{2026}`;
 }
 
 /** The evidence's own state, in the server's three words. */
@@ -271,50 +307,6 @@ function needCardOf(row: BoardRow, rows: BoardRow[], nowSecs: number): NeedCard 
   };
 }
 
-/**
- * One exception, or none: a row whose evidence the gate refused, a row
- * nobody has touched past the band, a row whose owner is gone - and a
- * thread holding nothing, which the fleet's own misses name.
- */
-function exceptionOf(row: BoardRow): ExceptionCard | null {
-  const task = row.task;
-  const owner = task.owner === null ? null : task.owner.label;
-  const evidence = task.evidence;
-  if (evidence !== null && evidence !== undefined && evidence.problem !== null) {
-    return {
-      id: task.id,
-      subject: task.subject,
-      line: `forge could not confirm its evidence: ${
-        evidence.problem
-      } - no change since ${clockOf(task.updated_at.secs_since_epoch)}`,
-      owner,
-    };
-  }
-  // **Backlog is the queue's, not an exception**: a ready unowned row is
-  // what the orchestrator dispatches from, and drawing every aged one here
-  // reads the queue as a fault.
-  if (row.marks.ready && task.owner === null) return null;
-  if (!row.owner_live && task.owner !== null) {
-    return {
-      id: task.id,
-      subject: task.subject,
-      line: `${owner} has no session behind it - no change since ${clockOf(
-        task.updated_at.secs_since_epoch,
-      )}`,
-      owner,
-    };
-  }
-  if (row.marks.stale && task.waiting_on === null) {
-    return {
-      id: task.id,
-      subject: task.subject,
-      line: `no change since ${clockOf(task.updated_at.secs_since_epoch)}`,
-      owner,
-    };
-  }
-  return null;
-}
-
 /** The rank order the orchestrator would dispatch from: rank, then creation. */
 function ordered(rows: BoardRow[]): BoardRow[] {
   return [...rows].sort((a, b) => {
@@ -325,13 +317,83 @@ function ordered(rows: BoardRow[]): BoardRow[] {
   });
 }
 
+/** The subject of the row an id names, exact first and then by unique prefix. */
+function subjectOfId(rows: BoardRow[], id: string): BoardRow | null {
+  const exact = rows.find((row) => row.task.id === id);
+  if (exact !== undefined) return exact;
+  const prefixed = rows.filter((row) => row.task.id.startsWith(id));
+  return prefixed.length === 1 ? (prefixed[0] ?? null) : null;
+}
+
+/** What a blocked row waits on, in its own terms. */
+function waitWords(row: BoardRow, rows: BoardRow[]): string {
+  const wait = row.task.waiting_on;
+  // **A waiting row with no wait is drawn, not dropped.** Older stores hold
+  // them (the core keeps them editable so `tasks__wait` can repair one), and
+  // the line says exactly that rather than inventing a reason.
+  if (wait === null) return 'waiting - no wait stated';
+  if (wait.kind === 'orchestrator') return 'waiting on the orchestrator';
+  if (wait.kind === 'resource') return 'waiting on a resource';
+  if (wait.kind === 'dependency') {
+    const target = wait.on === null ? null : subjectOfId(rows, wait.on);
+    if (target !== null) {
+      const owner = target.task.owner === null ? '' : ` (${target.task.owner.label})`;
+      return `waiting on ${shortTitle(target.task.subject)}${owner}`;
+    }
+    return wait.on === null ? 'waiting on another row' : `waiting on ${wait.on}`;
+  }
+  return 'waiting';
+}
+
+/** A name worth drawing: a string with something in it, else none. */
+function spoken(value: string | null | undefined): string | null {
+  return value !== null && value !== undefined && value.trim() !== '' ? value : null;
+}
+
+/** One line per pending row's backlog group: the epic it belongs under. */
+function backlogGroups(pending: BoardRow[], rows: BoardRow[]): BacklogView {
+  const byKey = new Map<string | null, BoardRow[]>();
+  for (const row of pending) {
+    // A row with a parent belongs under it; an epic is its own area's head,
+    // so it stands inside its group; a parentless row with no children
+    // belongs under none. **`rollup` is the server's has-children fact**, so
+    // an epic whose children all moved on keeps its group instead of
+    // sliding into `no epic` while they run.
+    const key = row.task.parent ?? (row.rollup !== null ? row.task.id : null);
+    byKey.set(key, [...(byKey.get(key) ?? []), row]);
+  }
+  // **A group is named after its rows are gathered**, never after the one
+  // that happened to create it: the drawn epic's subject wins, then the
+  // `parent_subject` the server sent on any child (an epic canceled or
+  // capped out of the read still names its area), then the bare id. A blank
+  // name is no name.
+  const groups: BacklogGroup[] = [...byKey.entries()].map(([key, held]) => {
+    const drawn =
+      key === null ? null : spoken(rows.find((row) => row.task.id === key)?.task.subject);
+    const sent = held.map((row) => spoken(row.parent_subject)).find((name) => name !== null);
+    const name = key === null ? 'no epic' : shortTitle(drawn ?? sent ?? key);
+    return {
+      key,
+      name,
+      count: held.length,
+      rows: held.map((row) => ({
+        id: row.task.id,
+        title: shortTitle(row.task.subject),
+        subject: row.task.subject,
+        age: fmtSecs(row.updated_secs_ago),
+      })),
+    };
+  });
+  groups.sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  return { total: pending.length, groups };
+}
+
 /**
  * `(org, project)`'s window. A project the board's snapshot does not carry is
  * UNKNOWN rather than empty: the page is a route, and a route can be
  * addressed before the first frame lands.
  */
 export function windowView(
-  wire: HomeWire,
   board: BoardWire,
   org: string,
   project: string,
@@ -344,11 +406,12 @@ export function windowView(
     project,
     state: 'unknown',
     needs: [],
-    exceptions: [],
-    live: [],
+    flight: [],
+    blocked: [],
     next: [],
+    backlog: { total: 0, groups: [] },
     attention: null,
-    counts: { inProgress: 0, ready: 0, onYou: 0, stopped: 0 },
+    counts: { inProgress: 0, ready: 0, onYou: 0 },
   };
   if (held === undefined) return base;
   const rows = held.rows;
@@ -356,21 +419,7 @@ export function windowView(
   const attention: AttentionView | null =
     wireAttention === null
       ? null
-      : {
-          lastLook: wireAttention.last_look?.secs_since_epoch ?? null,
-          checkedAt: wireAttention.checked_at?.secs_since_epoch ?? null,
-          moved: wireAttention.delta.moved,
-          landed: wireAttention.delta.landed,
-          expired: wireAttention.delta.expired,
-          merged: wireAttention.delta.merged,
-          refused: wireAttention.delta.refused ?? null,
-          items: {
-            moved: deltaItems(wireAttention.delta.moved_items),
-            landed: deltaItems(wireAttention.delta.landed_items),
-            expired: deltaItems(wireAttention.delta.expired_items),
-            merged: deltaItems(wireAttention.delta.merged_items),
-          },
-        };
+      : { checkedAt: wireAttention.checked_at?.secs_since_epoch ?? null };
 
   // NEEDS YOU: looks first - a finished row nobody can close until the
   // reader looks - then every ask by its wait's own age, whichever kinds
@@ -384,111 +433,73 @@ export function windowView(
       return lookA !== lookB ? lookA - lookB : a.at - b.at;
     });
 
-  // EXCEPTIONS: what contradicts the state - and never a row already drawn
-  // as an ask, which would report the same fact twice. A stopped thread is
-  // the fleet's own miss, drawn here because this is the page where the
-  // work is.
-  const fleet = wire.fleet.find((entry) => entry.project === project);
-  const asked = new Set(needs.map((card) => card.id));
-  const exceptions: ExceptionCard[] = rows
-    .filter((row) => !asked.has(row.task.id))
-    .map((row) => exceptionOf(row))
-    .filter((card): card is ExceptionCard => card !== null);
-  for (const miss of fleet?.misses ?? []) {
-    const stopped = stoppedThreadOf(miss);
-    if (stopped !== null) {
-      // The line is a timestamp like the row exceptions': when the seat was
-      // last active is the fact behind "nothing for it to do".
-      const last = wire.agents.find(
-        (agent) =>
-          agent.slot.org === org && agent.slot.project === project && agent.label === stopped,
-      )?.last_activity;
-      const since = last === null || last === undefined ? null : clockOf(last.secs_since_epoch);
-      exceptions.push({
-        id: null,
-        subject: stopped,
-        line:
-          since === null
-            ? 'holds no row - feed it or despawn it'
-            : `holds no row since ${since} - feed it or despawn it`,
-        owner: stopped,
-      });
-    }
-  }
+  const ranked = ordered(rows);
 
-  // LIVE: one line per seat HOLDING work on this project, saying what it
-  // holds. A seat holding nothing is the fleet's business (the header
-  // count and the stopped-thread exception), not this list's. The agent
-  // rows are the home's; the row is the board's. A seat between turns
-  // holds its row and is not doing anything yet - drawn as unknown, never
-  // as progress.
-  const byOwner = new Map<string, BoardRow[]>();
-  for (const row of rows) {
-    const label = row.task.owner?.label;
-    if (label !== undefined && row.task.status === 'in_progress') {
-      byOwner.set(label, [...(byOwner.get(label) ?? []), row]);
-    }
-  }
-  const live: LiveLine[] = wire.agents
-    .filter((agent) => agent.slot.org === org && agent.slot.project === project)
-    .filter((agent) => (byOwner.get(agent.label) ?? []).length > 0)
-    .map((agent) => {
-      const held = byOwner.get(agent.label) ?? [];
-      // The line names one row and counts the rest: a seat holding three
-      // rows is one seat, and a line per row would draw the same seat three
-      // times.
-      const busy = held[0];
-      const last = agent.last_activity?.secs_since_epoch ?? null;
-      const link = busy === undefined ? undefined : artifactOf(busy.task);
-      const measure =
-        busy === undefined ? null : (busy.task.estimate?.words ?? busy.task.cadence?.words ?? null);
-      return {
-        label: agent.label,
-        seat: { ...agent.slot },
-        doing: busy === undefined ? null : (busy.task.active_form ?? busy.task.subject),
-        // The seat's own last activity, never the row's touch: a seat that
-        // has not acted yet is unknown, and the line says so.
-        since: last,
-        artifact: link === undefined || link === null ? null : link.label,
-        next: measure,
-        held: held.length,
-      };
-    })
-    .sort((a, b) => a.label.localeCompare(b.label));
-
-  // NEXT: the ranked ready queue the orchestrator dispatches from.
-  const next: NextRow[] = ordered(rows)
-    .filter((row) => row.marks.ready && row.task.owner === null)
+  // IN FLIGHT: one line per row a seat is holding - what it is, who holds
+  // it, how long since it moved. A seat holding two rows is two lines; the
+  // row is the unit, and the rest of what the seat is doing is its page's.
+  const flight: FlightRow[] = ranked
+    .filter((row) => row.task.status === 'in_progress')
     .map((row) => ({
       id: row.task.id,
+      title: shortTitle(row.task.subject),
       subject: row.task.subject,
-      owner: null,
+      owner: row.task.owner === null ? null : row.task.owner.label,
+      ownerLive: row.owner_live,
+      seat: row.task.owner === null ? null : { ...row.task.owner },
+      age: fmtSecs(row.updated_secs_ago),
+    }));
+
+  // BLOCKED: the waits that are not the reader's - another row, a resource,
+  // the orchestrator's answer, or a wait nobody has stated yet. A row waiting
+  // on the reader is a NEEDS YOU card, never repeated here, and every other
+  // waiting row lands here so none is dropped off the window.
+  const blocked: BlockedRow[] = ranked
+    .filter((row) => row.task.status === 'waiting' && !waitOnUser(row.task))
+    .map((row) => ({
+      id: row.task.id,
+      title: shortTitle(row.task.subject),
+      subject: row.task.subject,
+      waits: waitWords(row, rows),
+      // A stated wait is aged from its own start; a row with no wait has no
+      // such start, so its line carries the server's last-move age instead.
+      age: fmtSecs(row.task.waiting_on === null ? row.updated_secs_ago : waitAgeSecs(row, nowSecs)),
+    }));
+
+  // NEXT: the ranked ready queue the orchestrator dispatches from. The mark
+  // is defined on pending rows only; a `tasks_changed` frame swaps the task
+  // in and keeps the prior marks until the board patch lands, so the status
+  // is required here or a moved row would draw in the queue and its lane at
+  // once.
+  const next: NextRow[] = ranked
+    .filter((row) => row.task.status === 'pending' && row.marks.ready && row.task.owner === null)
+    .map((row, at) => ({
+      id: row.task.id,
+      title: shortTitle(row.task.subject),
+      subject: row.task.subject,
       measure: row.task.estimate?.words ?? row.task.cadence?.words ?? null,
       standing: row.task.kind === 'standing',
+      rank: at + 1,
     }));
+  const queued = new Set(next.map((row) => row.id));
+
+  // THE BACKLOG: everything pending that is not the queue - the fold the
+  // reader opens when the queue is not where their row is.
+  const pending = ranked.filter((row) => row.task.status === 'pending' && !queued.has(row.task.id));
 
   return {
     project,
-    state: rows.length === 0 && live.length === 0 ? 'empty' : 'known',
+    state: rows.length === 0 ? 'empty' : 'known',
     needs,
-    exceptions,
-    live,
+    flight,
+    blocked,
     next,
+    backlog: backlogGroups(pending, rows),
     attention,
     counts: {
-      inProgress: rows.filter((row) => row.task.status === 'in_progress').length,
+      inProgress: flight.length,
       ready: next.length,
       onYou: needs.length,
-      stopped: exceptions.filter((card) => card.id === null).length,
     },
   };
-}
-
-/**
- * The thread's label a fleet miss names, where the miss is a stopped one.
- * The miss arrives narrowed by `missFrom` (wire/home.ts), so this reads
- * the client's own union - never a raw server shape.
- */
-function stoppedThreadOf(miss: MissRow): string | null {
-  return miss.kind === 'no-row' ? miss.thread : null;
 }

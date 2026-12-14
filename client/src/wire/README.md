@@ -84,10 +84,16 @@ these changed before it landed. Each is now drawn:
 come from `crates/forge-server/src/transport/wire.rs` rather than from the
 file. The fixture pins what it carries; the source pins the rest.
 
-## The one file that is not a copy
+## The files that are not copies
 
-**`session-load.json` is the exception to everything above.** It is not one of
-the server's fixtures and `salvage.test.ts` does not see it: it is a
+**`session-load.json` and `board-by-width.json` are the exceptions to
+everything above.** They are not the server's fixtures and `salvage.test.ts`
+does not see them. `board-by-width.json` is the by-width page's board sample:
+the shipped `Board` drawn from it needs a row in every state, which the
+server's empty board fixture cannot carry, so the sample lives beside the
+pinned copy and only `dev/BoardStates.svelte` reads it (behind the DEV guard,
+with `dev/fixture.test.ts` keeping the marker out of the production bundle).
+`session-load.json` is a
 conversation taken off a real session, kept for the one test that measures what
 an arriving frame costs the inspector. Two things about it are deliberate:
 

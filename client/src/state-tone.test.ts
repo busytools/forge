@@ -72,6 +72,8 @@ const TONES = {
   failed: '--bad',
   bad: '--bad',
   warn: '--warn',
+  // A row's owner has no session behind it; the state is bad by its name.
+  'w-gone': '--bad',
 } as const;
 
 type StateClass = keyof typeof TONES;

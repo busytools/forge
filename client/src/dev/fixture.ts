@@ -37,3 +37,17 @@ export async function loadComposerStates(): Promise<
   const module = await import('./ComposerStates.svelte');
   return module.default;
 }
+
+/**
+ * The board's window drawn from the fixture, for the by-width page.
+ *
+ * Deferred exactly as the composer's specimens are: the fixture is mock data,
+ * and only the DEV guard may reach the component that draws it.
+ */
+export async function loadBoardStates(): Promise<
+  (typeof import('./BoardStates.svelte'))['default'] | null
+> {
+  if (!import.meta.env.DEV) return null;
+  const module = await import('./BoardStates.svelte');
+  return module.default;
+}

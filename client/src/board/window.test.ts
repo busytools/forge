@@ -7,9 +7,9 @@
 import { describe, expect, it } from 'vitest';
 
 import type { BoardWire } from '../wire/board';
-import type { BoardRow, HomeWire, Task } from '../wire/home';
+import type { BoardRow, Task } from '../wire/home';
 import type { WindowView } from './window';
-import { clockOf, windowView } from './window';
+import { shortTitle, windowView } from './window';
 
 const ORG = 'TestOrg';
 const PROJECT = 'proj';
@@ -57,33 +57,24 @@ function row(task: Task, over: Partial<BoardRow> = {}): BoardRow {
   };
 }
 
-function wires(rows: BoardRow[], agents: unknown[] = [], fleet: unknown[] = []) {
+function wires(rows: BoardRow[]): BoardWire {
   return {
-    home: { agents, fleet } as unknown as HomeWire,
-    board: {
-      projects: [
-        {
-          project: { org: ORG, name: PROJECT },
-          rows,
-          rows_total: rows.length,
-          crons: [],
-          connectors: { gotify: [], slack: [] },
-        },
-      ],
-    } as BoardWire,
+    projects: [
+      {
+        project: { org: ORG, name: PROJECT },
+        rows,
+        rows_total: rows.length,
+        crons: [],
+        connectors: { gotify: [], slack: [] },
+      },
+    ],
   };
 }
 
 const NOW = 10_000;
 
-function viewOf(
-  rows: BoardRow[],
-  agents: unknown[] = [],
-  fleet: unknown[] = [],
-  now = NOW,
-): WindowView {
-  const held = wires(rows, agents, fleet);
-  return windowView(held.home, held.board, ORG, PROJECT, now);
+function viewOf(rows: BoardRow[], now = NOW): WindowView {
+  return windowView(wires(rows), ORG, PROJECT, now);
 }
 
 describe('the window', () => {
@@ -271,7 +262,7 @@ describe('the window', () => {
     expect(asked.needs[0]?.question).toContain('Approve');
   });
 
-  it('never draws a wait on the user as an exception', () => {
+  it('never draws a wait on the user as blocked', () => {
     const ask = task('t1', 'waiting', {
       waiting_on: {
         kind: 'user',
@@ -286,130 +277,407 @@ describe('the window', () => {
         marks: { ready: false, in_review: false, overdue: true, stale: true, to_close: false },
       }),
     ]);
-    expect(asked.exceptions).toEqual([]);
+    expect(asked.blocked).toEqual([]);
+    expect(asked.needs.map((card) => card.id)).toEqual(['t1']);
   });
 
-  it('states a contradiction, a dead owner and an untouchcd row as timestamps', () => {
-    const refused = task('t1', 'pending', {
-      evidence: {
-        orchestrator_verified: null,
-        excerpt: null,
-        verified_at: null,
-        problem: 'commit deadbeef does not exist',
+  it('draws a waiting row with no wait as blocked, never dropped', () => {
+    // A store written before the doorless-wait rule can still hold this row,
+    // and the core keeps it editable so its owner can reach `tasks__wait`.
+    const doorless = row(task('t1', 'waiting', { subject: 'the doorless wait' }), {
+      updated_secs_ago: 5_400,
+    });
+    const asked = viewOf([doorless]);
+    expect(asked.blocked.map((line) => line.id)).toEqual(['t1']);
+    expect(asked.blocked[0]?.waits).toBe('waiting - no wait stated');
+    expect(asked.blocked[0]?.age, 'a row with no wait ages from its last move').toBe('1h');
+  });
+
+  it('draws every live row in exactly one region, never dropped', () => {
+    const seat = { org: ORG, project: PROJECT, label: 'builder' };
+    const ready = { ready: true, in_review: false, overdue: false, stale: false, to_close: false };
+    const epic = task('e1', 'pending', { subject: 'the epic' });
+    const readyRow = row(task('r1', 'pending', { subject: 'the queue head' }), { marks: ready });
+    const owned = task('o1', 'pending', {
+      subject: 'an owned pending row',
+      owner: seat,
+    });
+    const child = task('c1', 'pending', { subject: 'an epic child', parent: 'e1' });
+    const running = task('f1', 'in_progress', { subject: 'a running row', owner: seat });
+    const ask = task('w1', 'waiting', {
+      subject: 'an ask',
+      waiting_on: {
+        kind: 'user',
+        detail: null,
+        on: null,
+        verification: false,
+        since: { secs_since_epoch: 0, nanos_since_epoch: 0 },
       },
     });
-    const dead = task('t2', 'in_progress', {
+    const blockedWait = task('w2', 'waiting', {
+      subject: 'a blocked row',
+      waiting_on: {
+        kind: 'orchestrator',
+        detail: null,
+        on: null,
+        verification: false,
+        since: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+      },
+    });
+    const doorless = task('w3', 'waiting', { subject: 'the doorless wait' });
+    const rows = [
+      row(epic),
+      readyRow,
+      row(owned),
+      row(child),
+      row(running),
+      row(ask),
+      row(blockedWait),
+      row(doorless),
+    ];
+    const asked = viewOf(rows);
+    const drawn = [
+      ...asked.needs.map((card) => card.id),
+      ...asked.flight.map((line) => line.id),
+      ...asked.blocked.map((line) => line.id),
+      ...asked.next.map((line) => line.id),
+      ...asked.backlog.groups.flatMap((group) => group.rows.map((line) => line.id)),
+    ];
+    const live = rows.map((entry) => entry.task.id);
+    expect(new Set(drawn).size, 'a row was drawn in two regions').toBe(drawn.length);
+    expect([...drawn].sort(), 'a live row was drawn in no region').toEqual([...live].sort());
+  });
+
+  it('names what a blocked row waits on, and who clears it, with its own age', () => {
+    const target = task('target', 'in_progress', {
+      subject: 'the window store',
+      owner: { org: ORG, project: PROJECT, label: 'steward' },
+    });
+    const dependency = task('t1', 'waiting', {
+      waiting_on: {
+        kind: 'dependency',
+        detail: null,
+        on: 'target',
+        verification: false,
+        since: { secs_since_epoch: NOW - 7_200, nanos_since_epoch: 0 },
+      },
+    });
+    const orchestrated = task('t2', 'waiting', {
+      waiting_on: {
+        kind: 'orchestrator',
+        detail: null,
+        on: null,
+        verification: false,
+        since: { secs_since_epoch: NOW - 60, nanos_since_epoch: 0 },
+      },
+    });
+    const resource = task('t3', 'waiting', {
+      waiting_on: {
+        kind: 'resource',
+        detail: null,
+        on: null,
+        verification: false,
+        since: { secs_since_epoch: NOW - 60, nanos_since_epoch: 0 },
+      },
+    });
+    const asked = viewOf([row(target), row(dependency), row(orchestrated), row(resource)]);
+    const byId = new Map(asked.blocked.map((line) => [line.id, line]));
+    expect(byId.get('t1')?.waits).toBe('waiting on the window store (steward)');
+    expect(byId.get('t1')?.age, "the wait's own age, not the row's touch").toBe('2h');
+    expect(byId.get('t2')?.waits).toBe('waiting on the orchestrator');
+    expect(byId.get('t3')?.waits).toBe('waiting on a resource');
+  });
+
+  it('falls back to the wait own target, then another row, when the board does not hold it', () => {
+    const named = task('t1', 'waiting', {
+      waiting_on: {
+        kind: 'dependency',
+        detail: null,
+        on: 'elsewhere',
+        verification: false,
+        since: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+      },
+    });
+    const bare = task('t2', 'waiting', {
+      waiting_on: {
+        kind: 'dependency',
+        detail: null,
+        on: null,
+        verification: false,
+        since: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+      },
+    });
+    const byId = new Map(viewOf([row(named), row(bare)]).blocked.map((line) => [line.id, line]));
+    expect(byId.get('t1')?.waits).toBe('waiting on elsewhere');
+    expect(byId.get('t2')?.waits).toBe('waiting on another row');
+  });
+
+  it('resolves a dependency by unique prefix and refuses an ambiguous one', () => {
+    const seat = { org: ORG, project: PROJECT, label: 'builder' };
+    const wait = (id: string, on: string) =>
+      task(id, 'waiting', {
+        waiting_on: {
+          kind: 'dependency',
+          detail: null,
+          on,
+          verification: false,
+          since: { secs_since_epoch: 0, nanos_since_epoch: 0 },
+        },
+      });
+    const target = task('gamma-1', 'in_progress', { subject: 'the window store', owner: seat });
+    const byId = new Map(
+      viewOf([
+        row(target),
+        row(task('alpha-1', 'in_progress', { subject: 'one' })),
+        row(task('alpha-2', 'in_progress', { subject: 'two' })),
+        row(wait('w1', 'gam')),
+        row(wait('w2', 'alpha')),
+      ]).blocked.map((line) => [line.id, line]),
+    );
+    expect(byId.get('w1')?.waits).toBe('waiting on the window store (builder)');
+    // Two matches is no target: the wait's own value is drawn, never a guess.
+    expect(byId.get('w2')?.waits).toBe('waiting on alpha');
+  });
+
+  it('reads a dead owner on its line rather than passing it as held', () => {
+    const dead = task('t1', 'in_progress', {
       owner: { org: ORG, project: PROJECT, label: 'gone' },
       updated_at: { secs_since_epoch: 3_000, nanos_since_epoch: 0 },
     });
-    const still = task('t3', 'in_progress', {
-      owner: { org: ORG, project: PROJECT, label: 'w-1' },
-      updated_at: { secs_since_epoch: 3_600, nanos_since_epoch: 0 },
-    });
-    const asked = viewOf([
-      row(refused),
-      row(dead, { owner_live: false }),
-      row(still, {
-        marks: { ready: false, in_review: false, overdue: false, stale: true, to_close: false },
-      }),
-    ]);
-    const lines = asked.exceptions.map((item) => item.line);
-    expect(lines[0]).toContain('forge could not confirm its evidence: commit deadbeef');
-    expect(lines[0], 'the evidence line carries its own timestamp').toContain('no change since');
-    expect(lines[1]).toContain('has no session behind it');
-    expect(lines[2]).toBe(`no change since ${clockOf(3_600)}`);
+    const line = viewOf([row(dead, { owner_live: false })]).flight[0];
+    expect(line?.owner).toBe('gone');
+    expect(line?.ownerLive).toBe(false);
   });
 
-  it('times a stopped thread by its last activity, and omits the time when none is known', () => {
-    const seat = { org: ORG, project: PROJECT, label: 'w-2' };
-    const miss = [
-      {
-        project: PROJECT,
-        misses: [{ kind: 'no-row' as const, label: 'w-2 holds no row', thread: 'w-2' }],
-      },
-    ];
-    const seen = viewOf(
-      [],
-      [
-        {
-          slot: seat,
-          label: 'w-2',
-          lifecycle: 'Idle',
-          last_activity: { secs_since_epoch: 3_600, nanos_since_epoch: 0 },
-        },
-      ],
-      miss,
-    );
-    expect(seen.exceptions[0]?.line).toBe(
-      `holds no row since ${clockOf(3_600)} - feed it or despawn it`,
-    );
-    const quiet = viewOf(
-      [],
-      [{ slot: seat, label: 'w-2', lifecycle: 'Idle', last_activity: null }],
-      miss,
-    );
-    expect(quiet.exceptions[0]?.line).toBe('holds no row - feed it or despawn it');
-  });
-
-  it('carries a stopped thread from the fleet as an exception', () => {
-    // The fleet's misses arrive narrowed by `missFrom` (wire/home.ts): the
-    // window reads the client's own union, never a raw server shape.
-    const asked = viewOf(
-      [row(task('t1', 'in_progress', { owner: { org: ORG, project: PROJECT, label: 'w-1' } }))],
-      [],
-      [
-        {
-          project: PROJECT,
-          misses: [{ kind: 'no-row', label: 'w-2 holds no row', thread: 'w-2' }],
-        },
-      ],
-    );
-    expect(asked.exceptions).toEqual([
-      { id: null, subject: 'w-2', line: 'holds no row - feed it or despawn it', owner: 'w-2' },
-    ]);
-    expect(asked.counts.stopped).toBe(1);
-  });
-
-  it('draws one line per seat that HOLDS work, as provenance', () => {
+  it('draws one line per held row: what it is, who holds it, how long since it moved', () => {
     const seat = { org: ORG, project: PROJECT, label: 'builder' };
-    const held = task('t1', 'in_progress', {
+    const first = task('t1', 'in_progress', {
+      subject: 'folding the board',
       owner: seat,
       active_form: 'Folding the board',
-      estimate: { words: '2h', secs: 7_200 },
-      links: [
-        {
-          kind: 'pr',
-          label: 'PR #9',
-          target: 'https://example.invalid/pull/9',
-        },
-      ],
     });
-    const idle = { org: ORG, project: PROJECT, label: 'watcher' };
     const second = task('t2', 'in_progress', {
+      subject: 'sweeping the archive',
       owner: seat,
-      active_form: 'Sweeping the archive',
     });
-    const asked = viewOf(
-      [row(held), row(second)],
-      [
-        {
-          slot: seat,
-          label: 'builder',
-          lifecycle: 'Running',
-          last_activity: { secs_since_epoch: 5_000, nanos_since_epoch: 0 },
-        },
-        { slot: idle, label: 'watcher', lifecycle: 'Idle', last_activity: null },
-      ],
+    const idle = task('t3', 'pending', { subject: 'waiting in the queue' });
+    const asked = viewOf([
+      row(first, { updated_secs_ago: 7_200 }),
+      row(second, { updated_secs_ago: 60 }),
+      row(idle),
+    ]);
+    expect(asked.flight.map((line) => line.id)).toEqual(['t1', 't2']);
+    // A seat holding two rows is two held rows: one line each, never one
+    // seat summarised into a card.
+    expect(asked.flight[0]?.title).toBe('folding the board');
+    expect(asked.flight[0]?.owner).toBe('builder');
+    expect(asked.flight[0]?.age).toBe('2h');
+    expect(asked.flight[1]?.age).toBe('1m');
+    expect(asked.flight.map((line) => line.title)).not.toContain('waiting in the queue');
+  });
+
+  it('shortens a long subject to its first clause and keeps the whole text', () => {
+    const long = task('t1', 'in_progress', {
+      subject:
+        'forge client: simplify the task board - thin row fronts, in-flight lines, blocked, grouped backlog',
+      owner: { org: ORG, project: PROJECT, label: 'builder' },
+    });
+    const sentence = task('t2', 'in_progress', {
+      subject:
+        'Board rows read as dossiers and the front should carry only what a person acts on. The rest is the page.',
+      owner: { org: ORG, project: PROJECT, label: 'builder' },
+    });
+    const short = task('t3', 'in_progress', {
+      subject: 'a short title',
+      owner: { org: ORG, project: PROJECT, label: 'builder' },
+    });
+    const asked = viewOf([row(long), row(sentence), row(short)]);
+    const byId = new Map(asked.flight.map((line) => [line.id, line]));
+    expect(byId.get('t1')?.title).toBe('forge client: simplify the task board');
+    // The whole subject rides the line, so the row's page can read it.
+    expect(byId.get('t1')?.subject).toContain('grouped backlog');
+    expect(byId.get('t2')?.title).toBe(
+      'Board rows read as dossiers and the front should carry only what a person acts on',
     );
-    const builder = asked.live.find((line) => line.label === 'builder');
-    expect(builder?.doing).toBe('Folding the board');
-    expect(builder?.since).toBe(5_000);
-    expect(builder?.artifact).toBe('PR #9');
-    expect(builder?.next).toBe('2h');
-    expect(builder?.held, 'one line per seat, counting the rest').toBe(2);
-    // A seat holding nothing is the fleet count's and the stopped-thread
-    // exception's business, not the live list's.
-    expect(asked.live.find((line) => line.label === 'watcher')).toBeUndefined();
+    expect(byId.get('t3')?.title).toBe('a short title');
+  });
+
+  it('cuts at the earliest clause break, whatever ends the clause', () => {
+    // The hyphen at 13 ends the first clause; the period at 44 must not win
+    // because its separator kind is checked first.
+    expect(
+      shortTitle(
+        'board window - five regions, one line each. the backlog folds below the queue, and the fold counts it',
+      ),
+    ).toBe('board window');
+    expect(
+      shortTitle('fold the backlog; then wire the row lines. Keep the lanes unchanged after that.'),
+      'a semicolon ends the first clause too',
+    ).toBe('fold the backlog');
+  });
+
+  it('word-cuts with an ellipsis when no clause break falls inside the bound', () => {
+    const long = `${'word '.repeat(40)}tail`;
+    const title = shortTitle(long);
+    expect(title.length, 'the line stays inside its limit plus the ellipsis').toBeLessThanOrEqual(
+      73,
+    );
+    expect(title.endsWith('\u{2026}'), 'a hard cut says so').toBe(true);
+    expect(title.slice(0, -1).endsWith(' '), 'the cut lands between words').toBe(false);
+    expect(long.startsWith(title.slice(0, -1)), 'nothing is composed').toBe(true);
+    // Exactly at the limit is already a line.
+    expect(shortTitle('x'.repeat(72))).toBe('x'.repeat(72));
+  });
+
+  it('ignores a clause break past the bound and never cuts to an empty title', () => {
+    // A period past twice the limit is no first clause a line can use; the
+    // word cut with its ellipsis is the answer.
+    const late = `${'word '.repeat(30)}done. tail`;
+    const title = shortTitle(late);
+    expect(title.endsWith('\u{2026}')).toBe(true);
+    expect(title.length).toBeLessThanOrEqual(73);
+    // A subject that OPENS with a separator must not cut to nothing.
+    const opening =
+      '. then the rest of a much longer subject that keeps going and going past the limit';
+    const cut = shortTitle(opening);
+    expect(cut.length).toBeGreaterThan(0);
+    expect(cut.startsWith('.')).toBe(true);
+  });
+
+  it('holds a title that is already short, never composing one', () => {
+    const asked = viewOf([
+      row(
+        task('t1', 'in_progress', {
+          subject: 'the vault update accepts fields the item cannot carry',
+          owner: { org: ORG, project: PROJECT, label: 'builder' },
+        }),
+      ),
+    ]);
+    expect(asked.flight[0]?.title).toBe('the vault update accepts fields the item cannot carry');
+  });
+
+  it('groups the backlog by the epic each row belongs under, excluding the ready queue', () => {
+    const epic = task('e1', 'pending', { subject: 'the port batch', rank: 0 });
+    const child = task('c1', 'pending', { subject: 'compose batch 27', parent: 'e1' });
+    const sibling = task('c2', 'pending', { subject: 'verify batch 27', parent: 'e1' });
+    const free = task('f1', 'pending', { subject: 'a loose row' });
+    const ready = row(task('r1', 'pending', { subject: 'the queue head', rank: 1 }), {
+      marks: { ready: true, in_review: false, overdue: false, stale: false, to_close: false },
+    });
+    // The server states has-children as `rollup`; that is what makes an epic
+    // its own group head.
+    const asked = viewOf([
+      row(epic, { rollup: [0, 2] }),
+      row(child),
+      row(sibling),
+      row(free),
+      ready,
+    ]);
+    // The ready queue is drawn as NEXT, so it is not repeated in the fold.
+    expect(asked.next.map((item) => item.id)).toEqual(['r1']);
+    const groups = new Map(asked.backlog.groups.map((group) => [group.name, group]));
+    expect(groups.get('the port batch')?.count).toBe(3);
+    expect(groups.get('the port batch')?.rows.map((entry) => entry.id)).toEqual(['e1', 'c1', 'c2']);
+    expect(groups.get('no epic')?.rows.map((entry) => entry.id)).toEqual(['f1']);
+    expect(asked.backlog.total).toBe(4);
+  });
+
+  it("names a group from the server's parent subject when the epic is not drawn", () => {
+    // A canceled branch's open child, or a parent past the board's row cap:
+    // the epic is not in `rows`, but the server named it on the child.
+    const orphan = row(task('c1', 'pending', { subject: 'a child', parent: 'gone-epic' }), {
+      parent_subject: 'the port batch',
+    });
+    const nameless = row(
+      task('c2', 'pending', { subject: 'another child', parent: 'missing-epic' }),
+    );
+    const groups = viewOf([orphan, nameless]).backlog.groups;
+    // Equal counts, so the name orders them: `missing-epic` first.
+    expect(groups.map((group) => group.name)).toEqual(['missing-epic', 'the port batch']);
+    const byName = new Map(groups.map((group) => [group.name, group]));
+    expect(byName.get('the port batch')?.rows.map((entry) => entry.id)).toEqual(['c1']);
+    // A parent the server named neither keeps its id, never a composed title.
+    expect(byName.get('missing-epic')?.rows.map((entry) => entry.id)).toEqual(['c2']);
+  });
+
+  it('prefers the drawn parent, then the parent subject, then the id', () => {
+    const epic = row(task('e1', 'pending', { subject: 'the port batch' }), { rollup: [0, 1] });
+    const child = row(task('c1', 'pending', { subject: 'a child', parent: 'e1' }), {
+      parent_subject: 'a stale name',
+    });
+    const blankParent = row(task('b1', 'pending', { subject: 'a child', parent: 'blank' }), {
+      parent_subject: '   ',
+    });
+    const groups = viewOf([epic, child, blankParent]).backlog.groups;
+    const byName = new Map(groups.map((group) => [group.name, group]));
+    expect(byName.get('the port batch')?.rows.map((entry) => entry.id)).toEqual(['e1', 'c1']);
+    // A blank name is no name: the id is more honest than an empty chip.
+    expect(byName.get('blank')?.rows.map((entry) => entry.id)).toEqual(['b1']);
+    expect(byName.has('a stale name'), 'the drawn parent wins').toBe(false);
+  });
+
+  it('falls past a blank drawn subject to the parent subject', () => {
+    const epic = row(task('e1', 'pending', { subject: '   ' }), { rollup: [0, 1] });
+    const child = row(task('c1', 'pending', { subject: 'a child', parent: 'e1' }), {
+      parent_subject: 'the port batch',
+    });
+    expect(viewOf([epic, child]).backlog.groups.map((group) => group.name)).toEqual([
+      'the port batch',
+    ]);
+  });
+
+  it('orders backlog groups by size, then name', () => {
+    const port = task('p1', 'pending', { subject: 'the port' });
+    const portChild = task('p2', 'pending', { subject: 'one port row', parent: 'p1' });
+    const portChildToo = task('p3', 'pending', { subject: 'another port row', parent: 'p1' });
+    const vault = task('v1', 'pending', { subject: 'the vault' });
+    const free = task('f1', 'pending', { subject: 'a loose row' });
+    const asked = viewOf([
+      row(port, { rollup: [0, 2] }),
+      row(portChild),
+      row(portChildToo),
+      row(vault),
+      row(free),
+    ]);
+    expect(asked.backlog.groups.map((group) => [group.name, group.count])).toEqual([
+      ['the port', 3],
+      ['no epic', 2],
+    ]);
+  });
+
+  it('keeps an epic its own group while its children are already moving', () => {
+    // None of the epic's children is pending, so a pending-children scan
+    // would file the epic under `no epic` and flip the label as they move.
+    const epic = row(task('e1', 'pending', { subject: 'the port batch' }), {
+      rollup: [0, 1],
+    });
+    const running = row(
+      task('c1', 'in_progress', {
+        subject: 'compose batch 27',
+        parent: 'e1',
+        owner: { org: ORG, project: PROJECT, label: 'builder' },
+      }),
+    );
+    const asked = viewOf([epic, running]);
+    expect(asked.backlog.groups.map((group) => [group.name, group.rows.map((r) => r.id)])).toEqual([
+      ['the port batch', ['e1']],
+    ]);
+    expect(asked.flight.map((line) => line.id)).toEqual(['c1']);
+  });
+
+  it('never draws a moved row in the ready queue on a stale mark', () => {
+    // A `tasks_changed` frame swaps the task in and keeps the prior row's
+    // marks until the board patch lands; the queue reads the status too.
+    const moved = row(
+      task('r1', 'in_progress', {
+        subject: 'already moving',
+        owner: { org: ORG, project: PROJECT, label: 'builder' },
+      }),
+      { marks: { ready: true, in_review: false, overdue: false, stale: false, to_close: false } },
+    );
+    const asked = viewOf([moved]);
+    expect(asked.next).toEqual([]);
+    expect(asked.flight.map((line) => line.id)).toEqual(['r1']);
   });
 
   it("lists the ready queue in the orchestrator's dispatch order", () => {
@@ -428,6 +696,8 @@ describe('the window', () => {
     expect(asked.next[0]?.standing).toBe(true);
     expect(asked.next[0]?.measure).toBe('1w');
     expect(asked.next[1]?.measure).toBe('1d');
+    // The line's right edge carries the queue's own order.
+    expect(asked.next.map((item) => item.rank)).toEqual([1, 2]);
     expect(asked.counts.ready).toBe(2);
   });
 
@@ -469,7 +739,7 @@ describe('the window', () => {
       }),
     );
     expect(viewOf([at]).needs[0]?.snoozed, 'a timed snooze still holds').toBe(true);
-    expect(viewOf([at], [], [], NOW + 601).needs[0]?.snoozed, 'the time passed').toBe(false);
+    expect(viewOf([at], NOW + 601).needs[0]?.snoozed, 'the time passed').toBe(false);
 
     const moved = row(
       task('t2', 'waiting', {
@@ -510,11 +780,11 @@ describe('the window', () => {
     expect(card?.dueDefault).toBe('escalate');
   });
 
-  it('reads the attention facts and the delta off the board read', () => {
+  it('reads when the board was checked, for the all-clear claim', () => {
     const held = wires([]);
-    const project = held.board.projects[0];
+    const project = held.projects[0];
     if (project === undefined) throw new Error('the fixture holds no project');
-    held.board = {
+    const board: BoardWire = {
       projects: [
         {
           ...project,
@@ -526,22 +796,21 @@ describe('the window', () => {
         },
       ],
     };
-    const view = windowView(held.home, held.board, ORG, PROJECT, NOW);
-    expect(view.attention?.lastLook).toBe(NOW - 3_600);
+    const view = windowView(board, ORG, PROJECT, NOW);
     expect(view.attention?.checkedAt).toBe(NOW);
-    expect(view.attention?.merged).toBe(2);
-    expect(view.attention?.moved).toBe(3);
     // A payload older than the field says so rather than guessing.
     expect(viewOf([]).attention).toBeNull();
   });
 
   it('keeps unknown a project the snapshot does not carry, and empty a quiet one', () => {
-    const absent = windowView(wires([]).home, { projects: [] }, ORG, PROJECT, NOW);
+    const absent = windowView({ projects: [] }, ORG, PROJECT, NOW);
     expect(absent.state).toBe('unknown');
     const quiet = viewOf([]);
     expect(quiet.state).toBe('empty');
     expect(quiet.needs).toEqual([]);
-    expect(quiet.exceptions).toEqual([]);
+    expect(quiet.flight).toEqual([]);
+    expect(quiet.blocked).toEqual([]);
     expect(quiet.next).toEqual([]);
+    expect(quiet.backlog.total).toBe(0);
   });
 });

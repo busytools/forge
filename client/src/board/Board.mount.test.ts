@@ -8,6 +8,7 @@ import type { AttentionWire, BoardWire } from '../wire/board';
 import type { BoardRow, HomeWire, Marks, Task, TaskLinkWire, TaskStatus } from '../wire/home';
 import Board from './Board.svelte';
 import Frames from './testing/Frames.svelte';
+import { clockOf } from './window';
 
 /**
  * The board's controls: every press hands the app one command with its
@@ -2230,23 +2231,170 @@ describe("the window's ask kinds and its attention", () => {
     expect(card?.textContent).toContain('snoozed');
   });
 
-  it('draws the since-last-look strip and its counts', () => {
-    const attention: AttentionWire = {
-      last_look: { secs_since_epoch: 1_000, nanos_since_epoch: 0 },
-      checked_at: { secs_since_epoch: 2_000, nanos_since_epoch: 0 },
-      delta: { moved: 3, landed: 1, expired: 0, merged: 2 },
-    };
-    windowOver([], attention);
-    // One line per count: a payload without items draws each count as a
-    // line of its own rather than one joined sentence.
-    const lines = [...document.querySelectorAll<HTMLElement>('.w-digest-line')];
-    const drawn = lines.map((line) => line.textContent?.replace(/\s+/g, ' ').trim()).join(' | ');
-    expect(drawn, 'the counts are one joined line, not their own lines').toContain('merged');
-    expect(drawn).toContain('2');
-    expect(drawn).toContain('moved');
-    expect(drawn).toContain('3');
-    expect(drawn).toContain('landed');
-    expect(drawn, 'the retired sample line is still drawn').not.toContain('sampled');
+  it('draws a held row as one line: title, owner, how long since it moved', () => {
+    windowOver([
+      row(
+        task('h1', 'the port batch compose', 'in_progress', {
+          owner: { org: 'TestOrg', project: 'proj', label: 'port-convert-27' },
+        }),
+        { updated_secs_ago: 7_200 },
+      ),
+      row(
+        task('h2', 'the vanished thread row', 'in_progress', {
+          owner: { org: 'TestOrg', project: 'proj', label: 'vanished' },
+        }),
+        { owner_live: false },
+      ),
+    ]);
+    const line = document.querySelector('.w-line');
+    if (line === null) throw new Error('the held row is not drawn as a line');
+    expect(line.textContent).toContain('the port batch compose');
+    expect(line.textContent).toContain('port-convert-27');
+    expect(line.textContent).toContain('2h');
+    // The whole subject rides the line for the row's page.
+    expect(line.querySelector('.t')?.getAttribute('title')).toBe('the port batch compose');
+    // An owner with no session behind it is named as gone, in its own state.
+    const dead = [...document.querySelectorAll<HTMLElement>('.w-line')].find((entry) =>
+      entry.textContent?.includes('vanished'),
+    );
+    expect(dead?.textContent).toContain('vanished gone');
+    expect(dead?.querySelector('.w-gone'), 'the gone owner wears the gone mark').not.toBeNull();
+    // The state word sits outside the clipped label, so a long label can
+    // never ellipsize `gone` away.
+    expect(dead?.querySelector('.w-who-n')?.textContent).toBe('vanished');
+    expect(dead?.querySelector('.w-gone')?.getAttribute('title')).toBe('vanished gone');
+    // The line is the door onto the row's own page, where the dossier is.
+    line.querySelector<HTMLButtonElement>('.t')?.click();
+    flushSync();
+    expect(acts.at(-1)).toEqual({ task_detail: { project: 'proj', id: 'h1' } });
+  });
+
+  it('draws the five regions in the reading order, with the queue rank on the line', () => {
+    windowOver([
+      requestRow('a1', 'decision'),
+      row(task('f1', 'a running row', 'in_progress', { owner: orchestrator })),
+      row(
+        task('b1', 'a blocked row', 'waiting', {
+          waiting_on: {
+            kind: 'orchestrator',
+            detail: null,
+            on: null,
+            verification: false,
+            since,
+          },
+        }),
+      ),
+      row(task('r1', 'the queue head', 'pending', { rank: 1 }), {
+        marks: { ready: true, in_review: false, overdue: false, stale: false, to_close: false },
+      }),
+      row(task('p1', 'a backlog row', 'pending')),
+    ]);
+    const heads = [...document.querySelectorAll<HTMLElement>('.w-window > .w-part > .w-h')].map(
+      (head) => head.textContent?.replace(/\s+/g, ' ').trim(),
+    );
+    expect(heads).toEqual(['NEEDS YOU 1', 'IN FLIGHT 1', 'BLOCKED 1', 'NEXT 1', 'BACKLOG 1']);
+    const queue = [...document.querySelectorAll<HTMLElement>('.w-part')].find((section) =>
+      section.querySelector('.w-h')?.textContent?.includes('NEXT'),
+    );
+    expect(queue?.querySelector('.w-line')?.textContent).toContain('rank 1');
+  });
+
+  it('names a blocked row wait, and never repeats a wait on the user there', () => {
+    windowOver([
+      row(
+        task('b1', 'the additive wire shape', 'waiting', {
+          waiting_on: {
+            kind: 'orchestrator',
+            detail: null,
+            on: null,
+            verification: false,
+            since,
+          },
+        }),
+        { wait_secs: 18_000 },
+      ),
+      requestRow('a1', 'decision'),
+    ]);
+    const blocked = document.querySelector('.w-line');
+    expect(blocked?.textContent).toContain('the additive wire shape');
+    expect(blocked?.textContent).toContain('waiting on the orchestrator');
+    expect(blocked?.textContent).toContain('5h');
+    // The ask is a card under NEEDS YOU, not a line under BLOCKED.
+    expect(document.querySelectorAll('.w-line').length).toBe(1);
+    expect(document.querySelector('.w-need')?.textContent).toContain('the decision');
+  });
+
+  it('folds the backlog into its groups, and opens it onto short titles only', () => {
+    const long =
+      'a very long dossier of a subject that should draw its first clause - with the rest behind it';
+    windowOver([
+      row(task('p1', 'a loose row', 'pending')),
+      row(task('p2', 'another loose row', 'pending')),
+      row(task('p3', long, 'pending')),
+    ]);
+    // Folded: the groups count the backlog, the rows are not drawn.
+    const chips = [...document.querySelectorAll<HTMLElement>('.w-group')];
+    expect(chips.map((chip) => chip.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
+      'no epic 3',
+    ]);
+    expect(document.querySelector('.w-line'), 'a folded backlog drew its rows').toBeNull();
+    byText('show the rows (3)')?.click();
+    flushSync();
+    const titles = [...document.querySelectorAll<HTMLElement>('.w-line .t')].map(
+      (title) => title.textContent,
+    );
+    expect(titles).toEqual([
+      'a loose row',
+      'another loose row',
+      // The first clause, never the paragraph; the whole subject rides the
+      // line's title for the row's page.
+      'a very long dossier of a subject that should draw its first clause',
+    ]);
+    expect(
+      [...document.querySelectorAll<HTMLElement>('.w-line .t')].map((title) =>
+        title.getAttribute('title'),
+      ),
+      'the whole subject rides the line',
+    ).toEqual(['a loose row', 'another loose row', long]);
+  });
+
+  it('draws the window regions accessibly, the folded backlog included', async () => {
+    windowOver([
+      row(
+        task('h1', 'the port batch compose', 'in_progress', {
+          owner: { org: 'TestOrg', project: 'proj', label: 'port-convert-27' },
+        }),
+      ),
+      row(
+        task('b1', 'the additive wire shape', 'waiting', {
+          waiting_on: {
+            kind: 'orchestrator',
+            detail: null,
+            on: null,
+            verification: false,
+            since,
+          },
+        }),
+      ),
+      row(task('p1', 'a loose row', 'pending')),
+    ]);
+    byText('show the rows (1)')?.click();
+    flushSync();
+    expect(await violationsOf(document.body.innerHTML)).toEqual([]);
+  });
+
+  it('draws the plain all-clear when the server stamped no check', () => {
+    // A payload older than `checked_at`, or one whose stamp a client cannot
+    // read, carries attention with no time. A clock read here would claim a
+    // check that never happened, and would move with the page's own tick.
+    windowOver([], {
+      last_look: null,
+      checked_at: null,
+      delta: { moved: 0, landed: 0, expired: 0, merged: 0 },
+    });
+    const claim = document.querySelector('.w-claim');
+    if (claim === null) throw new Error('the all-clear is drawn as a blank');
+    expect(claim.textContent).toBe('nothing is waiting on you');
   });
 
   it('states the all-clear as a claim with its evidence', () => {
@@ -2257,14 +2405,8 @@ describe("the window's ask kinds and its attention", () => {
     });
     const claim = document.querySelector('.w-claim');
     if (claim === null) throw new Error('the all-clear is drawn as a blank');
-    expect(claim.textContent).toContain('nothing needs you');
-    expect(claim.textContent).toContain('checked');
-    expect(claim.textContent, 'the retired agent count is still in the claim').not.toContain(
-      'agents ran',
-    );
-    expect(claim.textContent, 'the retired sample claim is still in the claim').not.toContain(
-      'sampled',
-    );
+    // The evidence is the server's own stamp, read as the reader's clock.
+    expect(claim.textContent).toBe(`nothing needs you - checked ${clockOf(2_000)}`);
   });
 
   it('stamps the last look when the reader leaves the window', async () => {

@@ -504,10 +504,10 @@
    * A live clock, so "wrote 12s ago" ticks between the server's pushes -
    * a board that only changes when someone else moves reads as dead.
    */
-  /** The window's own derivation: needs, exceptions, live, next. Not named
+  /** The window's own derivation: needs, flight, blocked, next, backlog. Not named
    *  `window`: that is the global the pop's history and the drop's motion
    *  read. */
-  const windowed = $derived(windowView(wire, aged, org, project, nowSecs));
+  const windowed = $derived(windowView(aged, org, project, nowSecs));
 
   /**
    * **The last look is stamped when the person leaves the window**, never

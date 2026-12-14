@@ -184,18 +184,103 @@ describe('the task fields the board marks', () => {
         kind: 'something-new',
         detail: 9,
         question: 7,
-        on: null,
-        verification: false,
+        on: 5,
+        verification: 'yes',
       },
     });
     const wait = task['waiting_on'] as {
       kind?: string | null;
       detail?: string | null;
       question?: string | null;
+      on?: string | null;
+      verification?: boolean;
     } | null;
     expect(wait?.kind, 'an unknown kind reads as none').toBeNull();
     expect(wait?.detail, 'a non-string detail reads as none').toBeNull();
     expect(wait?.question, 'a non-string question reads as none').toBeNull();
+    // The blocked line words `on`; a non-string must never reach it.
+    expect(wait?.on, 'a non-string on reads as none').toBeNull();
+    expect(wait?.verification, 'a non-boolean verification reads as false').toBe(false);
+  });
+
+  it('reads a malformed deadline, deferral and stamp as absent instead of throwing', () => {
+    // The window reads `due.at` and `snoozed.until.at` past a chain that
+    // guards only the outer key; the boundary is where they are made readable
+    // or none.
+    const broken = parsedTask({
+      id: 't-5',
+      project_name: 'proj',
+      subject: 'a broken wait',
+      status: 'waiting',
+      waiting_on: {
+        kind: 'user',
+        detail: null,
+        on: null,
+        verification: false,
+        since: 'soon',
+        due: { at: 5, default: 'explode' },
+        acknowledged_at: { secs_since_epoch: 'x', nanos_since_epoch: 0 },
+        snoozed: { until: {}, since: 'soon' },
+      },
+    });
+    const wait = broken['waiting_on'] as {
+      since?: unknown;
+      due?: unknown;
+      acknowledged_at?: unknown;
+      snoozed?: unknown;
+    } | null;
+    expect(wait?.since ?? null, 'a non-time stamp reads as none').toBeNull();
+    expect(wait?.due ?? null, 'an unreadable deadline reads as none').toBeNull();
+    expect(wait?.acknowledged_at ?? null, 'a malformed stamp reads as none').toBeNull();
+    expect(wait?.snoozed ?? null, 'an unreadable deferral reads as none').toBeNull();
+
+    // A state the wire states readably survives the same narrowing.
+    const stated = parsedTask({
+      id: 't-6',
+      project_name: 'proj',
+      subject: 'a stated wait',
+      status: 'waiting',
+      waiting_on: {
+        kind: 'user',
+        detail: null,
+        on: null,
+        verification: false,
+        due: {
+          at: { secs_since_epoch: 100, nanos_since_epoch: 0 },
+          default: 'escalate',
+        },
+        snoozed: {
+          until: 'activity',
+          since: { secs_since_epoch: 50, nanos_since_epoch: 0 },
+        },
+      },
+    });
+    const held = stated['waiting_on'] as {
+      due?: { default?: string } | null;
+      snoozed?: { until?: unknown } | null;
+    } | null;
+    expect(held?.due?.default).toBe('escalate');
+    expect(held?.snoozed?.until).toBe('activity');
+  });
+
+  it('narrows a non-string parent subject to none', () => {
+    // The backlog names a group from it and runs it through a trim; a
+    // non-string must read as none at the boundary, never reach the draw.
+    const raw = {
+      projects: [
+        {
+          project: { org: 'TestOrg', name: 'proj' },
+          rows: [
+            {
+              task: { id: 't', project_name: 'proj', subject: 'a row', status: 'pending' },
+              parent_subject: 42,
+            },
+          ],
+        },
+      ],
+    } as unknown as BoardWire;
+    const parsed = boardFrom(raw);
+    expect(parsed?.projects[0]?.rows[0]?.parent_subject).toBeNull();
   });
 
   it("carries the orchestrator's verification under its own key", () => {
