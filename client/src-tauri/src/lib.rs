@@ -678,7 +678,8 @@ const DEBUG_LEVEL: tauri_plugin_log::log::LevelFilter = tauri_plugin_log::log::L
 /// The targets kept at [`DEBUG_LEVEL`]: the mic's press line and the
 /// biometric gate's answers are a session's own work rather than forge's, and
 /// they are what a slow open and a gesture that could not land are answered
-/// from.
+/// from. A refusal the person can act on is raised to `Info` at the gate's
+/// own status line, so the demotion here never hides one.
 pub(crate) const DEBUG_TARGETS: &[&str] = &[mic::LOG_TARGET, biometric::LOG_TARGET];
 
 /// The highest level any target is kept at. The logger's own facade filter
@@ -1425,7 +1426,7 @@ mod tests {
     /// readable.
     #[test]
     fn the_default_directives_keep_debug_for_their_own_targets() {
-        use super::{DEBUG_TARGETS, keeps};
+        use super::{DEBUG_TARGETS, biometric, keeps};
         use tauri_plugin_log::log::Level;
 
         for target in DEBUG_TARGETS {
@@ -1436,6 +1437,17 @@ mod tests {
             );
             assert!(keeps(Level::Info, target), "and `Info` is kept as well: {target}");
         }
+        // **Pinned by name**: the loop above reads whatever the const holds,
+        // so dropping an entry would leave it green while `forge.log` lost
+        // that subsystem's lines.
+        assert!(
+            DEBUG_TARGETS.contains(&biometric::LOG_TARGET),
+            "the gate's answers are kept: dropping its entry blinds forge.log to a refused unlock",
+        );
+        assert!(
+            keeps(Level::Debug, "forge_client::biometric::macos"),
+            "the keychain's own module keeps `debug` through the named target",
+        );
         assert!(
             !keeps(Level::Debug, "forge_client::socket"),
             "an unnamed target stops at `Info`: debug is dropped",
@@ -1469,7 +1481,7 @@ mod tests {
         use tauri_plugin_log::log::{Level, Log as _, Metadata};
         use tauri_plugin_log::{Target, TargetKind};
 
-        use super::{LOG_MAX, client_logger, mic};
+        use super::{LOG_MAX, biometric, client_logger, mic};
 
         fn metadata(level: Level, target: &str) -> Metadata<'_> {
             let mut builder = Metadata::builder();
@@ -1495,6 +1507,14 @@ mod tests {
         assert!(
             logger.enabled(&metadata(Level::Debug, mic::LOG_TARGET)),
             "the press line is kept at `debug`",
+        );
+        assert!(
+            logger.enabled(&metadata(Level::Debug, biometric::LOG_TARGET)),
+            "the gate's answers are kept at `debug`",
+        );
+        assert!(
+            logger.enabled(&metadata(Level::Debug, "forge_client::biometric::macos")),
+            "and the keychain's own module with them",
         );
         assert!(
             !logger.enabled(&metadata(Level::Debug, "forge_client::socket")),

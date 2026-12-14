@@ -130,15 +130,7 @@ impl Gate for Unsupported {
 #[tauri::command]
 pub async fn biometric_availability() -> Availability {
     let answer = platform().availability().await;
-    // **Always on**: the card offers its gesture on this answer, so a card
-    // that could not land one is answered here before it is drawn.
-    tracing::debug!(
-        event_name = "biometric_availability_answered",
-        available = answer.available,
-        biometric = answer.biometric,
-        reason = answer.reason.as_deref().unwrap_or(""),
-        "the gate answered what this device can do",
-    );
+    log_availability(&answer);
     answer
 }
 
@@ -147,17 +139,36 @@ pub async fn biometric_availability() -> Availability {
 #[tauri::command]
 pub async fn biometric_release(purpose: String) -> Release {
     let answer = platform().release(&purpose).await;
-    // **Always on, on every platform**: this command is the one place a
-    // release's ending exists whatever the gate is, and a refusal is a
-    // condition the person can act on rather than the session's own work.
-    match &answer {
+    log_release(&purpose, &answer);
+    answer
+}
+
+/// **Always on**: the card offers its gesture on this answer, so a card that
+/// could not land one is answered here before it is drawn. A target kept at
+/// debug, because it is per card rather than forge's health.
+fn log_availability(answer: &Availability) {
+    tracing::debug!(
+        event_name = "biometric_availability_answered",
+        available = answer.available,
+        biometric = answer.biometric,
+        reason = answer.reason.as_deref().unwrap_or("-"),
+        "the gate answered what this device can do",
+    );
+}
+
+/// **Always on, on every platform**: the one place a release's ending exists
+/// whatever the gate is. Every arm stays at debug - the macOS gate raises a
+/// refusal a person can act on to `info` on its own status line, and this is
+/// the answer the command gave.
+fn log_release(purpose: &str, answer: &Release) {
+    match answer {
         Release::Released { .. } => tracing::debug!(
             event_name = "biometric_release_answered",
             %purpose,
             outcome = "released",
             "the gate released the purpose's blob",
         ),
-        Release::Refused { reason } => tracing::info!(
+        Release::Refused { reason } => tracing::debug!(
             event_name = "biometric_release_answered",
             %purpose,
             outcome = "refused",
@@ -171,11 +182,79 @@ pub async fn biometric_release(purpose: String) -> Release {
             "the gate holds nothing for the purpose",
         ),
     }
-    answer
 }
 
 /// Drop one purpose's blob.
 #[tauri::command]
 pub async fn biometric_remove(purpose: String) -> Result<(), String> {
     platform().remove(&purpose).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::log_bridge::through_bridge;
+    use crate::log_capture;
+    use tauri_plugin_log::log::Level;
+
+    /// The lines one event produced, told apart from a parallel test's.
+    fn matching<'a>(lines: &'a [log_capture::Line], event: &str) -> Vec<&'a log_capture::Line> {
+        lines.iter().filter(|line| line.message.contains(event)).collect()
+    }
+
+    /// **Every ending of a release leaves one line, and the released blob is
+    /// never in it.** The three variants are driven directly, because a live
+    /// gesture is the one thing a test cannot raise.
+    #[test]
+    fn every_release_ending_leaves_a_line_without_the_blob() {
+        let _held = log_capture::capture();
+        let blob = "dGhlIGJ5dGVz";
+        let lines = through_bridge(|| {
+            log_release("vault", &Release::Released { blob: blob.to_owned() });
+            log_release(
+                "vault",
+                &Release::Refused { reason: "the gesture was cancelled".to_owned() },
+            );
+            log_release("vault", &Release::NotEnrolled);
+        });
+        let ours = matching(&lines, "event_name=biometric_release_answered");
+        assert_eq!(ours.len(), 3, "one line per ending: {lines:?}");
+        assert!(
+            ours.iter().all(|line| line.level == Level::Debug),
+            "the command's answers are a session's own work: {lines:?}",
+        );
+        assert!(
+            ours.iter().any(|line| line.message.contains("outcome=refused")
+                && line.message.contains("reason=the gesture was cancelled")),
+            "a refusal carries the platform's words: {lines:?}",
+        );
+        assert!(
+            !ours.iter().any(|line| line.message.contains(blob)),
+            "the released blob never reaches a log line: {lines:?}",
+        );
+    }
+
+    /// **The availability answer is the line a card that offered a gesture it
+    /// could not land is read from**, so it carries the gate's reason and
+    /// names an absent one rather than leaving the field blank.
+    #[test]
+    fn the_availability_answer_carries_its_reason() {
+        let _held = log_capture::capture();
+        let lines = through_bridge(|| {
+            log_availability(&Availability {
+                available: false,
+                biometric: false,
+                reason: Some("no sensor".to_owned()),
+            });
+            log_availability(&Availability { available: true, biometric: true, reason: None });
+        });
+        let ours = matching(&lines, "event_name=biometric_availability_answered");
+        assert_eq!(ours.len(), 2, "one line per answer: {lines:?}");
+        assert!(ours[0].message.contains("reason=no sensor"), "{lines:?}");
+        assert!(ours[1].message.contains("reason=-"), "an absent reason is named: {lines:?}");
+        assert!(
+            ours.iter().all(|line| line.level == Level::Debug),
+            "the answer is per card rather than forge's health: {lines:?}",
+        );
+    }
 }

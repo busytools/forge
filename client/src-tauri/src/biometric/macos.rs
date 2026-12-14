@@ -231,27 +231,53 @@ impl KeychainGate {
             SEC_ITEM_NOT_FOUND => Release::NotEnrolled,
             other => Release::Refused { reason: message(other) },
         };
-        // **Always on**: the framework's status is the only place the
-        // platform's own answer exists, and it is what names a refusal the
-        // card draws. A refused gesture is a condition the person can act on,
-        // so it is information; a release that landed is the session's own
-        // work.
-        match &release {
-            Release::Refused { reason } => tracing::info!(
-                event_name = "biometric_gate_read",
-                purpose,
-                %status,
-                %reason,
-                "the keychain refused the purpose's blob",
-            ),
-            Release::Released { .. } | Release::NotEnrolled => tracing::debug!(
-                event_name = "biometric_gate_read",
-                purpose,
-                %status,
-                "the keychain answered the purpose's read",
-            ),
-        }
+        log_read(purpose, skip, status, &release);
         release
+    }
+}
+
+/// One line per read, at the level its ending earns.
+///
+/// **Always on**: the framework's status is the only place the platform's own
+/// answer exists, and it is what names a refusal the card draws. A gesture
+/// the person cancelled or a prompt the system could not raise is their own
+/// action and stays debug; a refusal they can act on is information. The
+/// target is kept at debug either way, so nothing here is silenced by the
+/// demotion. `skip` is recorded because a skipped read hides an existing item
+/// and answers not-found, which is otherwise indistinguishable from a
+/// genuinely absent one.
+fn log_read(purpose: &str, skip: bool, status: OSStatus, release: &Release) {
+    match release {
+        Release::Refused { reason } => {
+            let actionable =
+                status != ERR_SEC_USER_CANCELED && status != ERR_SEC_INTERACTION_NOT_ALLOWED;
+            if actionable {
+                tracing::info!(
+                    event_name = "biometric_gate_read",
+                    purpose,
+                    skip,
+                    %status,
+                    %reason,
+                    "the keychain refused the purpose's blob",
+                );
+            } else {
+                tracing::debug!(
+                    event_name = "biometric_gate_read",
+                    purpose,
+                    skip,
+                    %status,
+                    %reason,
+                    "the keychain's gesture did not complete",
+                );
+            }
+        }
+        Release::Released { .. } | Release::NotEnrolled => tracing::debug!(
+            event_name = "biometric_gate_read",
+            purpose,
+            skip,
+            %status,
+            "the keychain answered the purpose's read",
+        ),
     }
 }
 
@@ -493,6 +519,61 @@ mod tests {
         assert!(
             !reason.contains("Vaultwarden"),
             "the status map serves every purpose, so it names no consumer's remedy: {reason}",
+        );
+    }
+
+    /// **A read's ending leaves its status, and a released blob is never in
+    /// the line.** The status is the one thing the platform says that the
+    /// card's words paraphrase, so it is what the next incident is read from;
+    /// and the skip flag is what tells a hidden item from an absent one.
+    #[test]
+    fn a_read_ending_leaves_its_status_without_the_blob() {
+        use tauri_plugin_log::log::Level;
+
+        let _held = crate::log_capture::capture();
+        // **A purpose of its own**: the live-keychain tests call `read` too,
+        // and the capture buffer is the whole process's.
+        let purpose = format!("log-test-{}", std::process::id());
+        let blob = "dGhlIGJ5dGVz";
+        let lines = crate::log_bridge::through_bridge(|| {
+            log_read(&purpose, false, SEC_SUCCESS, &Release::Released { blob: blob.to_owned() });
+            log_read(
+                &purpose,
+                false,
+                ERR_SEC_AUTH_NEEDED,
+                &Release::Refused { reason: message(ERR_SEC_AUTH_NEEDED) },
+            );
+            log_read(
+                &purpose,
+                false,
+                ERR_SEC_USER_CANCELED,
+                &Release::Refused { reason: message(ERR_SEC_USER_CANCELED) },
+            );
+            log_read(&purpose, true, SEC_ITEM_NOT_FOUND, &Release::NotEnrolled);
+        });
+        let ours: Vec<_> = lines
+            .iter()
+            .filter(|line| line.message.contains(&format!("purpose={purpose}")))
+            .collect();
+        assert_eq!(ours.len(), 4, "one line per read: {lines:?}");
+        assert!(
+            ours.iter().any(|line| line.level == Level::Info
+                && line.message.contains(&format!("status={ERR_SEC_AUTH_NEEDED}"))),
+            "a refusal the person can act on is information: {lines:?}",
+        );
+        assert!(
+            ours.iter().any(|line| line.level == Level::Debug
+                && line.message.contains(&format!("status={ERR_SEC_USER_CANCELED}"))),
+            "a cancelled gesture is the person's own action and stays debug: {lines:?}",
+        );
+        assert!(
+            ours.iter().any(|line| line.message.contains("skip=true")
+                && line.message.contains(&format!("status={SEC_ITEM_NOT_FOUND}"))),
+            "a skipped read is told apart from an absent item: {lines:?}",
+        );
+        assert!(
+            !ours.iter().any(|line| line.message.contains(blob)),
+            "the released blob never reaches a log line: {lines:?}",
         );
     }
 
