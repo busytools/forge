@@ -12535,6 +12535,55 @@ mod tests {
         );
     }
 
+    /// **A `more` reaching the window's front hands the copy's base.**
+    ///
+    /// The Held arm resolves a cursor inside the window; at the front the
+    /// floor is the cursor the transcript answers below, minted by the same
+    /// `floor_cursor` the record applies. Dropping it there hands `null`, and
+    /// a client reads the window's front as the end of the history - the
+    /// blank band, one layer under the record's own path.
+    #[tokio::test]
+    async fn a_more_reaching_the_window_front_hands_the_base() {
+        const TURNS: usize = 6;
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
+        let rows = transcript_rows(TURNS);
+        fleet
+            .seed_transcript(
+                "TestOrg",
+                "proj",
+                "orchestrator",
+                &rows.iter().map(String::as_str).collect::<Vec<_>>(),
+            )
+            .expect("the session's transcript");
+        let state = Arc::new(a_transport(&fleet.workspace()));
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        // A tail copy holding the file's six turns: its base is one, so a
+        // cursor of three is the Held arm's and resolves inside the window.
+        let mut rebuilt = crate::transport::conversation::Conversation::tail();
+        for frame in transcript_frames(TURNS) {
+            rebuilt.append(frame);
+        }
+        state.conversations.insert(&seat, rebuilt);
+
+        let answered = more_page(&state, seat.clone(), Some("3".to_owned()), 4).await;
+        let ServerMessage::Page { turns, cursor, .. } = answered else {
+            panic!("a cursor inside the window is answered with a page")
+        };
+        assert_eq!(
+            turn_texts(&crate::transport::wire::Page { turns, cursor: cursor.clone() }),
+            vec!["turn 0", "turn 1"],
+            "the window's rows below the cursor",
+        );
+        assert_eq!(
+            cursor.as_deref(),
+            Some("1"),
+            "and the front's cursor is the base the transcript answers below",
+        );
+    }
+
     /// **The transcript path is held to `more_page_cap_kb` too** (#2538).
     /// Without the budget wired here, a page below the floor is cut by its
     /// turn count alone and eight large turns cross whole.

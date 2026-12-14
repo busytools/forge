@@ -1795,7 +1795,7 @@ pub fn all_turns(messages: &[Message], rendered: &Rendered) -> Vec<TurnWire> {
 ///
 /// **The cursor precondition [`page_within`] states applies here too**: a
 /// cursor at or under `dropped` is the `more` walk's to answer below the
-/// floor, and handing one to this page gets the empty self-naming page.
+/// floor, and handing one to this page gets an empty page with no cursor.
 pub fn page(
     messages: &[Message],
     rendered: &Rendered,
@@ -1852,8 +1852,8 @@ pub fn page(
 /// `more` walk intercepts those and reads the transcript below the window's
 /// oldest row (`below_the_floor`), which is what lets `dropped` be a base a
 /// copy cannot count from. Handed one here, `named - dropped` is zero or
-/// under and the page comes back empty with its own cursor, which a client
-/// reads as the end of the history.
+/// under and the page comes back empty with no cursor, which a client reads as
+/// the end of the history.
 ///
 /// `budget_key` is the `forge.toml` key the budget came from, named on a cut:
 /// two caps share the default, and a line that did not say which one moved
@@ -1886,8 +1886,8 @@ pub fn page_within(
     // walk intercepts those and answers them from the transcript by the
     // window's oldest row (`below_the_floor`), which is what makes any
     // positive base exact for a copy that cannot count below its front. A
-    // caller that bypasses that routing and hands one here gets the empty
-    // self-naming page; one naming a row this conversation does not have keeps
+    // caller that bypasses that routing and hands one here gets an empty page
+    // with no cursor; one naming a row this conversation does not have keeps
     // the fallback it always had.
     let end = match before.and_then(|cursor| cursor.parse::<usize>().ok()) {
         None => messages.len(),
@@ -10069,6 +10069,48 @@ mode = \"toggle\"
             Some("1"),
             "and the front's cursor is the base the transcript answers below",
         );
+    }
+
+    /// **A window rebuilt from the seat's own first frame is not a tail.**
+    /// A seat nothing has folded answers from its first frame, and its front
+    /// IS the conversation's front: the page hands `cursor: null`, which a
+    /// client reads as the end of the history rather than asking the
+    /// transcript for rows that are not there. Constructing every rebuild as
+    /// a tail would hand `1` here and put every such seat on a paced retry of
+    /// empty below-floor reads.
+    #[tokio::test]
+    async fn a_window_rebuilt_from_its_first_frame_hands_no_cursor() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
+        let state = a_budgeted_transport(&fleet, usize::MAX);
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        mint(&state, &fleet, &a_chat(&seat, opens_turn_at(1)));
+        let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
+        assert_eq!(want, 1, "the seat minted one numbered frame");
+        super::catch_up(&state, &seat, want).await.expect("the read settles");
+        let held = super::conversation_for(&state, &seat, &mut super::OpenTimings::default(), want)
+            .await
+            .expect("the seat serves a copy");
+
+        let (rows, cursor) = held.read(|held| {
+            let mut page = page_within(
+                held.messages(),
+                held.rendered(),
+                held.dropped(),
+                held.dropped_thinking(),
+                None,
+                SUBSCRIBE_TURNS,
+                usize::MAX,
+                "test",
+                None,
+            );
+            floor_cursor(&mut page, held.dropped());
+            (page.turns.len(), page.cursor)
+        });
+        assert_eq!(rows, 1, "the rebuilt window is the ring's one turn");
+        assert_eq!(cursor, None, "its front is the conversation's front, so it hands no cursor");
     }
 
     /// A compaction boundary, as the CLI writes one.
