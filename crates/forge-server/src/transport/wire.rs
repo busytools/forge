@@ -1786,10 +1786,16 @@ pub fn all_turns(messages: &[Message], rendered: &Rendered) -> Vec<TurnWire> {
 /// the first page. The message the page's first turn opens at is the one thing
 /// that always names it.
 ///
-/// **`dropped` is how many messages the held conversation has lost off the
-/// front**, and it is what makes that position survive a drop: the held list
-/// is renumbered by one and the conversation is not, so a page carries the
-/// conversation's numbering and this is the offset between the two.
+/// **`dropped` is the base that position is measured from** - the messages the
+/// held conversation has lost off the front, or the positive base a rebuilt
+/// tail carries for a front it cannot count below - and it is what makes the
+/// position survive a drop: the held list is renumbered by one and the
+/// conversation is not, so a page carries the conversation's numbering and
+/// this is the offset between the two.
+///
+/// **The cursor precondition [`page_within`] states applies here too**: a
+/// cursor at or under `dropped` is the `more` walk's to answer below the
+/// floor, and handing one to this page gets an empty page with no cursor.
 pub fn page(
     messages: &[Message],
     rendered: &Rendered,
@@ -1842,6 +1848,13 @@ pub fn page(
 /// empty page carries `cursor: null`, which a client reads as the end of the
 /// history. `usize::MAX` is no budget.
 ///
+/// **A cursor at or under `dropped` is not this function's to answer.** The
+/// `more` walk intercepts those and reads the transcript below the window's
+/// oldest row (`below_the_floor`), which is what lets `dropped` be a base a
+/// copy cannot count from. Handed one here, `named - dropped` is zero or
+/// under and the page comes back empty with no cursor, which a client reads as
+/// the end of the history.
+///
 /// `budget_key` is the `forge.toml` key the budget came from, named on a cut:
 /// two caps share the default, and a line that did not say which one moved
 /// would mislead.
@@ -1867,11 +1880,15 @@ pub fn page_within(
     // started and the two meet exactly.
     //
     // **A cursor can name a row inside a turn**, which is what a page cut
-    // inside an oversized turn hands back. `dropped` is what the cap has taken
-    // off the front, so a cursor written before a drop still names the row it
-    // meant. A cursor below the floor never arrives here - the `more` walk
-    // answers those from the transcript - and one naming a row this
-    // conversation does not have keeps the fallback it always had.
+    // inside an oversized turn hands back. `dropped` is the base the cursor is
+    // measured from, so a cursor written before a drop still names the row it
+    // meant. **A cursor at or under the base never arrives here**: the `more`
+    // walk intercepts those and answers them from the transcript by the
+    // window's oldest row (`below_the_floor`), which is what makes any
+    // positive base exact for a copy that cannot count below its front. A
+    // caller that bypasses that routing and hands one here gets an empty page
+    // with no cursor; one naming a row this conversation does not have keeps
+    // the fallback it always had.
     let end = match before.and_then(|cursor| cursor.parse::<usize>().ok()) {
         None => messages.len(),
         Some(named) => match named.checked_sub(dropped) {
@@ -2963,7 +2980,15 @@ fn fill_seat(
             );
             return Err(NotReady::AwaitsSeal);
         }
-        let mut conversation = Conversation::empty();
+        // **A front past the seat's first frame is claimed as a cut.** The
+        // ring starts above it, so the rebuilt copy is a tail whose pages must
+        // carry a cursor that crosses into the transcript rather than the
+        // `null` a client reads as the conversation's first page. **The test
+        // is an over-approximation, and safely so**: frames below the front
+        // that were unringed epoch seals carried no rows, so a copy marked a
+        // tail it is not pays one transcript read that answers empty - never a
+        // gap - and the client's paced retry stops on it.
+        let mut conversation = if from > 1 { Conversation::tail() } else { Conversation::empty() };
         conversation.set_occupant(occupant);
         // **The count BEFORE the window's front.** The applies below count the
         // window's own boundaries through `Conversation::push`, so seeding
@@ -9907,6 +9932,185 @@ mode = \"toggle\"
             want,
             "and the copy covers the number the answer carries",
         );
+    }
+
+    /// **A window rebuilt from the ring is a TAIL, and its page says so.**
+    ///
+    /// An evicted seat reopens from the ring's front, which is a window cut:
+    /// the transcript has rows below it. A page that reached that front and
+    /// handed `cursor: null` would tell a client the conversation begins
+    /// there, and a seat whose window was evicted would open on its last few
+    /// turns with no way to page above them - the blank band a short window
+    /// leaves over the visible height.
+    #[tokio::test]
+    async fn an_evicted_seat_serves_a_cursor_below_its_rebuilt_window() {
+        let (fleet, _dir, state, seat, other, filler) = an_evictable_seat();
+        mint(&state, &fleet, &a_chat(&seat, opens_turn_at(1)));
+        drive(&state, &fleet, &a_connect_for(&other, filler));
+        assert!(state.conversations.get(&seat).is_none(), "the transcript-backed seat was evicted");
+
+        // Minted AFTER the eviction: the ring's frame is the whole rebuilt
+        // window, and the transcript's six turns sit below it.
+        drive(
+            &state,
+            &fleet,
+            &a_chat(
+                &seat,
+                a_frame(
+                    "{\"type\":\"user\",\"uuid\":\"after\",\"session_id\":\"s\",\
+                     \"message\":{\"role\":\"user\",\"content\":\
+                     [{\"type\":\"text\",\"text\":\"after the eviction\"}]}}",
+                ),
+            ),
+        );
+        let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
+        super::catch_up(&state, &seat, want).await.expect("the read settles, not refuses");
+        let held = super::conversation_for(&state, &seat, &mut super::OpenTimings::default(), want)
+            .await
+            .expect("the seat serves a copy again");
+
+        let (rows, cursor) = held.read(|held| {
+            let mut page = page_within(
+                held.messages(),
+                held.rendered(),
+                held.dropped(),
+                held.dropped_thinking(),
+                None,
+                SUBSCRIBE_TURNS,
+                usize::MAX,
+                "test",
+                None,
+            );
+            floor_cursor(&mut page, held.dropped());
+            (page.turns.len(), page.cursor)
+        });
+        assert_eq!(rows, 1, "the rebuilt window is the ring's one turn");
+        assert_eq!(
+            cursor.as_deref(),
+            Some("1"),
+            "its page hands the cursor below it, so the walk reaches the transcript",
+        );
+
+        // **The RECORD a client opens on carries it too.** The seat's snapshot
+        // mints the same cursor through `floor_cursor`, and a client opens on
+        // that record: a record path that dropped it would leave `held.cursor`
+        // null in the column and the fill would never ask.
+        let record = encode_subject(&state, &Subject::Session(seat.clone()))
+            .await
+            .expect("the seat's record encodes");
+        assert_eq!(
+            record["conversation"]["cursor"],
+            serde_json::json!("1"),
+            "the record's conversation hands the cursor below the rebuilt window",
+        );
+    }
+
+    /// **A rebuilt window taller than one page walks to its front.** The cut's
+    /// base rides every cursor the copy mints: the newest page of a 30-turn
+    /// rebuilt window is ten turns up (base 1 + first kept row 10), and the
+    /// page above it serves the rest and reaches the front with the base
+    /// alone. An off-by-one in that base skips or repeats a turn and the
+    /// client's descent never lands on the transcript.
+    #[tokio::test]
+    async fn a_rebuilt_window_taller_than_a_page_walks_to_its_front() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
+        let state = a_budgeted_transport(&fleet, usize::MAX);
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let mut rebuilt = crate::transport::conversation::Conversation::tail();
+        for at in 0..30u32 {
+            rebuilt.append(opens_turn_at(at));
+        }
+        state.conversations.insert(&seat, rebuilt);
+        let held = state.conversations.get(&seat).expect("the seat is held");
+
+        let (newest, cursor) = held.read(|held| {
+            let mut page = page_within(
+                held.messages(),
+                held.rendered(),
+                held.dropped(),
+                held.dropped_thinking(),
+                None,
+                SUBSCRIBE_TURNS,
+                usize::MAX,
+                "test",
+                None,
+            );
+            floor_cursor(&mut page, held.dropped());
+            (page.turns.len(), page.cursor)
+        });
+        assert_eq!(newest, SUBSCRIBE_TURNS as usize, "the page keeps the count's turns");
+        assert_eq!(
+            cursor.as_deref(),
+            Some("11"),
+            "the front is ten turns up, and the cut's base is one",
+        );
+
+        let (older, front) = held.read(|held| {
+            let mut page = page_within(
+                held.messages(),
+                held.rendered(),
+                held.dropped(),
+                held.dropped_thinking(),
+                Some("11"),
+                SUBSCRIBE_TURNS,
+                usize::MAX,
+                "test",
+                None,
+            );
+            floor_cursor(&mut page, held.dropped());
+            (page.turns.len(), page.cursor)
+        });
+        assert_eq!(older, 10, "the page above serves the rest of the window");
+        assert_eq!(
+            front.as_deref(),
+            Some("1"),
+            "and the front's cursor is the base the transcript answers below",
+        );
+    }
+
+    /// **A window rebuilt from the seat's own first frame is not a tail.**
+    /// A seat nothing has folded answers from its first frame, and its front
+    /// IS the conversation's front: the page hands `cursor: null`, which a
+    /// client reads as the end of the history rather than asking the
+    /// transcript for rows that are not there. Constructing every rebuild as
+    /// a tail would hand `1` here and put every such seat on a paced retry of
+    /// empty below-floor reads.
+    #[tokio::test]
+    async fn a_window_rebuilt_from_its_first_frame_hands_no_cursor() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
+        let state = a_budgeted_transport(&fleet, usize::MAX);
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        mint(&state, &fleet, &a_chat(&seat, opens_turn_at(1)));
+        let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
+        assert_eq!(want, 1, "the seat minted one numbered frame");
+        super::catch_up(&state, &seat, want).await.expect("the read settles");
+        let held = super::conversation_for(&state, &seat, &mut super::OpenTimings::default(), want)
+            .await
+            .expect("the seat serves a copy");
+
+        let (rows, cursor) = held.read(|held| {
+            let mut page = page_within(
+                held.messages(),
+                held.rendered(),
+                held.dropped(),
+                held.dropped_thinking(),
+                None,
+                SUBSCRIBE_TURNS,
+                usize::MAX,
+                "test",
+                None,
+            );
+            floor_cursor(&mut page, held.dropped());
+            (page.turns.len(), page.cursor)
+        });
+        assert_eq!(rows, 1, "the rebuilt window is the ring's one turn");
+        assert_eq!(cursor, None, "its front is the conversation's front, so it hands no cursor");
     }
 
     /// A compaction boundary, as the CLI writes one.

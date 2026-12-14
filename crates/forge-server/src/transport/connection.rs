@@ -12483,6 +12483,107 @@ mod tests {
         );
     }
 
+    /// **A rebuilt window's front cursor is answered from the transcript.**
+    ///
+    /// An evicted seat's copy is rebuilt from the ring with its front marked
+    /// as a cut, so the page reaching the front hands `1` rather than the
+    /// `null` a client reads as the conversation's first page. That cursor
+    /// must cross into the transcript: the walk below the floor resolves the
+    /// window's own oldest row in the file and serves the rows beneath it.
+    /// A `<=` loosened to `<` here routes the cursor back to the window,
+    /// which serves no turns and hands `1` again - the client's
+    /// `cursor === askedBefore` rule then stops the walk, and the history
+    /// above the window is unreachable with the page's own test still green.
+    #[tokio::test]
+    async fn a_rebuilt_window_front_cursor_is_answered_from_the_transcript() {
+        const TURNS: usize = 6;
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
+        let rows = transcript_rows(TURNS);
+        fleet
+            .seed_transcript(
+                "TestOrg",
+                "proj",
+                "orchestrator",
+                &rows.iter().map(String::as_str).collect::<Vec<_>>(),
+            )
+            .expect("the session's transcript");
+        let state = Arc::new(a_transport(&fleet.workspace()));
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        // The rebuilt window: the file's newest row alone, its front a cut.
+        let newest: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+            "type": "user",
+            "uuid": "u5",
+            "session_id": "s1",
+            "message": {"role": "user", "content": "turn 5"},
+        }))
+        .expect("a user frame");
+        let mut rebuilt = crate::transport::conversation::Conversation::tail();
+        rebuilt.append(newest);
+        state.conversations.insert(&seat, rebuilt);
+
+        let answered = more_page(&state, seat.clone(), Some("1".to_owned()), 4).await;
+        let ServerMessage::Page { turns, cursor, .. } = answered else {
+            panic!("the front cursor is answered with a page")
+        };
+        assert_eq!(
+            turn_texts(&crate::transport::wire::Page { turns, cursor }),
+            vec!["turn 1", "turn 2", "turn 3", "turn 4"],
+            "the transcript answers the rows below the window's front",
+        );
+    }
+
+    /// **A `more` reaching the window's front hands the copy's base.**
+    ///
+    /// The Held arm resolves a cursor inside the window; at the front the
+    /// floor is the cursor the transcript answers below, minted by the same
+    /// `floor_cursor` the record applies. Dropping it there hands `null`, and
+    /// a client reads the window's front as the end of the history - the
+    /// blank band, one layer under the record's own path.
+    #[tokio::test]
+    async fn a_more_reaching_the_window_front_hands_the_base() {
+        const TURNS: usize = 6;
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
+        let rows = transcript_rows(TURNS);
+        fleet
+            .seed_transcript(
+                "TestOrg",
+                "proj",
+                "orchestrator",
+                &rows.iter().map(String::as_str).collect::<Vec<_>>(),
+            )
+            .expect("the session's transcript");
+        let state = Arc::new(a_transport(&fleet.workspace()));
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        // A tail copy holding the file's six turns: its base is one, so a
+        // cursor of three is the Held arm's and resolves inside the window.
+        let mut rebuilt = crate::transport::conversation::Conversation::tail();
+        for frame in transcript_frames(TURNS) {
+            rebuilt.append(frame);
+        }
+        state.conversations.insert(&seat, rebuilt);
+
+        let answered = more_page(&state, seat.clone(), Some("3".to_owned()), 4).await;
+        let ServerMessage::Page { turns, cursor, .. } = answered else {
+            panic!("a cursor inside the window is answered with a page")
+        };
+        assert_eq!(
+            turn_texts(&crate::transport::wire::Page { turns, cursor: cursor.clone() }),
+            vec!["turn 0", "turn 1"],
+            "the window's rows below the cursor",
+        );
+        assert_eq!(
+            cursor.as_deref(),
+            Some("1"),
+            "and the front's cursor is the base the transcript answers below",
+        );
+    }
+
     /// **The transcript path is held to `more_page_cap_kb` too** (#2538).
     /// Without the budget wired here, a page below the floor is cut by its
     /// turn count alone and eight large turns cross whole.
