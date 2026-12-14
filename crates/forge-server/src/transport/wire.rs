@@ -1792,6 +1792,10 @@ pub fn all_turns(messages: &[Message], rendered: &Rendered) -> Vec<TurnWire> {
 /// position survive a drop: the held list is renumbered by one and the
 /// conversation is not, so a page carries the conversation's numbering and
 /// this is the offset between the two.
+///
+/// **The cursor precondition [`page_within`] states applies here too**: a
+/// cursor at or under `dropped` is the `more` walk's to answer below the
+/// floor, and handing one to this page gets the empty self-naming page.
 pub fn page(
     messages: &[Message],
     rendered: &Rendered,

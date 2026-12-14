@@ -207,8 +207,10 @@ impl Conversation {
     }
 
     /// The conversation a rebuilt copy answers as when its front is a CUT:
-    /// the ring's frames start above the seat's first frame, so the
-    /// transcript keeps rows below the window this copy will hold.
+    /// the frames this copy will hold start past the seat's first frame, so a
+    /// page reaching its front must hand a cursor the transcript can answer
+    /// below it rather than the `null` a client reads as the conversation's
+    /// first page.
     ///
     /// **The base is a positive number, not a count.** The copy holds none of
     /// the messages below its front, so their count is unknowable here - and
