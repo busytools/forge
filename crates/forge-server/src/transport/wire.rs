@@ -9973,6 +9973,86 @@ mode = \"toggle\"
             Some("1"),
             "its page hands the cursor below it, so the walk reaches the transcript",
         );
+
+        // **The RECORD a client opens on carries it too.** The seat's snapshot
+        // mints the same cursor through `floor_cursor`, and a client opens on
+        // that record: a record path that dropped it would leave `held.cursor`
+        // null in the column and the fill would never ask.
+        let record = encode_subject(&state, &Subject::Session(seat.clone()))
+            .await
+            .expect("the seat's record encodes");
+        assert_eq!(
+            record["conversation"]["cursor"],
+            serde_json::json!("1"),
+            "the record's conversation hands the cursor below the rebuilt window",
+        );
+    }
+
+    /// **A rebuilt window taller than one page walks to its front.** The cut's
+    /// base rides every cursor the copy mints: the newest page of a 30-turn
+    /// rebuilt window is ten turns up (base 1 + first kept row 10), and the
+    /// page above it serves the rest and reaches the front with the base
+    /// alone. An off-by-one in that base skips or repeats a turn and the
+    /// client's descent never lands on the transcript.
+    #[tokio::test]
+    async fn a_rebuilt_window_taller_than_a_page_walks_to_its_front() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
+        let state = a_budgeted_transport(&fleet, usize::MAX);
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let mut rebuilt = crate::transport::conversation::Conversation::empty();
+        for at in 0..30u32 {
+            rebuilt.append(opens_turn_at(at));
+        }
+        rebuilt.mark_front_cut();
+        state.conversations.insert(&seat, rebuilt);
+        let held = state.conversations.get(&seat).expect("the seat is held");
+
+        let (newest, cursor) = held.read(|held| {
+            let mut page = page_within(
+                held.messages(),
+                held.rendered(),
+                held.dropped(),
+                held.dropped_thinking(),
+                None,
+                SUBSCRIBE_TURNS,
+                usize::MAX,
+                "test",
+                None,
+            );
+            floor_cursor(&mut page, held.dropped());
+            (page.turns.len(), page.cursor)
+        });
+        assert_eq!(newest, SUBSCRIBE_TURNS as usize, "the page keeps the count's turns");
+        assert_eq!(
+            cursor.as_deref(),
+            Some("11"),
+            "the front is ten turns up, and the cut's base is one",
+        );
+
+        let (older, front) = held.read(|held| {
+            let mut page = page_within(
+                held.messages(),
+                held.rendered(),
+                held.dropped(),
+                held.dropped_thinking(),
+                Some("11"),
+                SUBSCRIBE_TURNS,
+                usize::MAX,
+                "test",
+                None,
+            );
+            floor_cursor(&mut page, held.dropped());
+            (page.turns.len(), page.cursor)
+        });
+        assert_eq!(older, 10, "the page above serves the rest of the window");
+        assert_eq!(
+            front.as_deref(),
+            Some("1"),
+            "and the front's cursor is the base the transcript answers below",
+        );
     }
 
     /// A compaction boundary, as the CLI writes one.
