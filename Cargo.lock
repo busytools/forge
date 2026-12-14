@@ -1963,6 +1963,7 @@ dependencies = [
  "flate2",
  "forge-browser",
  "forge-dictate",
+ "forge-gateway",
  "forge-primitives",
  "forge-server",
  "forge-supervise",

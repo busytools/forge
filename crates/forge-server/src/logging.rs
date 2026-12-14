@@ -155,6 +155,12 @@ impl LoggingRuntime {
 /// refusal - an answer for a call that never waited at all - is the
 /// workspace's pre-dispatch guard, which is unlogged and predates these
 /// records.
+///
+/// `forge_gateway::forward` carries the one `gateway_call_served` record a
+/// completed OpenRouter call emits: the serving host, the served model and
+/// the cost, the only post-hoc trace of which host answered a turn. It is
+/// `debug` because a call is one session's own work, and without the
+/// directive the record lands nowhere.
 pub const DEFAULT_LOG_DIRECTIVES: &str = "info,\
     app.input=debug,\
     app.lifecycle=debug,\
@@ -180,6 +186,7 @@ pub const DEFAULT_LOG_DIRECTIVES: &str = "info,\
     forge_agent::mcp=debug,\
     forge_workspace::subagent_cards=debug,\
     forge_tools::vault=debug,\
+    forge_gateway::forward=debug,\
     forge_dictate=debug,\
     forge_tools::slack::throttle=debug,\
     forge_tools::slack::budget=debug,\
@@ -657,6 +664,37 @@ mod tests {
         assert!(
             tracing_subscriber::EnvFilter::try_new(DEFAULT_LOG_DIRECTIVES).is_ok(),
             "the default directives must parse",
+        );
+    }
+
+    /// The OpenRouter call record is a `debug` on the gateway's forward
+    /// target: without the directive the only post-hoc trace of which host
+    /// served a turn and what it cost lands nowhere.
+    #[test]
+    fn the_default_directives_keep_the_gateway_call_record() {
+        let target = "forge_gateway::forward=debug";
+        assert!(
+            DEFAULT_LOG_DIRECTIVES.split(',').any(|directive| directive.trim() == target),
+            "the call record keeps its directive ({target}): {DEFAULT_LOG_DIRECTIVES}",
+        );
+    }
+
+    /// **The call record is readable at the default filter.** Driven
+    /// through the gateway's own emitting site, not a target written
+    /// here: a directive that matched no record would pass a string read
+    /// while the log still said nothing.
+    #[test]
+    fn the_gateway_call_record_emits_under_the_default_directives() {
+        let caught =
+            emitted_under_defaults(forge_gateway::forward::emit_a_gateway_call_served_for_test);
+
+        assert!(
+            caught.contains("gateway_call_served"),
+            "the call record must land under the default directives: {caught}",
+        );
+        assert!(
+            caught.contains("deepseek/deepseek-v4.1-flash-1017"),
+            "and carry the served model: {caught}",
         );
     }
 

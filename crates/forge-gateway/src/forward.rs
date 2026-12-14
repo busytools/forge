@@ -27,6 +27,7 @@ use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
+use forge_primitives::account::ProviderRouting;
 use futures_util::{Stream, StreamExt};
 use hyper::body::Frame;
 use hyper::header::{CONTENT_LENGTH, TRANSFER_ENCODING};
@@ -36,7 +37,7 @@ use crate::account::AccountKey;
 use crate::binding::{Bindings, DUMMY_CREDENTIAL, credential_variable_for};
 use crate::listener::{RouteHandler, StreamBody, text_response};
 use crate::rotation::RotationState;
-use crate::splice::splice_model;
+use crate::splice::{splice_model, splice_provider};
 
 /// The upstream an account with no base URL of its own talks to: the
 /// four Anthropic accounts declare none today, and the CLI's default
@@ -68,6 +69,20 @@ pub const FORWARD_FIRST_CONTENT_TIMEOUT: Duration = Duration::from_secs(300);
 /// started. Comments are keepalives, not content, so a stream that
 /// degrades to comment-only is cut rather than held open forever.
 pub const FORWARD_CONTENT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// The most a single unbroken SSE line may measure before observation
+/// gives up on the stream: a line this long is not a response forge can
+/// classify, and its bytes still forward untouched.
+const OBSERVED_LINE_LIMIT: usize = 64 * 1024;
+
+/// How long the generation lookup may take. It runs after the turn has
+/// completed, so a wedged lookup must not hold its task open.
+const GENERATION_LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The most a generation lookup's body may measure. A router answer is a
+/// small JSON object; a body past this is not one, and it must not grow
+/// the record task's memory.
+const GENERATION_BODY_LIMIT: usize = 64 * 1024;
 
 /// The error type a streamed body yields.
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -361,6 +376,456 @@ where
     }
 }
 
+/// Whether `haystack` contains `needle` byte for byte. The observer's
+/// parse gate: a raw search is far cheaper than a JSON parse.
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|window| window == needle)
+}
+
+/// One OpenRouter call's serving facts, fed from the response bytes as
+/// they pass through and logged once when the stream ends.
+#[derive(Debug, Default)]
+struct CallObserver {
+    line: Vec<u8>,
+    /// True when the previous byte was `\r`: the `\n` of a CRLF pair ends
+    /// the line the `\r` already ended, so it must not start a blank one.
+    after_cr: bool,
+    disabled: bool,
+    /// The measured size of the line that crossed the bound, taken by the
+    /// stream so the one record about the give-up can name it.
+    gave_up: Option<usize>,
+    saw_start: bool,
+    finished: bool,
+    model: Option<String>,
+    provider: Option<String>,
+    cost: Option<f64>,
+}
+
+impl CallObserver {
+    /// Fold one pass-through chunk into the SSE line and classify every
+    /// completed `data:` line. A line ends at `\n`, `\r\n` or a lone `\r`,
+    /// as SSE defines it and as [`ContentTracker`] reads the same bytes.
+    /// Bytes are split on those ends with slice copies rather than
+    /// byte-by-byte pushes, and the line buffer is handed back after each
+    /// line, so a stream of token deltas does not regrow it per line. A
+    /// single line past [`OBSERVED_LINE_LIMIT`] disables observation for
+    /// the rest of the stream rather than growing the buffer: the bytes
+    /// still forward, the record is what is lost.
+    fn observe(&mut self, bytes: &[u8]) {
+        if self.disabled {
+            return;
+        }
+        let mut rest = bytes;
+        loop {
+            if self.after_cr {
+                // The `\n` of a CRLF pair: the `\r` already ended the
+                // line, so a `\n` immediately following it starts no line
+                // of its own. Any other byte is content of the next line,
+                // which must not be swallowed because a `\n` turns up
+                // further along.
+                let Some(&first) = rest.first() else {
+                    return;
+                };
+                self.after_cr = false;
+                if first == b'\n' {
+                    rest = &rest[1..];
+                    continue;
+                }
+            }
+            let Some(index) = rest.iter().position(|byte| *byte == b'\n' || *byte == b'\r') else {
+                self.append_line(rest);
+                return;
+            };
+            let byte = rest[index];
+            self.append_line(&rest[..index]);
+            if self.disabled {
+                return;
+            }
+            self.classify_and_clear();
+            self.after_cr = byte == b'\r';
+            rest = &rest[index + 1..];
+            if rest.is_empty() {
+                return;
+            }
+        }
+    }
+
+    /// Append pass-through bytes to the current line, disabling observation
+    /// once the line crosses the bound and remembering its measured size so
+    /// the stream can say why it stopped observing.
+    fn append_line(&mut self, bytes: &[u8]) {
+        let measured = self.line.len().saturating_add(bytes.len());
+        if measured > OBSERVED_LINE_LIMIT {
+            if !self.disabled {
+                self.disabled = true;
+                self.gave_up = Some(measured);
+            }
+            self.line.clear();
+            return;
+        }
+        self.line.extend_from_slice(bytes);
+    }
+
+    /// Classify the completed line and hand its buffer back for reuse.
+    fn classify_and_clear(&mut self) {
+        let mut line = std::mem::take(&mut self.line);
+        self.classify(&line);
+        line.clear();
+        self.line = line;
+    }
+
+    fn classify(&mut self, line: &[u8]) {
+        let Some(payload) = line.strip_prefix(b"data:") else { return };
+        // Every token's delta rides a `data:` line, so building a JSON
+        // tree for each is the observer's whole cost on a long stream.
+        // Only the two event types the record reads are parsed at all,
+        // gated on a raw byte search first.
+        if !contains_bytes(payload, b"message_start") && !contains_bytes(payload, b"message_delta")
+        {
+            return;
+        }
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(payload.trim_ascii()) else {
+            return;
+        };
+        match value.get("type").and_then(|kind| kind.as_str()) {
+            Some("message_start") => {
+                self.saw_start = true;
+                if let Some(message) = value.get("message") {
+                    if let Some(model) = message.get("model").and_then(|value| value.as_str()) {
+                        self.model = Some(model.to_owned());
+                    }
+                    if let Some(provider) = message.get("provider").and_then(|value| value.as_str())
+                    {
+                        self.provider = Some(provider.to_owned());
+                    }
+                }
+            }
+            // A delta before the start names no call forge has seen begin.
+            Some("message_delta") if self.saw_start => {
+                if let Some(cost) = value
+                    .get("usage")
+                    .and_then(|usage| usage.get("cost"))
+                    .and_then(serde_json::Value::as_f64)
+                {
+                    self.cost = Some(cost);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Everything the one `gateway_call_served` record needs, owned because
+/// the record is emitted from a task that outlives the stream.
+#[derive(Clone)]
+struct CallContext {
+    client: reqwest::Client,
+    upstream: String,
+    credential: String,
+    account: String,
+    org: String,
+    project: String,
+    session: String,
+    requested_model: String,
+    generation_id: Option<String>,
+    /// How long the one generation lookup may take. The production const
+    /// unless a test shortens it through the gateway's testing setter.
+    lookup_timeout: Duration,
+}
+
+/// The pass-through stream with one OpenRouter call observed on it: every
+/// byte forwards unchanged, and the call's serving facts are logged once
+/// when the stream ends - cleanly or cut.
+struct ObservedStream<S> {
+    inner: S,
+    observer: CallObserver,
+    context: CallContext,
+    done: bool,
+    /// True once the inner stream answered `Ready(None)`. A stream that
+    /// never gets there - an upstream error or a drop mid-body - leaves
+    /// the record partial, because the observed facts stop early.
+    ended_cleanly: bool,
+}
+
+impl<S> ObservedStream<S> {
+    fn new(inner: S, context: CallContext) -> Self {
+        Self {
+            inner,
+            observer: CallObserver::default(),
+            context,
+            done: false,
+            ended_cleanly: false,
+        }
+    }
+
+    /// Hand the call to a task of its own once. A stream whose response
+    /// never carried `message_start` is no call forge saw begin, so it
+    /// records nothing; and the record's fallback lookup must not hold the
+    /// stream's end. Outside a runtime there is no task to hand it to, so
+    /// the finish is silent there.
+    fn finish(&mut self) {
+        if self.observer.finished {
+            return;
+        }
+        self.observer.finished = true;
+        if !self.observer.saw_start {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let context = self.context.clone();
+        let model = self.observer.model.clone();
+        let provider = self.observer.provider.clone();
+        let cost = self.observer.cost;
+        // Any end that is not the inner stream's own `Ready(None)` - a
+        // give-up, an upstream cut, or a client drop - leaves the record
+        // with only what was observed up to that point, and the record
+        // says so.
+        let partial = self.observer.disabled || !self.ended_cleanly;
+        handle.spawn(record_served_call(context, model, provider, cost, partial));
+    }
+}
+
+impl<S> Drop for ObservedStream<S> {
+    fn drop(&mut self) {
+        // A client that disconnects drops the body instead of reading it
+        // to its end; the call it saw begin still owes its one record, and
+        // the finished flag keeps the drop from double-recording a stream
+        // that already ended.
+        self.finish();
+    }
+}
+
+impl<S> Stream for ObservedStream<S>
+where
+    S: Stream<Item = Result<Frame<Bytes>, BoxError>> + Unpin,
+{
+    type Item = Result<Frame<Bytes>, BoxError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.as_mut().get_mut();
+        if this.done {
+            return Poll::Ready(None);
+        }
+        match this.inner.poll_next_unpin(cx) {
+            Poll::Ready(Some(Ok(frame))) => {
+                if let Some(data) = frame.data_ref() {
+                    this.observer.observe(data);
+                    if let Some(line_bytes) = this.observer.gave_up.take() {
+                        tracing::debug!(
+                            target: "forge_gateway::forward",
+                            event_name = "gateway_observe_disabled",
+                            account = %this.context.account,
+                            org = %this.context.org,
+                            project = %this.context.project,
+                            session = %this.context.session,
+                            model = %this.context.requested_model,
+                            line_bytes = line_bytes,
+                            "an observed line crossed the bound; the rest of this stream \
+                             forwards unobserved; a record, if any, keeps only what was observed",
+                        );
+                    }
+                }
+                Poll::Ready(Some(Ok(frame)))
+            }
+            Poll::Ready(Some(Err(error))) => {
+                this.done = true;
+                this.finish();
+                Poll::Ready(Some(Err(error)))
+            }
+            Poll::Ready(None) => {
+                this.done = true;
+                this.ended_cleanly = true;
+                this.finish();
+                Poll::Ready(None)
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+/// The generation lookup's mapped body: the top-level `data` object.
+struct GenerationData {
+    provider_name: Option<String>,
+    model: Option<String>,
+    total_cost: Option<f64>,
+    usage: Option<f64>,
+}
+
+/// The one `gateway_call_served` record, emitted from its own task after
+/// the stream ended. When the stream named no provider and the response
+/// carried a `gen-` identifier, one generation lookup fills the serving
+/// host; it fills the model and the cost too, but only where the stream
+/// carried neither - the stream's own values win.
+///
+/// The record names the lookup's outcome: `generation_id` is the id the
+/// response carried (or `-` when it carried none), and `lookup` is
+/// `filled` when the GET answered, `failed` when it was attempted and
+/// failed, `skipped-provider-known` when the stream already named the
+/// provider, and `skipped-no-id` when the response carried no qualifying
+/// id. A failed lookup also logs its error on its own event, so a missing
+/// host is not mistaken for a call that never knew one. `partial` is true
+/// when the stream did not reach its end on the observed path - observation
+/// gave up, the upstream cut the body, or the client dropped it - so the
+/// record keeps only the facts observed up to that point.
+async fn record_served_call(
+    context: CallContext,
+    model: Option<String>,
+    provider: Option<String>,
+    cost: Option<f64>,
+    partial: bool,
+) {
+    let mut model = model;
+    let mut provider = provider;
+    let mut cost = cost;
+    let lookup = if provider.is_some() {
+        "skipped-provider-known"
+    } else if let Some(id) = context.generation_id.as_deref() {
+        match fetch_generation(&context, id).await {
+            Ok(data) => {
+                if provider.is_none() {
+                    provider = data.provider_name;
+                }
+                if model.is_none() {
+                    model = data.model;
+                }
+                if cost.is_none() {
+                    cost = data.total_cost.or(data.usage);
+                }
+                "filled"
+            }
+            Err(error) => {
+                tracing::debug!(
+                    target: "forge_gateway::forward",
+                    event_name = "gateway_generation_lookup_failed",
+                    generation_id = %id,
+                    error = %error,
+                    "the generation lookup failed; the call record keeps what the stream carried",
+                );
+                "failed"
+            }
+        }
+    } else {
+        "skipped-no-id"
+    };
+    emit_served_record(
+        &context,
+        model.as_deref(),
+        provider.as_deref(),
+        cost,
+        lookup,
+        context.generation_id.as_deref().unwrap_or("-"),
+        partial,
+    );
+}
+
+/// The one `gateway_call_served` record: the whole fixed field set, emitted
+/// synchronously so the stream path and a caller proving the record lands
+/// under a directive set drive the same site.
+fn emit_served_record(
+    context: &CallContext,
+    model: Option<&str>,
+    provider: Option<&str>,
+    cost: Option<f64>,
+    lookup: &'static str,
+    generation_id: &str,
+    partial: bool,
+) {
+    let served_model = model.unwrap_or("-");
+    let provider = provider.unwrap_or("-");
+    tracing::debug!(
+        target: "forge_gateway::forward",
+        event_name = "gateway_call_served",
+        account = %context.account,
+        org = %context.org,
+        project = %context.project,
+        session = %context.session,
+        requested_model = %context.requested_model,
+        served_model = %served_model,
+        provider = %provider,
+        cost = ?cost,
+        generation_id = %generation_id,
+        lookup = lookup,
+        partial = partial,
+        "the OpenRouter call completed; the serving host, model and cost are its post-hoc record",
+    );
+}
+
+/// Emit one `gateway_call_served` record through the production site, for
+/// a caller proving the record lands under a set of log directives. The
+/// context names its provider, so no fallback lookup runs.
+#[cfg(any(test, feature = "testing"))]
+pub fn emit_a_gateway_call_served_for_test() {
+    let context = CallContext {
+        client: reqwest::Client::new(),
+        upstream: "https://openrouter.ai/api".to_owned(),
+        credential: String::new(),
+        account: "OpenRouter".to_owned(),
+        org: "Busytools".to_owned(),
+        project: "forge".to_owned(),
+        session: "session-1".to_owned(),
+        requested_model: "deepseek-v4.1-flash".to_owned(),
+        generation_id: None,
+        lookup_timeout: GENERATION_LOOKUP_TIMEOUT,
+    };
+    emit_served_record(
+        &context,
+        Some("deepseek/deepseek-v4.1-flash-1017"),
+        Some("Baidu"),
+        Some(0.000_004_631_4),
+        "skipped-provider-known",
+        "-",
+        false,
+    );
+}
+
+/// One `GET {upstream}/v1/generation?id=<id>` for a completed call's
+/// serving host and cost. Tolerant by design: an absent field leaves the
+/// stream's own value in place, and any failure answers the reason rather
+/// than failing a turn that already completed - the record names it on
+/// its own event.
+async fn fetch_generation(context: &CallContext, id: &str) -> Result<GenerationData, String> {
+    let url = format!("{}/v1/generation?id={id}", context.upstream);
+    let credential = &context.credential;
+    let response = context
+        .client
+        .get(url.as_str())
+        .header(hyper::header::AUTHORIZATION, format!("Bearer {credential}"))
+        .timeout(context.lookup_timeout)
+        .send()
+        .await
+        .map_err(|error| format!("GET {url} failed: {error}"))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("GET {url} answered {status}"));
+    }
+    if response.content_length().is_some_and(|length| length > GENERATION_BODY_LIMIT as u64) {
+        return Err(format!("GET {url} declared a body over {GENERATION_BODY_LIMIT} bytes"));
+    }
+    let mut body = Vec::new();
+    let mut chunks = response.bytes_stream();
+    while let Some(chunk) = chunks.next().await {
+        let chunk = chunk.map_err(|error| format!("GET {url} body failed: {error}"))?;
+        if body.len().saturating_add(chunk.len()) > GENERATION_BODY_LIMIT {
+            return Err(format!("GET {url} answered a body over {GENERATION_BODY_LIMIT} bytes"));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let body: serde_json::Value = serde_json::from_slice(&body)
+        .map_err(|error| format!("GET {url} answered a body that does not parse: {error}"))?;
+    let data = body.get("data").ok_or_else(|| format!("GET {url} answered no top-level data"))?;
+    Ok(GenerationData {
+        provider_name: data
+            .get("provider_name")
+            .and_then(|value| value.as_str())
+            .map(str::to_owned),
+        model: data.get("model").and_then(|value| value.as_str()).map(str::to_owned),
+        total_cost: data.get("total_cost").and_then(serde_json::Value::as_f64),
+        usage: data.get("usage").and_then(serde_json::Value::as_f64),
+    })
+}
+
 /// Why a request could not be bound to an account.
 #[derive(Debug)]
 pub enum SelectFailure {
@@ -382,6 +847,13 @@ pub struct Gateway {
     /// Each org's walk order, from the config the caller loaded. Read
     /// when a session has no binding and selection must run.
     org_pins: parking_lot::Mutex<HashMap<String, crate::selection::OrgPin>>,
+    /// Per-model OpenRouter provider-routing blocks, keyed by their
+    /// `[models]` table name. A forward to an OpenRouter account reads a
+    /// block by the request body's spelling first, then by the account's
+    /// declared name that spelling resolves to, so no project pin is
+    /// needed. Replaced on boot and on every config reload.
+    provider_routing:
+        parking_lot::Mutex<HashMap<String, forge_primitives::account::ProviderRouting>>,
     /// Exhaustion marks and cooldowns, shared with the workspace's
     /// `rate_limit_event` reports. The numbers inside arrive from
     /// `[gateway]` at boot and again on a config reload; the cooldown and
@@ -396,6 +868,10 @@ pub struct Gateway {
     first_content_timeout: Duration,
     /// How long content may stop once it has started.
     content_idle_timeout: Duration,
+    /// How long the one generation lookup may take. The const in
+    /// production; a test shortens it through the testing setter so a
+    /// silent endpoint is reachable within one.
+    generation_lookup_timeout: parking_lot::Mutex<Duration>,
 }
 
 impl Gateway {
@@ -425,11 +901,21 @@ impl Gateway {
             pool,
             client,
             org_pins: parking_lot::Mutex::new(HashMap::new()),
+            provider_routing: parking_lot::Mutex::new(HashMap::new()),
             rotation: parking_lot::Mutex::new(RotationState::new()),
             rotation_generation: tokio::sync::watch::channel(0).0,
             first_content_timeout,
             content_idle_timeout,
+            generation_lookup_timeout: parking_lot::Mutex::new(GENERATION_LOOKUP_TIMEOUT),
         }
+    }
+
+    /// Shorten the generation lookup's bound for a test, so a silent
+    /// generation endpoint is reachable inside one rather than after the
+    /// production ten seconds. Test visibility only.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn set_generation_lookup_timeout_for_test(&self, timeout: Duration) {
+        *self.generation_lookup_timeout.lock() = timeout;
     }
 
     /// Subscribe to the rotation's write notifications: every cooldown that
@@ -462,6 +948,45 @@ impl Gateway {
     /// Called at construction and again by a config reload.
     pub fn set_org_pins(&self, pins: impl IntoIterator<Item = (String, crate::selection::OrgPin)>) {
         *self.org_pins.lock() = pins.into_iter().collect();
+    }
+
+    /// Publish the per-model provider-routing blocks. Called at boot and
+    /// again by a config reload.
+    pub fn set_provider_routing(
+        &self,
+        routing: HashMap<String, forge_primitives::account::ProviderRouting>,
+    ) {
+        *self.provider_routing.lock() = routing;
+    }
+
+    /// The published routing map, for a caller proving boot and a reload
+    /// hand it over. Test visibility only.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn provider_map_for_test(
+        &self,
+    ) -> HashMap<String, forge_primitives::account::ProviderRouting> {
+        self.provider_routing.lock().clone()
+    }
+
+    /// The block a forward to `account` sends for `model`: looked up by
+    /// the request body's own spelling first, then by the declared name
+    /// that spelling resolves to (an alias resolves to its model). `None`
+    /// when the account does not declare the model, nothing is configured
+    /// for it, or the block is empty. The declared-model gate runs before
+    /// the lookup, so a block keyed by a spelling the account does not
+    /// serve never reaches the body.
+    fn model_routing_for(&self, account: &AccountKey, model: &str) -> Option<ProviderRouting> {
+        if !self.pool.declares(account, model) {
+            return None;
+        }
+        let direct = self.provider_routing.lock().get(model).cloned();
+        let block = if let Some(block) = direct {
+            block
+        } else {
+            let canonical = self.pool.canonical_model_for(account, model)?;
+            self.provider_routing.lock().get(&canonical).cloned()?
+        };
+        (!block.is_empty()).then_some(block)
     }
 
     /// Which account serves `model` for `org`: the org pin lookup, the
@@ -899,7 +1424,7 @@ impl RouteHandler for Gateway {
             return text_response(StatusCode::NOT_FOUND, "not found");
         }
 
-        let (spliced, model) = match splice_model(&body, None) {
+        let (mut spliced, model) = match splice_model(&body, None) {
             Ok(spliced) => spliced,
             Err(error) => return text_response(StatusCode::BAD_REQUEST, error.to_string()),
         };
@@ -926,6 +1451,39 @@ impl RouteHandler for Gateway {
                 ),
             );
         };
+
+        // An OpenRouter account carries a `provider` object the client
+        // never sends: the model's own block, looked up by the body's
+        // spelling first and the declared name that spelling resolves to
+        // after. The lookup runs before the slug splice below rewrites the
+        // body's spelling. Every other account forwards byte for byte.
+        let is_openrouter = self.pool.provider(&account) == Some(crate::Provider::Openrouter);
+        if is_openrouter && let Some(routing) = self.model_routing_for(&account, &model) {
+            let provider_json = match serde_json::to_string(&routing) {
+                Ok(json) => json,
+                Err(error) => {
+                    return text_response(
+                        StatusCode::BAD_REQUEST,
+                        format!(
+                            "session '{session}' has a provider-routing block that does not \
+                             serialize: {error}; nothing was forwarded"
+                        ),
+                    );
+                }
+            };
+            match splice_provider(&spliced, &provider_json) {
+                Ok(next) => spliced = next,
+                Err(error) => {
+                    return text_response(
+                        StatusCode::BAD_REQUEST,
+                        format!(
+                            "session '{session}' cannot take its provider-routing block: \
+                             {error}; nothing was forwarded"
+                        ),
+                    );
+                }
+            }
+        }
 
         let query = match parts.uri.query() {
             Some(q) => format!("?{q}"),
@@ -1033,6 +1591,17 @@ impl RouteHandler for Gateway {
         let stream_session = session.to_owned();
         let stream_model = model;
         let stream_url = url;
+        // The call record's fallback key: the response's own generation
+        // id, which OpenRouter sends under `x-generation-id` and, on the
+        // Anthropic-compatible wire, also under `request-id`. Only a
+        // `gen-`-prefixed value names a lookup that can answer.
+        let generation_id = ["x-generation-id", "request-id"].iter().find_map(|name| {
+            response_headers
+                .get(*name)
+                .and_then(|value| value.to_str().ok())
+                .filter(|value| value.starts_with("gen-"))
+                .map(str::to_owned)
+        });
         let stall_context = StallContext {
             account: stream_account.clone(),
             org: stream_org.clone(),
@@ -1048,6 +1617,20 @@ impl RouteHandler for Gateway {
                 .to_owned(),
             send_started,
         };
+        let call_context = is_openrouter.then(|| CallContext {
+            client: self.client.clone(),
+            // The generation endpoint hangs off the account's base, not
+            // off the messages path the stream's URL carries.
+            upstream: upstream.clone(),
+            credential: credential.clone(),
+            account: stream_account.clone(),
+            org: stream_org.clone(),
+            project: stream_project.clone(),
+            session: stream_session.clone(),
+            requested_model: stream_model.clone(),
+            generation_id,
+            lookup_timeout: *self.generation_lookup_timeout.lock(),
+        });
         let stream_headers = response_headers;
         let mapped = upstream_response.bytes_stream().map(move |chunk| {
             chunk.map(Frame::data).map_err(|error| {
@@ -1076,15 +1659,21 @@ impl RouteHandler for Gateway {
                 Box::new(error) as BoxError
             })
         });
+        let stalled = StalledStream::new(
+            Box::pin(mapped),
+            StallBounds {
+                first_content: self.first_content_timeout,
+                content_idle: self.content_idle_timeout,
+            },
+            stall_context,
+        );
+        // The call's record rides only an OpenRouter forward: every other
+        // account keeps the exact chain it has always had.
         let stream: Pin<Box<dyn Stream<Item = Result<Frame<Bytes>, BoxError>> + Send + Sync>> =
-            Box::pin(StalledStream::new(
-                Box::pin(mapped),
-                StallBounds {
-                    first_content: self.first_content_timeout,
-                    content_idle: self.content_idle_timeout,
-                },
-                stall_context,
-            ));
+            match call_context {
+                Some(context) => Box::pin(ObservedStream::new(stalled, context)),
+                None => Box::pin(stalled),
+            };
         let streamed: StreamBody =
             http_body_util::combinators::BoxBody::new(http_body_util::StreamBody::new(stream));
         match response.body(streamed) {
@@ -1157,6 +1746,39 @@ mod tests {
         LongHealthy,
         /// A plain JSON body split across a line, no SSE framing.
         PlainJson,
+        /// The OpenRouter call-record shape: a `message_start` naming the
+        /// served model and host, a content delta carrying a marker no
+        /// record may repeat, and a `message_delta` carrying the cost.
+        CallRecord,
+        /// The same without the provider, so only the generation lookup
+        /// can name the host, and with no cost, so only the lookup can
+        /// fill that either.
+        CallRecordUnnamed,
+        /// The same without the provider, with a cost the stream carries:
+        /// the lookup's cost must not displace it.
+        CallRecordUnnamedWithCost,
+        /// A `message_start` and then the body aborts: the call began and
+        /// its stream was cut, which still owes its one record.
+        CallRecordCut,
+        /// The call-record shape framed with bare `\r` line ends, which
+        /// SSE treats as line boundaries too.
+        CallRecordCr,
+        /// A `message_start` naming neither model nor provider, so only
+        /// the generation lookup can fill either.
+        CallRecordNoModel,
+        /// One `data:` line past the observer's line bound, then the
+        /// stream ends: every byte forwards, observation gives up.
+        OversizedLine,
+        /// One **valid** `message_start` line of exactly the observer's
+        /// line bound, then the stream ends: it is observed and records.
+        AtBoundLine,
+        /// A valid `message_start`, then one line past the observer's
+        /// bound, then the stream ends: the call was seen begin,
+        /// observation gave up after it, and the record is partial.
+        StartThenOversizedLine,
+        /// Two lines past the observer's bound, one after the other: the
+        /// stream gives up once, on the first.
+        TwoOversizedLines,
     }
 
     /// A stub upstream that records what arrived and streams the body
@@ -1169,10 +1791,28 @@ mod tests {
         body: StubBody,
         /// One scripted (status, extra headers) pair per request.
         script: ScriptHandle,
+        /// One scripted answer per generation lookup, in order; unscripted
+        /// lookups get the healthy default body.
+        generation: GenerationScript,
     }
 
     type ScriptHandle =
         Arc<parking_lot::Mutex<std::collections::VecDeque<(u16, Vec<(String, String)>)>>>;
+
+    /// One scripted answer for a generation lookup.
+    #[derive(Clone, Debug)]
+    enum GenerationAnswer {
+        /// A complete body, served with its own `Content-Length`.
+        Fixed { status: u16, body: String },
+        /// A valid JSON body streamed in chunks with no `Content-Length`,
+        /// measuring past the lookup's bound.
+        ChunkedOversized,
+        /// Headers only: the body never yields and never ends, so only the
+        /// lookup's own bound can end it.
+        Silent,
+    }
+
+    type GenerationScript = Arc<parking_lot::Mutex<std::collections::VecDeque<GenerationAnswer>>>;
 
     #[async_trait::async_trait]
     impl RouteHandler for RecordingUpstream {
@@ -1191,6 +1831,61 @@ mod tests {
                 headers,
                 body: String::from_utf8_lossy(request.body()).into_owned(),
             });
+            // The call record's fallback lookup: one generation read. A
+            // scripted answer pops first; the default names the serving
+            // host and the cost it measured.
+            if request.method() == Method::GET && request.uri().path() == "/v1/generation" {
+                match self.generation.lock().pop_front() {
+                    Some(GenerationAnswer::Fixed { status, body }) => {
+                        return text_response(
+                            StatusCode::from_u16(status).expect("test status"),
+                            body,
+                        );
+                    }
+                    Some(GenerationAnswer::ChunkedOversized) => {
+                        // A valid JSON body split across chunks, with no
+                        // Content-Length: only a reader that bounds what
+                        // it reads can stop it.
+                        let stream = futures_util::stream::iter((0..75).map(|step| {
+                            let bytes = if step == 0 {
+                                Bytes::from_static(br#"{"data":{"provider_name":"Baidu","pad":""#)
+                            } else if step == 74 {
+                                Bytes::from_static(b"\"}}")
+                            } else {
+                                Bytes::from(vec![b'a'; 1024])
+                            };
+                            Ok::<Frame<Bytes>, BoxError>(Frame::data(bytes))
+                        }));
+                        return hyper::Response::builder()
+                            .status(StatusCode::OK)
+                            .header(CONTENT_TYPE, "application/json")
+                            .body(http_body_util::combinators::BoxBody::new(
+                                http_body_util::StreamBody::new(stream),
+                            ))
+                            .expect("static response parts always build");
+                    }
+                    Some(GenerationAnswer::Silent) => {
+                        // The head is sent and the body never yields: only
+                        // the lookup's own bound can end the request.
+                        let stream =
+                            futures_util::stream::pending::<Result<Frame<Bytes>, BoxError>>();
+                        return hyper::Response::builder()
+                            .status(StatusCode::OK)
+                            .header(CONTENT_TYPE, "application/json")
+                            .body(http_body_util::combinators::BoxBody::new(
+                                http_body_util::StreamBody::new(stream),
+                            ))
+                            .expect("static response parts always build");
+                    }
+                    None => {
+                        return text_response(
+                            StatusCode::OK,
+                            r#"{"data":{"provider_name":"Baidu","model":"zai-org/glm-5.3-flash","total_cost":0.0000046314}}"#
+                                .to_owned(),
+                        );
+                    }
+                }
+            }
             // Each scripted (status, headers) pair answers one request;
             // unscripted requests get the healthy default. A scripted
             // header overrides its default rather than stacking a
@@ -1284,13 +1979,173 @@ mod tests {
                             }
                             _ => None,
                         },
+                        StubBody::CallRecord => match step {
+                            0 => Some((frame(b"event: message_start\n"), (1, delay, body))),
+                            1 => Some((
+                                frame(
+                                    b"data: {\"type\":\"message_start\",\"message\":{\"model\":\"zai-org/glm-5.3-flash\",\"provider\":\"Baidu\"}}\n\n",
+                                ),
+                                (2, delay, body),
+                            )),
+                            2 => Some((
+                                frame(
+                                    b"data: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"stub-secret-content\"}}\n\n",
+                                ),
+                                (3, delay, body),
+                            )),
+                            3 => Some((
+                                frame(
+                                    b"data: {\"type\":\"message_delta\",\"usage\":{\"cost\":0.0000046314}}\n\n",
+                                ),
+                                (4, delay, body),
+                            )),
+                            _ => None,
+                        },
+                        StubBody::CallRecordUnnamed => match step {
+                            0 => Some((frame(b"event: message_start\n"), (1, delay, body))),
+                            1 => Some((
+                                frame(
+                                    b"data: {\"type\":\"message_start\",\"message\":{\"model\":\"streamed-model\"}}\n\n",
+                                ),
+                                (2, delay, body),
+                            )),
+                            _ => None,
+                        },
+                        StubBody::CallRecordCr => match step {
+                            0 => Some((
+                                frame(
+                                    b"data: {\"type\":\"message_start\",\"message\":{\"model\":\"cr-framed\",\"provider\":\"Baidu\"}}\r\r",
+                                ),
+                                (1, delay, body),
+                            )),
+                            _ => None,
+                        },
+                        StubBody::CallRecordUnnamedWithCost => match step {
+                            0 => Some((
+                                frame(
+                                    b"data: {\"type\":\"message_start\",\"message\":{\"model\":\"streamed-model\"}}\n\n",
+                                ),
+                                (1, delay, body),
+                            )),
+                            1 => Some((
+                                frame(
+                                    b"data: {\"type\":\"message_delta\",\"usage\":{\"cost\":0.0000123}}\n\n",
+                                ),
+                                (2, delay, body),
+                            )),
+                            _ => None,
+                        },
+                        StubBody::CallRecordNoModel => match step {
+                            0 => Some((
+                                frame(b"data: {\"type\":\"message_start\",\"message\":{}}\n\n"),
+                                (1, delay, body),
+                            )),
+                            _ => None,
+                        },
+                        StubBody::CallRecordCut => match step {
+                            0 => Some((
+                                frame(
+                                    b"data: {\"type\":\"message_start\",\"message\":{\"model\":\"cut-model\",\"provider\":\"Baidu\"}}\n\n",
+                                ),
+                                (1, delay, body),
+                            )),
+                            1 => {
+                                tokio::time::sleep(delay).await;
+                                Some((
+                                    Err(Box::new(std::io::Error::new(
+                                        std::io::ErrorKind::ConnectionReset,
+                                        "stub upstream died after the start",
+                                    )) as BoxError),
+                                    (2, delay, body),
+                                ))
+                            }
+                            _ => None,
+                        },
+                        StubBody::OversizedLine => {
+                            // A **valid** `message_start` line padded to 70
+                            // KiB: past the observer's 64 KiB bound, so the
+                            // bound disables observation and no record lands;
+                            // without the bound the line would parse and a
+                            // record would. The bytes still forward whole.
+                            if step == 0 {
+                                Some((
+                                    frame(
+                                        b"data: {\"type\":\"message_start\",\"message\":{\"model\":\"padded-model\",\"provider\":\"Baidu\"},\"pad\":\"",
+                                    ),
+                                    (1, delay, body),
+                                ))
+                            } else if step <= 70 {
+                                Some((
+                                    Ok(Frame::data(Bytes::from(vec![b'a'; 1024]))),
+                                    (step + 1, delay, body),
+                                ))
+                            } else if step == 71 {
+                                Some((frame(b"\"}\n"), (72, delay, body)))
+                            } else {
+                                None
+                            }
+                        }
+                        StubBody::AtBoundLine => {
+                            // A **valid** `message_start` line measuring
+                            // exactly the observer's bound: at it, not
+                            // past it, so it is classified and records.
+                            if step == 0 {
+                                let head: &[u8] = b"data: {\"type\":\"message_start\",\"message\":{\"model\":\"at-bound\",\"provider\":\"Baidu\"},\"pad\":\"";
+                                let tail: &[u8] = b"\"}\n";
+                                // The line excludes its own terminating
+                                // `\n`, which the tail carries last.
+                                let pad = OBSERVED_LINE_LIMIT - head.len() - tail.len() + 1;
+                                let mut bytes = Vec::with_capacity(head.len() + pad + tail.len());
+                                bytes.extend_from_slice(head);
+                                bytes.extend(std::iter::repeat_n(b'a', pad));
+                                bytes.extend_from_slice(tail);
+                                Some((
+                                    Ok(Frame::data(Bytes::from(bytes))),
+                                    (1, delay, body),
+                                ))
+                            } else {
+                                None
+                            }
+                        }
+                        StubBody::StartThenOversizedLine => match step {
+                            0 => Some((
+                                frame(
+                                    b"data: {\"type\":\"message_start\",\"message\":{\"model\":\"partial-model\",\"provider\":\"Baidu\"}}\n\n",
+                                ),
+                                (1, delay, body),
+                            )),
+                            // One unbroken line past the bound: observation
+                            // gives up after the start was seen.
+                            1 => Some((
+                                Ok(Frame::data(Bytes::from(vec![
+                                    b'a';
+                                    OBSERVED_LINE_LIMIT + 1024
+                                ]))),
+                                (2, delay, body),
+                            )),
+                            2 => Some((frame(b"\n"), (3, delay, body))),
+                            _ => None,
+                        },
+                        StubBody::TwoOversizedLines => match step {
+                            0 | 2 => Some((
+                                Ok(Frame::data(Bytes::from(vec![
+                                    b'a';
+                                    OBSERVED_LINE_LIMIT + 1024
+                                ]))),
+                                (step + 1, delay, body),
+                            )),
+                            1 | 3 => Some((frame(b"\n"), (step + 1, delay, body))),
+                            _ => None,
+                        },
                     }
                 },
             );
             let mut builder = hyper::Response::builder()
                 .status(StatusCode::from_u16(status).expect("test status"))
-                .header(CONTENT_TYPE, "text/event-stream")
-                .header("request-id", "req-test");
+                .header(CONTENT_TYPE, "text/event-stream");
+            if !scripted("request-id") {
+                builder = builder.header("request-id", "req-test");
+            }
             if !scripted("retry-after") {
                 builder = builder.header("retry-after", "30");
             }
@@ -1323,6 +2178,8 @@ mod tests {
         gateway: Arc<Gateway>,
         requests: Arc<parking_lot::Mutex<Vec<Recorded>>>,
         script: ScriptHandle,
+        /// Scripted generation-lookup answers, in order.
+        generation: GenerationScript,
     }
 
     /// The host the harness builds its forward client through, so the
@@ -1405,12 +2262,15 @@ mod tests {
     ) -> Harness {
         let script: ScriptHandle =
             Arc::new(parking_lot::Mutex::new(std::collections::VecDeque::new()));
+        let generation: GenerationScript =
+            Arc::new(parking_lot::Mutex::new(std::collections::VecDeque::new()));
         let requests = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let upstream = Arc::new(RecordingUpstream {
             requests: Arc::clone(&requests),
             chunk_delay,
             body,
             script: Arc::clone(&script),
+            generation: Arc::clone(&generation),
         });
         let stub_port = free_port().await;
         let stub_listener = GatewayListener::bind(stub_port).await.expect("stub bind");
@@ -1487,7 +2347,7 @@ mod tests {
             &account_env,
         );
 
-        Harness { client_url, upstream_url, gateway, requests, script }
+        Harness { client_url, upstream_url, gateway, requests, script, generation }
     }
 
     /// A CLI-shaped POST: the dummy credential in the auth variable's
@@ -2747,6 +3607,35 @@ mod tests {
         )]);
     }
 
+    /// Replace the pool with one OpenRouter account declaring
+    /// `glm-5.3-flash` and aliasing `glm-flash`, pointed at the harness
+    /// stub, optionally carrying the declared name's upstream slug.
+    fn replace_with_aliased_account(harness: &Harness, with_slug: bool) {
+        let model_slugs = if with_slug {
+            std::collections::HashMap::from([(
+                "glm-5.3-flash".to_owned(),
+                "zai-org/glm-5.3-flash".to_owned(),
+            )])
+        } else {
+            std::collections::HashMap::new()
+        };
+        harness.gateway.pool.replace_accounts(&[forge_primitives::account::LoadedAccount {
+            display_name: "OpenRouter".to_owned(),
+            provider: forge_primitives::account::Provider::Openrouter,
+            base_url: None,
+            models: vec!["glm-5.3-flash".to_owned()],
+            model_aliases: std::collections::HashMap::from([(
+                "glm-5.3-flash".to_owned(),
+                vec!["glm-flash".to_owned()],
+            )]),
+            model_slugs,
+            env: HashMap::from([
+                ("ANTHROPIC_BASE_URL".to_owned(), harness.upstream_url.clone()),
+                ("ANTHROPIC_AUTH_TOKEN".to_owned(), "real-openrouter-key".to_owned()),
+            ]),
+        }]);
+    }
+
     /// The forward leg reads a native account's credential from the
     /// variable the stamp put its dummy in - the same rule the stamper
     /// and the loader call, so the reader cannot drift to the other
@@ -2811,6 +3700,369 @@ mod tests {
             body.get("model").and_then(|m| m.as_str()),
             Some("zai-org/glm-5.3-flash"),
             "the forwarded body's model is exactly the upstream slug",
+        );
+    }
+
+    /// The full five-key block lands in the forwarded body exactly, after
+    /// the slug splice: the upstream body is the request plus the
+    /// `provider` object in declaration order plus the account's upstream
+    /// spelling.
+    #[tokio::test]
+    async fn a_model_provider_block_rides_the_openrouter_body() {
+        let harness = harness(Duration::ZERO).await;
+        harness.gateway.set_provider_routing(HashMap::from([(
+            "glm-5.3-flash".to_owned(),
+            ProviderRouting {
+                sort: Some("price".to_owned()),
+                order: Some(vec!["deepinfra".to_owned()]),
+                quantizations: Some(vec!["fp8".to_owned()]),
+                allow_fallbacks: Some(false),
+                require_parameters: Some(true),
+            },
+        )]));
+
+        let response = post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let recorded = harness.requests.lock().first().expect("the upstream saw a request").clone();
+        assert_eq!(
+            recorded.body,
+            r#"{"model":"zai-org/glm-5.3-flash","messages":[],"provider":{"sort":"price","order":["deepinfra"],"quantizations":["fp8"],"allow_fallbacks":false,"require_parameters":true}}"#,
+            "the provider block is the model's own, spliced before the closing brace",
+        );
+    }
+
+    /// Optionality at the wire: a block that sets one key sends one key.
+    #[tokio::test]
+    async fn a_single_key_block_sends_only_that_key() {
+        let harness = harness(Duration::ZERO).await;
+        harness.gateway.set_provider_routing(HashMap::from([(
+            "glm-5.3-flash".to_owned(),
+            ProviderRouting {
+                quantizations: Some(vec!["fp8".to_owned()]),
+                ..ProviderRouting::default()
+            },
+        )]));
+
+        let response = post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let recorded = harness.requests.lock().first().expect("the upstream saw a request").clone();
+        assert_eq!(
+            recorded.body,
+            r#"{"model":"zai-org/glm-5.3-flash","messages":[],"provider":{"quantizations":["fp8"]}}"#,
+            "a one-key block sends exactly that key",
+        );
+    }
+
+    /// **An empty block sends nothing.** The published map can hold a
+    /// zero-key block; the forward skips it rather than splicing
+    /// `"provider":{}`, so the body is byte-identical to a no-block
+    /// forward.
+    #[tokio::test]
+    async fn an_empty_provider_block_sends_nothing() {
+        let harness = harness(Duration::ZERO).await;
+        harness.gateway.set_provider_routing(HashMap::from([(
+            "glm-5.3-flash".to_owned(),
+            ProviderRouting::default(),
+        )]));
+
+        let response = post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let recorded = harness.requests.lock().first().expect("the upstream saw a request").clone();
+        assert_eq!(
+            recorded.body, r#"{"model":"zai-org/glm-5.3-flash","messages":[]}"#,
+            "an empty block splices no provider key",
+        );
+    }
+
+    /// With no block configured the body is byte-identical to a
+    /// pre-routing forward: no `provider` key reaches the upstream.
+    #[tokio::test]
+    async fn no_block_leaves_the_body_without_a_provider_key() {
+        let harness = harness(Duration::ZERO).await;
+        let response = post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let requests = harness.requests.lock();
+        assert_eq!(
+            requests[0].body, r#"{"model":"zai-org/glm-5.3-flash","messages":[]}"#,
+            "with no routing block the body carries no provider key",
+        );
+    }
+
+    /// A non-OpenRouter account never carries the object, even when a
+    /// model block exists for the model it serves.
+    #[tokio::test]
+    async fn a_non_openrouter_binding_never_carries_a_provider_block() {
+        let harness = harness(Duration::ZERO).await;
+        harness.gateway.set_provider_routing(HashMap::from([(
+            "claude-sonnet-5".to_owned(),
+            ProviderRouting {
+                quantizations: Some(vec!["fp8".to_owned()]),
+                ..ProviderRouting::default()
+            },
+        )]));
+        harness.gateway.bindings.bind(
+            "Busytools",
+            "forge",
+            "session-1",
+            AccountKey("Anthropic".to_owned()),
+        );
+
+        let response = post_model(&harness.client_url, "claude-sonnet-5").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let recorded = harness.requests.lock().first().expect("the upstream saw a request").clone();
+        assert_eq!(
+            recorded.body, r#"{"model":"claude-sonnet-5","messages":[]}"#,
+            "an anthropic forward is byte-identical with a model block configured",
+        );
+    }
+
+    /// A model the bound OpenRouter account does not declare has no block
+    /// to resolve to, even with one configured for another model: the
+    /// body forwards byte-identical.
+    #[tokio::test]
+    async fn an_undeclared_model_on_an_openrouter_account_is_forwarded_byte_identical() {
+        let harness = harness(Duration::ZERO).await;
+        harness.gateway.set_provider_routing(HashMap::from([(
+            "glm-5.3-flash".to_owned(),
+            ProviderRouting {
+                quantizations: Some(vec!["fp8".to_owned()]),
+                ..ProviderRouting::default()
+            },
+        )]));
+
+        let response = post_model(&harness.client_url, "other-model").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let recorded = harness.requests.lock().first().expect("the upstream saw a request").clone();
+        assert_eq!(
+            recorded.body, r#"{"model":"other-model","messages":[]}"#,
+            "an undeclared model takes no block and keeps its own spelling",
+        );
+    }
+
+    /// A model the bound OpenRouter account does not declare takes no
+    /// block, even one the routing map holds under the body's own
+    /// spelling: the declared-model gate comes before the lookup, so the
+    /// body forwards byte-identical (AC8).
+    #[tokio::test]
+    async fn an_undeclared_model_with_a_block_is_forwarded_byte_identical() {
+        let harness = harness(Duration::ZERO).await;
+        harness.gateway.set_provider_routing(HashMap::from([(
+            "other-model".to_owned(),
+            ProviderRouting {
+                quantizations: Some(vec!["fp8".to_owned()]),
+                ..ProviderRouting::default()
+            },
+        )]));
+
+        let response = post_model(&harness.client_url, "other-model").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let recorded = harness.requests.lock().first().expect("the upstream saw a request").clone();
+        assert_eq!(
+            recorded.body, r#"{"model":"other-model","messages":[]}"#,
+            "an undeclared model takes no block even one keyed by its spelling",
+        );
+    }
+
+    /// An aliased request model resolves to the declared name before the
+    /// routing lookup, so a table keyed by the declared name still
+    /// applies, and the body's own spelling is left for the slug splice.
+    #[tokio::test]
+    async fn an_aliased_model_resolves_to_the_blocks_declared_name() {
+        let harness = harness(Duration::ZERO).await;
+        harness.gateway.pool.replace_accounts(&[forge_primitives::account::LoadedAccount {
+            display_name: "OpenRouter".to_owned(),
+            provider: forge_primitives::account::Provider::Openrouter,
+            base_url: None,
+            models: vec!["glm-5.3-flash".to_owned()],
+            model_aliases: std::collections::HashMap::from([(
+                "glm-5.3-flash".to_owned(),
+                vec!["glm-flash".to_owned()],
+            )]),
+            model_slugs: std::collections::HashMap::new(),
+            env: HashMap::from([
+                ("ANTHROPIC_BASE_URL".to_owned(), harness.upstream_url.clone()),
+                ("ANTHROPIC_AUTH_TOKEN".to_owned(), "real-openrouter-key".to_owned()),
+            ]),
+        }]);
+        harness.gateway.set_provider_routing(HashMap::from([(
+            "glm-5.3-flash".to_owned(),
+            ProviderRouting {
+                quantizations: Some(vec!["fp8".to_owned()]),
+                ..ProviderRouting::default()
+            },
+        )]));
+
+        let response = post_model(&harness.client_url, "glm-flash").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let recorded = harness.requests.lock().first().expect("the upstream saw a request").clone();
+        assert_eq!(
+            recorded.body,
+            r#"{"model":"glm-flash","messages":[],"provider":{"quantizations":["fp8"]}}"#,
+            "the alias resolves to the declared table and the body's own spelling is untouched",
+        );
+    }
+
+    /// The routing lookup reads the request body's own spelling first:
+    /// with blocks keyed by both the alias and the account's declared
+    /// name, the body-spelling block is the one sent. The declared name
+    /// is the fallback only when no body-spelling block exists, which the
+    /// alias test above pins.
+    #[tokio::test]
+    async fn the_body_spelling_routing_block_wins_over_the_declared_name() {
+        let harness = harness(Duration::ZERO).await;
+        replace_with_aliased_account(&harness, false);
+        harness.gateway.set_provider_routing(HashMap::from([
+            (
+                "glm-flash".to_owned(),
+                ProviderRouting {
+                    quantizations: Some(vec!["fp8".to_owned()]),
+                    ..ProviderRouting::default()
+                },
+            ),
+            (
+                "glm-5.3-flash".to_owned(),
+                ProviderRouting {
+                    quantizations: Some(vec!["fp4".to_owned()]),
+                    ..ProviderRouting::default()
+                },
+            ),
+        ]));
+
+        let response = post_model(&harness.client_url, "glm-flash").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let recorded = harness.requests.lock().first().expect("the upstream saw a request").clone();
+        assert_eq!(
+            recorded.body,
+            r#"{"model":"glm-flash","messages":[],"provider":{"quantizations":["fp8"]}}"#,
+            "the body-spelling block wins when both exist",
+        );
+    }
+
+    /// A body already carrying a top-level provider key is refused with a
+    /// 400, and the upstream never sees it.
+    #[tokio::test]
+    async fn a_body_already_carrying_provider_is_refused_before_any_upstream() {
+        let harness = harness(Duration::ZERO).await;
+        harness.gateway.set_provider_routing(HashMap::from([(
+            "glm-5.3-flash".to_owned(),
+            ProviderRouting {
+                quantizations: Some(vec!["fp8".to_owned()]),
+                ..ProviderRouting::default()
+            },
+        )]));
+
+        let response = reqwest::Client::new()
+            .post(format!("{}/v1/messages?beta=true", harness.client_url))
+            .header(CONTENT_TYPE, "application/json")
+            .body(r#"{"model":"glm-5.3-flash","messages":[],"provider":{"quantizations":["fp4"]}}"#)
+            .send()
+            .await
+            .expect("gateway responds");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            harness.requests.lock().is_empty(),
+            "a body the gateway cannot inject into never reaches the upstream",
+        );
+    }
+
+    /// A body naming two top-level models is refused with a 400 and no
+    /// upstream request: the routing gate reads one model while the
+    /// upstream's own parser may take the other, so forwarding it would
+    /// route on a name the gate never saw.
+    #[tokio::test]
+    async fn a_body_naming_two_models_is_refused_before_any_upstream() {
+        let harness = harness(Duration::ZERO).await;
+        let response = reqwest::Client::new()
+            .post(format!("{}/v1/messages?beta=true", harness.client_url))
+            .header(CONTENT_TYPE, "application/json")
+            .body(r#"{"model":"glm-5.3-flash","messages":[],"model":"other-model"}"#)
+            .send()
+            .await
+            .expect("gateway responds");
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(harness.requests.lock().is_empty(), "a two-model body never reaches the upstream");
+    }
+
+    /// The two-model refusal is a body-validity guard, not an OpenRouter
+    /// one: it runs before account selection, so an Anthropic-bound
+    /// session gets the same 400 and the upstream never sees the body.
+    #[tokio::test]
+    async fn an_anthropic_binding_refuses_a_two_model_body_before_any_upstream() {
+        let harness = harness(Duration::ZERO).await;
+        harness.gateway.bindings.bind(
+            "Busytools",
+            "forge",
+            "session-1",
+            AccountKey("Anthropic".to_owned()),
+        );
+        // Control: the binding is live and a well-formed body forwards,
+        // so the 400 below cannot be the binding failing for another
+        // reason.
+        let ok = post_model(&harness.client_url, "claude-sonnet-5").await;
+        assert_eq!(
+            ok.status(),
+            StatusCode::OK,
+            "the Anthropic binding forwards a well-formed body"
+        );
+        assert_eq!(harness.requests.lock().len(), 1, "the control body reached the upstream");
+        let response = reqwest::Client::new()
+            .post(format!("{}/v1/messages?beta=true", harness.client_url))
+            .header(CONTENT_TYPE, "application/json")
+            .body(r#"{"model":"claude-sonnet-5","messages":[],"model":"claude-opus-5"}"#)
+            .send()
+            .await
+            .expect("gateway responds");
+        assert_eq!(
+            response.status(),
+            StatusCode::BAD_REQUEST,
+            "an ambiguous body is refused on every provider",
+        );
+        assert_eq!(
+            harness.requests.lock().len(),
+            1,
+            "the two-model body added no upstream request on an Anthropic binding",
+        );
+    }
+
+    /// The escape refusal is a body-validity guard too: a top-level key
+    /// the splice cannot decode is refused before account selection, so
+    /// an Anthropic-bound session gets the 400 and forwards nothing.
+    #[tokio::test]
+    async fn an_anthropic_binding_refuses_an_escaped_top_level_key_before_any_upstream() {
+        let harness = harness(Duration::ZERO).await;
+        harness.gateway.bindings.bind(
+            "Busytools",
+            "forge",
+            "session-1",
+            AccountKey("Anthropic".to_owned()),
+        );
+        // Control: the binding is live and a well-formed body forwards.
+        let ok = post_model(&harness.client_url, "claude-sonnet-5").await;
+        assert_eq!(
+            ok.status(),
+            StatusCode::OK,
+            "the Anthropic binding forwards a well-formed body"
+        );
+        assert_eq!(harness.requests.lock().len(), 1, "the control body reached the upstream");
+        let backslash = char::from(92u8);
+        let body =
+            format!(r#"{{"model":"claude-sonnet-5","mod{backslash}u0065l":"x","messages":[]}}"#);
+        let response = reqwest::Client::new()
+            .post(format!("{}/v1/messages?beta=true", harness.client_url))
+            .header(CONTENT_TYPE, "application/json")
+            .body(body)
+            .send()
+            .await
+            .expect("gateway responds");
+        assert_eq!(
+            response.status(),
+            StatusCode::BAD_REQUEST,
+            "a key carrying a declined escape is refused on every provider",
+        );
+        assert_eq!(
+            harness.requests.lock().len(),
+            1,
+            "the undecodable-key body added no upstream request on an Anthropic binding",
         );
     }
 
@@ -3716,5 +4968,1101 @@ mod tests {
             !fields.contains("real-openrouter-key"),
             "the record must never carry the credential: {fields}",
         );
+    }
+
+    /// Signalled by every `gateway_call_served` record, so a test waits for
+    /// the spawned record task instead of sleeping.
+    #[derive(Clone)]
+    struct CallRecordSignal(Arc<tokio::sync::mpsc::UnboundedSender<()>>);
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CallRecordSignal {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let mut fields = Fields::default();
+            event.record(&mut fields);
+            if fields.0.contains("gateway_call_served") {
+                let _ = self.0.send(());
+            }
+        }
+    }
+
+    /// Install the process-wide capture and its signal. The record is
+    /// emitted from a task the stream spawns, so a thread-local subscriber
+    /// would not see it; nextest runs each test in its own process.
+    fn capture_call_records() -> (Caught, tokio::sync::mpsc::UnboundedReceiver<()>) {
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let caught = Caught::default();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let subscriber = tracing_subscriber::Registry::default()
+            .with(caught.clone())
+            .with(CallRecordSignal(Arc::new(tx)));
+        tracing::subscriber::set_global_default(subscriber)
+            .expect("the test process installs its capture once");
+        (caught, rx)
+    }
+
+    /// Wait for the one record a completed call emits.
+    async fn next_call_record(rx: &mut tokio::sync::mpsc::UnboundedReceiver<()>) {
+        tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("the call record arrives after the stream ends")
+            .expect("the capture holds its signal");
+    }
+
+    /// The line this change exists for: one completed OpenRouter call
+    /// emits exactly one `gateway_call_served` record naming the account,
+    /// the seat, the requested and served models, the serving host and the
+    /// cost - and never the credential or any response content.
+    #[tokio::test]
+    async fn a_completed_call_logs_one_gateway_call_served_record() {
+        let (caught, mut records) = capture_call_records();
+        let harness = harness_with_body(Duration::ZERO, StubBody::CallRecord).await;
+        let mut response =
+            post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let (_, cut) = read_body(&mut response).await;
+        assert!(!cut, "the recorded call completes cleanly");
+        next_call_record(&mut records).await;
+        tokio::task::yield_now().await;
+        assert!(records.try_recv().is_err(), "a completed call logs exactly once");
+
+        let records = forward_records(&caught);
+        assert_eq!(records.len(), 1, "one completed call emits one record: {records:?}");
+        let (level, fields) = &records[0];
+        assert_eq!(
+            *level,
+            tracing::Level::DEBUG,
+            "a completed call is not forge's problem: {fields}"
+        );
+        for needle in [
+            "event_name=\"gateway_call_served\"",
+            "account=OpenRouter",
+            "org=Busytools",
+            "project=forge",
+            "session=session-1",
+            "requested_model=glm-5.3-flash",
+            "served_model=zai-org/glm-5.3-flash",
+            "provider=Baidu",
+            "partial=false",
+            // `?cost` renders through `Debug`, which spells the small
+            // figure in scientific notation.
+            "cost=Some(4.6314e-6)",
+        ] {
+            assert!(fields.contains(needle), "{needle} missing from {fields}");
+        }
+        assert!(
+            !fields.contains("real-openrouter-key"),
+            "the record must never carry the credential: {fields}",
+        );
+        assert!(
+            !fields.contains("stub-secret-content"),
+            "the record must never carry response content: {fields}",
+        );
+    }
+
+    /// A stream that names no provider, with a `gen-` id on the response,
+    /// gets one generation lookup: the host it names fills the record, the
+    /// stream's own model wins, and the lookup's cost fills the gap the
+    /// stream left.
+    #[tokio::test]
+    async fn a_missing_provider_falls_back_to_the_generation_endpoint_once() {
+        let (caught, mut records) = capture_call_records();
+        let harness = harness_with_body(Duration::ZERO, StubBody::CallRecordUnnamed).await;
+        harness
+            .script
+            .lock()
+            .push_back((200, vec![("x-generation-id".to_owned(), "gen-abc".to_owned())]));
+        let mut response =
+            post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let (_, cut) = read_body(&mut response).await;
+        assert!(!cut, "the observed stream completes");
+        next_call_record(&mut records).await;
+
+        {
+            let requests = harness.requests.lock();
+            let lookups: Vec<&Recorded> = requests
+                .iter()
+                .filter(|r| r.path_with_query.starts_with("/v1/generation"))
+                .collect();
+            assert_eq!(lookups.len(), 1, "exactly one generation lookup: {requests:?}");
+            assert_eq!(
+                lookups[0].path_with_query, "/v1/generation?id=gen-abc",
+                "x-generation-id is read before request-id",
+            );
+            assert_eq!(
+                lookups[0].first("authorization"),
+                Some("Bearer real-openrouter-key"),
+                "the lookup carries the account's bearer",
+            );
+        }
+
+        let records = forward_records(&caught);
+        assert_eq!(records.len(), 1, "the lookup still logs one record: {records:?}");
+        let (_, fields) = &records[0];
+        for needle in ["served_model=streamed-model", "provider=Baidu", "cost=Some(4.6314e-6)"] {
+            assert!(fields.contains(needle), "{needle} missing from {fields}");
+        }
+        assert!(
+            !fields.contains("real-openrouter-key"),
+            "the record must never carry the credential: {fields}",
+        );
+    }
+
+    /// **A failed lookup is named.** The record says `lookup="failed"` and
+    /// carries the id it tried; the error lands on its own debug event with
+    /// the id and the reason, so a host the lookup could not fetch is not
+    /// mistaken for a call whose stream named none.
+    #[tokio::test]
+    async fn a_failed_generation_lookup_is_named_and_still_records() {
+        let (caught, mut records) = capture_call_records();
+        let harness = harness_with_body(Duration::ZERO, StubBody::CallRecordUnnamed).await;
+        harness
+            .script
+            .lock()
+            .push_back((200, vec![("x-generation-id".to_owned(), "gen-broken".to_owned())]));
+        harness
+            .generation
+            .lock()
+            .push_back(GenerationAnswer::Fixed { status: 500, body: "upstream boom".to_owned() });
+        let mut response =
+            post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let (_, cut) = read_body(&mut response).await;
+        assert!(!cut, "the observed stream completes");
+        next_call_record(&mut records).await;
+
+        {
+            let requests = harness.requests.lock();
+            let lookups: Vec<&Recorded> = requests
+                .iter()
+                .filter(|r| r.path_with_query.starts_with("/v1/generation"))
+                .collect();
+            assert_eq!(lookups.len(), 1, "exactly one lookup: {requests:?}");
+            assert_eq!(lookups[0].path_with_query, "/v1/generation?id=gen-broken");
+        }
+
+        let records = forward_records(&caught);
+        let served: Vec<&(tracing::Level, String)> =
+            records.iter().filter(|(_, fields)| fields.contains("gateway_call_served")).collect();
+        assert_eq!(served.len(), 1, "the record still lands: {records:?}");
+        let (level, fields) = served[0];
+        assert_eq!(
+            *level,
+            tracing::Level::DEBUG,
+            "a lookup miss on a completed call is not forge's problem: {fields}",
+        );
+        for needle in [
+            "event_name=\"gateway_call_served\"",
+            "generation_id=gen-broken",
+            "lookup=\"failed\"",
+            "provider=-",
+            "served_model=streamed-model",
+            "cost=None",
+        ] {
+            assert!(fields.contains(needle), "{needle} missing from {fields}");
+        }
+
+        let failed: Vec<&(tracing::Level, String)> = records
+            .iter()
+            .filter(|(_, fields)| fields.contains("gateway_generation_lookup_failed"))
+            .collect();
+        assert_eq!(failed.len(), 1, "the failed lookup logs its own error: {records:?}");
+        let (level, fields) = failed[0];
+        assert_eq!(*level, tracing::Level::DEBUG, "the lookup's miss is debug: {fields}");
+        for needle in
+            ["event_name=\"gateway_generation_lookup_failed\"", "generation_id=gen-broken"]
+        {
+            assert!(fields.contains(needle), "{needle} missing from {fields}");
+        }
+        assert!(fields.contains("500"), "the error names the status: {fields}");
+        assert!(
+            !fields.contains("real-openrouter-key"),
+            "the error never carries the credential: {fields}",
+        );
+    }
+
+    /// **The lookup's bound is enforced.** A generation endpoint that
+    /// sends its head and then nothing is cut at the gateway's own lookup
+    /// bound; the record still lands and says the lookup failed, rather
+    /// than its task waiting on the endpoint.
+    #[tokio::test]
+    async fn a_silent_generation_endpoint_fails_the_lookup_at_its_bound() {
+        let (caught, mut records) = capture_call_records();
+        let harness = harness_with_body(Duration::ZERO, StubBody::CallRecordUnnamed).await;
+        harness.gateway.set_generation_lookup_timeout_for_test(Duration::from_millis(100));
+        harness
+            .script
+            .lock()
+            .push_back((200, vec![("x-generation-id".to_owned(), "gen-silent".to_owned())]));
+        harness.generation.lock().push_back(GenerationAnswer::Silent);
+        let started = Instant::now();
+        let mut response =
+            post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let (_, cut) = read_body(&mut response).await;
+        assert!(!cut, "the observed stream completes");
+        next_call_record(&mut records).await;
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the shortened bound ended the lookup before the ten-second default",
+        );
+
+        let records = forward_records(&caught);
+        let served: Vec<&(tracing::Level, String)> =
+            records.iter().filter(|(_, fields)| fields.contains("gateway_call_served")).collect();
+        assert_eq!(served.len(), 1, "the record still lands: {records:?}");
+        let (_, fields) = served[0];
+        for needle in [
+            "generation_id=gen-silent",
+            "lookup=\"failed\"",
+            "provider=-",
+            "served_model=streamed-model",
+        ] {
+            assert!(fields.contains(needle), "{needle} missing from {fields}");
+        }
+    }
+
+    /// The bound without a declared length: a body streamed past it
+    /// fails the lookup rather than growing the record task's memory.
+    #[tokio::test]
+    async fn a_generation_body_streamed_past_the_bound_fails_the_lookup() {
+        let (caught, mut records) = capture_call_records();
+        let harness = harness_with_body(Duration::ZERO, StubBody::CallRecordUnnamed).await;
+        harness
+            .script
+            .lock()
+            .push_back((200, vec![("x-generation-id".to_owned(), "gen-streamed".to_owned())]));
+        harness.generation.lock().push_back(GenerationAnswer::ChunkedOversized);
+        let mut response =
+            post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let (_, cut) = read_body(&mut response).await;
+        assert!(!cut, "the observed stream completes");
+        next_call_record(&mut records).await;
+
+        let records = forward_records(&caught);
+        let served: Vec<&(tracing::Level, String)> =
+            records.iter().filter(|(_, fields)| fields.contains("gateway_call_served")).collect();
+        assert_eq!(served.len(), 1, "the record still lands: {records:?}");
+        let (_, fields) = served[0];
+        for needle in ["generation_id=gen-streamed", "lookup=\"failed\"", "provider=-"] {
+            assert!(fields.contains(needle), "{needle} missing from {fields}");
+        }
+    }
+
+    /// **A stream cut after its start still records the call it saw
+    /// begin.** Completion is the stream's end, clean or cut;
+    /// `message_stop` is not required.
+    #[tokio::test]
+    async fn a_cut_after_the_start_still_logs_one_gateway_call_served_record() {
+        let (caught, mut records) = capture_call_records();
+        let harness = harness_with_body(Duration::ZERO, StubBody::CallRecordCut).await;
+        let mut response =
+            post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let (_, cut) = read_body(&mut response).await;
+        assert!(cut, "the stub's body is cut after the start");
+        next_call_record(&mut records).await;
+
+        let records = forward_records(&caught);
+        let served: Vec<&(tracing::Level, String)> =
+            records.iter().filter(|(_, fields)| fields.contains("gateway_call_served")).collect();
+        assert_eq!(served.len(), 1, "a cut call emits exactly one record: {records:?}");
+        let (_, fields) = served[0];
+        for needle in ["partial=true", "served_model=cut-model", "provider=Baidu"] {
+            assert!(fields.contains(needle), "{needle} missing from {fields}");
+        }
+    }
+
+    /// Both id headers carry different `gen-` values: `x-generation-id` is
+    /// read before `request-id`, and the lookup's own URL proves which one
+    /// was used.
+    #[tokio::test]
+    async fn the_x_generation_id_header_wins_over_request_id() {
+        let (caught, mut records) = capture_call_records();
+        let harness = harness_with_body(Duration::ZERO, StubBody::CallRecordUnnamed).await;
+        harness.script.lock().push_back((
+            200,
+            vec![
+                ("x-generation-id".to_owned(), "gen-from-x".to_owned()),
+                ("request-id".to_owned(), "gen-from-request".to_owned()),
+            ],
+        ));
+        let mut response =
+            post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let (_, cut) = read_body(&mut response).await;
+        assert!(!cut, "the observed stream completes");
+        next_call_record(&mut records).await;
+
+        let lookups: Vec<String> = harness
+            .requests
+            .lock()
+            .iter()
+            .filter(|recorded| recorded.path_with_query.starts_with("/v1/generation"))
+            .map(|recorded| recorded.path_with_query.clone())
+            .collect();
+        assert_eq!(
+            lookups,
+            vec!["/v1/generation?id=gen-from-x".to_owned()],
+            "x-generation-id is read before request-id",
+        );
+        let records = forward_records(&caught);
+        let served: Vec<&(tracing::Level, String)> =
+            records.iter().filter(|(_, fields)| fields.contains("gateway_call_served")).collect();
+        assert_eq!(served.len(), 1, "one record: {records:?}");
+        assert!(served[0].1.contains("generation_id=gen-from-x"), "{}", served[0].1);
+    }
+
+    /// The stream's own `usage.cost` wins over the lookup's `total_cost`;
+    /// the lookup still fills the host the stream did not name.
+    #[tokio::test]
+    async fn the_streams_cost_wins_over_the_lookups_total_cost() {
+        let (caught, mut records) = capture_call_records();
+        let harness = harness_with_body(Duration::ZERO, StubBody::CallRecordUnnamedWithCost).await;
+        harness
+            .script
+            .lock()
+            .push_back((200, vec![("x-generation-id".to_owned(), "gen-cost".to_owned())]));
+        let mut response =
+            post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let (_, cut) = read_body(&mut response).await;
+        assert!(!cut, "the observed stream completes");
+        next_call_record(&mut records).await;
+
+        let records = forward_records(&caught);
+        let served: Vec<&(tracing::Level, String)> =
+            records.iter().filter(|(_, fields)| fields.contains("gateway_call_served")).collect();
+        assert_eq!(served.len(), 1, "one record: {records:?}");
+        let (_, fields) = served[0];
+        for needle in [
+            "lookup=\"filled\"",
+            "provider=Baidu",
+            "served_model=streamed-model",
+            "cost=Some(1.23e-5)",
+        ] {
+            assert!(fields.contains(needle), "{needle} missing from {fields}");
+        }
+    }
+
+    /// The lookup's cost fallback: `total_cost` when the answer carries
+    /// one, else `usage`.
+    #[tokio::test]
+    async fn a_lookup_fills_the_cost_from_total_cost_else_usage() {
+        let (caught, mut records) = capture_call_records();
+        let harness = harness_with_body(Duration::ZERO, StubBody::CallRecordUnnamed).await;
+
+        let cases = [
+            (
+                r#"{"data":{"provider_name":"Baidu","usage":0.0000099}}"#.to_owned(),
+                "cost=Some(9.9e-6)",
+            ),
+            (
+                r#"{"data":{"provider_name":"Baidu","total_cost":0.0000046314,"usage":0.0000099}}"#
+                    .to_owned(),
+                "cost=Some(4.6314e-6)",
+            ),
+        ];
+        for (body, expected) in cases {
+            harness
+                .script
+                .lock()
+                .push_back((200, vec![("x-generation-id".to_owned(), "gen-cost".to_owned())]));
+            harness.generation.lock().push_back(GenerationAnswer::Fixed { status: 200, body });
+            let mut response =
+                post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let (_, cut) = read_body(&mut response).await;
+            assert!(!cut, "the observed stream completes");
+            next_call_record(&mut records).await;
+            let records = forward_records(&caught);
+            assert!(
+                records.iter().any(|(_, fields)| fields.contains(expected)),
+                "{expected} missing from {records:?}",
+            );
+        }
+    }
+
+    /// A stream that names its provider needs no fallback: with a `gen-`
+    /// id present, no generation GET is made, the record still names the
+    /// id the response carried, and `lookup` says why no fallback ran.
+    #[tokio::test]
+    async fn no_lookup_is_made_when_the_stream_named_the_provider() {
+        let (caught, mut records) = capture_call_records();
+        let harness = harness_with_body(Duration::ZERO, StubBody::CallRecord).await;
+        harness
+            .script
+            .lock()
+            .push_back((200, vec![("x-generation-id".to_owned(), "gen-unused".to_owned())]));
+        let mut response =
+            post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let (_, cut) = read_body(&mut response).await;
+        assert!(!cut, "the observed stream completes");
+        next_call_record(&mut records).await;
+
+        assert_eq!(
+            harness.requests.lock().len(),
+            1,
+            "only the POST: a named provider makes no generation lookup",
+        );
+        let records = forward_records(&caught);
+        let served: Vec<&(tracing::Level, String)> =
+            records.iter().filter(|(_, fields)| fields.contains("gateway_call_served")).collect();
+        assert_eq!(served.len(), 1, "one record: {records:?}");
+        let (_, fields) = served[0];
+        for needle in
+            ["provider=Baidu", "generation_id=gen-unused", "lookup=\"skipped-provider-known\""]
+        {
+            assert!(fields.contains(needle), "{needle} missing from {fields}");
+        }
+    }
+
+    /// With no block configured, a body already carrying a top-level
+    /// `provider` object forwards untouched.
+    #[tokio::test]
+    async fn an_openrouter_body_carrying_provider_forwards_untouched_with_no_block() {
+        let harness = harness(Duration::ZERO).await;
+        let response = reqwest::Client::new()
+            .post(format!("{}/v1/messages?beta=true", harness.client_url))
+            .header(CONTENT_TYPE, "application/json")
+            .body(r#"{"model":"glm-5.3-flash","messages":[],"provider":{"quantizations":["fp4"]}}"#)
+            .send()
+            .await
+            .expect("gateway responds");
+        assert_eq!(response.status(), StatusCode::OK);
+        let recorded = harness.requests.lock().first().expect("the upstream saw a request").clone();
+        assert_eq!(
+            recorded.body,
+            r#"{"model":"zai-org/glm-5.3-flash","messages":[],"provider":{"quantizations":["fp4"]}}"#,
+            "no block means the body forwards as it came, provider object included",
+        );
+    }
+
+    /// The observer rides OpenRouter forwards only: an Anthropic stream
+    /// carrying `message_start` emits no call record.
+    #[tokio::test]
+    async fn an_anthropic_stream_carrying_message_start_emits_no_record() {
+        let (caught, mut records) = capture_call_records();
+        let harness = harness_with_body(Duration::ZERO, StubBody::CallRecord).await;
+        harness.gateway.bindings.bind(
+            "Busytools",
+            "forge",
+            "session-1",
+            AccountKey("Anthropic".to_owned()),
+        );
+
+        let mut response = post_model(&harness.client_url, "claude-sonnet-5").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let (body, cut) = read_body(&mut response).await;
+        assert!(!cut, "the anthropic stream completes");
+        assert!(body.starts_with(b"event: message_start\n"), "the stream reached the CLI");
+        for _ in 0..4 {
+            tokio::task::yield_now().await;
+        }
+        assert!(records.try_recv().is_err(), "an anthropic call logs no record");
+        assert!(
+            forward_records(&caught).is_empty(),
+            "the observer never attaches to a non-OpenRouter forward",
+        );
+    }
+
+    /// A response id that is not a `gen-` identifier names no lookup: the
+    /// record still lands, with the provider drawn as `-` and the cost the
+    /// stream carried (none here).
+    #[tokio::test]
+    async fn a_non_generation_id_skips_the_fallback_and_still_records() {
+        let (caught, mut records) = capture_call_records();
+        let harness = harness_with_body(Duration::ZERO, StubBody::CallRecordUnnamed).await;
+        let mut response =
+            post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let (_, cut) = read_body(&mut response).await;
+        assert!(!cut, "the observed stream completes");
+        next_call_record(&mut records).await;
+
+        assert_eq!(
+            harness.requests.lock().len(),
+            1,
+            "only the POST: a non-generation id makes no lookup",
+        );
+        let records = forward_records(&caught);
+        assert_eq!(records.len(), 1, "the record still lands: {records:?}");
+        let (_, fields) = &records[0];
+        for needle in [
+            "served_model=streamed-model",
+            "provider=-",
+            "cost=None",
+            "generation_id=-",
+            "lookup=\"skipped-no-id\"",
+        ] {
+            assert!(fields.contains(needle), "{needle} missing from {fields}");
+        }
+    }
+
+    /// **A lone `\r` is an SSE line end.** A stream framed with bare CRs
+    /// must yield its `message_start` to the observer just as an LF-framed
+    /// one does, and its bytes still forward untouched.
+    #[tokio::test]
+    async fn a_cr_framed_stream_records_the_call() {
+        let (caught, mut records) = capture_call_records();
+        let harness = harness_with_body(Duration::ZERO, StubBody::CallRecordCr).await;
+        let mut response =
+            post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let (body, cut) = read_body(&mut response).await;
+        assert!(!cut, "the CR-framed body completes");
+        assert_eq!(
+            body,
+            b"data: {\"type\":\"message_start\",\"message\":{\"model\":\"cr-framed\",\"provider\":\"Baidu\"}}\r\r",
+            "every byte reaches the CLI unchanged",
+        );
+        next_call_record(&mut records).await;
+
+        let records = forward_records(&caught);
+        assert_eq!(records.len(), 1, "a CR-framed start records the call: {records:?}");
+        let (_, fields) = &records[0];
+        for needle in
+            ["event_name=\"gateway_call_served\"", "served_model=cr-framed", "provider=Baidu"]
+        {
+            assert!(fields.contains(needle), "{needle} missing from {fields}");
+        }
+    }
+
+    /// The `\n` of a CRLF pair is skipped only where it immediately
+    /// follows the `\r`. A `\n` further along the same pending bytes ends
+    /// the line it terminates; skipping it instead drops that line from
+    /// the observer. This chunk mixes a bare CR, an LF and a CRLF, so a
+    /// line that ends in LF right after a bare CR must still classify.
+    #[test]
+    fn a_mixed_ending_chunk_classifies_every_line() {
+        let mut observer = CallObserver::default();
+        observer.observe(
+            b"event: ping\rdata: {\"type\":\"message_start\",\"message\":{\"model\":\"mixed\",\"provider\":\"Baidu\"}}\ndata: {\"type\":\"message_delta\",\"usage\":{\"cost\":0.5}}\r\n",
+        );
+        assert!(
+            observer.saw_start,
+            "the LF-terminated message_start after a bare CR is classified",
+        );
+        assert_eq!(observer.model.as_deref(), Some("mixed"));
+        assert_eq!(observer.cost, Some(0.5), "the CRLF-terminated delta is classified");
+    }
+
+    /// The same mixing with the bare CR at the end of one chunk and the
+    /// LF-terminated line in the next: the carried `\r` must not swallow
+    /// the following line.
+    #[test]
+    fn a_split_ending_classifies_the_next_chunks_first_line() {
+        let mut observer = CallObserver::default();
+        observer.observe(b"event: ping\r");
+        observer.observe(
+            b"data: {\"type\":\"message_start\",\"message\":{\"model\":\"split\",\"provider\":\"Baidu\"}}\n\n",
+        );
+        assert!(
+            observer.saw_start,
+            "the message_start after a CR from the previous chunk is classified",
+        );
+        assert_eq!(observer.model.as_deref(), Some("split"));
+    }
+
+    /// A single data line past the observer's bound disables observation:
+    /// every byte still reaches the CLI untouched, and no call record is
+    /// emitted. The line is a **valid** `message_start` padded past the
+    /// bound, so removing the bound would let it parse and a record would
+    /// land: the no-record assertion is what pins the bound. The give-up
+    /// itself is recorded once, naming the stream and the line it
+    /// measured, so a stream that stopped being observed is not silent.
+    #[tokio::test]
+    async fn an_unobservable_call_leaves_the_stream_untouched() {
+        let (caught, mut records) = capture_call_records();
+        let harness = harness_with_body(Duration::ZERO, StubBody::OversizedLine).await;
+        let mut response =
+            post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let (body, cut) = tokio::time::timeout(Duration::from_secs(10), read_body(&mut response))
+            .await
+            .expect("the oversized body completes");
+        assert!(!cut, "the stream forwards whole");
+        let prefix: &[u8] = b"data: {\"type\":\"message_start\",\"message\":{\"model\":\"padded-model\",\"provider\":\"Baidu\"},\"pad\":\"";
+        assert_eq!(body.len(), prefix.len() + 70 * 1024 + 3, "every byte reached the CLI");
+        assert!(body.starts_with(prefix) && body.ends_with(b"\"}\n"));
+
+        // A call record would be emitted by a spawned task; a
+        // current-thread runtime runs it on this thread at the next
+        // yield, so a few yields are enough to prove none was spawned.
+        for _ in 0..4 {
+            tokio::task::yield_now().await;
+        }
+        assert!(records.try_recv().is_err(), "an unobserved call logs no call record");
+
+        let captured = forward_records(&caught);
+        assert_eq!(captured.len(), 1, "the give-up is recorded exactly once: {captured:?}");
+        let (level, fields) = &captured[0];
+        assert_eq!(
+            *level,
+            tracing::Level::DEBUG,
+            "an oversized line is the session's work, not forge's problem: {fields}",
+        );
+        for needle in [
+            "event_name=\"gateway_observe_disabled\"",
+            "account=OpenRouter",
+            "org=Busytools",
+            "project=forge",
+            "session=session-1",
+            "model=glm-5.3-flash",
+        ] {
+            assert!(fields.contains(needle), "{needle} missing from {fields}");
+        }
+        let line_bytes = field_u64(fields, "line_bytes");
+        assert!(
+            line_bytes > OBSERVED_LINE_LIMIT as u64,
+            "the record names the line's measured size: {line_bytes}",
+        );
+        assert!(
+            !fields.contains("gateway_call_served"),
+            "no call record lands for an unobserved call: {fields}",
+        );
+    }
+
+    /// **A give-up after the start still records, and says the record is
+    /// partial.** The stream had already said how the call began, so the
+    /// one record keeps what was observed and names the loss; the give-up
+    /// line and the record are one each.
+    #[tokio::test]
+    async fn a_give_up_after_the_start_logs_one_partial_record() {
+        let (caught, mut records) = capture_call_records();
+        let harness = harness_with_body(Duration::ZERO, StubBody::StartThenOversizedLine).await;
+        let mut response =
+            post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let (_, cut) = tokio::time::timeout(Duration::from_secs(10), read_body(&mut response))
+            .await
+            .expect("the oversized stream completes");
+        assert!(!cut, "the stream forwards whole");
+        next_call_record(&mut records).await;
+
+        let records = forward_records(&caught);
+        let served: Vec<&(tracing::Level, String)> =
+            records.iter().filter(|(_, fields)| fields.contains("gateway_call_served")).collect();
+        assert_eq!(served.len(), 1, "the call it saw begin still records: {records:?}");
+        let (_, fields) = served[0];
+        for needle in ["partial=true", "served_model=partial-model", "provider=Baidu"] {
+            assert!(fields.contains(needle), "{needle} missing from {fields}");
+        }
+        let give_ups: Vec<&(tracing::Level, String)> = records
+            .iter()
+            .filter(|(_, fields)| fields.contains("gateway_observe_disabled"))
+            .collect();
+        assert_eq!(give_ups.len(), 1, "one give-up record for the stream: {records:?}");
+    }
+
+    /// **Observation gives up once per stream, not once per line.** A
+    /// second oversized line after the give-up must not log a second
+    /// record: the stream is already unobserved and every byte still
+    /// forwards.
+    #[tokio::test]
+    async fn a_second_oversized_line_logs_no_second_give_up() {
+        let (caught, mut records) = capture_call_records();
+        let harness = harness_with_body(Duration::ZERO, StubBody::TwoOversizedLines).await;
+        let mut response =
+            post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let (body, cut) = tokio::time::timeout(Duration::from_secs(10), read_body(&mut response))
+            .await
+            .expect("the oversized stream completes");
+        assert!(!cut, "the stream forwards whole");
+        assert_eq!(
+            body.len(),
+            2 * (OBSERVED_LINE_LIMIT + 1024) + 2,
+            "every byte of both lines reached the CLI",
+        );
+        for _ in 0..4 {
+            tokio::task::yield_now().await;
+        }
+        assert!(records.try_recv().is_err(), "no call record lands for an unobserved stream");
+        let captured = forward_records(&caught);
+        let give_ups: Vec<&(tracing::Level, String)> = captured
+            .iter()
+            .filter(|(_, fields)| fields.contains("gateway_observe_disabled"))
+            .collect();
+        assert_eq!(give_ups.len(), 1, "one give-up per stream, not per line: {captured:?}");
+    }
+
+    /// A record context with no fallback lookup to run: the provider is
+    /// named, so the record task touches no network.
+    fn record_context_for_test() -> CallContext {
+        CallContext {
+            client: reqwest::Client::new(),
+            upstream: "http://127.0.0.1:1".to_owned(),
+            credential: "test-credential".to_owned(),
+            account: "OpenRouter".to_owned(),
+            org: "Busytools".to_owned(),
+            project: "forge".to_owned(),
+            session: "session-1".to_owned(),
+            requested_model: "glm-5.3-flash".to_owned(),
+            generation_id: None,
+            lookup_timeout: GENERATION_LOOKUP_TIMEOUT,
+        }
+    }
+
+    /// **A body the client drops mid-stream is a call that still
+    /// completed.** The disconnect drops the stream instead of reaching
+    /// its end, and the one-shot finish has to run from the drop or the
+    /// call leaves no record at all.
+    #[tokio::test]
+    async fn a_dropped_stream_records_the_call_it_saw_start() {
+        let (caught, mut records) = capture_call_records();
+
+        let inner = futures_util::stream::once(async {
+            Ok::<Frame<Bytes>, BoxError>(Frame::data(Bytes::from_static(
+                b"data: {\"type\":\"message_start\",\"message\":{\"model\":\"dropped-model\",\"provider\":\"Baidu\"}}\n\n",
+            )))
+        });
+        let mut observed = ObservedStream::new(Box::pin(inner), record_context_for_test());
+        let first = observed.next().await.expect("the start reaches the client").expect("bytes");
+        assert!(first.data_ref().is_some(), "the start chunk reached the client before the drop");
+        drop(observed);
+
+        next_call_record(&mut records).await;
+        let records = forward_records(&caught);
+        assert_eq!(records.len(), 1, "a dropped stream still logs its call: {records:?}");
+        let (_, fields) = &records[0];
+        for needle in [
+            "event_name=\"gateway_call_served\"",
+            "partial=true",
+            "served_model=dropped-model",
+            "provider=Baidu",
+        ] {
+            assert!(fields.contains(needle), "{needle} missing from {fields}");
+        }
+    }
+
+    /// **A completed stream's drop logs nothing more.** The end of the
+    /// stream and the drop of its body both run the one-shot finish, so
+    /// a client that reads a response to its end and then drops it must
+    /// still leave exactly one record. Without the finish flag the drop
+    /// spawns a second record for the same call.
+    #[tokio::test]
+    async fn a_completed_stream_dropped_after_its_end_records_once() {
+        let (caught, mut records) = capture_call_records();
+        let harness = harness_with_body(Duration::ZERO, StubBody::CallRecord).await;
+        let mut response =
+            post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let (_, cut) = read_body(&mut response).await;
+        assert!(!cut, "the recorded call completes cleanly");
+        next_call_record(&mut records).await;
+
+        drop(response);
+        for _ in 0..4 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            records.try_recv().is_err(),
+            "dropping a stream that already ended logs no second record",
+        );
+        let records = forward_records(&caught);
+        assert_eq!(records.len(), 1, "one completed call emits one record: {records:?}");
+    }
+
+    /// AC12: a stream that names no provider is looked up once for it,
+    /// and a `message_start` that names no model leaves `served_model`
+    /// for that lookup to fill from the answer.
+    #[tokio::test]
+    async fn a_lookup_fills_a_missing_served_model() {
+        let (caught, mut records) = capture_call_records();
+        let harness = harness_with_body(Duration::ZERO, StubBody::CallRecordNoModel).await;
+        harness
+            .script
+            .lock()
+            .push_back((200, vec![("x-generation-id".to_owned(), "gen-model".to_owned())]));
+        harness.generation.lock().push_back(GenerationAnswer::Fixed {
+            status: 200,
+            body: r#"{"data":{"provider_name":"Baidu","model":"looked-up-model"}}"#.to_owned(),
+        });
+        let mut response =
+            post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let (_, cut) = read_body(&mut response).await;
+        assert!(!cut, "the observed stream completes");
+        next_call_record(&mut records).await;
+
+        let records = forward_records(&caught);
+        let served: Vec<&(tracing::Level, String)> =
+            records.iter().filter(|(_, fields)| fields.contains("gateway_call_served")).collect();
+        assert_eq!(served.len(), 1, "one record: {records:?}");
+        let (_, fields) = served[0];
+        for needle in [
+            "served_model=looked-up-model",
+            "provider=Baidu",
+            "generation_id=gen-model",
+            "lookup=\"filled\"",
+        ] {
+            assert!(fields.contains(needle), "{needle} missing from {fields}");
+        }
+    }
+
+    /// AC12: with no qualifying id no lookup runs, and the record still
+    /// carries the cost the stream itself parsed.
+    #[tokio::test]
+    async fn a_stream_carried_cost_survives_with_no_lookup_id() {
+        let (caught, mut records) = capture_call_records();
+        let harness = harness_with_body(Duration::ZERO, StubBody::CallRecordUnnamedWithCost).await;
+        let mut response =
+            post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let (_, cut) = read_body(&mut response).await;
+        assert!(!cut, "the observed stream completes");
+        next_call_record(&mut records).await;
+
+        assert_eq!(
+            harness.requests.lock().len(),
+            1,
+            "only the POST: no qualifying id makes no lookup",
+        );
+        let records = forward_records(&caught);
+        assert_eq!(records.len(), 1, "the record still lands: {records:?}");
+        let (_, fields) = &records[0];
+        for needle in
+            ["cost=Some(1.23e-5)", "provider=-", "generation_id=-", "lookup=\"skipped-no-id\""]
+        {
+            assert!(fields.contains(needle), "{needle} missing from {fields}");
+        }
+    }
+
+    /// **The declared length is a bound of its own.** An answer that
+    /// arrives with its own `Content-Length` over the bound is refused by
+    /// the declared-length check before its body is read, and the failure
+    /// names that bound. Removing the check leaves only the streaming
+    /// read, whose refusal reads differently, so the named bound is what
+    /// pins the declared check rather than the read-time one.
+    #[tokio::test]
+    async fn a_generation_body_declaring_an_oversized_length_fails_the_lookup() {
+        let (caught, mut records) = capture_call_records();
+        let harness = harness_with_body(Duration::ZERO, StubBody::CallRecordUnnamed).await;
+        let head = r#"{"data":{"provider_name":"Baidu","pad":""#;
+        let tail = r#""}}"#;
+        let pad = GENERATION_BODY_LIMIT + 1 - head.len() - tail.len();
+        let body = format!("{head}{}{tail}", "a".repeat(pad));
+        assert_eq!(body.len(), GENERATION_BODY_LIMIT + 1, "premise: one byte over the bound");
+        harness
+            .script
+            .lock()
+            .push_back((200, vec![("x-generation-id".to_owned(), "gen-declared".to_owned())]));
+        harness.generation.lock().push_back(GenerationAnswer::Fixed { status: 200, body });
+        let mut response =
+            post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let (_, cut) = read_body(&mut response).await;
+        assert!(!cut, "the observed stream completes");
+        next_call_record(&mut records).await;
+
+        let records = forward_records(&caught);
+        let served: Vec<&(tracing::Level, String)> =
+            records.iter().filter(|(_, fields)| fields.contains("gateway_call_served")).collect();
+        assert_eq!(served.len(), 1, "the record still lands: {records:?}");
+        let (_, fields) = served[0];
+        for needle in ["generation_id=gen-declared", "lookup=\"failed\"", "provider=-"] {
+            assert!(fields.contains(needle), "{needle} missing from {fields}");
+        }
+
+        let failed: Vec<&(tracing::Level, String)> = records
+            .iter()
+            .filter(|(_, fields)| fields.contains("gateway_generation_lookup_failed"))
+            .collect();
+        assert_eq!(failed.len(), 1, "the failed lookup logs its own error: {records:?}");
+        let (_, fields) = failed[0];
+        assert!(
+            fields.contains("declared a body over 65536 bytes"),
+            "the error names the declared bound that refused it: {fields}",
+        );
+    }
+
+    /// AC6: the model-slug splice is looked up by the body's spelling, so
+    /// an aliased request forwards under its alias even though the
+    /// account declares a slug for the declared name.
+    #[tokio::test]
+    async fn an_aliased_request_forwards_without_the_declared_slug() {
+        let harness = harness(Duration::ZERO).await;
+        replace_with_aliased_account(&harness, true);
+        harness.gateway.set_provider_routing(HashMap::from([(
+            "glm-5.3-flash".to_owned(),
+            ProviderRouting {
+                quantizations: Some(vec!["fp8".to_owned()]),
+                ..ProviderRouting::default()
+            },
+        )]));
+
+        let response = post_model(&harness.client_url, "glm-flash").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let recorded = harness.requests.lock().first().expect("the upstream saw a request").clone();
+        assert_eq!(
+            recorded.body,
+            r#"{"model":"glm-flash","messages":[],"provider":{"quantizations":["fp8"]}}"#,
+            "the slug belongs to the declared name; the body's alias spelling forwards as sent",
+        );
+    }
+
+    /// A `gen-` search across both id headers: an `x-generation-id` that
+    /// is not a generation id falls through to a `gen-` `request-id`, and
+    /// the lookup's URL proves which one was used.
+    #[tokio::test]
+    async fn a_non_gen_x_generation_id_falls_through_to_a_gen_request_id() {
+        let (caught, mut records) = capture_call_records();
+        let harness = harness_with_body(Duration::ZERO, StubBody::CallRecordUnnamed).await;
+        harness.script.lock().push_back((
+            200,
+            vec![
+                ("x-generation-id".to_owned(), "not-a-generation".to_owned()),
+                ("request-id".to_owned(), "gen-from-request".to_owned()),
+            ],
+        ));
+        let mut response =
+            post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let (_, cut) = read_body(&mut response).await;
+        assert!(!cut, "the observed stream completes");
+        next_call_record(&mut records).await;
+
+        let lookups: Vec<String> = harness
+            .requests
+            .lock()
+            .iter()
+            .filter(|recorded| recorded.path_with_query.starts_with("/v1/generation"))
+            .map(|recorded| recorded.path_with_query.clone())
+            .collect();
+        assert_eq!(
+            lookups,
+            vec!["/v1/generation?id=gen-from-request".to_owned()],
+            "the non-generation x-generation-id falls through to the gen- request-id",
+        );
+        let records = forward_records(&caught);
+        let served: Vec<&(tracing::Level, String)> =
+            records.iter().filter(|(_, fields)| fields.contains("gateway_call_served")).collect();
+        assert_eq!(served.len(), 1, "one record: {records:?}");
+        let (_, fields) = served[0];
+        for needle in ["generation_id=gen-from-request", "lookup=\"filled\""] {
+            assert!(fields.contains(needle), "{needle} missing from {fields}");
+        }
+    }
+
+    /// A 200 answer that is not JSON, or JSON without a top-level `data`,
+    /// fails the lookup: the record says `failed` and keeps what the
+    /// stream carried.
+    #[tokio::test]
+    async fn a_malformed_generation_answer_fails_the_lookup() {
+        let (caught, mut records) = capture_call_records();
+        let harness = harness_with_body(Duration::ZERO, StubBody::CallRecordUnnamed).await;
+        for body in ["this is not json", "{}"] {
+            harness
+                .script
+                .lock()
+                .push_back((200, vec![("x-generation-id".to_owned(), "gen-malformed".to_owned())]));
+            harness
+                .generation
+                .lock()
+                .push_back(GenerationAnswer::Fixed { status: 200, body: body.to_owned() });
+            let mut response =
+                post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let (_, cut) = read_body(&mut response).await;
+            assert!(!cut, "the observed stream completes");
+            next_call_record(&mut records).await;
+
+            let records = forward_records(&caught);
+            let served: Vec<&(tracing::Level, String)> = records
+                .iter()
+                .filter(|(_, fields)| fields.contains("gateway_call_served"))
+                .collect();
+            let (_, fields) = served.last().expect("the record lands");
+            for needle in [
+                "generation_id=gen-malformed",
+                "lookup=\"failed\"",
+                "provider=-",
+                "served_model=streamed-model",
+            ] {
+                assert!(
+                    fields.contains(needle),
+                    "{needle} missing from {fields} for answer {body:?}",
+                );
+            }
+        }
+    }
+
+    /// **The lookup body's bound is exact.** A body of exactly the bound
+    /// parses and fills the record; one byte over fails. Both answers
+    /// declare their real `Content-Length`.
+    #[tokio::test]
+    async fn a_generation_body_at_the_bound_parses_and_one_byte_over_fails() {
+        let (caught, mut records) = capture_call_records();
+        let harness = harness_with_body(Duration::ZERO, StubBody::CallRecordUnnamed).await;
+        let make = |len: usize| {
+            let head = r#"{"data":{"provider_name":"Baidu","pad":""#;
+            let tail = r#""}}"#;
+            format!("{head}{}{tail}", "a".repeat(len - head.len() - tail.len()))
+        };
+        for (len, parses) in [(GENERATION_BODY_LIMIT, true), (GENERATION_BODY_LIMIT + 1, false)] {
+            let body = make(len);
+            assert_eq!(body.len(), len, "premise: the answer measures exactly {len} bytes");
+            harness
+                .script
+                .lock()
+                .push_back((200, vec![("x-generation-id".to_owned(), "gen-bound".to_owned())]));
+            harness.generation.lock().push_back(GenerationAnswer::Fixed { status: 200, body });
+            let mut response =
+                post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let (_, cut) = read_body(&mut response).await;
+            assert!(!cut, "the observed stream completes");
+            next_call_record(&mut records).await;
+
+            let records = forward_records(&caught);
+            let served: Vec<&(tracing::Level, String)> = records
+                .iter()
+                .filter(|(_, fields)| fields.contains("gateway_call_served"))
+                .collect();
+            let (_, fields) = served.last().expect("the record lands");
+            if parses {
+                assert!(
+                    fields.contains("lookup=\"filled\""),
+                    "a body of exactly the bound parses: {fields}",
+                );
+                assert!(fields.contains("provider=Baidu"), "{fields}");
+            } else {
+                assert!(
+                    fields.contains("lookup=\"failed\""),
+                    "a body one byte over the bound is refused: {fields}",
+                );
+                assert!(fields.contains("provider=-"), "{fields}");
+            }
+        }
+    }
+
+    /// **The observer's line bound is exact.** A valid line of exactly
+    /// the bound is classified and records; the one-over case is pinned
+    /// by `an_unobservable_call_leaves_the_stream_untouched`.
+    #[tokio::test]
+    async fn an_observed_line_at_the_bound_still_records() {
+        let (caught, mut records) = capture_call_records();
+        let harness = harness_with_body(Duration::ZERO, StubBody::AtBoundLine).await;
+        let mut response =
+            post_as_cli(&format!("{}/v1/messages?beta=true", harness.client_url)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let (_, cut) = read_body(&mut response).await;
+        assert!(!cut, "the at-bound stream completes");
+        next_call_record(&mut records).await;
+
+        let records = forward_records(&caught);
+        assert_eq!(records.len(), 1, "the at-bound line is observed and records: {records:?}");
+        let (_, fields) = &records[0];
+        for needle in ["served_model=at-bound", "provider=Baidu"] {
+            assert!(fields.contains(needle), "{needle} missing from {fields}");
+        }
     }
 }

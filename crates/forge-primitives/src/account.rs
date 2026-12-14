@@ -96,6 +96,45 @@ impl std::fmt::Debug for LoadedAccount {
     }
 }
 
+/// One OpenRouter provider-routing block, written as
+/// `[models."<name>".provider]` on the model table. Every field is
+/// optional and only the fields set are sent, in declaration order, so the
+/// block on the wire is exactly the filter the user wrote. Unknown fields
+/// are rejected so a mistyped key fails the load rather than leaving a
+/// filter silently unset.
+///
+/// forge validates no values: OpenRouter's router is the only authority on
+/// which sort strategy, provider slugs and quantizations it accepts, so a
+/// value forge does not know passes through as written.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderRouting {
+    /// How the surviving endpoints are ordered, using OpenRouter's own
+    /// strategy names such as `price`, `throughput` or `latency`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort: Option<String>,
+    /// Provider slugs to try in this order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<Vec<String>>,
+    /// Quantizations the request may be served at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quantizations: Option<Vec<String>>,
+    /// Let the router fall back to other endpoints when the preferred
+    /// ones are unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_fallbacks: Option<bool>,
+    /// Only endpoints that support every request parameter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_parameters: Option<bool>,
+}
+
+impl ProviderRouting {
+    /// `true` when no field is set, so there is nothing to send.
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
 /// How an account proves who it is, which is the only thing that
 /// changes what preflight tells you to do about a failed one. Derived
 /// from the provider plus the account's merged env; it carries the
@@ -183,5 +222,36 @@ mod tests {
             "the credential stamp leaked: {rendered}",
         );
         assert!(rendered.contains("Stargate"), "the account name stays readable: {rendered}");
+    }
+
+    /// The wire object carries only what is set, in the declaration
+    /// order: a golden body downstream depends on both.
+    #[test]
+    fn provider_routing_serializes_only_what_is_set_in_declaration_order() {
+        let routing = ProviderRouting {
+            sort: Some("price".to_owned()),
+            order: Some(vec!["deepinfra".to_owned()]),
+            quantizations: Some(vec!["fp8".to_owned()]),
+            allow_fallbacks: Some(false),
+            require_parameters: Some(true),
+        };
+        assert_eq!(
+            serde_json::to_string(&routing).expect("a routing block serializes"),
+            r#"{"sort":"price","order":["deepinfra"],"quantizations":["fp8"],"allow_fallbacks":false,"require_parameters":true}"#,
+        );
+        assert_eq!(
+            serde_json::to_string(&ProviderRouting::default()).expect("an empty block serializes"),
+            "{}",
+            "an empty block serializes to nothing a request could carry",
+        );
+    }
+
+    /// An unknown key fails the deserialize rather than arriving unset:
+    /// a mistyped quantization filter would otherwise silently vanish.
+    #[test]
+    fn provider_routing_rejects_unknown_fields() {
+        let error = serde_json::from_str::<ProviderRouting>(r#"{"quantization":["fp8"]}"#)
+            .expect_err("a near-miss key is refused");
+        assert!(error.to_string().contains("quantization"), "{error}");
     }
 }

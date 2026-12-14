@@ -2719,6 +2719,10 @@ impl Workspace {
         // where the bindings are gone but the config is loaded.
         gateway.set_org_pins(org_pins(&config));
         gateway.set_rotation_numbers(config.gateway_rotation);
+        // The per-model routing blocks the forward leg injects on an
+        // OpenRouter account. No model block, no provider object: the
+        // request then forwards byte for byte.
+        gateway.set_provider_routing(config.model_provider_routing());
 
         // Seed account usage from the machine-local store so usage
         // reads have data immediately at cold boot.
@@ -3109,6 +3113,9 @@ impl Workspace {
             self.reload_generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
             self.accounts.replace_accounts(&next.accounts);
             self.gateway.set_org_pins(org_pins(&next));
+            // The model blocks are the gateway's own map; a reload
+            // replaces it whole.
+            self.gateway.set_provider_routing(next.model_provider_routing());
             // The setter rebuilds the rotation state, which would empty the
             // live cooldowns and streaks. Only a live change to the numbers is
             // allowed to do that: a port-only reload reports `server.port` as
@@ -18270,6 +18277,60 @@ provider = "anthropic"
         assert_eq!(
             live.accounts[0].env, fresh.accounts[0].env,
             "the live config equals what a restart on the same file loads",
+        );
+    }
+
+    /// The routing map reaches the gateway at boot and again on a reload.
+    /// The forward leg reads only the published map, so a block that
+    /// never arrived would silently never be sent.
+    #[tokio::test]
+    async fn the_provider_routing_map_reaches_the_gateway_on_boot_and_reload() {
+        let dir = make_workspace_dir_declaring_model();
+        let path = forge_toml_path(dir.path());
+        let raw = fs::read_to_string(&path).expect("read fixture");
+        fs::write(
+            &path,
+            format!(
+                "{raw}\n[models.\"deepseek-v4.1-flash\".provider]\nquantizations = [\"fp8\"]\n"
+            ),
+        )
+        .expect("write the block");
+        let workspace = Arc::new(Workspace::new_for_test(dir.path().to_owned()).expect("new"));
+
+        let routing = workspace.gateway.provider_map_for_test();
+        let block = routing.get("deepseek-v4.1-flash").expect("boot published the block");
+        assert_eq!(
+            block.quantizations,
+            Some(vec!["fp8".to_owned()]),
+            "the boot handed the gateway the block keyed by its table name",
+        );
+
+        let raw = fs::read_to_string(&path).expect("read");
+        fs::write(&path, raw.replace("[\"fp8\"]", "[\"fp4\"]")).expect("write the edit");
+        workspace.reload_config().expect("the edit loads");
+
+        let routing = workspace.gateway.provider_map_for_test();
+        let block = routing.get("deepseek-v4.1-flash").expect("the reload kept the block");
+        assert_eq!(
+            block.quantizations,
+            Some(vec!["fp4".to_owned()]),
+            "a reload replaces the published map whole",
+        );
+
+        // A reload that removes the block publishes a map without it: a
+        // merge-style publication would keep the old entry forever.
+        let raw = fs::read_to_string(&path).expect("read");
+        let without_block = raw.replace(
+            "\n[models.\"deepseek-v4.1-flash\".provider]\nquantizations = [\"fp4\"]\n",
+            "",
+        );
+        assert_ne!(raw, without_block, "premise: the block text was in the file");
+        fs::write(&path, without_block).expect("write the removal");
+        workspace.reload_config().expect("the removal loads");
+        let routing = workspace.gateway.provider_map_for_test();
+        assert!(
+            !routing.contains_key("deepseek-v4.1-flash"),
+            "a removed block leaves the published map: {routing:?}",
         );
     }
 

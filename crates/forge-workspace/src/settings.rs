@@ -225,6 +225,13 @@ fn edit_spec(path: &str) -> EditSpec {
         "dictate.context" => choice(DICTATE_CONTEXTS),
         // models, handoff, documents, usage, gateway
         "models.*.auto_compact_window" => named(NUMBER, "model"),
+        "models.*.provider.quantizations" | "models.*.provider.order" => named(LIST, "model"),
+        "models.*.provider.allow_fallbacks" | "models.*.provider.require_parameters" => {
+            named(BOOLEAN, "model")
+        }
+        // `sort` is free text: forge validates no routing values, and the
+        // router alone refuses a strategy it does not know.
+        "models.*.provider.sort" => named(TEXT, "model"),
         "documents.max_size_mib"
         | "usage.poll_seconds"
         | "sessions.heal_attempts"
@@ -282,6 +289,77 @@ fn provider_label(provider: forge_primitives::account::Provider) -> &'static str
         forge_primitives::account::Provider::Openrouter => "openrouter",
         forge_primitives::account::Provider::Zai => "zai",
     }
+}
+
+/// One leaf of a model's provider-routing table.
+#[derive(Clone, Copy)]
+enum ProviderLeaf {
+    Sort,
+    Order,
+    Quantizations,
+    AllowFallbacks,
+    RequireParameters,
+}
+
+impl ProviderLeaf {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Sort => "sort",
+            Self::Order => "order",
+            Self::Quantizations => "quantizations",
+            Self::AllowFallbacks => "allow_fallbacks",
+            Self::RequireParameters => "require_parameters",
+        }
+    }
+}
+
+/// One routing-table row: the block's own value when it sets the leaf,
+/// the same `not set` placeholder an unset `auto_compact_window` carries
+/// otherwise.
+fn provider_row(
+    path: String,
+    leaf: ProviderLeaf,
+    block: Option<&forge_primitives::account::ProviderRouting>,
+) -> KeyRow {
+    match leaf {
+        ProviderLeaf::Sort => match block.and_then(|block| block.sort.clone()) {
+            Some(value) => text(path, value),
+            None => text(path, "not set"),
+        },
+        ProviderLeaf::Order => match block.and_then(|block| block.order.clone()) {
+            Some(values) => list(path, values),
+            None => text(path, "not set"),
+        },
+        ProviderLeaf::Quantizations => match block.and_then(|block| block.quantizations.clone()) {
+            Some(values) => list(path, values),
+            None => text(path, "not set"),
+        },
+        ProviderLeaf::AllowFallbacks => match block.and_then(|block| block.allow_fallbacks) {
+            Some(value) => flag(path, value),
+            None => text(path, "not set"),
+        },
+        ProviderLeaf::RequireParameters => match block.and_then(|block| block.require_parameters) {
+            Some(value) => flag(path, value),
+            None => text(path, "not set"),
+        },
+    }
+}
+
+/// Every model's row for one routing leaf, keyed by its `[models]` table
+/// name.
+fn model_provider_rows(config: &LoadedConfig, leaf: ProviderLeaf) -> Vec<KeyRow> {
+    let mut names: Vec<&String> = config.models.keys().collect();
+    names.sort_unstable();
+    names
+        .into_iter()
+        .map(|name| {
+            provider_row(
+                format!("models.{name}.provider.{}", leaf.name()),
+                leaf,
+                config.models[name].provider.as_ref(),
+            )
+        })
+        .collect()
 }
 
 fn org_names(config: &LoadedConfig) -> Vec<&str> {
@@ -1285,25 +1363,57 @@ const TTS_KEYS: &[ConfigKey] = &[
     },
 ];
 
-const MODEL_KEYS: &[ConfigKey] = &[ConfigKey {
-    path: "models.*.auto_compact_window",
-    area: "models",
-    class: EffectClass::NextSession,
-    rows: |config| {
-        let mut names: Vec<&String> = config.models.keys().collect();
-        names.sort_unstable();
-        names
-            .into_iter()
-            .map(|name| {
-                let path = format!("models.{name}.auto_compact_window");
-                match config.models[name].auto_compact_window {
-                    Some(window) => number(path, window),
-                    None => text(path, "not set"),
-                }
-            })
-            .collect()
+const MODEL_KEYS: &[ConfigKey] = &[
+    ConfigKey {
+        path: "models.*.auto_compact_window",
+        area: "models",
+        class: EffectClass::NextSession,
+        rows: |config| {
+            let mut names: Vec<&String> = config.models.keys().collect();
+            names.sort_unstable();
+            names
+                .into_iter()
+                .map(|name| {
+                    let path = format!("models.{name}.auto_compact_window");
+                    match config.models[name].auto_compact_window {
+                        Some(window) => number(path, window),
+                        None => text(path, "not set"),
+                    }
+                })
+                .collect()
+        },
     },
-}];
+    ConfigKey {
+        path: "models.*.provider.sort",
+        area: "models",
+        class: EffectClass::Live,
+        rows: |config| model_provider_rows(config, ProviderLeaf::Sort),
+    },
+    ConfigKey {
+        path: "models.*.provider.order",
+        area: "models",
+        class: EffectClass::Live,
+        rows: |config| model_provider_rows(config, ProviderLeaf::Order),
+    },
+    ConfigKey {
+        path: "models.*.provider.quantizations",
+        area: "models",
+        class: EffectClass::Live,
+        rows: |config| model_provider_rows(config, ProviderLeaf::Quantizations),
+    },
+    ConfigKey {
+        path: "models.*.provider.allow_fallbacks",
+        area: "models",
+        class: EffectClass::Live,
+        rows: |config| model_provider_rows(config, ProviderLeaf::AllowFallbacks),
+    },
+    ConfigKey {
+        path: "models.*.provider.require_parameters",
+        area: "models",
+        class: EffectClass::Live,
+        rows: |config| model_provider_rows(config, ProviderLeaf::RequireParameters),
+    },
+];
 
 const SESSION_KEYS: &[ConfigKey] = &[
     ConfigKey {
@@ -1491,7 +1601,7 @@ fn split_row(area: &str, path: &str, config: &LoadedConfig) -> (Vec<String>, Str
             if let Some((name, tail)) =
                 instance(path, "models.", config.models.keys().map(String::as_str))
             {
-                return (vec![name.to_owned()], tail.to_owned());
+                return (vec![name.to_owned()], key_leaf(tail, &["provider"]));
             }
         }
         // The two directions of one conversation, each in its own box: the
@@ -2176,6 +2286,13 @@ workspace = "Test Slack"
 [models."glm-5.3-flash"]
 auto_compact_window = 1024
 
+[models."glm-5.3-flash".provider]
+sort = "price"
+order = ["deepinfra", "together"]
+quantizations = ["fp8"]
+allow_fallbacks = false
+require_parameters = true
+
 [handoff]
 enabled = true
 at_percent = 80
@@ -2397,6 +2514,10 @@ models = ["m"]
              \"P2\"\npath = \"/tmp/p2\"\n[orgs.projects.handoff]\nzzz_unknown = 1\n"
         ));
         let models = accepted_fields(&format!("{BASE}\n[models.\"m\"]\nzzz_unknown = 1\n"));
+        // The routing table is nested inside a model, so its own probe names
+        // the fields it accepts.
+        let model_provider_routing =
+            accepted_fields(&format!("{BASE}\n[models.\"m\".provider]\nzzz_unknown = 1\n"));
         let handoff = accepted_fields(&format!("{BASE}\n[handoff]\nzzz_unknown = 1\n"));
         let dictate = accepted_fields(&format!("{BASE}\n[dictate]\nzzz_unknown = 1\n"));
         let tts = accepted_fields(&format!("{BASE}\n[tts]\nzzz_unknown = 1\n"));
@@ -2416,7 +2537,7 @@ models = ["m"]
 
         assert_eq!(
             models.iter().map(String::as_str).collect::<Vec<_>>(),
-            ["auto_compact_window"],
+            ["auto_compact_window", "provider"],
             "the model table's fields moved",
         );
 
@@ -2429,6 +2550,10 @@ models = ["m"]
                 "accounts" => accepted.extend(account_names_from(&accounts)),
                 "models" => {
                     accepted.insert("models.*.auto_compact_window".to_owned());
+                    accepted.extend(provider_routing_names(
+                        &model_provider_routing,
+                        "models.*.provider.",
+                    ));
                 }
                 "handoff" => accepted.extend(handoff_names(&handoff, "handoff.")),
                 "dictate" => {
@@ -2551,6 +2676,12 @@ models = ["m"]
             .collect()
     }
 
+    /// One routing table's catalogue leaves, prefixed into its concrete key
+    /// paths.
+    fn provider_routing_names(block: &BTreeSet<String>, prefix: &str) -> Vec<String> {
+        block.iter().map(|field| format!("{prefix}{field}")).collect()
+    }
+
     fn handoff_names(handoff: &BTreeSet<String>, prefix: &str) -> Vec<String> {
         handoff.iter().map(|field| format!("{prefix}{field}")).collect()
     }
@@ -2616,6 +2747,99 @@ models = ["m"]
         check("connectors", "slack.Test Slack.token", "token", &["slack", "Test Slack"]);
         check("server", "browser.fps", "fps", &["browser"]);
         check("usage", "usage.poll_seconds", "poll_seconds", &[]);
+        check(
+            "models",
+            "models.glm-5.3-flash.provider.quantizations",
+            "quantizations",
+            &["glm-5.3-flash"],
+        );
+        check(
+            "models",
+            "models.glm-5.3-flash.provider.require_parameters",
+            "require_parameters",
+            &["glm-5.3-flash"],
+        );
+    }
+
+    /// **The model provider table is one addressable surface with five
+    /// keys.** The index lists every pattern, `settings__get` resolves a
+    /// concrete path to the block's own value and edit control, and a
+    /// changed block is reported live - the forward leg reads it on its
+    /// next request.
+    #[test]
+    fn the_model_provider_catalogue_carries_the_five_keys() {
+        let config = load(EVERY_KEY);
+        let document = document(&config);
+        let text = index_text(&config, &document, "TestOrg", "proj");
+        for pattern in [
+            "models.*.provider.sort",
+            "models.*.provider.order",
+            "models.*.provider.quantizations",
+            "models.*.provider.allow_fallbacks",
+            "models.*.provider.require_parameters",
+        ] {
+            assert!(
+                text.lines().any(|line| line.trim_start().starts_with(&format!("{pattern}  "))),
+                "{pattern} is missing from the index: {text}",
+            );
+        }
+
+        // Every one of the five rows carries the value the fixture sets,
+        // the edit kind that value's shape implies, and the live class a
+        // forward's next request reads it under.
+        let quantizations = target(&document, "models.glm-5.3-flash.provider.quantizations")
+            .expect("the quantizations row");
+        assert_eq!(quantizations.pattern, "models.*.provider.quantizations");
+        assert_eq!(quantizations.current, json!(["fp8"]));
+        assert_eq!(quantizations.edit.kind, EditKind::List);
+        assert_eq!(
+            quantizations.class,
+            EffectClass::Live,
+            "a forward reads it on its next request",
+        );
+
+        let sort = target(&document, "models.glm-5.3-flash.provider.sort").expect("sort row");
+        assert_eq!(sort.current, json!("price"));
+        assert_eq!(
+            sort.edit.kind,
+            EditKind::String,
+            "sort is free text; the router owns its values"
+        );
+        assert_eq!(sort.edit.allowed, Vec::<String>::new());
+        assert_eq!(sort.class, EffectClass::Live);
+
+        let order = target(&document, "models.glm-5.3-flash.provider.order").expect("order row");
+        assert_eq!(order.current, json!(["deepinfra", "together"]));
+        assert_eq!(
+            order.edit.kind,
+            EditKind::List,
+            "order is a list of provider slugs, as free of forge values as sort",
+        );
+        assert_eq!(order.edit.allowed, Vec::<String>::new());
+        assert_eq!(order.class, EffectClass::Live);
+
+        let fallbacks = target(&document, "models.glm-5.3-flash.provider.allow_fallbacks")
+            .expect("the fallback row");
+        assert_eq!(fallbacks.current, json!(false));
+        assert_eq!(fallbacks.edit.kind, EditKind::Bool);
+        assert_eq!(fallbacks.class, EffectClass::Live);
+
+        let require = target(&document, "models.glm-5.3-flash.provider.require_parameters")
+            .expect("the require_parameters row");
+        assert_eq!(require.current, json!(true));
+        assert_eq!(require.edit.kind, EditKind::Bool);
+        assert_eq!(require.class, EffectClass::Live);
+
+        // A changed block is a live reload, never a next-session one: the
+        // gateway's forward reads the published map.
+        let changed = EVERY_KEY.replace("allow_fallbacks = false", "allow_fallbacks = true");
+        let reload = diff(&config, &load(&changed));
+        let path = "models.glm-5.3-flash.provider.allow_fallbacks";
+        assert!(reload.changed.iter().any(|changed| changed == path), "{path} is live: {reload:?}");
+        assert!(
+            !reload.restart_only.iter().any(|path| path.contains(".provider.")),
+            "provider routing needs no restart: {reload:?}",
+        );
     }
 
     /// **Two orgs keep their own headers.** The org's own rows carry no

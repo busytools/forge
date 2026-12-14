@@ -103,6 +103,10 @@ forge-browser = { workspace = true }
 # scoped `cargo nextest run -p forge-server` (no --all-features) compiles
 # them the way a workspace build already does.
 forge-server = { path = ".", features = ["testing"] }
+# The OpenRouter call record is a `debug` on the gateway's forward target;
+# the default-directive test drives that crate's own emitting site rather
+# than a target written in the test.
+forge-gateway = { workspace = true, features = ["testing"] }
 # The surface's equivalence tests read a seeded workspace, so they need
 # `Workspace::testing_stub`, its seeding helpers, and the `forge.toml`
 # fixture `Workspace::new_for_test` builds from a tempdir.
