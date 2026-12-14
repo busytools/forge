@@ -839,11 +839,16 @@ fn start_subsystems(workspace: &Arc<Workspace>) {
     // drive instead of report.
     workspace.start_chase_sweep();
 
-    // Start the drive: every ~60s an orchestrator that has stopped with work on
-    // the board is nudged with the board's facts and one ask - continue,
-    // hand off, or say why not - at most once per 30 minutes per project.
-    // A wait on the user never drives an agent, and delivery never wakes
-    // a sleeping session.
+    // Start the drive: every ~60s a stopped, live orchestrator is nudged with
+    // the board's facts - rows waiting on the user, on another row and on a
+    // resource, its own blockers (up to three subjects per fact; the holder
+    // shown for a user, dependency or resource row a thread owns), an in-flight
+    // row no live owner is moving - and one ask: continue, hand off, answer,
+    // advance, re-surface, or raise as a user ask, never merely annotated. A
+    // live thread holding an unparked, unsnoozed user wait or an unparked
+    // orchestrator answer wait is nudged to message its orchestrator once that
+    // orchestrator's session is running; a sleeping session is never woken. At
+    // most once per claim per 30 minutes.
     workspace.start_drive();
 
     // Start the Gotify subsystem when configured with at least one

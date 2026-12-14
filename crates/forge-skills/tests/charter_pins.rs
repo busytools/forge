@@ -462,9 +462,11 @@ fn the_orchestrator_charter_requires_the_stage_skill_and_the_dispatch_list() {
         ),
         (
             "except a hand-over wait (a `kind: orchestrator` wait with no question), \
-             which is not a question - leave it waiting; complete the row at the cut's \
-             merge, or cancel it with the close's verdict (a completed row with no \
-             children and no epic above it is deleted then)",
+             which is not a question - leave it waiting; report it held; advance every \
+             unparked dependency or resource wait - move its blocker or resource, or say \
+             why it stays; complete the hand-over row at the cut's merge, or cancel it with \
+             the close's verdict (a completed row with no children and no epic above it is \
+             deleted then)",
             "a hand-over wait is not a question the sweep answers",
         ),
         (
@@ -1577,6 +1579,98 @@ fn the_charter_delegates_live_mutations_and_substantive_evaluation() {
              {clause}",
         );
     }
+}
+
+/// The zero-waits standing goal ships beside the board sweep, with the
+/// accountability rule it carries: the waiting set is the orchestrator's work
+/// queue, an unparked user ask is re-surfaced with its recommendation, due and
+/// default until it clears, a look carries no recommendation, and a blocked
+/// row is never a parking spot.
+#[test]
+fn the_charter_carries_the_zero_waits_goal() {
+    for (clause, why) in [
+        (
+            "**The standing goal is a board with zero rows waiting on you and zero rows \
+             waiting on the user - the board always moves.**",
+            "the standing goal in the user's words",
+        ),
+        (
+            "Zero means no wait sits unattended",
+            "the goal's meaning: an owed ask or look is expected, not an unattended wait",
+        ),
+        (
+            "a hand-over wait is expected while its cut is open",
+            "the expected open wait the zero-rows goal must not read as unattended",
+        ),
+        (
+            "answers every unparked orchestrator answer wait",
+            "an orchestrator answer wait is answered",
+        ),
+        (
+            "advances every unparked dependency and resource wait",
+            "the waiting set is the work queue",
+        ),
+        (
+            "holds every hand-over wait to its cut's merge or close",
+            "a hand-over wait is held, not answered",
+        ),
+        (
+            "re-surfaces every unparked, unsnoozed user ask until it clears",
+            "an unparked user ask is re-surfaced",
+        ),
+        (
+            "An ask on the user carries a one-word recommendation in its `detail` when one \
+             exists, a `due` and a non-approve `default`",
+            "the user ask's shape",
+        ),
+        (
+            "a look carries the `due` and default and no recommendation",
+            "a look carries a deadline but no recommendation",
+        ),
+        ("a parked wait is left alone", "a parked wait is not re-surfaced"),
+        (
+            "Present the user's open asks together in your report line, one item per ask, \
+             and keep each ask on its own board row",
+            "the batch rule",
+        ),
+        (
+            "A hand-over wait shows its cut moving, never merely parked.",
+            "a hand-over wait shows movement",
+        ),
+        (
+            "**A thread holds exactly one row it is actively acting on**, its epic or a \
+             single row, and moves only when that work can move; a blocked row is never a \
+             parking spot.",
+            "the accountability rule",
+        ),
+        (
+            "When the wait is the user's, the thread hands the ask to you",
+            "the thread hands a user ask over",
+        ),
+        (
+            "every unparked, unsnoozed waiting row is answered, advanced, re-surfaced or \
+             raised as a user ask, never merely annotated; a hand-over wait is held only to \
+             its cut's merge or close",
+            "the drive's demand in the sweep paragraph",
+        ),
+        (
+            "A thread whose row waits on your answer or on the user messages its orchestrator \
+             with `agents__send_message` in the same turn rather than sitting idle - a waiting \
+             state is never a resting state.",
+            "the blocked thread reaches out rather than sitting",
+        ),
+    ] {
+        assert!(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
+            "the charter does not carry the zero-waits goal ({why}): {clause}",
+        );
+    }
+    assert!(
+        !DEFAULT_ORCHESTRATOR_CHARTER.contains(
+            "It never speaks for a project whose only claim on you is a wait on the user"
+        ),
+        "the old exclusion is retired: a user wait is now the drive's to name",
+    );
 }
 
 /// A cut's whole workflow is named in the charter, stage by stage: the

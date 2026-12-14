@@ -9,14 +9,34 @@
 //! - a row waits on the orchestrator's answer, hands a cut over to it (custody
 //!   held to the cut's merge or close), or waits on a row the orchestrator owns
 //!   (the blocker is the orchestrator's);
+//! - a row waits on the user, on another row or on a resource (the waiting set
+//!   is the orchestrator's work queue: every wait whose wait states a kind is
+//!   answered, advanced or handed into an ask; a row with no stated kind is
+//!   left to the board, the facts name up to DRIVE_NAMES subjects of each kind
+//!   and count the rest, a parked wait and a dependency whose chain ends on a
+//!   user wait are skipped, and an orchestrator-answer fact carries no
+//!   holder);
+//! - an in-flight row has not moved and no one will move it (its thread is
+//!   failed or absent, or nobody owns it);
 //! - a live thread holds no row (feed it or despawn it);
 //! - a live thread's turn ended with a row it owns not moving (name the
 //!   stall).
 //!
-//! The nudge carries those facts and one ask: continue, hand off, or say
-//! why not. It is never sent for a project whose only claim on the orchestrator is
-//! a wait on the user - an ask and a look are the user's to give, and no
-//! agent chases them.
+//! The nudge carries those facts and one ask: move each now - continue it, hand
+//! it to a thread, answer, advance, re-surface, withdraw or park a wait, or
+//! raise a blocked row as a user ask - and say why for any that stays. Every
+//! unparked, unsnoozed waiting row is answered, advanced, re-surfaced or raised
+//! as a user ask, never merely annotated; a hand-over wait is held only to its
+//! cut's merge or close. A wait on the user is a claim like
+//! any other: the drive names it so the orchestrator re-surfaces it at its next
+//! sweep or says why it stays.
+//!
+//! A live thread holding a wait on the orchestrator's answer or on the user is
+//! nudged directly, in a turn of its own, to message its orchestrator rather
+//! than sit idle - a waiting state is never a resting state. The reach-out
+//! waits for a pooled orchestrator session: with none to receive it the turn is
+//! wasted, so that project's thread clocks keep until the orchestrator's next
+//! start.
 //!
 //! Caps: one outstanding nudge per project - the same claim is never
 //! re-sent, and a CHANGED claim waits out [`DRIVE_MIN_GAP_SECS`] so a
@@ -49,6 +69,10 @@ pub const DRIVE_MIN_GAP_SECS: u64 = 30 * 60;
 /// stays one screen.
 const DRIVE_NAMES: usize = 3;
 
+/// How many thread reach-outs one pass may deliver: a burst of waiting
+/// threads is served over ticks, so the first few cannot starve the rest.
+const DRIVE_THREAD_NUDGES_PER_PASS: usize = 3;
+
 /// How long an acknowledgement may stand unanswered before the orchestrator is
 /// told the person marked it seen and forgot it, and before the board
 /// draws the card as forgotten.
@@ -58,8 +82,10 @@ pub const FORGOTTEN_ACK_SECS: u64 = 4 * 3_600;
 /// carry one.
 const REASK_PERIOD_SECS: u64 = 30 * 60;
 
-/// One orchestrator's drive clock, held in memory so a restart re-arms every orchestrator.
-#[derive(Debug, Clone, Copy, Default)]
+/// One seat's drive clock, held in memory so a restart re-arms every seat.
+/// The map is keyed by seat slot and carries the orchestrator's clock plus
+/// each waiting thread's while it holds a reach-out.
+#[derive(Debug, Clone, Default)]
 pub(crate) struct DriveClock {
     /// When the last nudge landed. `None` means nothing is outstanding and
     /// the next claim may speak at once.
@@ -67,6 +93,25 @@ pub(crate) struct DriveClock {
     /// A digest of the claims the outstanding nudge named. While it is
     /// unchanged, the nudge is already outstanding and says nothing new.
     pub(crate) last_claim: Option<u64>,
+    /// The occupant the outstanding nudge was sent to. A `/new` or a
+    /// resume lands a new session id, and the new occupant has not seen
+    /// the claim the old one was sent.
+    pub(crate) last_occupant: Option<forge_primitives::SessionId>,
+    /// Whether the last accepted delivery was held for the successor that
+    /// runs it: that successor already carries the words, so an occupant
+    /// change after it must not re-arm the same claim. Cleared when the
+    /// held prompt is drained to its successor or settled unrun, matched by
+    /// [`Self::last_uuid`].
+    pub(crate) last_delivery_held: bool,
+    /// The prompt id the drive stamped before dispatching its last delivery,
+    /// matched by a drain or settle of that prompt. The next dispatch
+    /// overwrites it whether or not the delivery was accepted.
+    pub(crate) last_uuid: Option<String>,
+    /// The prompt id [`Self::last_delivery_held`]'s successor drained inside
+    /// the delivery itself, before the accepted write ran. That write merges
+    /// rather than overwrites when it sees this id, so the carrier's occupant
+    /// and answered hold survive it; cleared once it has.
+    pub(crate) last_carried: Option<String>,
     /// Whether the last delivery attempt failed, so a failure episode is
     /// logged once rather than on every retry tick.
     pub(crate) failing: bool,
@@ -97,12 +142,80 @@ enum BlockedOnOrchestrator {
     HandOver { waiting: String },
 }
 
+/// One row waiting on the person: its subject, the named default its
+/// deadline runs when it passes, whether the wait is the row's own look
+/// rather than an ask, whether it is a verification wait under no gate (a
+/// stale park), and the thread holding it, for a fact that names its owner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct UserWait {
+    subject: String,
+    default: Option<DefaultIfIgnored>,
+    look: bool,
+    stale_park: bool,
+    holder: Option<String>,
+}
+
+/// The thread label holding a row, for a fact that names its owner: a row
+/// the orchestrator holds, or one held by nobody, names none.
+fn holder(task: &forge_primitives::tasks::Task) -> Option<String> {
+    task.owner
+        .as_ref()
+        .filter(|owner| !owner.is_orchestrator())
+        .map(|owner| owner.label().to_owned())
+}
+
+/// One row waiting on another row: the waiting row's subject, its blocker's
+/// subject, and the thread holding the waiting row, for a fact that names
+/// its owner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DependencyWait {
+    waiting: String,
+    blocker: String,
+    holder: Option<String>,
+}
+
+/// One row waiting on a resource: its subject and the thread holding it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResourceWait {
+    subject: String,
+    holder: Option<String>,
+}
+
+/// Why a live thread is reached out to: its row waits on the orchestrator's
+/// answer, on the user's ask, on the user's look, or on a stale park.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReachOutKind {
+    OrchestratorAnswer,
+    UserAsk,
+    UserLook,
+    StalePark,
+}
+
+/// One live thread's waiting row that it should reach out about: a wait on
+/// the orchestrator's answer, on the user's ask, on the user's look, or on a
+/// stale park. A waiting state is never a resting state - the holder messages
+/// its orchestrator rather than sitting idle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ThreadReachOut {
+    slot: SessionSlot,
+    subject: String,
+    kind: ReachOutKind,
+}
+
 /// What the board owes a stopped orchestrator, as the nudge states it.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct Claims {
     owned_running: Vec<String>,
     ready: Vec<String>,
     blocked_on_orchestrator: Vec<BlockedOnOrchestrator>,
+    /// Rows waiting on the person, with the wait's named default.
+    waiting_on_user: Vec<UserWait>,
+    /// Rows waiting on another row, each with the thread holding it.
+    waiting_on_dependency: Vec<DependencyWait>,
+    /// Rows waiting on a resource, each with the thread holding it.
+    waiting_on_resource: Vec<ResourceWait>,
+    /// In-flight rows with no live owner untouched past the stall window.
+    unmoved_rows: Vec<String>,
     stopped_threads: Vec<String>,
     stalled_threads: Vec<crate::board::StalledThread>,
 }
@@ -112,6 +225,10 @@ impl Claims {
         self.owned_running.is_empty()
             && self.ready.is_empty()
             && self.blocked_on_orchestrator.is_empty()
+            && self.waiting_on_user.is_empty()
+            && self.waiting_on_dependency.is_empty()
+            && self.waiting_on_resource.is_empty()
+            && self.unmoved_rows.is_empty()
             && self.stopped_threads.is_empty()
             && self.stalled_threads.is_empty()
     }
@@ -140,6 +257,24 @@ impl Claims {
                     format!("blocked-hand-over:{waiting}")
                 }
             });
+        }
+        for wait in &self.waiting_on_user {
+            parts.push(format!(
+                "waiting-user:{}:{:?}:{}:{}:{:?}",
+                wait.subject, wait.default, wait.look, wait.stale_park, wait.holder
+            ));
+        }
+        for wait in &self.waiting_on_dependency {
+            parts.push(format!(
+                "waiting-dependency:{}:{}:{:?}",
+                wait.waiting, wait.blocker, wait.holder
+            ));
+        }
+        for wait in &self.waiting_on_resource {
+            parts.push(format!("waiting-resource:{}:{:?}", wait.subject, wait.holder));
+        }
+        for subject in &self.unmoved_rows {
+            parts.push(format!("unmoved:{subject}"));
         }
         for label in &self.stopped_threads {
             parts.push(format!("stopped:{label}"));
@@ -202,6 +337,86 @@ impl Claims {
                 pairs.join(", ")
             ));
         }
+        if !self.waiting_on_user.is_empty() {
+            let shown: Vec<String> = self
+                .waiting_on_user
+                .iter()
+                .take(DRIVE_NAMES)
+                .map(|wait| {
+                    let flavor = if wait.stale_park {
+                        "stale park"
+                    } else if wait.look {
+                        "look"
+                    } else {
+                        "ask"
+                    };
+                    let default = wait
+                        .default
+                        .map(|default| format!(", default: {}", default.as_str()))
+                        .unwrap_or_default();
+                    let held = wait
+                        .holder
+                        .as_deref()
+                        .map(|label| format!(", held by {label}"))
+                        .unwrap_or_default();
+                    format!("\"{}\" ({flavor}{default}{held})", wait.subject)
+                })
+                .collect();
+            let rest = self.waiting_on_user.len().saturating_sub(DRIVE_NAMES);
+            let more = if rest == 0 { String::new() } else { format!(" and {rest} more") };
+            facts.push(format!(
+                "{} row{} waiting on the user ({}{more})",
+                self.waiting_on_user.len(),
+                if self.waiting_on_user.len() == 1 { "" } else { "s" },
+                shown.join(", "),
+            ));
+        }
+        if !self.waiting_on_dependency.is_empty() {
+            let shown: Vec<String> = self
+                .waiting_on_dependency
+                .iter()
+                .take(DRIVE_NAMES)
+                .map(|wait| {
+                    let held_by = wait
+                        .holder
+                        .as_deref()
+                        .map(|label| format!(" (held by {label})"))
+                        .unwrap_or_default();
+                    format!("\"{}\" on \"{}\"{held_by}", wait.waiting, wait.blocker)
+                })
+                .collect();
+            let rest = self.waiting_on_dependency.len().saturating_sub(DRIVE_NAMES);
+            let more = if rest == 0 { String::new() } else { format!(" and {rest} more") };
+            facts.push(format!(
+                "{} row{} waiting on another row ({}{more})",
+                self.waiting_on_dependency.len(),
+                if self.waiting_on_dependency.len() == 1 { "" } else { "s" },
+                shown.join(", "),
+            ));
+        }
+        if !self.waiting_on_resource.is_empty() {
+            let shown: Vec<String> = self
+                .waiting_on_resource
+                .iter()
+                .take(DRIVE_NAMES)
+                .map(|wait| {
+                    let held_by = wait
+                        .holder
+                        .as_deref()
+                        .map(|label| format!(" (held by {label})"))
+                        .unwrap_or_default();
+                    format!("\"{}\"{held_by}", wait.subject)
+                })
+                .collect();
+            let rest = self.waiting_on_resource.len().saturating_sub(DRIVE_NAMES);
+            let more = if rest == 0 { String::new() } else { format!(" and {rest} more") };
+            facts.push(format!(
+                "{} row{} waiting on a resource ({}{more})",
+                self.waiting_on_resource.len(),
+                if self.waiting_on_resource.len() == 1 { "" } else { "s" },
+                shown.join(", "),
+            ));
+        }
         if !self.stopped_threads.is_empty() {
             let labels: Vec<String> =
                 self.stopped_threads.iter().take(DRIVE_NAMES).cloned().collect();
@@ -237,11 +452,23 @@ impl Claims {
                 shown.join(", "),
             ));
         }
+        if !self.unmoved_rows.is_empty() {
+            facts.push(format!(
+                "{} row{} in flight and not moving ({})",
+                self.unmoved_rows.len(),
+                if self.unmoved_rows.len() == 1 { "" } else { "s" },
+                named(&self.unmoved_rows),
+            ));
+        }
         format!(
             "task board: \"{project}\" is stopped with work on the board. Facts: {}. One ask: \
-             continue one of these now, hand it to a thread, or say why the project should stay \
-             stopped.",
-            facts.join("; "),
+             move every one of these now - continue it, hand it to a thread, answer an \
+             orchestrator wait, advance a dependency or resource wait, re-surface, withdraw or \
+             park a user wait, or raise a blocked row as a user ask with `tasks__wait` \
+             `kind: user` - and say why for any that stays. Every unparked, unsnoozed \
+             waiting row is answered, advanced, re-surfaced or raised as a user ask, never \
+             merely annotated; a hand-over wait is held only to its cut's merge or close.",
+            facts.join("; ")
         )
     }
 }
@@ -255,9 +482,15 @@ fn whole_secs(at: SystemTime) -> SystemTime {
 }
 
 impl Workspace {
-    /// What the board owes `orchestrator` right now. A wait on the user is not in
-    /// this set: a decision or a look is the user's to give, and a project
-    /// whose only claim is one is never driven.
+    /// What the board owes `orchestrator` right now. Every waiting row whose
+    /// wait states a kind is in this set by that kind: a wait on the user is
+    /// named so the orchestrator re-surfaces it or says why it stays, and a
+    /// dependency or resource wait is answered or advanced. A row with no
+    /// stated kind is left to the board. The facts name up to [`DRIVE_NAMES`]
+    /// subjects of each kind and count the rest; a parked wait is skipped, a
+    /// snoozed user wait is quiet, a dependency row whose chain ends on a
+    /// user wait is skipped, and an orchestrator-answer fact carries no
+    /// holder.
     fn claims_on(&self, orchestrator: &SessionSlot, now: SystemTime) -> Claims {
         let tasks = self.tasks_for_project(orchestrator.project());
         let mut claims = Claims::default();
@@ -289,8 +522,68 @@ impl Workspace {
                         .push(BlockedOnOrchestrator::HandOver { waiting: task.subject.clone() });
                 }
             }
+            // Every waiting row whose wait states a kind is named by it, so
+            // the nudge demands movement on each: a user wait is re-surfaced,
+            // and a dependency or resource wait is answered or advanced. A
+            // row with no stated kind is left to the board.
             if task.status == TaskStatus::Waiting
-                && let Some(blocker_id) = task.waiting_on.as_ref().and_then(|wait| wait.on.as_ref())
+                && let Some(wait) = task.waiting_on.as_ref()
+                && !wait.parked
+            {
+                match wait.kind {
+                    Some(WaitingKind::User) => {
+                        // A snoozed ask is quiet: the person deferred it, so
+                        // the orchestrator is not asked to move it.
+                        if !crate::tasks::snooze_active(wait, task.updated_at, now) {
+                            // The look is the row's own gate; a verification
+                            // wait under no gate is a stale park, not a look.
+                            let look = crate::tasks::parked_on_look(task);
+                            claims.waiting_on_user.push(UserWait {
+                                subject: task.subject.clone(),
+                                default: wait.due.map(|due| due.default),
+                                look,
+                                stale_park: wait.verification && !look,
+                                holder: holder(task),
+                            });
+                        }
+                    }
+                    Some(WaitingKind::Dependency) => {
+                        if let Some(blocker_id) = wait.on.as_ref()
+                            && let Some(blocker) =
+                                tasks.iter().find(|blocker| blocker.id == *blocker_id)
+                            // A dependency on a live row the orchestrator owns is
+                            // already named by the sharper blocked-on-yours claim.
+                            && (blocker.owner.as_ref() != Some(orchestrator)
+                                || blocker.status.is_terminal())
+                            // A chain that ends on the user is not the
+                            // orchestrator's to end; the user wait at its end is
+                            // named on its own account.
+                            && !crate::tasks::chain_waits_on_user(task, |id| {
+                                tasks.iter().find(|candidate| candidate.id == *id)
+                            })
+                        {
+                            claims.waiting_on_dependency.push(DependencyWait {
+                                waiting: task.subject.clone(),
+                                blocker: blocker.subject.clone(),
+                                holder: holder(task),
+                            });
+                        }
+                    }
+                    Some(WaitingKind::Resource) => {
+                        claims.waiting_on_resource.push(ResourceWait {
+                            subject: task.subject.clone(),
+                            holder: holder(task),
+                        });
+                    }
+                    // Orchestrator waits are claimed above with the shape that
+                    // says how the orchestrator answers them.
+                    _ => {}
+                }
+            }
+            if task.status == TaskStatus::Waiting
+                && let Some(wait) = task.waiting_on.as_ref()
+                && !wait.parked
+                && let Some(blocker_id) = wait.on.as_ref()
                 && let Some(blocker) = tasks.iter().find(|blocker| blocker.id == *blocker_id)
                 && blocker.owner.as_ref() == Some(orchestrator)
                 && !blocker.status.is_terminal()
@@ -310,7 +603,266 @@ impl Workspace {
         claims.stopped_threads = self.unaccounted(orchestrator.project());
         claims.stalled_threads =
             self.stalled_threads(orchestrator.project(), now, crate::board::STALLED_THREAD_SECS);
+        claims.unmoved_rows =
+            self.unmoved_rows(orchestrator.project(), now, crate::board::STALLED_THREAD_SECS);
         claims
+    }
+
+    /// The reach-outs live threads owe: rows they own that wait on the
+    /// orchestrator's answer, on the user's ask, on the user's look, or on a
+    /// stale park. A snoozed user wait is quiet, like a parked one.
+    fn thread_reach_outs(&self, project: &str, now: SystemTime) -> Vec<ThreadReachOut> {
+        self.tasks_for_project(project)
+            .into_iter()
+            .filter(|task| task.status == TaskStatus::Waiting)
+            .filter_map(|task| {
+                let wait = task.waiting_on.as_ref()?;
+                if wait.parked {
+                    return None;
+                }
+                let owner = task.owner.as_ref()?;
+                if owner.is_orchestrator() {
+                    return None;
+                }
+                let answer_wait = crate::tasks::orchestrator_answer_wait(&task);
+                let kind = match wait.kind? {
+                    WaitingKind::User => {
+                        // A deferral is quiet: nothing is asked of the holder
+                        // until the snooze passes.
+                        if crate::tasks::snooze_active(wait, task.updated_at, now) {
+                            return None;
+                        }
+                        // The look is the row's own gate; a verification
+                        // wait under no gate is a stale park, not a look.
+                        let look = crate::tasks::parked_on_look(&task);
+                        if look {
+                            ReachOutKind::UserLook
+                        } else if wait.verification {
+                            ReachOutKind::StalePark
+                        } else {
+                            ReachOutKind::UserAsk
+                        }
+                    }
+                    WaitingKind::Orchestrator if answer_wait => ReachOutKind::OrchestratorAnswer,
+                    _ => return None,
+                };
+                Some(ThreadReachOut { slot: owner.clone(), subject: task.subject.clone(), kind })
+            })
+            .collect()
+    }
+
+    /// Nudge the live threads holding an orchestrator or user wait: the
+    /// holder reaches its orchestrator with its own tools rather than
+    /// sitting idle. A thread is only reached when its orchestrator can
+    /// receive the message - with no pooled orchestrator session the turn
+    /// would be wasted, so that project's thread clocks wait for the
+    /// orchestrator's next start. One outstanding message per claim, and a
+    /// changed claim waits out [`DRIVE_MIN_GAP_SECS`] - the orchestrator's
+    /// own caps - and at most [`DRIVE_THREAD_NUDGES_PER_PASS`] threads are
+    /// served in one pass, so a burst is spread over ticks rather than
+    /// starving later slots.
+    fn nudge_thread_reach_outs(
+        &self,
+        deliver: &dyn Deliver,
+        orchestrator: &SessionSlot,
+        now: SystemTime,
+    ) -> usize {
+        if !self.session_is_pooled(orchestrator) {
+            // The holder's only instruction is to message its orchestrator; with no
+            // orchestrator session to receive it the turn is wasted, so the clocks
+            // wait for the orchestrator's next start.
+            self.drive_clocks.lock().retain(|slot, _| {
+                slot.is_orchestrator() || slot.project() != orchestrator.project()
+            });
+            return 0;
+        }
+        let reach_outs = self.thread_reach_outs(orchestrator.project(), now);
+        let mut slots: Vec<SessionSlot> = Vec::new();
+        for reach_out in &reach_outs {
+            if !slots.contains(&reach_out.slot) {
+                slots.push(reach_out.slot.clone());
+            }
+        }
+        let will_run = self.thread_slots_will_run(orchestrator.project());
+        let mut delivered = 0;
+        for slot in &slots {
+            let rows: Vec<&ThreadReachOut> =
+                reach_outs.iter().filter(|reach_out| &reach_out.slot == slot).collect();
+            // A thread mid-turn is working, not sitting idle; a sleeping one
+            // is never woken. A registry row that will not run its row (a
+            // failed entry) is not nudged either, and neither is a registry
+            // row with no session behind it: only a seat a prompt can reach.
+            if !will_run.contains(slot)
+                || (self.domain_session_for(slot).is_none() && !self.has_agent_for(slot))
+            {
+                continue;
+            }
+            if self.domain_session_for(slot).is_some_and(|domain| domain.lock().turn_in_flight()) {
+                continue;
+            }
+            let occupant = self.occupant(slot);
+            let stamp = claim_stamp(
+                &rows
+                    .iter()
+                    .map(|row| format!("{:?}:{}", row.kind, row.subject))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+            let due = {
+                let mut clocks = self.drive_clocks.lock();
+                let clock = clocks.entry(slot.clone()).or_default();
+                if clock.last_occupant != occupant {
+                    let successor_carries = clock.last_delivery_held;
+                    let first_connect = clock.last_occupant.is_none();
+                    if successor_carries || first_connect {
+                        // The successor already carries the accepted delivery, or the
+                        // first Connected stamped the id of the occupant that ran it:
+                        // adopt the id without re-arming the claim.
+                        clock.last_occupant.clone_from(&occupant);
+                        clock.last_delivery_held = false;
+                    } else {
+                        *clock =
+                            DriveClock { last_occupant: occupant.clone(), ..DriveClock::default() };
+                    }
+                }
+                match clock.last_nudge {
+                    None => true,
+                    Some(at) => {
+                        clock.last_claim != Some(stamp) && age_secs(at, now) >= DRIVE_MIN_GAP_SECS
+                    }
+                }
+            };
+            if !due {
+                continue;
+            }
+            let text = if rows.len() == 1 {
+                let row = rows[0];
+                match row.kind {
+                    ReachOutKind::OrchestratorAnswer => format!(
+                        "task board: \"{}\" waits on your orchestrator's answer. Message \
+                         your orchestrator with `agents__send_message` about it now - a \
+                         waiting state is never a resting state - rather than sitting idle.",
+                        row.subject,
+                    ),
+                    ReachOutKind::UserAsk => format!(
+                        "task board: \"{}\" waits on the user. Message your orchestrator \
+                         with `agents__send_message` so it re-surfaces the ask to the user \
+                         - a waiting state is never a resting state - rather than sitting \
+                         idle.",
+                        row.subject,
+                    ),
+                    ReachOutKind::UserLook => format!(
+                        "task board: \"{}\" waits on the user's look. Message your \
+                         orchestrator with `agents__send_message` so it re-surfaces the look \
+                         to the user - a waiting state is never a resting state - rather than \
+                         sitting idle.",
+                        row.subject,
+                    ),
+                    ReachOutKind::StalePark => format!(
+                        "task board: \"{}\" waits on a stale park. Message your orchestrator \
+                         with `agents__send_message` so it clears the stale park - a waiting \
+                         state is never a resting state - rather than sitting idle.",
+                        row.subject,
+                    ),
+                }
+            } else {
+                let shown: Vec<String> = rows
+                    .iter()
+                    .take(DRIVE_NAMES)
+                    .map(|row| format!("\"{}\"", row.subject))
+                    .collect();
+                let rest = rows.len().saturating_sub(DRIVE_NAMES);
+                let more = if rest == 0 { String::new() } else { format!(" and {rest} more") };
+                format!(
+                    "task board: {} rows of yours are waiting ({}{more}). Message your \
+                     orchestrator with `agents__send_message` about them now - a waiting \
+                     state is never a resting state - rather than sitting idle.",
+                    rows.len(),
+                    shown.join(", "),
+                )
+            };
+            let uuid = forge_sdk::request_id::next_forged_prompt_id();
+            // **The id is stamped before the delivery.** A successor can be
+            // drained inside the delivery itself, and the drain matches on
+            // this id: without the stamp it would find no clock to answer.
+            {
+                let mut clocks = self.drive_clocks.lock();
+                clocks.entry(slot.clone()).or_default().last_uuid = Some(uuid.clone());
+            }
+            let delivery = deliver.to_seat_with_id(slot, &text, &uuid);
+            if delivery.accepted() {
+                let held = matches!(&delivery, Delivery::Held);
+                let occupant_after = self.occupant(slot);
+                let recovered = {
+                    let mut clocks = self.drive_clocks.lock();
+                    clocks.get_mut(slot).is_some_and(|clock| {
+                        // A mid-delivery drain already wrote the carrier and
+                        // answered the hold; the stale snapshot must not
+                        // overwrite either.
+                        let carried = clock.last_carried.as_deref() == Some(uuid.as_str());
+                        clock.last_nudge = Some(now);
+                        clock.last_claim = Some(stamp);
+                        clock.last_uuid = Some(uuid);
+                        if !carried {
+                            clock.last_delivery_held = held;
+                            clock.last_occupant = occupant_after.or(occupant.clone());
+                        }
+                        clock.last_carried = None;
+                        std::mem::replace(&mut clock.failing, false)
+                    })
+                };
+                delivered += 1;
+                tracing::debug!(
+                    target: "forge_workspace::drive",
+                    event_name = "drive_thread_nudged",
+                    slot = %slot.display(),
+                    waiting_rows = rows.len(),
+                    "nudged a thread holding a waiting row",
+                );
+                if recovered {
+                    tracing::info!(
+                        target: "forge_workspace::drive",
+                        event_name = "drive_recovered",
+                        slot = %slot.display(),
+                        "the drive reached the thread again",
+                    );
+                }
+                if delivered >= DRIVE_THREAD_NUDGES_PER_PASS {
+                    break;
+                }
+            } else if let Delivery::NoSession(reason) = delivery {
+                let first_failure = {
+                    let mut clocks = self.drive_clocks.lock();
+                    match clocks.get_mut(slot) {
+                        Some(clock) => !std::mem::replace(&mut clock.failing, true),
+                        None => true,
+                    }
+                };
+                if first_failure {
+                    tracing::warn!(
+                        target: "forge_workspace::drive",
+                        event_name = "drive_thread_not_delivered",
+                        slot = %slot.display(),
+                        %reason,
+                        "the drive's thread nudge could not be delivered; retrying each tick",
+                    );
+                }
+            }
+        }
+        // A thread with nothing waiting must not carry an old clock into its
+        // next wait.
+        self.drive_clocks.lock().retain(|clock_slot, _| {
+            clock_slot.is_orchestrator()
+                || clock_slot.project() != orchestrator.project()
+                || slots.contains(clock_slot)
+        });
+        delivered
+    }
+
+    /// The occupant of `slot`: a `/new` or a resume lands a new session id,
+    /// and the new occupant has not seen the claim the old one was sent.
+    pub(crate) fn occupant(&self, slot: &SessionSlot) -> Option<forge_primitives::SessionId> {
+        self.domain_session_for(slot).and_then(|domain| domain.lock().session_id.clone())
     }
 
     /// **The item lifecycle, on the same pass, in this order**: the deadline
@@ -487,6 +1039,10 @@ impl Workspace {
             // The asks' own clocks run whatever the orchestrator is doing: a
             // deadline default is the item's contract, not the orchestrator's.
             delivered += self.run_ask_lifecycle(deliver, &view, now);
+            // A live thread holding a wait on the orchestrator's answer or on
+            // the user reaches out itself rather than sitting idle. The
+            // reach-out itself waits for a pooled orchestrator session.
+            delivered += self.nudge_thread_reach_outs(deliver, &orchestrator, now);
             // Never wake a sleeping session: its next start reads the
             // board. Dropping the clock means that start is not met by an
             // old gap.
@@ -513,10 +1069,25 @@ impl Workspace {
             // sentence: the stalled fact's age moves every minute, and a
             // stamp over the text would turn one standing stall into a
             // fresh claim every half hour.
+            let occupant = self.occupant(&orchestrator);
             let stamp = claim_stamp(&claims.identity());
             let due = {
                 let mut clocks = self.drive_clocks.lock();
                 let clock = clocks.entry(orchestrator.clone()).or_default();
+                if clock.last_occupant != occupant {
+                    let successor_carries = clock.last_delivery_held;
+                    let first_connect = clock.last_occupant.is_none();
+                    if successor_carries || first_connect {
+                        // The successor already carries the accepted delivery, or the
+                        // first Connected stamped the id of the occupant that ran it:
+                        // adopt the id without re-arming the claim.
+                        clock.last_occupant.clone_from(&occupant);
+                        clock.last_delivery_held = false;
+                    } else {
+                        *clock =
+                            DriveClock { last_occupant: occupant.clone(), ..DriveClock::default() };
+                    }
+                }
                 match clock.last_nudge {
                     // Nothing outstanding: the next claim may speak at once.
                     None => true,
@@ -532,16 +1103,36 @@ impl Workspace {
             if !due {
                 continue;
             }
-            let delivery = deliver.to_seat(&orchestrator, &text);
+            let uuid = forge_sdk::request_id::next_forged_prompt_id();
+            // **The id is stamped before the delivery.** A successor can be
+            // drained inside the delivery itself, and the drain matches on
+            // this id: without the stamp it would find no clock to answer.
+            {
+                let mut clocks = self.drive_clocks.lock();
+                clocks.entry(orchestrator.clone()).or_default().last_uuid = Some(uuid.clone());
+            }
+            let delivery = deliver.to_seat_with_id(&orchestrator, &text, &uuid);
             // **A held nudge is accepted for the orchestrator's successor.**
             // The orchestrator was reached and the words run there, so the
             // clock moves as for any landing; only the failure arm holds it.
             if delivery.accepted() {
+                let held = matches!(&delivery, Delivery::Held);
+                let occupant_after = self.occupant(&orchestrator);
                 let recovered = {
                     let mut clocks = self.drive_clocks.lock();
                     clocks.get_mut(&orchestrator).is_some_and(|clock| {
+                        // A mid-delivery drain already wrote the carrier and
+                        // answered the hold; the stale snapshot must not
+                        // overwrite either.
+                        let carried = clock.last_carried.as_deref() == Some(uuid.as_str());
                         clock.last_nudge = Some(now);
                         clock.last_claim = Some(stamp);
+                        clock.last_uuid = Some(uuid);
+                        if !carried {
+                            clock.last_delivery_held = held;
+                            clock.last_occupant = occupant_after.or(occupant.clone());
+                        }
+                        clock.last_carried = None;
                         std::mem::replace(&mut clock.failing, false)
                     })
                 };
@@ -553,6 +1144,10 @@ impl Workspace {
                     owned_running = claims.owned_running.len(),
                     ready = claims.ready.len(),
                     blocked_on_orchestrator = claims.blocked_on_orchestrator.len(),
+                    waiting_on_user = claims.waiting_on_user.len(),
+                    waiting_on_dependency = claims.waiting_on_dependency.len(),
+                    waiting_on_resource = claims.waiting_on_resource.len(),
+                    unmoved_rows = claims.unmoved_rows.len(),
                     stopped_threads = claims.stopped_threads.len(),
                     stalled_threads = claims.stalled_threads.len(),
                     "nudged a stopped orchestrator",
@@ -627,7 +1222,9 @@ mod tests {
 
     use super::*;
     use crate::chase::{Deliver, Delivery};
-    use forge_primitives::tasks::{Task, TaskId, TaskStatus, Waiting, WaitingKind};
+    use forge_primitives::tasks::{
+        Snooze, SnoozeUntil, Task, TaskId, TaskStatus, Waiting, WaitingKind,
+    };
 
     const PROJECT: &str = "proj";
 
@@ -647,13 +1244,34 @@ mod tests {
         SessionSlot::orchestrator("TestOrg", PROJECT)
     }
 
-    /// `project`'s orchestrator seat behind a live session. The receiver must be
-    /// held for the stub to stay.
+    /// `project`'s orchestrator seat behind a live, pooled session. The
+    /// receiver must be held for the stub to stay.
     fn live_orchestrator_for(
         ws: &Workspace,
         project: &str,
     ) -> tokio::sync::mpsc::UnboundedReceiver<forge_primitives::AgentCommand> {
-        ws.install_testing_stub(&SessionSlot::orchestrator("TestOrg", project))
+        let slot = SessionSlot::orchestrator("TestOrg", project);
+        let rx = ws.install_testing_stub(&slot);
+        // The thread reach-outs gate on a pooled orchestrator. The pool's
+        // handle is never used by the drive, so a second stub stands in.
+        let (handle, _agent_rx) = Workspace::testing_stub_handle();
+        ws.pool.lock().insert(
+            slot,
+            crate::workspace::PooledAgent {
+                handle: Arc::new(handle),
+                account: forge_gateway::AccountKey("test".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "test-orchestrator".to_owned(),
+            },
+        );
+        rx
+    }
+
+    /// Put the orchestrator in a turn, so a pass's deliveries are the thread
+    /// reach-outs alone rather than the orchestrator's own claims.
+    fn orchestrator_in_turn(ws: &Workspace) {
+        ws.domain_session_for(&orchestrator()).expect("domain").lock().commit_turn();
     }
 
     fn live_orchestrator(
@@ -695,7 +1313,9 @@ mod tests {
         }
     }
 
-    fn live_thread(ws: &Workspace, label: &str) {
+    /// Register a live thread under `label` with `status` in its registry
+    /// entry.
+    fn insert_live_thread(ws: &Workspace, label: &str, status: forge_primitives::ThreadLiveness) {
         let key = ws
             .list_projects()
             .into_iter()
@@ -710,7 +1330,7 @@ mod tests {
                 charter: "charter".to_owned(),
                 slot: SessionSlot::thread("TestOrg", PROJECT, label),
                 session_id: None,
-                status: forge_primitives::ThreadLiveness::Running,
+                status,
                 spawned_at: epoch(0),
                 spawned_by: orchestrator(),
                 needs_tag: false,
@@ -720,6 +1340,31 @@ mod tests {
                 kick: None,
             },
         );
+    }
+
+    fn live_thread(ws: &Workspace, label: &str) {
+        insert_live_thread(ws, label, forge_primitives::ThreadLiveness::Running);
+    }
+
+    /// A row owned by `owner` waiting on the orchestrator's answer: the wait
+    /// a live thread is nudged to reach out about.
+    fn answer_wait(id: &str, owner: SessionSlot) -> Task {
+        let mut row = task(id, TaskStatus::Waiting, Some(owner));
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Orchestrator),
+            detail: None,
+            question: Some("ship it?".to_owned()),
+            on: None,
+            verification: false,
+            parked: false,
+            replan: false,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        row
     }
 
     #[derive(Default)]
@@ -833,7 +1478,32 @@ mod tests {
         let text = &seen[0].1;
         assert!(text.contains("1 row you hold in progress (\"subject t-1\")"), "{text}");
         assert!(text.contains("One ask:"), "the nudge carries one ask: {text}");
+        assert!(text.contains("move every one of these now"), "the demand clause: {text}");
         assert!(text.contains("say why"), "including the reason door: {text}");
+        assert!(
+            text.contains("say why for any that stays"),
+            "the ask lets nothing rest unwarranted: {text}",
+        );
+        assert!(
+            text.contains(
+                "answer an orchestrator wait, advance a dependency or resource wait, \
+                 re-surface, withdraw or park a user wait"
+            ),
+            "the ask names each wait's door: {text}",
+        );
+        assert!(text.contains("raised as a user ask"), "and the raise into an ask: {text}");
+        assert!(
+            text.contains(
+                "Every unparked, unsnoozed waiting row is answered, advanced, re-surfaced or \
+                 raised as a user ask, never merely annotated; a hand-over wait is held only \
+                 to its cut's merge or close"
+            ),
+            "the nudge states the standing obligation: {text}",
+        );
+        assert!(
+            !text.contains("in flight and not moving"),
+            "the orchestrator's own row is not one nobody will move: {text}",
+        );
     }
 
     /// A ready unowned row is the second cause: dispatch is the orchestrator's.
@@ -848,6 +1518,10 @@ mod tests {
         assert_eq!(pass(&ws, &deliver, 1_000), 1);
         let text = &deliver.seen.lock()[0].1;
         assert!(text.contains("1 ready and unowned (\"subject t-1\")"), "{text}");
+        assert!(
+            !text.contains("in flight and not moving"),
+            "an unowned pending row is backlog, not a row nobody will move: {text}",
+        );
     }
 
     /// A row waiting on the orchestrator's own row is the third: the blocker is the
@@ -879,6 +1553,29 @@ mod tests {
         assert_eq!(pass(&ws, &deliver, 1_000), 1);
         let text = &deliver.seen.lock()[0].1;
         assert!(text.contains("waiting on yours"), "{text}");
+        assert!(text.contains("\"subject t-waiter\" on \"subject t-blocker\""), "{text}");
+        assert!(
+            !text.contains("waiting on another row"),
+            "a live orchestrator row is the sharper blocked-on-yours claim, not a dependency: \
+             {text}",
+        );
+    }
+
+    /// **A dependency on a terminal row the orchestrator owns is named as a
+    /// dependency wait**, not as a blocked-on-yours claim: the blocker is
+    /// over, so the waiter is the orchestrator's to advance.
+    #[test]
+    fn a_waiter_on_a_terminal_orchestrator_blocker_is_named() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        ws.seed_test_task(task("t-blocker", TaskStatus::Completed, Some(orchestrator())));
+        waiting_on_row(&ws, "t-waiter", None, "t-blocker", None);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
+        let text = &deliver.seen.lock()[0].1;
+        assert!(text.contains("waiting on another row"), "{text}");
         assert!(text.contains("\"subject t-waiter\" on \"subject t-blocker\""), "{text}");
     }
 
@@ -918,6 +1615,10 @@ mod tests {
         assert!(text.contains("1 thread idle with a row that has not moved"), "{text}");
         assert!(text.contains("w-1 on \"subject t-1\""), "{text}");
         assert!(text.contains("untouched"), "{text}");
+        assert!(
+            !text.contains("in flight and not moving"),
+            "a live thread's row is the stall fact, not the unmoved fact: {text}",
+        );
     }
 
     /// **A standing stall is one claim.** The nudge names the age, which
@@ -1137,11 +1838,47 @@ mod tests {
         assert!(deliver.seen.lock().is_empty(), "a parked wait is not driven");
     }
 
-    /// **A wait on the user is not a cause.** A project whose only row is
-    /// a decision left for the user is never driven - the agent does not chase
-    /// that answer - and a look is the same.
+    /// **A parked dependency wait on an orchestrator row is not named as
+    /// blocked on the orchestrator.** The waiter was deferred by design; the
+    /// blocker is still the orchestrator's held row and is named as that.
     #[test]
-    fn a_wait_on_the_user_never_drives_the_orchestrator() {
+    fn a_parked_dependency_wait_on_an_orchestrator_row_is_not_named() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        ws.seed_test_task(task("t-blocker", TaskStatus::InProgress, Some(orchestrator())));
+        let mut waiter = task("t-waiter", TaskStatus::Waiting, None);
+        waiter.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Dependency),
+            detail: None,
+            on: Some(TaskId::from("t-blocker")),
+            verification: false,
+            parked: true,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(waiter);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "the held row still claims the orchestrator");
+        let text = &deliver.seen.lock()[0].1;
+        assert!(text.contains("1 row you hold in progress"), "{text}");
+        assert!(
+            !text.contains("waiting on yours"),
+            "a parked waiter is not named as blocked on the orchestrator: {text}",
+        );
+    }
+
+    /// **A wait on the user is a claim.** A decision left for the user and a
+    /// look owed are both named, with the ask's named default, so the
+    /// orchestrator re-surfaces each or says why it stays.
+    #[test]
+    fn a_wait_on_the_user_drives_the_orchestrator() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _rx = live_orchestrator(&ws);
@@ -1154,7 +1891,7 @@ mod tests {
             parked: false,
             replan: false,
             question: None,
-            due: None,
+            due: Some(deadline(5_000, DefaultIfIgnored::Escalate)),
             acknowledged_at: None,
             snoozed: None,
             expired_at: None,
@@ -1180,8 +1917,72 @@ mod tests {
         ws.seed_test_task(look);
         let deliver = Recording::default();
 
-        assert_eq!(pass(&ws, &deliver, 1_000), 0);
-        assert!(deliver.seen.lock().is_empty(), "no nudge for a wait on the user");
+        assert_eq!(pass(&ws, &deliver, 1_000), 1);
+        let text = &deliver.seen.lock()[0].1;
+        assert!(text.contains("2 rows waiting on the user"), "{text}");
+        assert!(text.contains("\"subject t-1\" (ask, default: escalate)"), "{text}");
+        assert!(text.contains("\"subject t-2\" (look)"), "{text}");
+    }
+
+    /// **A snoozed user wait is quiet.** The person's deferral is not a claim
+    /// on the orchestrator: the drive leaves it until the snooze passes.
+    #[test]
+    fn a_snoozed_user_wait_is_not_named() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        ws.seed_test_task(ask(
+            "t-1",
+            forge_primitives::tasks::AskKind::Decision,
+            None,
+            None,
+            Some(forge_primitives::tasks::Snooze {
+                until: forge_primitives::tasks::SnoozeUntil::At(epoch(2_000)),
+                since: epoch(0),
+            }),
+        ));
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 0, "a deferral is quiet");
+        assert!(
+            !deliver.seen.lock().iter().any(|(_, text)| text.contains("waiting on the user")),
+            "{:?}",
+            deliver.seen.lock(),
+        );
+    }
+
+    /// **A thread-owned user wait names its holder**, so the orchestrator
+    /// knows whom to reach; a thread with no live seat is not nudged itself.
+    #[test]
+    fn a_thread_owned_user_wait_fact_names_its_holder() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        let mut row = task(
+            "t-1",
+            TaskStatus::Waiting,
+            Some(SessionSlot::thread("TestOrg", PROJECT, "w-gone")),
+        );
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: None,
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
+        let text = &deliver.seen.lock()[0].1;
+        assert!(text.contains("\"subject t-1\" (ask, held by w-gone)"), "{text}");
     }
 
     /// A row waiting on the user, held by the orchestrator: `parked` is the orchestrator's
@@ -1233,12 +2034,11 @@ mod tests {
         ws.seed_test_task(row);
     }
 
-    /// **A dependency wait onto a wait on the user is not a cause either.**
-    /// The drive reads the blocker as the orchestrator's to end, but a question the
-    /// user has not answered is not the orchestrator's to end - so the project stays
-    /// quiet.
+    /// **A dependency wait onto a wait on the user drives for the user row.**
+    /// The chain ends on the user, so the dependency row is not named as
+    /// waiting on another row; the user wait is named on its own account.
     #[test]
-    fn a_dependency_wait_on_a_user_wait_never_drives_the_orchestrator() {
+    fn a_dependency_wait_on_a_user_wait_drives_for_the_user_row() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _rx = live_orchestrator(&ws);
@@ -1246,10 +2046,12 @@ mod tests {
         waiting_on_row(&ws, "t-dep", None, "t-user", None);
         let deliver = Recording::default();
 
-        assert_eq!(pass(&ws, &deliver, 1_000), 0, "{:?}", deliver.seen.lock());
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
+        let text = &deliver.seen.lock()[0].1;
+        assert!(text.contains("1 row waiting on the user (\"subject t-user\""), "{text}");
         assert!(
-            deliver.seen.lock().is_empty(),
-            "the orchestrator cannot answer the user's question"
+            !text.contains("waiting on another row"),
+            "the chain ends on the user, so the dependency row is not named: {text}",
         );
     }
 
@@ -1269,10 +2071,10 @@ mod tests {
     }
 
     /// **The chain is walked to its end.** A row waiting on a row that
-    /// waits on the user is the same claim one step out: no link in it is
-    /// the orchestrator's to end.
+    /// waits on the user: the user row is named on its own account, and no
+    /// link in the chain is named as waiting on another row.
     #[test]
-    fn a_two_deep_dependency_chain_onto_a_user_wait_never_drives_the_orchestrator() {
+    fn a_two_deep_dependency_chain_onto_a_user_wait_drives_for_the_user_row() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _rx = live_orchestrator(&ws);
@@ -1281,31 +2083,1447 @@ mod tests {
         waiting_on_row(&ws, "t-dep", None, "t-mid", None);
         let deliver = Recording::default();
 
-        assert_eq!(pass(&ws, &deliver, 1_000), 0, "{:?}", deliver.seen.lock());
-        assert!(deliver.seen.lock().is_empty(), "the chain ends on the user");
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
+        let text = &deliver.seen.lock()[0].1;
+        assert!(text.contains("\"subject t-user\""), "{text}");
+        assert!(!text.contains("waiting on another row"), "{text}");
     }
 
-    /// A user wait under an open epic, reached through a dependency on it:
-    /// the rollup adds nothing to the claim, and the chain still ends on
-    /// the user.
+    /// A row waiting on another thread's row and a row waiting on a resource
+    /// are named by kind, each with the thread holding it, so the orchestrator
+    /// makes each move and knows whom to reach.
     #[test]
-    fn a_user_wait_under_an_open_epic_never_drives_the_orchestrator() {
+    fn a_stopped_orchestrator_names_dependency_and_resource_waits() {
         let dir = tempdir().expect("tempdir");
         let ws = fixture(dir.path());
         let _rx = live_orchestrator(&ws);
         live_thread(&ws, "w-1");
-        let epic = task(
-            "t-epic",
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _wrx = ws.install_testing_stub(&thread);
+        let blocker = task("t-blocker", TaskStatus::InProgress, Some(thread.clone()));
+        ws.seed_test_task(blocker);
+        waiting_on_row(&ws, "t-dep", Some(thread.clone()), "t-blocker", None);
+        let mut resource = task("t-res", TaskStatus::Waiting, Some(thread));
+        resource.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Resource),
+            detail: Some("the CI box".to_owned()),
+            on: None,
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(resource);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
+        let text = &deliver.seen.lock()[0].1;
+        assert!(
+            text.contains(
+                "1 row waiting on another row (\"subject t-dep\" on \"subject t-blocker\" \
+                 (held by w-1))"
+            ),
+            "{text}",
+        );
+        assert!(
+            text.contains("1 row waiting on a resource (\"subject t-res\" (held by w-1))"),
+            "{text}",
+        );
+    }
+
+    /// **Each fact names [`DRIVE_NAMES`] subjects and counts the rest**, so
+    /// a long queue stays one screen: four user waits, three named.
+    #[test]
+    fn four_user_waits_are_named_three_and_counted() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        for index in 1..=4 {
+            waiting_on_user(&ws, &format!("t-{index}"), false, None);
+        }
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
+        let text = &deliver.seen.lock()[0].1;
+        assert!(text.contains("4 rows waiting on the user"), "{text}");
+        for index in 1..=3 {
+            assert!(text.contains(&format!("\"subject t-{index}\"")), "named: {text}");
+        }
+        assert!(text.contains("and 1 more"), "{text}");
+        assert!(!text.contains("\"subject t-4\""), "the fourth is counted, not named: {text}");
+    }
+
+    /// Four dependency waits: three named, the fourth counted.
+    #[test]
+    fn four_dependency_waits_are_named_three_and_counted() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        for index in 1..=4 {
+            ws.seed_test_task(task(&format!("b-{index}"), TaskStatus::Completed, None));
+            waiting_on_row(&ws, &format!("d-{index}"), None, &format!("b-{index}"), None);
+        }
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
+        let text = &deliver.seen.lock()[0].1;
+        assert!(text.contains("4 rows waiting on another row"), "{text}");
+        for index in 1..=3 {
+            assert!(text.contains(&format!("\"subject d-{index}\"")), "named: {text}");
+        }
+        assert!(text.contains("and 1 more"), "{text}");
+        assert!(!text.contains("\"subject d-4\""), "the fourth is counted, not named: {text}");
+    }
+
+    /// Four resource waits: three named, the fourth counted.
+    #[test]
+    fn four_resource_waits_are_named_three_and_counted() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        let resource = |id: &str| {
+            let mut row = task(id, TaskStatus::Waiting, None);
+            row.waiting_on = Some(Waiting {
+                kind: Some(WaitingKind::Resource),
+                detail: None,
+                on: None,
+                verification: false,
+                parked: false,
+                replan: false,
+                question: None,
+                due: None,
+                acknowledged_at: None,
+                snoozed: None,
+                expired_at: None,
+                since: None,
+            });
+            row
+        };
+        for index in 1..=4 {
+            ws.seed_test_task(resource(&format!("r-{index}")));
+        }
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
+        let text = &deliver.seen.lock()[0].1;
+        assert!(text.contains("4 rows waiting on a resource"), "{text}");
+        for index in 1..=3 {
+            assert!(text.contains(&format!("\"subject r-{index}\"")), "named: {text}");
+        }
+        assert!(text.contains("and 1 more"), "{text}");
+        assert!(!text.contains("\"subject r-4\""), "the fourth is counted, not named: {text}");
+    }
+
+    /// Four in-flight rows with no live owner: three named, the fourth
+    /// counted.
+    #[test]
+    fn four_unmoved_rows_are_named_three_and_counted() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        for index in 1..=4 {
+            let mut held = task(
+                &format!("t-{index}"),
+                TaskStatus::Pending,
+                Some(SessionSlot::thread("TestOrg", PROJECT, "w-gone")),
+            );
+            held.updated_at = epoch(1_000);
+            ws.seed_test_task(held);
+        }
+        let deliver = Recording::default();
+
+        let now = 1_000 + crate::board::STALLED_THREAD_SECS + 60;
+        assert_eq!(pass(&ws, &deliver, now), 1, "{:?}", deliver.seen.lock());
+        let text = &deliver.seen.lock()[0].1;
+        assert!(text.contains("4 rows in flight and not moving"), "{text}");
+        for index in 1..=3 {
+            assert!(text.contains(&format!("\"subject t-{index}\"")), "named: {text}");
+        }
+        assert!(text.contains("and 1 more"), "{text}");
+        assert!(!text.contains("\"subject t-4\""), "the fourth is counted, not named: {text}");
+    }
+
+    /// **A live thread holding an orchestrator wait is nudged directly**, so
+    /// it reaches out with its own tools rather than sitting idle.
+    #[test]
+    fn a_live_thread_holding_an_orchestrator_wait_is_nudged() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        let mut row = task("t-1", TaskStatus::Waiting, Some(thread.clone()));
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Orchestrator),
+            detail: None,
+            question: Some("ship it?".to_owned()),
+            on: None,
+            verification: false,
+            parked: false,
+            replan: false,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
+        let seen = deliver.seen.lock();
+        assert_eq!(seen[0].0, thread, "the nudge reaches the thread holding the row");
+        assert!(
+            seen[0].1.contains("\"subject t-1\" waits on your orchestrator's answer"),
+            "{}",
+            seen[0].1,
+        );
+        assert!(seen[0].1.contains("`agents__send_message`"), "{}", seen[0].1);
+    }
+
+    /// A live thread holding a user wait is nudged to route it through its
+    /// orchestrator, because only the orchestrator raises a user ask.
+    #[test]
+    fn a_live_thread_holding_a_user_wait_is_nudged_to_reach_its_orchestrator() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        let mut row = task("t-1", TaskStatus::Waiting, Some(thread));
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: None,
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
+        let text = &deliver.seen.lock()[0].1;
+        assert!(text.contains("waits on the user"), "{text}");
+        assert!(text.contains("so it re-surfaces the ask to the user"), "{text}");
+    }
+
+    /// **A live thread holding a parked user wait is not nudged.** The
+    /// orchestrator parked the ask by design, so the holder's turn would be
+    /// wasted.
+    #[test]
+    fn a_live_thread_holding_a_parked_user_wait_is_not_nudged() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        let mut row = task("t-1", TaskStatus::Waiting, Some(thread));
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: None,
+            verification: false,
+            parked: true,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 0, "a parked wait is not driven");
+        assert!(deliver.seen.lock().is_empty(), "{:?}", deliver.seen.lock());
+    }
+
+    /// **A snoozed user wait is named again once the snooze lapses.** The
+    /// quiet is the person's deferral, not the wait's end: past it the
+    /// orchestrator hears the wait like any other.
+    #[test]
+    fn a_snoozed_user_wait_is_named_again_once_the_snooze_lapses() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        ws.seed_test_task(ask(
+            "t-1",
+            forge_primitives::tasks::AskKind::Decision,
+            None,
+            None,
+            Some(Snooze { until: SnoozeUntil::At(epoch(2_000)), since: epoch(0) }),
+        ));
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 0, "the snooze keeps the wait quiet");
+        assert_eq!(pass(&ws, &deliver, 2_001), 1, "past the snooze the wait is named");
+    }
+
+    /// **A live thread holding a snoozed user wait is not nudged.** The
+    /// person's deferral is quiet until it passes, so the holder's turn would
+    /// be wasted.
+    #[test]
+    fn a_live_thread_holding_a_snoozed_user_wait_is_not_nudged() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        let mut row = task("t-1", TaskStatus::Waiting, Some(thread));
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: None,
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: Some(Snooze { until: SnoozeUntil::At(epoch(2_000)), since: epoch(0) }),
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 0, "a snoozed wait is quiet");
+        assert_eq!(pass(&ws, &deliver, 2_001), 1, "past the snooze, the holder speaks");
+        assert_eq!(deliver.seen.lock().len(), 1, "{:?}", deliver.seen.lock());
+    }
+
+    /// **A live thread holding a hand-over wait is not nudged.** Custody of
+    /// the cut is the orchestrator's, so the holder has nothing to reach out
+    /// about; the orchestrator is mid-turn, so this pass's only possible
+    /// delivery is the thread reach-out the guard withholds.
+    #[test]
+    fn a_live_thread_holding_a_hand_over_wait_is_not_nudged() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        let mut row = task("t-1", TaskStatus::Waiting, Some(thread));
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Orchestrator),
+            detail: Some("the cut's local head is ready".to_owned()),
+            question: None,
+            on: None,
+            verification: false,
+            parked: false,
+            replan: false,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 0, "custody is not a question");
+        assert!(deliver.seen.lock().is_empty(), "{:?}", deliver.seen.lock());
+    }
+
+    /// **A live thread holding a look is nudged to re-surface the look**,
+    /// not the ask: the row waits on the person's own review.
+    #[test]
+    fn a_live_thread_holding_a_look_is_nudged_to_re_surface_the_look() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        let mut row = task("t-1", TaskStatus::Waiting, Some(thread));
+        row.verify = Some(forge_primitives::tasks::Verify::User);
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: None,
+            verification: true,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
+        let text = &deliver.seen.lock()[0].1;
+        assert!(text.contains("waits on the user's look"), "{text}");
+        assert!(text.contains("so it re-surfaces the look to the user"), "{text}");
+    }
+
+    /// **A live thread holding a stale park is nudged to clear it.** A
+    /// verification wait under no `verify: user` gate is a stale park, not a
+    /// look, so the holder is told to have its orchestrator clear it.
+    #[test]
+    fn a_live_thread_holding_a_stale_park_is_nudged_to_clear_it() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        let mut row = task("t-1", TaskStatus::Waiting, Some(thread));
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: None,
+            verification: true,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
+        let text = &deliver.seen.lock()[0].1;
+        assert!(text.contains("waits on a stale park"), "{text}");
+        assert!(text.contains("so it clears the stale park"), "{text}");
+    }
+
+    /// **A verification wait under no gate is a stale park, not a look.**
+    /// The orchestrator's fact names it, so the stale park is cleared rather
+    /// than mistaken for a look the row owes.
+    #[test]
+    fn a_stale_park_is_named_and_not_called_a_look() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        let mut row = task("t-1", TaskStatus::Waiting, Some(orchestrator()));
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: None,
+            verification: true,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "{:?}", deliver.seen.lock());
+        let text = &deliver.seen.lock()[0].1;
+        assert!(text.contains("\"subject t-1\" (stale park)"), "{text}");
+        assert!(!text.contains("(look)"), "a stale park is never called a look: {text}");
+    }
+
+    /// A thread's multi-row reach-out is one screen: it names up to
+    /// [`DRIVE_NAMES`] subjects and counts the rest, like the
+    /// orchestrator's own facts.
+    #[test]
+    fn a_multi_row_thread_message_is_one_screen() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        for index in 1..=4 {
+            ws.seed_test_task(answer_wait(&format!("t-{index}"), thread.clone()));
+        }
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "one message, not one per row");
+        let seen = deliver.seen.lock();
+        assert_eq!(seen.len(), 1, "one message for the thread");
+        let text = &seen[0].1;
+        assert!(text.contains("4 rows of yours are waiting"), "{text}");
+        assert!(text.contains("\"subject t-1\", \"subject t-2\", \"subject t-3\""), "{text}");
+        assert!(text.contains("and 1 more"), "{text}");
+        assert!(!text.contains("\"subject t-4\""), "the fourth is counted, not named: {text}");
+    }
+
+    /// A burst of waiting threads is served [`DRIVE_THREAD_NUDGES_PER_PASS`]
+    /// at a time: the rest go on the next tick rather than starving behind
+    /// the same first few.
+    #[test]
+    fn a_thread_nudge_burst_is_bounded_per_pass() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        let deliver = Recording::default();
+        let mut receivers = Vec::new();
+        for index in 1..=4 {
+            let label = format!("w-{index}");
+            live_thread(&ws, &label);
+            let thread = SessionSlot::thread("TestOrg", PROJECT, &label);
+            receivers.push(ws.install_testing_stub(&thread));
+            ws.seed_test_task(answer_wait(&format!("t-{index}"), thread));
+        }
+
+        assert_eq!(pass(&ws, &deliver, 1_000), DRIVE_THREAD_NUDGES_PER_PASS);
+        assert_eq!(pass(&ws, &deliver, 1_060), 1, "the fourth goes on the next tick");
+        assert_eq!(pass(&ws, &deliver, 1_120), 0, "and the burst is spent");
+    }
+
+    /// A thread mid-turn is working, not sitting idle.
+    #[test]
+    fn a_thread_mid_turn_is_not_nudged() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        let mut row = task("t-1", TaskStatus::Waiting, Some(thread.clone()));
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Orchestrator),
+            detail: None,
+            question: Some("ship it?".to_owned()),
+            on: None,
+            verification: false,
+            parked: false,
+            replan: false,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(row);
+        ws.domain_session_for(&thread).expect("domain").lock().commit_turn();
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 0, "a running thread is not idle");
+    }
+
+    /// One outstanding reach-out per claim: a held wait is not re-sent.
+    #[test]
+    fn a_live_thread_is_nudged_once_per_claim() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        let mut row = task("t-1", TaskStatus::Waiting, Some(thread));
+        row.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::Orchestrator),
+            detail: None,
+            question: Some("ship it?".to_owned()),
+            on: None,
+            verification: false,
+            parked: false,
+            replan: false,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(row);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1);
+        assert_eq!(
+            pass(&ws, &deliver, 1_060),
+            0,
+            "the same claim is already on the thread's record"
+        );
+        assert_eq!(
+            pass(&ws, &deliver, 1_060 + DRIVE_MIN_GAP_SECS),
+            0,
+            "and the gap does not re-open it",
+        );
+        assert_eq!(deliver.seen.lock().len(), 1);
+    }
+
+    /// **A thread's cleared claim drops its clock**: a new wait speaks at
+    /// once rather than waiting out the last one's gap.
+    #[test]
+    fn a_threads_cleared_clock_starts_a_fresh_claim() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        ws.seed_test_task(answer_wait("t-1", thread.clone()));
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1);
+
+        // The thread finished the row: nothing waits on it any more.
+        ws.with_tasks_mut(|tasks| tasks.retain(|task| task.id.as_str() != "t-1"));
+        assert_eq!(pass(&ws, &deliver, 1_060), 0, "nothing claims the thread; the clock clears");
+
+        ws.seed_test_task(answer_wait("t-2", thread));
+        assert_eq!(pass(&ws, &deliver, 1_120), 1, "a fresh claim speaks at once");
+    }
+
+    /// A changed thread claim waits out the gap, exactly as the
+    /// orchestrator's own does.
+    #[test]
+    fn a_threads_changed_claim_waits_out_the_gap() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        ws.seed_test_task(answer_wait("t-1", thread.clone()));
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1);
+
+        // The row is restated under a new subject: a changed claim.
+        let mut changed = answer_wait("t-1", thread);
+        changed.subject = "subject t-1b".to_owned();
+        ws.with_tasks_mut(|tasks| {
+            if let Some(existing) = tasks.iter_mut().find(|task| task.id.as_str() == "t-1") {
+                *existing = changed;
+            }
+        });
+        assert_eq!(pass(&ws, &deliver, 1_060), 0, "inside the gap");
+        assert_eq!(
+            pass(&ws, &deliver, 1_000 + DRIVE_MIN_GAP_SECS),
+            1,
+            "the changed claim speaks once the gap is spent",
+        );
+    }
+
+    /// **A thread's changed wait kind is a new claim.** The same subject
+    /// waiting on a different kind is a change, and it still waits out the
+    /// gap like any other.
+    #[test]
+    fn a_threads_changed_kind_is_a_new_claim() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        let mut asked = task("t-1", TaskStatus::Waiting, Some(thread.clone()));
+        asked.waiting_on = Some(Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: None,
+            verification: false,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        });
+        ws.seed_test_task(asked);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1);
+
+        // The same subject, now an orchestrator answer wait: a changed kind.
+        let changed = answer_wait("t-1", thread);
+        ws.with_tasks_mut(|tasks| {
+            if let Some(existing) = tasks.iter_mut().find(|task| task.id.as_str() == "t-1") {
+                *existing = changed;
+            }
+        });
+        assert_eq!(pass(&ws, &deliver, 1_060), 0, "inside the gap");
+        assert_eq!(
+            pass(&ws, &deliver, 1_000 + DRIVE_MIN_GAP_SECS),
+            1,
+            "the changed kind speaks once the gap is spent",
+        );
+    }
+
+    /// **A thread's reach-out waits for a pooled orchestrator session.** The
+    /// holder's only instruction is to message its orchestrator; with none to
+    /// receive it the turn is wasted, so the clocks wait for the
+    /// orchestrator's next start.
+    #[test]
+    fn a_thread_wait_is_not_nudged_without_a_pooled_orchestrator() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        ws.seed_test_task(answer_wait("t-1", thread));
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 0, "no orchestrator session receives it");
+        assert!(deliver.seen.lock().is_empty(), "the holder is not sent a wasted turn");
+
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        assert_eq!(pass(&ws, &deliver, 1_060), 1, "the pooled orchestrator lets the holder speak");
+    }
+
+    /// **A thread's clock is dropped with the orchestrator session.** With no
+    /// pooled orchestrator the reach-out is not sent, and the clock that
+    /// recorded the last one goes too; the orchestrator's next start begins a
+    /// fresh claim.
+    #[test]
+    fn a_thread_clock_clears_when_the_orchestrator_session_is_gone() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        ws.seed_test_task(answer_wait("t-1", thread));
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1);
+        let pooled = ws.pool.lock().remove(&orchestrator()).expect("the pooled orchestrator");
+        assert_eq!(pass(&ws, &deliver, 1_060), 0, "no orchestrator session receives it");
+        ws.pool.lock().insert(orchestrator(), pooled);
+        assert_eq!(pass(&ws, &deliver, 1_120), 1, "the clock was dropped, so the claim is fresh");
+    }
+
+    /// **A settled, unrun held prompt clears the seat's board clock.** The
+    /// hold will not run in any successor, so the drive must not treat the
+    /// seat as carrying the claim: its next pass speaks again.
+    #[test]
+    fn a_settled_unrun_held_prompt_clears_the_board_clock() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        ws.seed_test_task(answer_wait("t-1", thread.clone()));
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "the holder is nudged");
+        let uuid = ws
+            .drive_clocks
+            .lock()
+            .get(&thread)
+            .and_then(|clock| clock.last_uuid.clone())
+            .expect("the clock records its prompt id");
+        ws.settle_held_prompt(&thread, &uuid, None);
+        assert_eq!(pass(&ws, &deliver, 1_060), 1, "the clock is gone, so the claim is fresh");
+    }
+
+    /// **A settle of another prompt leaves the board clock.** The uuid names
+    /// the held prompt being ended; one the clock never carried changes
+    /// nothing, so the outstanding nudge stays quiet.
+    #[test]
+    fn an_unrelated_settle_keeps_the_board_clock() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        ws.seed_test_task(answer_wait("t-1", thread.clone()));
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "the holder is nudged");
+        ws.settle_held_prompt(&thread, "not-the-drive", None);
+        assert_eq!(pass(&ws, &deliver, 1_060), 0, "the clock still holds its prompt");
+    }
+
+    /// **A new occupant is nudged for the same claim.** A `/new` or a resume
+    /// lands a new session id; the new occupant has not seen the claim the
+    /// old one was sent, so the same claim speaks again.
+    #[test]
+    fn a_new_occupant_is_nudged_for_the_same_claim() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        ws.domain_session_for(&thread).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-1".to_owned()));
+        ws.seed_test_task(answer_wait("t-1", thread.clone()));
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1);
+        ws.domain_session_for(&thread).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-2".to_owned()));
+        assert_eq!(pass(&ws, &deliver, 1_060), 1, "the same claim speaks to the new occupant");
+    }
+
+    /// **The first Connected is not a new occupant.** It stamps the id of the
+    /// occupant that ran the nudge already, so the clock adopts it rather
+    /// than re-arming the claim.
+    #[test]
+    fn a_first_connected_occupant_is_not_nudged_for_the_same_claim() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        ws.seed_test_task(answer_wait("t-1", thread.clone()));
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1);
+        ws.domain_session_for(&thread).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-1".to_owned()));
+        assert_eq!(pass(&ws, &deliver, 1_060), 0, "the occupant that ran it is adopted");
+        assert_eq!(pass(&ws, &deliver, 1_120), 0);
+    }
+
+    /// **A held delivery is not re-sent to the successor.** `Delivery::Held`
+    /// means the successor already carries the words, so the session id that
+    /// lands after the hold must not re-arm the claim.
+    #[test]
+    fn a_held_delivery_is_not_resent_to_the_successor() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        ws.domain_session_for(&thread).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-1".to_owned()));
+        ws.seed_test_task(answer_wait("t-1", thread.clone()));
+        let deliver = HeldDouble::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "the held nudge is accepted");
+        ws.domain_session_for(&thread).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-2".to_owned()));
+        assert_eq!(pass(&ws, &deliver, 1_060), 0, "the successor carries it already");
+        assert_eq!(pass(&ws, &deliver, 1_120), 0);
+        assert_eq!(deliver.seen.lock().len(), 1, "and nothing was sent again");
+    }
+
+    /// A delivery that connects the seat's successor mid-delivery and holds
+    /// the words for it.
+    struct HeldAfterConnect {
+        ws: Arc<Workspace>,
+        thread: SessionSlot,
+        seen: Mutex<Vec<(SessionSlot, String)>>,
+    }
+
+    impl Deliver for HeldAfterConnect {
+        fn to_seat(&self, slot: &SessionSlot, text: &str) -> Delivery {
+            if slot == &self.thread {
+                self.ws.domain_session_for(&self.thread).expect("domain").lock().session_id =
+                    Some(forge_primitives::SessionId::new("occupant-2".to_owned()));
+            }
+            self.seen.lock().push((slot.clone(), text.to_owned()));
+            Delivery::Held
+        }
+    }
+
+    /// **A hold drained by a mid-delivery connect is not flagged.** The
+    /// successor connected inside the delivery and took the held words, so
+    /// its id is not a carrier to adopt later: the next occupant's own change
+    /// speaks again.
+    #[test]
+    fn a_held_delivery_with_a_mid_delivery_connect_is_not_flagged() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        ws.domain_session_for(&thread).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-1".to_owned()));
+        ws.seed_test_task(answer_wait("t-1", thread.clone()));
+        let deliver = HeldAfterConnect {
+            ws: Arc::clone(&ws),
+            thread: thread.clone(),
+            seen: Mutex::new(Vec::new()),
+        };
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "the held nudge is accepted");
+        let uuid = ws
+            .drive_clocks
+            .lock()
+            .get(&thread)
+            .and_then(|clock| clock.last_uuid.clone())
+            .expect("the clock records its prompt id");
+        ws.held_prompt_carried(&thread, &uuid);
+        assert_eq!(pass(&ws, &deliver, 1_060), 0, "the connected carrier's change is drained");
+        ws.domain_session_for(&thread).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-3".to_owned()));
+        assert_eq!(pass(&ws, &deliver, 1_060), 1, "the next occupant's change speaks again");
+        assert_eq!(deliver.seen.lock().len(), 2, "one delivery per accepted pass");
+    }
+
+    /// A delivery that carries the hold to a successor inside the delivery
+    /// itself: the successor connects and the prompt is drained before the
+    /// accepted write runs.
+    struct CarriesInsideDelivery {
+        ws: Arc<Workspace>,
+        thread: SessionSlot,
+        seen: Mutex<Vec<(SessionSlot, String)>>,
+    }
+
+    impl Deliver for CarriesInsideDelivery {
+        fn to_seat(&self, slot: &SessionSlot, text: &str) -> Delivery {
+            self.seen.lock().push((slot.clone(), text.to_owned()));
+            Delivery::Held
+        }
+
+        fn to_seat_with_id(&self, slot: &SessionSlot, text: &str, uuid: &str) -> Delivery {
+            if slot == &self.thread {
+                self.ws.domain_session_for(&self.thread).expect("domain").lock().session_id =
+                    Some(forge_primitives::SessionId::new("occupant-2".to_owned()));
+                self.ws.held_prompt_carried(&self.thread, uuid);
+            }
+            self.seen.lock().push((slot.clone(), text.to_owned()));
+            Delivery::Held
+        }
+    }
+
+    /// **A hold drained inside the delivery stays answered.** The successor
+    /// connected and took the prompt before the accepted write ran; the
+    /// clock's merge must keep the carrier's occupant and the answered hold
+    /// rather than overwrite them with the delivery's own snapshot. The
+    /// pre-stamped id is what lets the drain find the clock at all.
+    #[test]
+    fn a_mid_delivery_carry_keeps_the_hold_answered() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        ws.domain_session_for(&thread).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-1".to_owned()));
+        ws.seed_test_task(answer_wait("t-1", thread.clone()));
+        let deliver = CarriesInsideDelivery {
+            ws: Arc::clone(&ws),
+            thread: thread.clone(),
+            seen: Mutex::new(Vec::new()),
+        };
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "the held nudge is accepted");
+        let (held, occupant) = {
+            let clocks = ws.drive_clocks.lock();
+            let clock = clocks.get(&thread).expect("the thread's clock");
+            (clock.last_delivery_held, clock.last_occupant.clone())
+        };
+        assert!(!held, "the mid-delivery drain answered the hold");
+        assert_eq!(
+            occupant.as_ref().map(forge_primitives::SessionId::as_str),
+            Some("occupant-2"),
+            "the carrier's occupant, not the pre-delivery one, is recorded",
+        );
+        ws.domain_session_for(&thread).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-3".to_owned()));
+        assert_eq!(pass(&ws, &deliver, 1_060), 1, "the later occupant's change is a real one");
+    }
+
+    /// **A carried id the clock never held leaves it alone.** The drain names
+    /// the prompt it carries, so an id the clock did not record is a
+    /// different prompt: the outstanding hold stays held and the next pass
+    /// stays quiet.
+    #[test]
+    fn a_carried_uuid_that_does_not_match_leaves_the_clock() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        ws.seed_test_task(answer_wait("t-1", thread.clone()));
+        let deliver = HeldDouble::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "the held nudge is accepted");
+        assert!(
+            ws.drive_clocks.lock().get(&thread).is_some_and(|clock| clock.last_delivery_held),
+            "the accepted hold is on the clock",
+        );
+        ws.held_prompt_carried(&thread, "not-the-drive");
+        assert!(
+            ws.drive_clocks.lock().get(&thread).is_some_and(|clock| clock.last_delivery_held),
+            "a drain of another prompt leaves the hold standing",
+        );
+        assert_eq!(pass(&ws, &deliver, 1_060), 0, "so the same claim stays quiet");
+    }
+
+    /// **A drain then a real successor re-arms.** The successor that took
+    /// the held words answered the hold, not the claim: when a different
+    /// occupant lands after it, the words it carries are not that occupant's
+    /// and the claim speaks again.
+    #[test]
+    fn a_same_id_drain_then_a_new_occupant_rearms() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        ws.domain_session_for(&thread).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-1".to_owned()));
+        ws.seed_test_task(answer_wait("t-1", thread.clone()));
+        let deliver = HeldDouble::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "the held nudge is accepted");
+        let uuid = ws
+            .drive_clocks
+            .lock()
+            .get(&thread)
+            .and_then(|clock| clock.last_uuid.clone())
+            .expect("the clock records its prompt id");
+        ws.held_prompt_carried(&thread, &uuid);
+        assert_eq!(pass(&ws, &deliver, 1_060), 0, "the carrier already has the claim");
+        ws.domain_session_for(&thread).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-2".to_owned()));
+        assert_eq!(pass(&ws, &deliver, 1_060), 1, "the next occupant's change speaks again");
+    }
+
+    /// A delivery that records the prompt id it is handed: only
+    /// `to_seat_with_id` records, so a caller that reached `to_seat` would
+    /// leave the record empty.
+    #[derive(Default)]
+    struct RecordsId {
+        seen: Mutex<Vec<String>>,
+    }
+
+    impl Deliver for RecordsId {
+        fn to_seat(&self, _slot: &SessionSlot, _text: &str) -> Delivery {
+            Delivery::Delivered
+        }
+
+        fn to_seat_with_id(&self, _slot: &SessionSlot, _text: &str, uuid: &str) -> Delivery {
+            self.seen.lock().push(uuid.to_owned());
+            Delivery::Delivered
+        }
+    }
+
+    /// **The thread nudge reaches the delivery through its stamped id.** The
+    /// clock records the id it stamped before delivering, and the delivery
+    /// is handed that same id through `to_seat_with_id` - not the id-less
+    /// `to_seat` - so a settle or drain can recognise the prompt later.
+    #[test]
+    fn a_thread_nudge_carries_its_stamped_prompt_id() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        ws.seed_test_task(answer_wait("t-1", thread.clone()));
+        let deliver = RecordsId::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "the holder is nudged");
+        let recorded = deliver.seen.lock().clone();
+        assert_eq!(recorded.len(), 1, "the nudge took the id-carrying delivery");
+        let uuid = ws
+            .drive_clocks
+            .lock()
+            .get(&thread)
+            .and_then(|clock| clock.last_uuid.clone())
+            .expect("the clock records its prompt id");
+        assert_eq!(recorded[0], uuid, "the delivery was handed the id the clock stamps");
+    }
+
+    /// A delivery that finds the seat's session id gone mid-dispatch: the
+    /// occupant is cleared while the prompt is in flight.
+    struct ClearsOccupant {
+        ws: Arc<Workspace>,
+        seat: SessionSlot,
+    }
+
+    impl Deliver for ClearsOccupant {
+        fn to_seat(&self, slot: &SessionSlot, _text: &str) -> Delivery {
+            if slot == &self.seat {
+                self.ws.domain_session_for(&self.seat).expect("domain").lock().session_id = None;
+            }
+            Delivery::Delivered
+        }
+    }
+
+    /// **A seat that loses its id mid-delivery still names the occupant that
+    /// ran it.** The clock falls back to the pre-delivery occupant, so the
+    /// session id that lands next is a real successor change and speaks
+    /// again rather than reading as a first connect.
+    #[test]
+    fn a_delivery_whose_seat_loses_its_id_mid_flight_rearms_the_successor() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        ws.domain_session_for(&thread).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-1".to_owned()));
+        ws.seed_test_task(answer_wait("t-1", thread.clone()));
+        let deliver = ClearsOccupant { ws: Arc::clone(&ws), seat: thread.clone() };
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "the holder is nudged");
+        ws.domain_session_for(&thread).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-2".to_owned()));
+        assert_eq!(
+            pass(&ws, &deliver, 1_060),
+            1,
+            "the successor that lands after the cleared id is a real change",
+        );
+    }
+
+    /// **The orchestrator's own seat lost its id mid-delivery.** The thread's
+    /// case on the orchestrator slot: the clock falls back to the
+    /// pre-delivery occupant, so the id that lands next speaks again.
+    #[test]
+    fn an_orchestrator_seat_losing_its_id_mid_flight_rearms_the_successor() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        ws.domain_session_for(&orchestrator()).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-1".to_owned()));
+        ws.seed_test_task(task("t-1", TaskStatus::InProgress, Some(orchestrator())));
+        let deliver = ClearsOccupant { ws: Arc::clone(&ws), seat: orchestrator() };
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "the orchestrator is nudged");
+        ws.domain_session_for(&orchestrator()).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-2".to_owned()));
+        assert_eq!(
+            pass(&ws, &deliver, 1_060),
+            1,
+            "the successor that lands after the cleared id is a real change",
+        );
+    }
+
+    /// **A real occupant swap re-arms the claim at once.** A delivered (not
+    /// held) nudge was run by the old occupant, so the successor has not seen
+    /// it and the same claim speaks on the next pass.
+    #[test]
+    fn an_orchestrators_new_occupant_is_nudged_for_the_same_claim() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        ws.domain_session_for(&orchestrator()).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-1".to_owned()));
+        ws.seed_test_task(task("t-1", TaskStatus::InProgress, Some(orchestrator())));
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1);
+        ws.domain_session_for(&orchestrator()).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-2".to_owned()));
+        assert_eq!(pass(&ws, &deliver, 1_060), 1, "the new occupant is nudged at once");
+    }
+
+    /// **An orchestrator delivery records the id it was made under.** The
+    /// clock is settled by that id, so a settle of it clears the outstanding
+    /// claim and the next pass speaks afresh.
+    #[test]
+    fn an_orchestrator_delivery_records_its_uuid() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        ws.seed_test_task(task("t-1", TaskStatus::InProgress, Some(orchestrator())));
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1);
+        let uuid = ws
+            .drive_clocks
+            .lock()
+            .get(&orchestrator())
+            .and_then(|clock| clock.last_uuid.clone())
+            .expect("the clock records its prompt id");
+        ws.settle_held_prompt(&orchestrator(), &uuid, None);
+        assert_eq!(pass(&ws, &deliver, 1_060), 1, "the clock is gone, so the claim is fresh");
+    }
+
+    /// **An orchestrator's held nudge is not re-sent to the successor.** The
+    /// successor the hold names already carries the words, so the session id
+    /// that lands after it must not re-arm the claim.
+    #[test]
+    fn an_orchestrators_held_delivery_is_not_resent_to_the_successor() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        ws.domain_session_for(&orchestrator()).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-1".to_owned()));
+        ws.seed_test_task(task("t-1", TaskStatus::InProgress, Some(orchestrator())));
+        let deliver = HeldDouble::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1, "the held nudge is accepted");
+        ws.domain_session_for(&orchestrator()).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-2".to_owned()));
+        assert_eq!(pass(&ws, &deliver, 1_060), 0, "the successor carries it already");
+        assert_eq!(pass(&ws, &deliver, 1_120), 0);
+        assert_eq!(deliver.seen.lock().len(), 1, "and nothing was sent again");
+    }
+
+    /// **An orchestrator's first Connected is not a new occupant.** It stamps
+    /// the id of the occupant that ran the nudge already, so the clock adopts
+    /// it rather than re-arming the claim.
+    #[test]
+    fn an_orchestrators_first_connected_occupant_is_not_nudged() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        ws.seed_test_task(task("t-1", TaskStatus::InProgress, Some(orchestrator())));
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 1);
+        ws.domain_session_for(&orchestrator()).expect("domain").lock().session_id =
+            Some(forge_primitives::SessionId::new("occupant-1".to_owned()));
+        assert_eq!(pass(&ws, &deliver, 1_060), 0, "the occupant that ran it is adopted");
+        assert_eq!(pass(&ws, &deliver, 1_120), 0);
+    }
+
+    /// **A row in flight with no live owner is named.** A despawned thread's
+    /// in-progress row reads as progress on the board while nobody is working
+    /// it; the drive is the surface that says so.
+    #[test]
+    fn a_stopped_orchestrator_names_an_in_flight_row_with_no_live_owner() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        let mut held = task(
+            "t-1",
+            TaskStatus::InProgress,
+            Some(SessionSlot::thread("TestOrg", PROJECT, "w-gone")),
+        );
+        held.updated_at = epoch(1_000);
+        ws.seed_test_task(held);
+        let deliver = Recording::default();
+
+        let now = 1_000 + crate::board::STALLED_THREAD_SECS + 60;
+        assert_eq!(pass(&ws, &deliver, now), 1, "{:?}", deliver.seen.lock());
+        let text = &deliver.seen.lock()[0].1;
+        assert!(text.contains("1 row in flight and not moving (\"subject t-1\")"), "{text}");
+    }
+
+    /// A Pending row held by a thread with no registry entry at all is the
+    /// same in-flight row: nobody will move it, so the drive names it.
+    #[test]
+    fn a_stopped_orchestrator_names_a_dead_threads_pending_row() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        let mut held = task(
+            "t-1",
+            TaskStatus::Pending,
+            Some(SessionSlot::thread("TestOrg", PROJECT, "w-gone")),
+        );
+        held.updated_at = epoch(1_000);
+        ws.seed_test_task(held);
+        let deliver = Recording::default();
+
+        let now = 1_000 + crate::board::STALLED_THREAD_SECS + 60;
+        assert_eq!(pass(&ws, &deliver, now), 1, "{:?}", deliver.seen.lock());
+        let text = &deliver.seen.lock()[0].1;
+        assert!(text.contains("1 row in flight and not moving (\"subject t-1\")"), "{text}");
+    }
+
+    /// An in-progress row owned by nobody is in flight with no one to move
+    /// it, so the drive names it too.
+    #[test]
+    fn a_stopped_orchestrator_names_an_unowned_row_in_progress() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        let mut held = task("t-1", TaskStatus::InProgress, None);
+        held.updated_at = epoch(1_000);
+        ws.seed_test_task(held);
+        let deliver = Recording::default();
+
+        let now = 1_000 + crate::board::STALLED_THREAD_SECS + 60;
+        assert_eq!(pass(&ws, &deliver, now), 1, "{:?}", deliver.seen.lock());
+        let text = &deliver.seen.lock()[0].1;
+        assert!(text.contains("1 row in flight and not moving (\"subject t-1\")"), "{text}");
+    }
+
+    /// A row that moved inside the window is between steps: naming it would
+    /// cost a look per step, so the drive says nothing.
+    #[test]
+    fn an_in_flight_row_inside_the_window_is_not_named() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        let now = 1_000 + crate::board::STALLED_THREAD_SECS + 60;
+        let mut held = task(
+            "t-1",
+            TaskStatus::Pending,
+            Some(SessionSlot::thread("TestOrg", PROJECT, "w-gone")),
+        );
+        held.updated_at = epoch(now - 60);
+        ws.seed_test_task(held);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, now), 0, "a moved row is not in flight and stuck");
+        assert!(
+            !deliver.seen.lock().iter().any(|(_, text)| text.contains("in flight and not moving")),
+            "the fact never renders: {:?}",
+            deliver.seen.lock(),
+        );
+    }
+
+    /// **A row exactly at the window is still moving.** The threshold is
+    /// strict: a touch exactly the window ago has not stalled.
+    #[test]
+    fn an_in_flight_row_at_exactly_the_window_is_not_named() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        let now = 1_000 + crate::board::STALLED_THREAD_SECS + 60;
+        let mut held = task(
+            "t-1",
+            TaskStatus::Pending,
+            Some(SessionSlot::thread("TestOrg", PROJECT, "w-gone")),
+        );
+        held.updated_at = epoch(now - crate::board::STALLED_THREAD_SECS);
+        ws.seed_test_task(held);
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, now), 0, "exactly at the window is not past it");
+        assert!(
+            !deliver.seen.lock().iter().any(|(_, text)| text.contains("in flight and not moving")),
+            "{:?}",
+            deliver.seen.lock(),
+        );
+    }
+
+    /// **A waiting row owned by an absent thread is not in flight.** Its
+    /// status is the wait, and nobody is asked to move it as a stalled row.
+    #[test]
+    fn a_waiting_row_owned_by_an_absent_thread_is_not_named() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        let mut held = task(
+            "t-1",
+            TaskStatus::Waiting,
+            Some(SessionSlot::thread("TestOrg", PROJECT, "w-gone")),
+        );
+        held.updated_at = epoch(1_000);
+        ws.seed_test_task(held);
+        let deliver = Recording::default();
+
+        let now = 1_000 + crate::board::STALLED_THREAD_SECS + 60;
+        assert_eq!(pass(&ws, &deliver, now), 0, "{:?}", deliver.seen.lock());
+    }
+
+    /// A pick reserved for the user is the user's: the drive leaves it.
+    #[test]
+    fn a_reserved_row_is_not_named_as_in_flight() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        let mut held = Task {
+            reserved: Some(forge_primitives::tasks::ReservedBy::User),
+            ..task(
+                "t-1",
+                TaskStatus::Pending,
+                Some(SessionSlot::thread("TestOrg", PROJECT, "w-gone")),
+            )
+        };
+        held.updated_at = epoch(1_000);
+        ws.seed_test_task(held);
+        let deliver = Recording::default();
+
+        let now = 1_000 + crate::board::STALLED_THREAD_SECS + 60;
+        assert_eq!(pass(&ws, &deliver, now), 0, "a reserved pick is the user's");
+        assert!(
+            !deliver.seen.lock().iter().any(|(_, text)| text.contains("in flight and not moving")),
+            "{:?}",
+            deliver.seen.lock(),
+        );
+    }
+
+    /// A `Restarting` thread's row is not in flight and stuck: the heal is
+    /// resuming it, so it will move.
+    #[test]
+    fn a_restarting_threads_row_is_not_named_as_in_flight() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        insert_live_thread(&ws, "w-1", forge_primitives::ThreadLiveness::Restarting);
+        let mut held = task(
+            "t-1",
             TaskStatus::InProgress,
             Some(SessionSlot::thread("TestOrg", PROJECT, "w-1")),
         );
-        ws.seed_test_task(epic);
-        waiting_on_user(&ws, "t-user", false, Some("t-epic"));
-        waiting_on_row(&ws, "t-dep", None, "t-user", Some("t-epic"));
+        held.updated_at = epoch(1_000);
+        ws.seed_test_task(held);
         let deliver = Recording::default();
 
-        assert_eq!(pass(&ws, &deliver, 1_000), 0, "{:?}", deliver.seen.lock());
-        assert!(deliver.seen.lock().is_empty(), "the chain ends on the user, epic or not");
+        let now = 1_000 + crate::board::STALLED_THREAD_SECS + 60;
+        assert_eq!(pass(&ws, &deliver, now), 0, "the heal is resuming the thread");
+        assert!(
+            !deliver.seen.lock().iter().any(|(_, text)| text.contains("in flight and not moving")),
+            "{:?}",
+            deliver.seen.lock(),
+        );
+    }
+
+    /// A `Failed` thread's row is in flight with no live owner: its registry
+    /// entry says it will not run, so the drive names it.
+    #[test]
+    fn a_failed_threads_row_is_named_as_in_flight() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        insert_live_thread(&ws, "w-1", forge_primitives::ThreadLiveness::Failed);
+        let mut held = task(
+            "t-1",
+            TaskStatus::InProgress,
+            Some(SessionSlot::thread("TestOrg", PROJECT, "w-1")),
+        );
+        held.updated_at = epoch(1_000);
+        ws.seed_test_task(held);
+        let deliver = Recording::default();
+
+        let now = 1_000 + crate::board::STALLED_THREAD_SECS + 60;
+        assert_eq!(pass(&ws, &deliver, now), 1, "{:?}", deliver.seen.lock());
+        let text = &deliver.seen.lock()[0].1;
+        assert!(text.contains("1 row in flight and not moving (\"subject t-1\")"), "{text}");
     }
 
     #[test]
@@ -1445,6 +3663,85 @@ mod tests {
         );
     }
 
+    /// A failed thread nudge is retried each tick and logs the episode
+    /// once, exactly as the orchestrator path does.
+    #[test]
+    fn a_failed_thread_delivery_retries_and_logs_once() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        ws.seed_test_task(answer_wait("t-1", thread));
+        let deliver = Flaky::default();
+        let caught = Caught::default();
+        let subscriber = tracing_subscriber::layer::SubscriberExt::with(
+            tracing_subscriber::Registry::default(),
+            caught.clone(),
+        );
+
+        tracing::subscriber::with_default(subscriber, || {
+            assert_eq!(pass(&ws, &deliver, 1_000), 0, "nothing landed");
+            assert_eq!(pass(&ws, &deliver, 1_060), 0, "and it retries each tick");
+        });
+        assert_eq!(*deliver.seen.lock(), 2, "two attempts");
+        assert_eq!(warnings(&caught).len(), 1, "one warning for the episode");
+
+        let landed = Caught::default();
+        let subscriber = tracing_subscriber::layer::SubscriberExt::with(
+            tracing_subscriber::Registry::default(),
+            landed.clone(),
+        );
+        deliver.open.store(true, std::sync::atomic::Ordering::SeqCst);
+        tracing::subscriber::with_default(subscriber, || {
+            assert_eq!(pass(&ws, &deliver, 1_120), 1, "the retry lands");
+        });
+        assert_eq!(
+            recoveries(&landed).len(),
+            1,
+            "the thread's recovery is noted once: {:?}",
+            recoveries(&landed),
+        );
+    }
+
+    /// **A failed thread's waiting row is not nudged.** Its registry entry
+    /// says it will not run, so the turn would never be read; the orchestrator
+    /// is mid-turn, so nothing else delivers.
+    #[test]
+    fn a_failed_threads_wait_is_not_nudged() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        insert_live_thread(&ws, "w-1", forge_primitives::ThreadLiveness::Failed);
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let _trx = ws.install_testing_stub(&thread);
+        ws.seed_test_task(answer_wait("t-1", thread));
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 0, "a failed thread is not prompted");
+        assert!(deliver.seen.lock().is_empty(), "{:?}", deliver.seen.lock());
+    }
+
+    /// **A registry row with no session behind it is not prompted.** A thread
+    /// between spawn and connect has a registry row but nothing a prompt can
+    /// reach; the orchestrator is mid-turn, so nothing else delivers.
+    #[test]
+    fn a_registry_running_thread_with_no_session_is_not_nudged() {
+        let dir = tempdir().expect("tempdir");
+        let ws = fixture(dir.path());
+        let _rx = live_orchestrator(&ws);
+        orchestrator_in_turn(&ws);
+        live_thread(&ws, "w-1");
+        ws.seed_test_task(answer_wait("t-1", SessionSlot::thread("TestOrg", PROJECT, "w-1")));
+        let deliver = Recording::default();
+
+        assert_eq!(pass(&ws, &deliver, 1_000), 0, "a bare registry row is not a seat");
+        assert!(deliver.seen.lock().is_empty(), "{:?}", deliver.seen.lock());
+    }
+
     /// A waiting ask on the person, with the item fields the lifecycle
     /// reads.
     fn ask(
@@ -1527,7 +3824,11 @@ mod tests {
         ));
         let deliver = Recording::default();
 
-        assert_eq!(pass(&ws, &deliver, 1_000), 1, "the orchestrator hears once");
+        assert_eq!(
+            pass(&ws, &deliver, 1_000),
+            2,
+            "the escalation lands, and the drive names the wait",
+        );
         let seen = deliver.seen.lock();
         assert_eq!(seen[0].0, orchestrator());
         assert!(seen[0].1.contains("went unanswered"), "{}", seen[0].1);
@@ -1558,7 +3859,7 @@ mod tests {
         ));
         let deliver = Recording::default();
 
-        assert_eq!(pass(&ws, &deliver, 1_000), 1, "the orchestrator is told to ask again");
+        assert_eq!(pass(&ws, &deliver, 1_000), 2, "the reask lands, and the drive names the wait");
         let rows = ws.tasks_for_project(PROJECT);
         assert_eq!(rows[0].status, TaskStatus::Waiting, "the ask stays");
         let due = rows[0].waiting_on.as_ref().and_then(|wait| wait.due).expect("a deadline");
@@ -1588,7 +3889,7 @@ mod tests {
         ));
         let deliver = Recording::default();
 
-        assert_eq!(pass(&ws, &deliver, 1_000), 1, "the orchestrator is told to ask again");
+        assert_eq!(pass(&ws, &deliver, 1_000), 2, "the reask lands, and the drive names the wait");
         let due = ws.tasks_for_project(PROJECT)[0]
             .waiting_on
             .as_ref()
@@ -1650,7 +3951,11 @@ mod tests {
         ));
         let deliver = Recording::default();
 
-        assert_eq!(pass(&ws, &deliver, 4 * 3_600 + 1), 1, "the orchestrator hears once");
+        assert_eq!(
+            pass(&ws, &deliver, 4 * 3_600 + 1),
+            2,
+            "the forgetting lands, and the drive names the wait",
+        );
         let seen = deliver.seen.lock();
         assert!(seen[0].1.contains("acknowledged"), "{}", seen[0].1);
         drop(seen);
@@ -1675,7 +3980,11 @@ mod tests {
         ));
         let deliver = Recording::default();
 
-        assert_eq!(pass(&ws, &deliver, 4 * 3_600 + 1), 1, "the orchestrator hears once");
+        assert_eq!(
+            pass(&ws, &deliver, 4 * 3_600 + 1),
+            2,
+            "the forgetting lands, and the drive names the wait",
+        );
         assert_eq!(pass(&ws, &deliver, 4 * 3_600 + 60), 0, "and not every pass");
     }
 
@@ -1718,7 +4027,7 @@ mod tests {
 
         let _rx = live_orchestrator(&ws);
         let deliver = Recording::default();
-        assert_eq!(pass(&ws, &deliver, 1_060), 1, "the next pass says it");
+        assert_eq!(pass(&ws, &deliver, 1_060), 2, "the next pass says it, and names the wait");
     }
 
     /// A delivery whose seat is swapping its occupant: the words are held
@@ -1753,7 +4062,11 @@ mod tests {
         ));
         let deliver = HeldDouble::default();
 
-        assert_eq!(pass(&ws, &deliver, 1_000), 1, "the held words are accepted");
+        assert_eq!(
+            pass(&ws, &deliver, 1_000),
+            2,
+            "the held words are accepted, and the wait named",
+        );
         let due = ws.tasks_for_project(PROJECT)[0]
             .waiting_on
             .as_ref()
@@ -1761,7 +4074,11 @@ mod tests {
             .expect("a deadline");
         assert_eq!(due.ran_at, Some(epoch(1_000)), "the escalation's run is recorded");
         assert_eq!(pass(&ws, &deliver, 1_060), 0, "and every tick does not re-send it");
-        assert_eq!(deliver.seen.lock().len(), 1, "one message, held once");
+        assert_eq!(
+            deliver.seen.lock().len(),
+            2,
+            "the escalation held once, and the wait named once",
+        );
     }
 
     /// A held reask moves the ask's own clock exactly as a delivered one:
@@ -1780,7 +4097,11 @@ mod tests {
         ));
         let deliver = HeldDouble::default();
 
-        assert_eq!(pass(&ws, &deliver, 1_000), 1, "the held words are accepted");
+        assert_eq!(
+            pass(&ws, &deliver, 1_000),
+            2,
+            "the held words are accepted, and the wait named",
+        );
         let due = ws.tasks_for_project(PROJECT)[0]
             .waiting_on
             .as_ref()
@@ -1806,9 +4127,17 @@ mod tests {
         ));
         let deliver = HeldDouble::default();
 
-        assert_eq!(pass(&ws, &deliver, 4 * 3_600 + 1), 1, "the held words are accepted");
+        assert_eq!(
+            pass(&ws, &deliver, 4 * 3_600 + 1),
+            2,
+            "the held words are accepted, and the wait named",
+        );
         assert_eq!(pass(&ws, &deliver, 4 * 3_600 + 60), 0, "and not every pass");
-        assert_eq!(deliver.seen.lock().len(), 1, "one message, held once");
+        assert_eq!(
+            deliver.seen.lock().len(),
+            2,
+            "the forgetting held once, and the wait named once",
+        );
     }
 
     /// **A held nudge marks the clock.** The orchestrator's seat took the words for
@@ -1854,7 +4183,7 @@ mod tests {
 
         let _rx = live_orchestrator(&ws);
         let deliver = Recording::default();
-        assert_eq!(pass(&ws, &deliver, 1_060), 1, "the next pass says it");
+        assert_eq!(pass(&ws, &deliver, 1_060), 2, "the next pass says it, and names the wait");
         let due = ws.tasks_for_project(PROJECT)[0]
             .waiting_on
             .as_ref()

@@ -11,6 +11,7 @@ use std::time::SystemTime;
 
 use forge_primitives::tasks::{LinkKind, Task, TaskId, TaskKind, TaskStatus, TaskTransition};
 
+use crate::SessionSlot;
 use crate::workspace::Workspace;
 
 /// The no-estimate no-movement window when `forge.toml` says nothing.
@@ -266,6 +267,22 @@ fn capped_history(mine: &[&TaskTransition]) -> Vec<TaskTransition> {
 
 fn secs_ago(at: SystemTime, now: SystemTime) -> u64 {
     now.duration_since(at).map_or(0, |d| d.as_secs())
+}
+
+/// How long `updated_at` is untouched as of `now`. A stamp ahead of `now`
+/// reads as fresh unless the skew is larger than `threshold_secs`, which
+/// is a clock step and must not silence the fact.
+fn untouched_secs(updated_at: SystemTime, now: SystemTime, threshold_secs: u64) -> u64 {
+    now.duration_since(updated_at).map_or_else(
+        |err| {
+            if err.duration() > std::time::Duration::from_secs(threshold_secs) {
+                threshold_secs.saturating_add(1)
+            } else {
+                0
+            }
+        },
+        |age| age.as_secs(),
+    )
 }
 
 /// One row's own record, for a row the bulk board does not carry.
@@ -529,6 +546,26 @@ impl Workspace {
         labels
     }
 
+    /// The slots of `project`'s threads that will run a row they hold:
+    /// spawning, running or restarting. One registry read for a whole pass.
+    pub(crate) fn thread_slots_will_run(&self, project: &str) -> Vec<SessionSlot> {
+        let key =
+            self.list_projects().into_iter().find(|view| view.name == project).map(|view| view.key);
+        let Some(key) = key else { return Vec::new() };
+        self.list_live_threads(&key)
+            .into_iter()
+            .filter(|entry| {
+                matches!(
+                    entry.status,
+                    forge_primitives::ThreadLiveness::Spawning
+                        | forge_primitives::ThreadLiveness::Running
+                        | forge_primitives::ThreadLiveness::Restarting
+                )
+            })
+            .map(|entry| entry.slot)
+            .collect()
+    }
+
     /// Live threads of `project` whose turn has ended with a Pending or
     /// InProgress row they own untouched past `threshold_secs`. The join
     /// sits here beside `unaccounted` so the thread-to-row facts share one
@@ -562,22 +599,7 @@ impl Workspace {
                         matches!(task.status, TaskStatus::Pending | TaskStatus::InProgress)
                     })
                     .filter_map(|task| {
-                        // A stamp ahead of the pass's own clock is one of
-                        // two things: a write that landed after `now` was
-                        // captured - fresh, the common case - or a clock
-                        // skewed by more than the window, which must not
-                        // silence a stall. Only the latter reads past the
-                        // threshold.
-                        let untouched = now.duration_since(task.updated_at).map_or_else(
-                            |err| {
-                                if err.duration() > std::time::Duration::from_secs(threshold_secs) {
-                                    threshold_secs.saturating_add(1)
-                                } else {
-                                    0
-                                }
-                            },
-                            |age| age.as_secs(),
-                        );
+                        let untouched = untouched_secs(task.updated_at, now, threshold_secs);
                         (untouched > threshold_secs).then_some((task, untouched))
                     })
                     .max_by_key(|(_, untouched)| *untouched)?;
@@ -590,6 +612,34 @@ impl Workspace {
             .collect();
         stalled.sort_by(|a, b| a.label.cmp(&b.label));
         stalled
+    }
+
+    /// Rows a project has in flight with nobody to move them: Pending or
+    /// InProgress, owned by a thread that will not run it - a failed or
+    /// absent registry entry - or, in progress, owned by nobody; untouched
+    /// past `threshold_secs`, and not reserved for the user, whose pick the
+    /// drive leaves. A `Restarting` thread's row stays out: the heal is
+    /// resuming it. The board's stale mark draws them; the drive names them
+    /// because no thread will move them.
+    pub(crate) fn unmoved_rows(
+        &self,
+        project: &str,
+        now: SystemTime,
+        threshold_secs: u64,
+    ) -> Vec<String> {
+        let will_run = self.thread_slots_will_run(project);
+        self.tasks_for_project(project)
+            .into_iter()
+            .filter(|task| matches!(task.status, TaskStatus::Pending | TaskStatus::InProgress))
+            .filter(|task| task.reserved.is_none())
+            .filter(|task| match task.owner.as_ref() {
+                Some(owner) if owner.is_orchestrator() => false,
+                Some(owner) => !will_run.contains(owner),
+                None => task.status == TaskStatus::InProgress,
+            })
+            .filter(|task| untouched_secs(task.updated_at, now, threshold_secs) > threshold_secs)
+            .map(|task| task.subject.clone())
+            .collect()
     }
 }
 

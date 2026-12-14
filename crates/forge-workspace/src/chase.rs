@@ -85,6 +85,13 @@ impl Delivery {
 /// without a live session; the production impl injects a prompt.
 pub trait Deliver: Send + Sync {
     fn to_seat(&self, slot: &SessionSlot, text: &str) -> Delivery;
+
+    /// Deliver `text` as the prompt `uuid`, for a caller that must recognise
+    /// the prompt later (the board clock). The default ignores the id.
+    fn to_seat_with_id(&self, slot: &SessionSlot, text: &str, uuid: &str) -> Delivery {
+        let _ = uuid;
+        self.to_seat(slot, text)
+    }
 }
 
 /// One message the sweep decided to send.
@@ -592,9 +599,9 @@ pub(crate) fn crossings(
         }
     }
 
-    // **A wait on the user is never chased by an agent.** The board shows
-    // it, the drive excludes it, and no rung names it: a decision, and a
-    // look, are the user's to give when they come back.
+    // **The chase never chases a wait on the user.** The board shows it, the
+    // drive names it to a stopped orchestrator, and no rung names it: a
+    // decision, and a look, are the user's to give when they come back.
 
     for label in unaccounted {
         // **The log is the whole slate**, this rung's included: the newest
@@ -1136,11 +1143,15 @@ pub(crate) struct PromptDeliver {
 impl Deliver for PromptDeliver {
     fn to_seat(&self, slot: &SessionSlot, text: &str) -> Delivery {
         let uuid = forge_sdk::request_id::next_forged_prompt_id();
+        self.to_seat_with_id(slot, text, &uuid)
+    }
+
+    fn to_seat_with_id(&self, slot: &SessionSlot, text: &str, uuid: &str) -> Delivery {
         match self.workspace.dispatch_workspace_prompt_under(
             slot,
             text.to_owned(),
             crate::protocol::PromptSource::Board,
-            &uuid,
+            uuid,
         ) {
             Ok(crate::workspace::PromptDisposition::Routed) => Delivery::Delivered,
             Ok(crate::workspace::PromptDisposition::Held) => Delivery::Held,
@@ -3489,10 +3500,11 @@ mod tests {
         );
     }
 
-    /// **A wait on the user is never chased by an agent.** A decision and a
+    /// **A wait on the user is never chased by the chase.** A decision and a
     /// look are the user's to give when they come back: however old, however
-    /// many, no nudge names them, no rung is logged for them, and a live orchestrator
-    /// is not asked to confirm them.
+    /// many, no chase rung names them, no rung is logged for them, and a live
+    /// orchestrator is not asked to confirm them. The drive names them to a
+    /// stopped orchestrator on its own account.
     #[test]
     fn a_wait_on_the_user_is_never_chased() {
         let dir = tempdir().expect("tempdir");
@@ -4233,6 +4245,29 @@ mod tests {
             !drawn.iter().any(|update| matches!(update, SessionUpdate::ChatAppended { .. })),
             "the board's words enter the chat at `sent`, never at dispatch: {drawn:?}",
         );
+    }
+
+    /// **A caller's prompt id is the id the delivery routes.** The drive
+    /// stamps its id before the delivery and settles the clock by it, so the
+    /// id `to_seat_with_id` is given must be the one the session receives.
+    #[test]
+    fn prompt_deliver_uses_the_given_id() {
+        let dir = tempdir().expect("tempdir");
+        let (ws, _rx) = Workspace::testing_stub_with_config_dir(dir.path().to_owned());
+        ws.seed_test_project(PROJECT, "/tmp/tp-chase");
+        let key = SessionSlot::orchestrator("TestOrg", PROJECT);
+        ws.enable_test_dispatch_intercept();
+        let deliver = PromptDeliver { workspace: Arc::clone(&ws) };
+
+        assert_eq!(deliver.to_seat_with_id(&key, "words", "fixed-id"), Delivery::Delivered);
+
+        match ws.drain_test_dispatch_buffer().as_slice() {
+            [crate::protocol::Command::PromptUnder { uuid, text, .. }] => {
+                assert_eq!(uuid.as_str(), "fixed-id", "the given id is the routed id");
+                assert_eq!(text, "words", "and the words ride under it");
+            }
+            other => panic!("the delivery wires one prompt; got {other:?}"),
+        }
     }
 
     /// The markers travel with the wait, not the seat that restates it. An

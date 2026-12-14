@@ -292,7 +292,7 @@ pub(crate) fn look_park(at: SystemTime) -> Waiting {
 /// row left behind while its gate was inherited from the epic stops
 /// counting, so a seat can complete it rather than being refused by a
 /// look nobody owes.
-fn parked_on_look(task: &Task) -> bool {
+pub(crate) fn parked_on_look(task: &Task) -> bool {
     task.verify == Some(Verify::User)
         && task.waiting_on.as_ref().is_some_and(|wait| wait.verification)
 }

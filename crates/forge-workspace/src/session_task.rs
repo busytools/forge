@@ -1715,6 +1715,10 @@ impl SessionTask {
                         format!("a prompt held for a successor could not be delivered: {first}"),
                     );
                 }
+            } else {
+                // The successor took the prompt and runs it: the board
+                // clock's hold is answered.
+                workspace.held_prompt_carried(key, &uuid);
             }
         }
     }
@@ -9020,6 +9024,50 @@ mod tests {
                 && matches!(state, crate::protocol::PromptState::NotSent { .. })),
             "the press ends rather than vanishing with the channel: {settled:?}",
         );
+    }
+
+    /// **A drained held drive prompt answers the board clock.** The drive
+    /// stamps its prompt id before the delivery and reads the carrier on the
+    /// drain; a prompt that the successor runs is not still held, so the
+    /// clock's hold is cleared by the id it carried.
+    #[tokio::test]
+    async fn a_drained_held_drive_prompt_clears_the_clock() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, _rx) =
+            crate::Workspace::testing_stub_with_config_dir(dir.path().to_path_buf());
+        workspace.enable_test_dispatch_intercept();
+        let slot = SessionSlot::thread("TestOrg", "forge", "drain-clears-clock");
+        let (task, _update_rx, _agent_rx) = nudge_task_for(&workspace, &slot);
+        workspace.drive_clocks.lock().insert(
+            slot.clone(),
+            crate::drive::DriveClock {
+                last_uuid: Some("held-1".to_owned()),
+                last_delivery_held: true,
+                ..Default::default()
+            },
+        );
+
+        task.deliver_held_prompts(
+            &workspace,
+            &slot,
+            vec![crate::handoff::HeldPrompt {
+                text: "held words".to_owned(),
+                attachments: Vec::new(),
+                source: PromptSource::Board,
+                uuid: "held-1".to_owned(),
+                sender: None,
+                slack_delivery: None,
+            }],
+        );
+        assert!(
+            workspace.drain_test_dispatch_buffer().iter().any(|command| matches!(
+                command,
+                Command::PromptUnder { uuid, .. } if uuid == "held-1"
+            )),
+            "premise: the drain routes it",
+        );
+        let clock = workspace.drive_clocks.lock().get(&slot).expect("the clock stays").clone();
+        assert!(!clock.last_delivery_held, "the drained prompt is carried, not held");
     }
 
     /// **A superseded task's teardown closes nothing.** The old task's window

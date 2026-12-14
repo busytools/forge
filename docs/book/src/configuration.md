@@ -896,7 +896,9 @@ always. What it asks, and on what clock, is a constant in the code:
   from its age again. **A dependency wait whose chain of `waiting.on`
   ends on a wait on the user asks nobody, however many links deep**: the
   blocker is a question only the person can answer, so neither the
-  dependency ask nor the stopped-project summary names it, parked or not.
+  dependency ask nor the drive names the dependency row; the user wait it
+  ends on is the drive's to name on its own account, unless the
+  orchestrator parked it.
 - **An orchestrator wait asks the orchestrator directly, or hands the cut over.** A row waiting on the project
   orchestrator's own answer carries the question; a questionless one is the hand-over
   shape, custody of the cut held to its merge or close, chased to land the cut, or say
@@ -908,12 +910,13 @@ always. What it asks, and on what clock, is a constant in the code:
   wait asks the thread nothing, for the same reason a chain that ends on
   the user asks nobody: only the orchestrator can end it.
 - **The drive names a live thread whose turn ended with a Pending or
-  InProgress row it owns not moving.** Ten minutes untouched, and a
+  InProgress row it owns not moving.** Past ten minutes untouched, and a
   stopped project's orchestrator is told which thread is idle on which row, once
   per claim. A thread mid-turn, and one whose rows all moved inside the
   window, are not named; a parked row is the wait facts' to carry, not a
   stall. That clock is the drive's, which runs while the orchestrator is stopped;
   the chase above is the 30-minute cadence.
+- **A stopped, live orchestrator hears the waiting set.** The nudge names the unparked rows waiting on the user that the person has not snoozed, the unparked rows waiting on another row and on a resource, and the unparked rows blocked on the orchestrator's answer or on a row it owns, up to three subjects of each with the rest counted. It shows the holder - the thread that owns the row - for the user, dependency and resource rows, not for a row blocked on the orchestrator's answer. A parked or snoozed wait is left alone, and a dependency row whose chain ends on a user wait is not named (the user wait it ends on is). It also names an in-flight row with no live owner untouched past ten minutes: a Pending or InProgress row whose thread is failed or gone, or an in-progress row owned by nobody, and never a pick reserved for the user. The ask is that every one of them moves now - continued, handed to a thread, answered, advanced, re-surfaced, withdrawn, parked, or raised as a user ask - and that any row which stays says why. Every unparked, unsnoozed waiting row is answered, advanced, re-surfaced or raised as a user ask, never merely annotated; a hand-over wait is held only to its cut's merge or close. A live thread holding an unparked, unsnoozed user wait or an unparked orchestrator answer wait is nudged directly, by a delivered turn, to message its orchestrator, once the orchestrator's session is running - a waiting state is never a resting state. A sleeping orchestrator is never woken: the drive names the set at its next start.
 - **An in-progress row past its estimate asks its owner once** and is
   parked waiting on the owner; a restated estimate (a different duration)
   arms the nudge again once the row is back in progress; a wait that
@@ -931,13 +934,7 @@ always. What it asks, and on what clock, is a constant in the code:
 - **A thread holding no row is named when it drifts, again every 30
   minutes while it stays drifted**, and at once after it accounts and
   drifts again.
-- **Each row waiting on the user, untouched for 30 minutes, gets one
-  nudge of its own per wait episode** - one message per row, naming the
-  row's ask, and never a repeat while that wait holds. A row the orchestrator
-  acts on (attested, withdrawn or parked by design) leaves the set, and a
-  row that leaves waiting and comes back is a new episode with a new
-  nudge. A tick that finds every seat asleep spends nothing: the nudge
-  waits for a live orchestrator.
+- **An unparked user wait carries a deadline whose named default runs when it passes**: escalate tells the orchestrator the ask went unanswered, reask re-notifies it and re-arms the deadline, and expire ends the row canceled with the reason kept. When the asker names none, the row is minted with escalate one day out. An ask on the user carries its recommendation in one word in `detail` when a recommendation exists; a look carries none. A parked wait is left alone by the drive, timer included. A wait revived without a stated due keeps an unspent deadline and drops a spent one. The orchestrator re-surfaces an unparked ask at each board sweep - when its session starts, when the drive nudges it, and on demand - until it is answered, withdrawn, parked or snoozed - a snooze is a pause, and the ask returns when it lapses. A snooze quiets the wait, ask or look, and leaves its deadline running.
 
 ## `[server]`
 

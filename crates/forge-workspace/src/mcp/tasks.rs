@@ -23,7 +23,9 @@ use std::time::SystemTime;
 use forge_sdk::mcp::server::McpServerBuilder;
 use forge_sdk::mcp::tool::{Tool, ToolInput, ToolOutput, ToolOutputBlock};
 
-use forge_primitives::tasks::{LinkKind, Task, TaskId, TaskStatus, WaitingKind};
+use forge_primitives::tasks::{
+    LinkKind, SnoozeUntil, Task, TaskId, TaskStatus, Waiting, WaitingKind,
+};
 
 use crate::SessionSlot;
 use crate::mcp::tasks::facade::{AskDraft, TaskDraft, TaskPatch, TasksError, TasksFacade};
@@ -146,7 +148,10 @@ fn task_to_json(task: &Task) -> serde_json::Value {
     // the deadline a call just wrote are confirmed by the answer itself
     // rather than a second read.
     if let Some(wait) = &task.waiting_on {
-        map.insert("waiting".to_owned(), waiting_json(wait, false));
+        map.insert(
+            "waiting".to_owned(),
+            waiting_json(wait, false, task.updated_at, SystemTime::now()),
+        );
     }
     if let Some(evidence) = &task.evidence {
         map.insert(
@@ -882,7 +887,12 @@ fn mark_names(marks: crate::board::Marks) -> Vec<&'static str> {
 /// ask it names, and the deadline it carries. `compact` is the list
 /// row's size: it leaves the words out, because the List description
 /// reserves the detail prose for `detail: true` and tasks__get.
-fn waiting_json(wait: &forge_primitives::tasks::Waiting, compact: bool) -> serde_json::Value {
+fn waiting_json(
+    wait: &Waiting,
+    compact: bool,
+    updated_at: SystemTime,
+    now: SystemTime,
+) -> serde_json::Value {
     let mut waiting = serde_json::json!({
         "kind": wait.kind.map(waiting_kind_str),
         "on": wait.on.as_ref().map(TaskId::as_str),
@@ -920,13 +930,36 @@ fn waiting_json(wait: &forge_primitives::tasks::Waiting, compact: bool) -> serde
     // **A spent wait reads spent.** `expire_ask` leaves the wait on the
     // canceled row with this stamp, so a timer that ran cannot serialize
     // like one still ahead. The other wait markers - its start (`since`),
-    // the chase's own marker (`replan`) and the person's acts
-    // (`acknowledged_at`, `snoozed`) - stay off the echo: the board draws
-    // their effect as marks, and none is a field a caller writes.
+    // the chase's own marker (`replan`) and the person's seen stamp
+    // (`acknowledged_at`) - stay off the echo: the board draws their effect
+    // as marks, and none is a field a caller writes. The person's `snoozed`
+    // is the one echoed, below: an orchestrator reading the row can tell a
+    // quiet ask from an active one.
     if let Some(expired_at) = wait.expired_at
         && let Some(object) = waiting.as_object_mut()
     {
         object.insert("expired_at".to_owned(), serde_json::json!(fmt_rfc3339(expired_at)));
+    }
+    // **The person's snooze reads its live state.** The echo carries the
+    // live state and RFC3339 instants, mirroring the wait's other times:
+    // `until` - a time or `"activity"` - `since`, and `active`, whether the
+    // deferral still holds at the read's clock, so a reader can tell a quiet
+    // ask from an active one without deriving it from marks.
+    if let Some(snoozed) = wait.snoozed
+        && let Some(object) = waiting.as_object_mut()
+    {
+        let until = match snoozed.until {
+            SnoozeUntil::At(at) => serde_json::json!({ "at": fmt_rfc3339(at) }),
+            SnoozeUntil::Activity => serde_json::json!("activity"),
+        };
+        object.insert(
+            "snoozed".to_owned(),
+            serde_json::json!({
+                "until": until,
+                "since": fmt_rfc3339(snoozed.since),
+                "active": crate::tasks::snooze_active(wait, updated_at, now),
+            }),
+        );
     }
     waiting
 }
@@ -978,7 +1011,10 @@ fn board_row_compact(row: &crate::board::BoardRow) -> serde_json::Value {
     }
     map.insert("marks".to_owned(), serde_json::json!(mark_names(row.marks)));
     if let Some(wait) = &task.waiting_on {
-        map.insert("waiting".to_owned(), waiting_json(wait, true));
+        map.insert(
+            "waiting".to_owned(),
+            waiting_json(wait, true, task.updated_at, SystemTime::now()),
+        );
     }
     if let Some(evidence) = &task.evidence {
         map.insert("evidence".to_owned(), serde_json::json!(evidence_state(evidence)));
@@ -1426,7 +1462,13 @@ impl Tool for Wait {
          whose class a policy note already settles is refused with the note quoted. A `due` \
          duration with a `default` - escalate, expire or reask - gives an ask on the person a \
          deadline whose NAMED default runs when it passes; the two arrive together, there is no \
-         approve default, and every other wait refuses the pair. Acknowledge and snooze are the \
+         approve default, and every other wait refuses the pair. A user wait that the \
+         orchestrator has not parked (`parked: true`, its recorded deferral) and the person \
+         has not snoozed (`snooze`, their own deferral until it passes) carries its \
+         recommendation in one word in `detail` when one exists, and the orchestrator \
+         re-surfaces it at each board sweep - at session start, on a drive nudge, and on \
+         demand - until it is answered, withdrawn, parked or snoozed. A look, \
+         the `verify: user` gate's wait, carries no recommendation. Acknowledge and snooze are the \
          person's own acts on the board, never tools. A look is not this door's: it is the \
          verify gate's, minted by a `verify: \"user\"` row's completion or by moving that \
          row into `waiting` while it holds no wait, and `tasks__approve` records the look \
@@ -1446,10 +1488,14 @@ impl Tool for Wait {
          and a teaching when a class keeps recurring and a lesson settles it. Do not use any of \
          them to park work the decision model, your peers or the review can settle. A thread \
          whose next step is blocked on its orchestrator's answer parks the row with `kind: orchestrator` and \
-         its `question`; a thread handing over a change with no look gate holds the row with `kind: orchestrator` and no question, and the orchestrator completes it at the cut's merge or cancels it with the close's verdict - the thread instructions carry the rest. A dependency wait is on the task it names, not on the user. A blocker parked on \
+         its `question`, and messages its orchestrator about the wait in the same turn - a waiting \
+         state is never a resting state; a thread handing over a change with no look gate holds the row with `kind: orchestrator` and no question, and the orchestrator completes it at the cut's merge or cancels it with the close's verdict - the thread instructions carry the rest. A dependency wait is on the task it names, not on the user. A blocker parked on \
          the user's look has not ended, so the chain keeps waiting until the user approves it. \
          The waiting row is not itself waiting on the user: a row's `verify: user` gates its own \
-         completion, not its dependency wait, so the row stays movable and deletable. Only the \
+         completion, not its dependency wait, so the row stays movable and deletable. A blocked \
+         row is never a parking spot: put it in waiting here and take up ready work; a \
+         thread holds exactly one row it is actively acting on. (`parked: true` is the \
+         orchestrator's recorded deferral, not this move.) Only the \
          orchestrator raises a user ask: a thread that believes the call is the person's hands it to its \
          orchestrator. A wait on the user that has gone moot is withdrawn, not stranded: a orchestrator cancels \
          the row with the reason it goes away (`tasks__update`, `detail`), and the row records \
@@ -1485,7 +1531,8 @@ impl Tool for Wait {
                     "type": "string",
                     "description": "The words: what exactly is being waited for. For a user wait: \
                                     why it needs the user specifically, what is already decided, \
-                                    what is open, what their answer changes, and the links to \
+                                    what is open, the recommendation in one word when one \
+                                    exists, what their answer changes, and the links to \
                                     read - a bare question with no why is its own failure, and \
                                     the flag exists to make the return cheap. Refused beside a \
                                     `kind: orchestrator` wait's `question`, which is the whole \
@@ -1990,8 +2037,8 @@ mod tests {
     };
     use crate::mcp::test_support::{block_text, text_of};
     use forge_primitives::tasks::{
-        AskKind, Attestation, Deadline, DefaultIfIgnored, Estimate, ReservedBy, TaskLink, Verify,
-        Waiting,
+        AskKind, Attestation, Deadline, DefaultIfIgnored, Estimate, ReservedBy, Snooze,
+        SnoozeUntil, TaskLink, Verify, Waiting,
     };
     use std::time::Duration;
 
@@ -3431,8 +3478,9 @@ mod tests {
             .expect("the detail property carries a description")
             .to_owned();
         for clause in [
-            "why it needs the user specifically, what is already decided, what is open, what \
-             their answer changes, and the links to read",
+            "why it needs the user specifically, what is already decided, what is open, the \
+             recommendation in one word when one exists, what their answer changes, and the \
+             links to read",
             "a bare question with no why is its own failure",
             "A wait is a flag, not a stop",
             "unless the user asked for a stop",
@@ -3576,6 +3624,34 @@ mod tests {
             assert!(
                 wait.description().contains(clause),
                 "tasks__wait does not state the channel ({clause}): {}",
+                wait.description(),
+            );
+        }
+    }
+
+    /// The zero-waits rules reach the caller where a user wait is minted: the
+    /// one-word recommendation and the sweep's re-surface duty, and the blocked
+    /// row that is never a parking spot.
+    #[test]
+    fn the_wait_description_carries_the_zero_waits_rules() {
+        let wait = Wait { facade: MockTasksFacade::new().into_arc(), slot: orchestrator_slot() };
+        for clause in [
+            "A user wait that the orchestrator has not parked (`parked: true`, its recorded \
+             deferral) and the person has not snoozed (`snooze`, their own deferral until it \
+             passes)",
+            "carries its recommendation in one word in `detail` when one exists",
+            "until it is answered, withdrawn, parked or snoozed",
+            "re-surfaces it at each board sweep",
+            "A look, the `verify: user` gate's wait, carries no recommendation",
+            "A blocked row is never a parking spot",
+            "put it in waiting here and take up ready work",
+            "a thread holds exactly one row it is actively acting on",
+            "messages its orchestrator about the wait in the same turn",
+            "a waiting state is never a resting state",
+        ] {
+            assert!(
+                wait.description().contains(clause),
+                "tasks__wait does not carry the zero-waits rule ({clause}): {}",
                 wait.description(),
             );
         }
@@ -4723,6 +4799,12 @@ mod tests {
                 period_secs: None,
             }),
             expired_at: Some(at),
+            // A 2023 instant: lapsed at the read's own clock, so the
+            // compact row's `active` is the liveness answer there too.
+            snoozed: Some(Snooze {
+                until: SnoozeUntil::At(at),
+                since: SystemTime::UNIX_EPOCH + Duration::from_secs(1_699_999_000),
+            }),
             ..user_wait()
         });
         let whole = board_row_to_json(&row);
@@ -4751,6 +4833,123 @@ mod tests {
                 "the compact wait carries {field} exactly as the whole record does: {compact}",
             );
         }
+        assert_eq!(
+            compact["waiting"]["snoozed"]["active"], false,
+            "the compact row's lapsed snooze reads quiet: {compact}",
+        );
+    }
+
+    /// **The person's snooze is on the echo, as live state.** A deferred ask
+    /// reads quiet: the wait carries the snooze's `until` - an RFC3339
+    /// instant or `"activity"` - the `since` it was set at, and `active`,
+    /// whether the deferral still holds at the read's clock, so a reader can
+    /// tell a quiet ask from an active one. An unsnoozed wait carries no
+    /// `snoozed` key at all.
+    #[test]
+    fn waiting_json_echoes_the_persons_snooze() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let updated_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_699_999_500);
+        let active = waiting_json(
+            &Waiting {
+                snoozed: Some(Snooze {
+                    until: SnoozeUntil::At(now + Duration::from_secs(3_600)),
+                    since: now - Duration::from_secs(1_000),
+                }),
+                ..user_wait()
+            },
+            false,
+            updated_at,
+            now,
+        );
+        assert_eq!(
+            active["snoozed"]["until"]["at"], "2023-11-14T23:13:20Z",
+            "the snooze's until rides the echo as an RFC3339 instant: {active}",
+        );
+        assert_eq!(
+            active["snoozed"]["since"], "2023-11-14T21:56:40Z",
+            "and the stamp it was set at: {active}",
+        );
+        assert_eq!(
+            active["snoozed"]["active"], true,
+            "the deferral still holds at the read's clock: {active}",
+        );
+
+        let lapsed = waiting_json(
+            &Waiting {
+                snoozed: Some(Snooze {
+                    until: SnoozeUntil::At(now - Duration::from_secs(60)),
+                    since: now - Duration::from_secs(1_000),
+                }),
+                ..user_wait()
+            },
+            false,
+            updated_at,
+            now,
+        );
+        assert_eq!(
+            lapsed["snoozed"]["until"]["at"], "2023-11-14T22:12:20Z",
+            "a lapsed snooze still carries its instant: {lapsed}",
+        );
+        assert_eq!(
+            lapsed["snoozed"]["active"], false,
+            "but the deferral no longer holds: {lapsed}",
+        );
+
+        let activity = waiting_json(
+            &Waiting {
+                snoozed: Some(Snooze { until: SnoozeUntil::Activity, since: updated_at }),
+                ..user_wait()
+            },
+            false,
+            updated_at,
+            now,
+        );
+        assert_eq!(
+            activity["snoozed"]["until"], "activity",
+            "an activity snooze names what ends it: {activity}",
+        );
+        assert_eq!(
+            activity["snoozed"]["active"], true,
+            "the row has not moved since it was set: {activity}",
+        );
+
+        let awake = waiting_json(&Waiting { snoozed: None, ..user_wait() }, false, updated_at, now);
+        assert!(
+            awake.get("snoozed").is_none(),
+            "an unsnoozed wait carries no snoozed key: {awake}",
+        );
+    }
+
+    /// **`task_to_json` hands the snooze check the row's stamp and the
+    /// read's clock, in that order.** The echo's `active` is the comparison
+    /// between them: swapped, a lapsed deferral on an old row reads as live.
+    /// The pair is chosen at two sites - here, and `board_row_compact`,
+    /// which reads at `SystemTime::now()` - and
+    /// `the_compact_and_whole_waits_are_one_shape` pins the compact side.
+    #[test]
+    fn task_to_json_reports_the_live_snooze() {
+        let task = Task {
+            status: TaskStatus::Waiting,
+            updated_at: SystemTime::UNIX_EPOCH,
+            waiting_on: Some(Waiting {
+                snoozed: Some(Snooze {
+                    // A 2023 instant, so it has passed at the read's own
+                    // clock; the row's stamp sits before it, so the swapped
+                    // pair would read it as still holding.
+                    until: SnoozeUntil::At(
+                        SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000),
+                    ),
+                    since: SystemTime::UNIX_EPOCH,
+                }),
+                ..user_wait()
+            }),
+            ..sample_task()
+        };
+        let json = task_to_json(&task);
+        assert_eq!(
+            json["waiting"]["snoozed"]["active"], false,
+            "a deferral whose until has passed is not live: {json}",
+        );
     }
 
     /// **A deadline that has run says so.** `escalate` keeps the wait live

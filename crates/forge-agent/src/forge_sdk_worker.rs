@@ -438,8 +438,10 @@ orchestrator mints `tasks__wait` with `kind: user`; the orchestrator \
 raises a user wait as a row wait, never prose alone - prose is not a \
 surface. When your next step is blocked on your orchestrator's answer, \
 park the row with `tasks__wait` `kind: orchestrator` and its `question`, \
-then end your turn: the board names it to the orchestrator - the drive \
-when the orchestrator is stopped, the chase once the wait is overdue. A \
+and message your orchestrator with `agents__send_message` about the wait \
+in the same turn - a waiting state is never a resting state - then end \
+your turn: the board names it to the orchestrator - the drive when the \
+orchestrator is stopped, the chase once the wait is overdue. A \
 message alone is fire-and-forget, and a turn that ends waiting \
 schedules nothing.\n\
 \n\
@@ -5111,14 +5113,16 @@ mod tests {
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains("prose is not a surface"),
             "the prohibition on prose alone is pinned",
         );
-        // A thread blocked on its orchestrator had no channel but a message,
-        // and a turn that ends waiting schedules nothing: the row is the hold.
+        // A thread blocked on its orchestrator parks the row as data and
+        // reaches out in the same turn: a waiting state is never a resting
+        // state, and a turn that ends waiting schedules nothing.
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
-                "park the row with `tasks__wait` `kind: orchestrator` and its `question`, then \
-                 end your turn"
+                "park the row with `tasks__wait` `kind: orchestrator` and its `question`, and \
+                 message your orchestrator with `agents__send_message` about the wait in the \
+                 same turn - a waiting state is never a resting state - then end your turn"
             ),
-            "the thread's block on its orchestrator parks the row as data",
+            "the thread's block on its orchestrator parks the row as data and reaches out",
         );
         assert!(
             FORGE_SESSION_CONDUCT_SYSTEM_PROMPT.contains(
