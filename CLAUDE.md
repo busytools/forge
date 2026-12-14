@@ -1427,7 +1427,7 @@ fixed by replicating the reference's observed behaviour - its source, its wire
 frames, its paired probe - and merging that reproduction. We do not invent
 behaviour, do not improve an oddity the reference has, and do not accept a
 known residual without the maintainer ratifying an exemption (today only
-EX-1..EX-3).
+EX-1..EX-4).
 The maintainer, 2026-11-29: *"We are not going to invent anything, we are just
 going to simply replicate what Claude CLI does and then merge it. This goes
 for all the fixes on the port."*
@@ -1510,7 +1510,7 @@ maintainer's design, not one cut sliced.
 **The completion bar.** Convergence keeps expanding until every axis of the
 reference's headless `-p` surface (the pinned `claude` 2.1.280) has either a
 paired probe or a recorded reason it cannot have one, barring the
-maintainer's ratified exemptions (EX-1..EX-3, defined in the port's
+maintainer's ratified exemptions (EX-1..EX-4, defined in the port's
 FINDINGS.md; the replicated-by-design SF-1..SF-6 are not issues).
 Porting is done only when an independent convergence round (one that wrote
 none of the fixes under test) finds ZERO issues - no open divergence row
