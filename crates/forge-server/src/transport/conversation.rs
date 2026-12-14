@@ -68,14 +68,19 @@ pub struct Conversation {
     /// page here is cut on and the endings are what its turns carry.
     rendered: Rendered,
     compaction_count: u32,
-    /// The messages the cap has dropped off the front, ever.
+    /// The base a page cursor is measured from: the messages the cap has
+    /// dropped off the front, ever - or a positive base when the front is a
+    /// cut with the conversation continuing below it ([`Self::mark_front_cut`]).
     ///
     /// **A page cursor is measured against this rather than against the held
     /// list.** A cursor names a message in the conversation's own numbering,
     /// which a drop does not move, so a cursor that outlived one still names
     /// the message it meant - and one naming a message the drop has taken is
     /// answered with the floor rather than with whatever now sits at its old
-    /// place in the list.
+    /// place in the list. **Every reader uses it as that base or as a
+    /// threshold, never as a count** (`page_within`'s subtraction,
+    /// `floor_cursor`, and `below_the_floor`'s comparison), which is what lets
+    /// a rebuilt copy carry a base it cannot count.
     dropped: usize,
     /// The newest frame number this copy reflects, which a reseed resets.
     ///
