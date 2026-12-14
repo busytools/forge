@@ -94,16 +94,26 @@ impl Visit for Fields {
     }
 }
 
+/// Run `event` under a subscriber that forwards into the client log, and
+/// answer the lines the capture kept.
+///
+/// **A test pins a line's level, target and fields through this seam rather
+/// than a double**: the bridge is what the app installs, so a line kept here
+/// is a line `forge.log` writes. Hold a [`crate::log_capture::capture`] guard
+/// around it and assert on the lines you emitted: the guard serialises
+/// capture tests, but one that logs without holding it can still add to the
+/// same buffer.
+#[cfg(test)]
+pub(crate) fn through_bridge(event: impl FnOnce()) -> Vec<crate::log_capture::Line> {
+    let subscriber = tracing_subscriber::registry().with(Bridge);
+    tracing::subscriber::with_default(subscriber, event);
+    crate::log_capture::records()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::log_capture;
-
-    fn through_bridge(event: impl FnOnce()) -> Vec<log_capture::Line> {
-        let subscriber = tracing_subscriber::registry().with(Bridge);
-        tracing::subscriber::with_default(subscriber, event);
-        log_capture::records()
-    }
 
     /// The capture crate's guard lines are warnings, and this is the seam that
     /// carries one into the client's log with its own target and fields.

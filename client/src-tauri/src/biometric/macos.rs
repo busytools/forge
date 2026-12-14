@@ -8,6 +8,15 @@
 //! other process meets the same wall, and a fingerprint set changed under the
 //! item makes it unreadable, which is the OS's own invalidation.
 //!
+//! **A Mac whose biometry is a removable accessory carries the sensor with
+//! it**: a desktop's Magic Keyboard with Touch ID takes its enrolled prints
+//! along to whichever Mac it is paired to, so while it is paired elsewhere
+//! the item cannot be read at all - coreauthd reports
+//! `LAErrorBiometryDisconnected` and secd hands the app `-25330` (observed
+//! 2026-12-14; no SDK header binds that number). The policy is still the
+//! right one; the refusal is what the card has to name, and [`message`] is
+//! where it is named.
+//!
 //! **The item is in the data protection keychain.** `kSecAttrAccessControl`
 //! is supported there only, so the add and every query name
 //! `kSecUseDataProtectionKeychain`.
@@ -55,6 +64,16 @@ const ERR_SEC_USER_CANCELED: OSStatus = -128;
 const ERR_SEC_INTERACTION_NOT_ALLOWED: OSStatus = -25308;
 /// The process is not signed for the data protection keychain.
 const ERR_SEC_MISSING_ENTITLEMENT: OSStatus = -34018;
+/// The item's access control could not be satisfied: the framework asked for
+/// a gesture that could not be raised.
+///
+/// **The number is an observation, not a bound name.** Neither the macOS SDK
+/// headers nor `security-framework-sys` carries -25330, and the framework's
+/// own message table answers its generic fallback for it. On 2026-12-14 secd
+/// logged it for forge-client's `copy_matching` while coreauthd reported
+/// `LAErrorBiometryDisconnected`, on a Mac whose only biometry was a Magic
+/// Keyboard paired to another machine.
+const ERR_SEC_AUTH_NEEDED: OSStatus = -25330;
 
 // `kSecUseOperationPrompt` is a stable Security constant that
 // security-framework-sys 2.17 does not bind. Declared here rather than
@@ -200,7 +219,7 @@ impl KeychainGate {
         // and `out` is a valid place for the framework to write the item's
         // data.
         let status = unsafe { SecItemCopyMatching(dictionary_ref(&query), &raw mut out) };
-        match status {
+        let release = match status {
             SEC_SUCCESS => {
                 // SAFETY: a successful read returns a create-rule CFData,
                 // which wrapping and dropping releases exactly once.
@@ -211,7 +230,61 @@ impl KeychainGate {
             }
             SEC_ITEM_NOT_FOUND => Release::NotEnrolled,
             other => Release::Refused { reason: message(other) },
+        };
+        log_read(purpose, skip, status, &release);
+        release
+    }
+}
+
+/// One line per read, at the level its ending earns.
+///
+/// **Always on**: the framework's status is the only place the platform's own
+/// answer exists, and it is what names a refusal the card draws. A gesture
+/// the person cancelled or a prompt the system could not raise is their own
+/// attempt and stays debug; a refusal they can act on is information.
+///
+/// **A failed match stays information**, though it is the person's own
+/// attempt: the same number is the framework's generic authorization failure,
+/// and an item invalidated by a changed fingerprint set may answer it - which
+/// the person fixes by enrolling again, not by retrying. The gate cannot tell
+/// the two apart, so the level takes the safer side.
+///
+/// The target is kept at debug either way, so nothing here is silenced by the
+/// demotion. `skip` is recorded because a skipped read hides an existing item
+/// and answers not-found, which is otherwise indistinguishable from a
+/// genuinely absent one.
+fn log_read(purpose: &str, skip: bool, status: OSStatus, release: &Release) {
+    match release {
+        Release::Refused { reason } => {
+            let actionable =
+                status != ERR_SEC_USER_CANCELED && status != ERR_SEC_INTERACTION_NOT_ALLOWED;
+            if actionable {
+                tracing::info!(
+                    event_name = "biometric_gate_read",
+                    purpose,
+                    skip,
+                    %status,
+                    %reason,
+                    "the keychain refused the purpose's blob",
+                );
+            } else {
+                tracing::debug!(
+                    event_name = "biometric_gate_read",
+                    purpose,
+                    skip,
+                    %status,
+                    %reason,
+                    "the keychain's gesture did not complete",
+                );
+            }
         }
+        Release::Released { .. } | Release::NotEnrolled => tracing::debug!(
+            event_name = "biometric_gate_read",
+            purpose,
+            skip,
+            %status,
+            "the keychain answered the purpose's read",
+        ),
     }
 }
 
@@ -278,6 +351,11 @@ fn message(status: OSStatus) -> String {
         }
         ERR_SEC_MISSING_ENTITLEMENT => {
             "the app is not signed for the keychain it stores the blob in".to_owned()
+        }
+        ERR_SEC_AUTH_NEEDED => {
+            "the keychain could not satisfy this item's Touch ID requirement; if this Mac's Touch \
+             ID is on a separate keyboard, check it is paired to this Mac"
+                .to_owned()
         }
         SEC_AUTH_FAILED => "the authenticator refused the gesture".to_owned(),
         other => format!("the keychain answered {other}"),
@@ -431,6 +509,150 @@ mod tests {
         assert_eq!(access_flags(true), kSecAccessControlBiometryCurrentSet);
         assert_ne!(access_flags(true), kSecAccessControlUserPresence);
         assert_eq!(access_flags(false), kSecAccessControlUserPresence);
+    }
+
+    /// **The refusal a removable accessory produces is named.** A Mac whose
+    /// biometry is a keyboard's Touch ID answers -25330 while that keyboard is
+    /// paired to another machine (observed 2026-12-14: secd's ACL evaluation
+    /// met `LAErrorBiometryDisconnected`, and the card drew a bare number).
+    /// The words name the accessory and where to check it.
+    #[test]
+    fn the_removable_accessory_refusal_is_named() {
+        let reason = message(ERR_SEC_AUTH_NEEDED);
+        assert!(reason.contains("separate keyboard"), "the accessory is named: {reason}");
+        assert!(reason.contains("paired to this Mac"), "and where to check it: {reason}");
+        assert!(!reason.contains("-25330"), "the card does not draw a bare status: {reason}");
+    }
+
+    /// **The shared status map names no password path.** It serves every
+    /// purpose, so a consumer's remedy would be drawn for the wrong one; the
+    /// card draws its own link. Every arm is checked, not just the one this
+    /// cut added.
+    #[test]
+    fn the_status_map_names_no_password_path() {
+        let named = [
+            ERR_SEC_USER_CANCELED,
+            ERR_SEC_INTERACTION_NOT_ALLOWED,
+            ERR_SEC_MISSING_ENTITLEMENT,
+            ERR_SEC_AUTH_NEEDED,
+            SEC_AUTH_FAILED,
+            SEC_ITEM_NOT_FOUND,
+            SEC_SUCCESS,
+            -12345,
+        ];
+        for status in named {
+            let reason = message(status);
+            assert!(
+                !reason.to_lowercase().contains("password"),
+                "a status the map names reaches every purpose: {status} says {reason}",
+            );
+        }
+    }
+
+    /// **A read's ending leaves its status, and a released blob is never in
+    /// the line.** The status is the one thing the platform says that the
+    /// card's words paraphrase, so it is what the next incident is read from;
+    /// and the skip flag is what tells a hidden item from an absent one.
+    #[test]
+    fn a_read_ending_leaves_its_status_without_the_blob() {
+        use tauri_plugin_log::log::Level;
+
+        let _held = crate::log_capture::capture();
+        // **A purpose of its own**: the live-keychain tests call `read` too,
+        // and the capture buffer is the whole process's.
+        let purpose = format!("log-test-{}", std::process::id());
+        let blob = "dGhlIGJ5dGVz";
+        let lines = crate::log_bridge::through_bridge(|| {
+            log_read(&purpose, false, SEC_SUCCESS, &Release::Released { blob: blob.to_owned() });
+            log_read(
+                &purpose,
+                false,
+                ERR_SEC_AUTH_NEEDED,
+                &Release::Refused { reason: message(ERR_SEC_AUTH_NEEDED) },
+            );
+            for theirs in [ERR_SEC_USER_CANCELED, ERR_SEC_INTERACTION_NOT_ALLOWED, SEC_AUTH_FAILED]
+            {
+                log_read(&purpose, false, theirs, &Release::Refused { reason: message(theirs) });
+            }
+            log_read(&purpose, true, SEC_ITEM_NOT_FOUND, &Release::NotEnrolled);
+        });
+        let ours: Vec<_> = lines
+            .iter()
+            .filter(|line| line.message.contains(&format!("purpose={purpose}")))
+            .collect();
+        assert_eq!(ours.len(), 6, "one line per read: {lines:?}");
+        assert!(
+            ours.iter().any(|line| line.level == Level::Info
+                && line.message.contains(&format!("status={ERR_SEC_AUTH_NEEDED}"))),
+            "a refusal the person can act on is information: {lines:?}",
+        );
+        for theirs in [ERR_SEC_USER_CANCELED, ERR_SEC_INTERACTION_NOT_ALLOWED] {
+            assert!(
+                ours.iter().any(|line| line.level == Level::Debug
+                    && line.message.contains(&format!("status={theirs}"))),
+                "the person's own attempt stays debug: {lines:?}",
+            );
+        }
+        assert!(
+            ours.iter().any(|line| line.level == Level::Info
+                && line.message.contains(&format!("status={SEC_AUTH_FAILED}"))),
+            "a failed match stays information: it may be an item that must be re-enrolled: {lines:?}",
+        );
+        assert!(
+            ours.iter().any(|line| line.message.contains("skip=true")
+                && line.message.contains(&format!("status={SEC_ITEM_NOT_FOUND}"))),
+            "a skipped read is told apart from an absent item: {lines:?}",
+        );
+        assert!(
+            !ours.iter().any(|line| line.message.contains(blob)),
+            "the released blob never reaches a log line: {lines:?}",
+        );
+    }
+
+    /// **`read` is the seam, not just the helper**: the status it logs is the
+    /// one the framework returned, so a read that logged a fixed status
+    /// cannot pass. A purpose with nothing stored answers not-found without a
+    /// gesture, which is what makes this drivable.
+    #[test]
+    fn a_read_leaves_the_status_the_framework_returned() {
+        let _held = crate::log_capture::capture();
+        let purpose = format!("read-wiring-{}", std::process::id());
+        let mut answer = None;
+        let lines = crate::log_bridge::through_bridge(|| {
+            answer = Some(KeychainGate::read(&purpose, false));
+        });
+        let answer = answer.expect("the read answered");
+        let needle = format!("purpose={purpose}");
+        let ours: Vec<_> = lines.iter().filter(|line| line.message.contains(&needle)).collect();
+        assert_eq!(ours.len(), 1, "the read leaves one line: {lines:?}");
+        assert!(
+            ours[0].message.contains("event_name=biometric_gate_read"),
+            "the line is the read's own: {lines:?}",
+        );
+        match answer {
+            Release::NotEnrolled => assert!(
+                ours[0].message.contains(&format!("status={SEC_ITEM_NOT_FOUND}")),
+                "a not-found read logs the framework's own number: {lines:?}",
+            ),
+            Release::Refused { .. } => {
+                // **The number is the one that refused it**: a call site
+                // passing a fixed status would log success or not-found, and
+                // neither can be what a refusal answers.
+                assert!(
+                    !ours[0].message.contains(&format!("status={SEC_SUCCESS}")),
+                    "a refusal does not log success: {lines:?}"
+                );
+                assert!(
+                    !ours[0].message.contains(&format!("status={SEC_ITEM_NOT_FOUND}")),
+                    "a refusal is not a missing item: {lines:?}"
+                );
+                assert!(
+                    ours[0].message.contains("status="),
+                    "and the number is on the line: {lines:?}"
+                );
+            }
+            Release::Released { .. } => panic!("a purpose with nothing stored cannot release"),
+        }
     }
 
     /// The classifier the probe relies on: the named refusals skip with their

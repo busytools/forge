@@ -11,7 +11,7 @@ use std::sync::{Mutex, Once, PoisonError};
 use tauri_plugin_log::log::{Level, Metadata, Record};
 
 /// One line the filter kept, as a test reads it back.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct Line {
     pub(crate) level: Level,
     pub(crate) message: String,
