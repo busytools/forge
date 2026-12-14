@@ -185,6 +185,24 @@ impl AccountPool {
         self.accounts.lock().by_key.get(key)?.model_slugs.get(canonical).cloned()
     }
 
+    /// The declared name `model` resolves to on `key`: the name itself
+    /// when the account declares it, else the declared model whose alias
+    /// list names it. `None` when the account serves the name no other
+    /// way - the forward still sends the request, it just has no
+    /// per-model block to look up.
+    pub fn canonical_model_for(&self, key: &AccountKey, model: &str) -> Option<String> {
+        let state = self.accounts.lock();
+        let account = state.by_key.get(key)?;
+        if account.models.iter().any(|declared| declared == model) {
+            return Some(model.to_owned());
+        }
+        account
+            .model_aliases
+            .iter()
+            .find(|(_, aliases)| aliases.iter().any(|alias| alias == model))
+            .map(|(canonical, _)| canonical.clone())
+    }
+
     /// Set a slug mapping on one account. Test setup only - production
     /// slugs arrive through the config-loaded state map.
     #[cfg(any(test, feature = "testing"))]

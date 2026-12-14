@@ -830,6 +830,11 @@ pub struct ModelSettings {
     /// in place.
     #[serde(default)]
     pub auto_compact_window: Option<i64>,
+    /// The model's OpenRouter provider-routing block, spliced into every
+    /// request that names it on an OpenRouter account. Absent leaves the
+    /// request without a `provider` object.
+    #[serde(default)]
+    pub provider: Option<forge_primitives::account::ProviderRouting>,
 }
 
 /// The share of the window a session hands off at when the key is absent.
@@ -1077,6 +1082,26 @@ impl LoadedConfig {
     /// class catalogue the settings document reports.
     pub(crate) fn diff(&self, next: &Self) -> ConfigReload {
         crate::settings::diff(self, next)
+    }
+
+    /// Each model's provider-routing block, keyed by its `[models]` table
+    /// name, for the gateway's forward leg. The forward reads a block by
+    /// the request body's spelling first, then by the account's declared
+    /// name, so no project pin is needed. Empty blocks are skipped: there
+    /// is nothing to send for them.
+    pub fn model_provider_routing(
+        &self,
+    ) -> std::collections::HashMap<String, forge_primitives::account::ProviderRouting> {
+        self.models
+            .iter()
+            .filter_map(|(name, settings)| {
+                settings
+                    .provider
+                    .clone()
+                    .filter(|block| !block.is_empty())
+                    .map(|block| (name.clone(), block))
+            })
+            .collect()
     }
 }
 
@@ -1585,6 +1610,34 @@ pub(crate) fn load_from_text(path: PathBuf, raw: &str) -> Result<LoadedConfig, W
                 return Err(WorkspaceError::AccountAliasEmpty { path, alias: alias_key.clone() });
             }
         }
+        // One alias names one model: a duplicate would otherwise resolve
+        // by map order, so the declared-model lookup a forward and the
+        // selection walk both ride would answer differently per process.
+        // Every model behind an alias is collected first, then deduped:
+        // one model repeating the alias in its own list is still one
+        // model, and only two distinct models are a conflict. The refusal
+        // names the whole set rather than whichever pair the map's
+        // iteration order visits first, and the aliases and the models
+        // within each are sorted so the same file produces the same error
+        // in every process.
+        let mut models_per_alias: std::collections::BTreeMap<&str, Vec<&str>> =
+            std::collections::BTreeMap::new();
+        for (model, aliases) in &entry.model_aliases {
+            for alias in aliases {
+                models_per_alias.entry(alias.as_str()).or_default().push(model.as_str());
+            }
+        }
+        for (alias, mut models) in models_per_alias {
+            models.sort_unstable();
+            models.dedup();
+            if models.len() > 1 {
+                return Err(WorkspaceError::AccountAliasDuplicated {
+                    path,
+                    alias: alias.to_owned(),
+                    models: models.into_iter().map(str::to_owned).collect(),
+                });
+            }
+        }
         let base_url =
             entry.base_url.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned);
         // A base-url provider probes `{base_url}/...`, so an absent key
@@ -1638,6 +1691,10 @@ pub(crate) fn load_from_text(path: PathBuf, raw: &str) -> Result<LoadedConfig, W
     let mut seen_org_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut seen_project_names: std::collections::HashSet<String> =
         std::collections::HashSet::new();
+    // The account names an org can bind a session to. Only these reach a
+    // forward, so the provider-block warning below counts a serving
+    // OpenRouter account only when an org names it.
+    let mut org_account_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut projects: Vec<LoadedProject> = Vec::new();
     let mut org_browser_profiles: HashMap<String, String> = HashMap::new();
     let mut org_slack_bindings: HashMap<String, String> = HashMap::new();
@@ -1650,6 +1707,7 @@ pub(crate) fn load_from_text(path: PathBuf, raw: &str) -> Result<LoadedConfig, W
             return Err(WorkspaceError::EmptyOrgAccounts { path, org: org_entry.name });
         }
         for account in org_entry.accounts.iter().chain(&org_entry.fallback_accounts) {
+            org_account_names.insert(account.clone());
             if !seen_account_names.contains(account) {
                 let mut valid: Vec<&str> = seen_account_names.iter().map(String::as_str).collect();
                 valid.sort_unstable();
@@ -1894,20 +1952,49 @@ pub(crate) fn load_from_text(path: PathBuf, raw: &str) -> Result<LoadedConfig, W
         None => None,
     };
 
-    // Per-model parameters are read by the exact spelling a project's
-    // `model` pins - not by what accounts declare - so a name no project
-    // pins is a statement nothing will act on. Warned rather than refused:
-    // a project may pin the model on a later edit, and the table entry is
-    // how it would be there waiting.
+    // `auto_compact_window` is read by the exact spelling a project's
+    // `model` pins - not by what accounts declare - so an entry setting it
+    // under a name no project pins is a statement nothing will act on. A
+    // `provider` block is read by an OpenRouter account serving the name
+    // instead, so a provider-only entry is read even with no pin. Warned
+    // rather than refused: a project may pin the model on a later edit,
+    // and the table entry is how it would be there waiting. A provider
+    // block no org-listed OpenRouter account declares or aliases is read
+    // by nothing at all: only an account an org names can bind a session,
+    // so an account no org names never reaches a forward, and the
+    // routing map is keyed by the names a listed account serves. The
+    // forward's gate requires that provider too, so the block is warned
+    // about by the model it names - unless it is empty, which sets
+    // nothing and sends nothing.
     let pinned: std::collections::HashSet<&str> =
         projects.iter().filter_map(|project| project.model.as_deref()).collect();
     for (model, parameters) in &parsed.models {
-        if !pinned.contains(model.as_str()) {
+        if parameters.auto_compact_window.is_some() && !pinned.contains(model.as_str()) {
             tracing::warn!(
                 target: "forge_workspace::config",
                 event_name = "model_parameters_unpinned",
                 model = %model,
-                "the [models] table names a model no project pins; nothing will read it",
+                "the [models] table sets auto_compact_window for a model no project pins; \
+                 only a project's pin reads that key",
+            );
+        }
+        if parameters.provider.as_ref().is_some_and(|block| !block.is_empty())
+            && !accounts.iter().any(|account| {
+                account.provider == Provider::Openrouter
+                    && org_account_names.contains(&account.display_name)
+                    && forge_gateway::account::account_serves(
+                        &account.models,
+                        &account.model_aliases,
+                        model,
+                    )
+            })
+        {
+            tracing::warn!(
+                target: "forge_workspace::config",
+                event_name = "provider_block_unread",
+                model = %model,
+                "the [models] table sets a provider block for a model no org-listed OpenRouter \
+                 account declares or aliases; only an OpenRouter account an org lists reads it",
             );
         }
         if let Some(window) = parameters.auto_compact_window
@@ -2135,14 +2222,27 @@ provider = "anthropic"
     /// raised by the default filters, so a warn demoted to debug is a warn
     /// that stopped being seen.
     #[derive(Default, Clone)]
-    struct WarnedEvents(std::sync::Arc<std::sync::Mutex<Vec<(tracing::Level, String)>>>);
+    struct WarnedEvents(std::sync::Arc<std::sync::Mutex<Vec<(tracing::Level, String, String)>>>);
 
-    struct CollectEventName(String);
+    struct CollectEventName {
+        name: String,
+        fields: Vec<String>,
+    }
 
     impl tracing::field::Visit for CollectEventName {
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            if field.name() == "event_name" {
+                self.name = value.to_owned();
+            } else {
+                self.fields.push(format!("{}={}", field.name(), value));
+            }
+        }
+
         fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
             if field.name() == "event_name" {
-                self.0 = format!("{value:?}").trim_matches('"').to_owned();
+                self.name = format!("{value:?}").trim_matches('"').to_owned();
+            } else {
+                self.fields.push(format!("{}={:?}", field.name(), value));
             }
         }
     }
@@ -2153,10 +2253,14 @@ provider = "anthropic"
             event: &tracing::Event<'_>,
             _ctx: tracing_subscriber::layer::Context<'_, S>,
         ) {
-            let mut visitor = CollectEventName(String::new());
+            let mut visitor = CollectEventName { name: String::new(), fields: Vec::new() };
             event.record(&mut visitor);
-            if !visitor.0.is_empty() {
-                self.0.lock().expect("capture").push((*event.metadata().level(), visitor.0));
+            if !visitor.name.is_empty() {
+                self.0.lock().expect("capture").push((
+                    *event.metadata().level(),
+                    visitor.name,
+                    visitor.fields.join(" "),
+                ));
             }
         }
     }
@@ -2168,12 +2272,23 @@ provider = "anthropic"
                 .lock()
                 .expect("capture")
                 .iter()
-                .any(|(level, name)| name == event && *level == tracing::Level::WARN)
+                .any(|(level, name, _)| name == event && *level == tracing::Level::WARN)
         }
 
         /// Every event name logged, in order.
         fn names(&self) -> Vec<String> {
-            self.0.lock().expect("capture").iter().map(|(_, name)| name.clone()).collect()
+            self.0.lock().expect("capture").iter().map(|(_, name, _)| name.clone()).collect()
+        }
+
+        /// The rendered fields of the last event carrying `name`.
+        fn fields_for(&self, name: &str) -> Option<String> {
+            self.0
+                .lock()
+                .expect("capture")
+                .iter()
+                .rev()
+                .find(|(_, event, _)| event == name)
+                .map(|(_, _, fields)| fields.clone())
         }
     }
 
@@ -3304,6 +3419,102 @@ provider = "anthropic"
             message.contains("empty alias list"),
             "the error says the list is empty, got: {message}",
         );
+    }
+
+    /// One alias names one model: the same alias under two models would
+    /// otherwise resolve by map order, so the load refuses it and names
+    /// the alias and both models. The model names are sorted before the
+    /// message is built, so the same file produces the same error in
+    /// every process.
+    #[test]
+    fn a_duplicated_alias_across_two_models_fails_the_load() {
+        let raw = r#"
+[[orgs]]
+name = "Personal"
+accounts = ["Granite"]
+[[orgs.projects]]
+name = "forge"
+path = "~/Projects/forge"
+[[accounts]]
+display_name = "Granite"
+token = "t"
+models = ["claude-opus-5", "claude-sonnet-5"]
+provider = "anthropic"
+[accounts.model_aliases]
+"claude-opus-5" = ["shared-alias"]
+"claude-sonnet-5" = ["shared-alias"]
+"#;
+        let dir = tempdir().expect("tempdir");
+        write_config(dir.path(), raw);
+        let err = load_from_dir(dir.path()).expect_err("an alias on two models must not load");
+        let message = err.to_string();
+        assert!(message.contains("shared-alias"), "the error names the alias, got: {message}");
+        assert!(
+            message.contains("claude-opus-5, claude-sonnet-5"),
+            "the error names both models in sorted order, not map order, got: {message}",
+        );
+    }
+
+    /// **The refusal names every model sharing the alias, sorted.** With
+    /// three models, naming the first conflicting pair the map's
+    /// iteration order happens to visit leaves the third for a second
+    /// failed load and changes the message per process. The whole sorted
+    /// set is the stable answer.
+    #[test]
+    fn a_duplicated_alias_across_three_models_names_the_whole_sorted_set() {
+        let raw = r#"
+[[orgs]]
+name = "Personal"
+accounts = ["Granite"]
+[[orgs.projects]]
+name = "forge"
+path = "~/Projects/forge"
+[[accounts]]
+display_name = "Granite"
+token = "t"
+models = ["claude-opus-5", "claude-sonnet-5", "claude-haiku-5"]
+provider = "anthropic"
+[accounts.model_aliases]
+"claude-sonnet-5" = ["shared-alias"]
+"claude-haiku-5" = ["shared-alias"]
+"claude-opus-5" = ["shared-alias"]
+"#;
+        let dir = tempdir().expect("tempdir");
+        write_config(dir.path(), raw);
+        let err = load_from_dir(dir.path()).expect_err("an alias on three models must not load");
+        let message = err.to_string();
+        assert!(message.contains("shared-alias"), "the error names the alias, got: {message}");
+        assert!(
+            message.contains("claude-haiku-5, claude-opus-5, claude-sonnet-5"),
+            "the error names every model sharing the alias, in sorted order, got: {message}",
+        );
+    }
+
+    /// **A model that lists the same alias twice still names one model.**
+    /// The duplicate-alias check exists because an alias resolving to two
+    /// models would answer differently per process, not because a list
+    /// repeats a string: `["sonnet", "sonnet"]` under one model is that
+    /// model's alias and must load.
+    #[test]
+    fn a_repeated_alias_under_one_model_loads() {
+        let raw = r#"
+[[orgs]]
+name = "Personal"
+accounts = ["Granite"]
+[[orgs.projects]]
+name = "forge"
+path = "~/Projects/forge"
+[[accounts]]
+display_name = "Granite"
+token = "t"
+models = ["claude-opus-5"]
+provider = "anthropic"
+[accounts.model_aliases]
+"claude-opus-5" = ["sonnet", "sonnet"]
+"#;
+        let dir = tempdir().expect("tempdir");
+        write_config(dir.path(), raw);
+        load_from_dir(dir.path()).expect("one model listing the same alias twice loads");
     }
 
     #[test]
@@ -5791,6 +6002,230 @@ auto_compact_window = 0
         );
     }
 
+    /// A model's `provider` block accepts all five keys, reaches the
+    /// loaded config, round-trips through its serialized form, and the
+    /// gateway's map carries only the models that set a block.
+    #[test]
+    fn a_model_provider_block_parses_with_every_key_set() {
+        let dir = tempdir().expect("tempdir");
+        write_config(
+            dir.path(),
+            r#"
+[[orgs]]
+name = "Personal"
+accounts = ["OpenRouter-TM"]
+[[orgs.projects]]
+name = "forge"
+path = "~/Projects/forge"
+model = "deepseek-v4.1-flash"
+
+[[accounts]]
+display_name = "OpenRouter-TM"
+token = "t"
+models = ["deepseek-v4.1-flash", "other-model"]
+provider = "openrouter"
+base_url = "https://openrouter.ai/api"
+
+[models."deepseek-v4.1-flash"]
+auto_compact_window = 983040
+
+[models."deepseek-v4.1-flash".provider]
+sort = "price"
+order = ["deepinfra", "together"]
+quantizations = ["fp8"]
+allow_fallbacks = false
+require_parameters = true
+
+[models."other-model"]
+"#,
+        );
+        let config = load_from_dir(dir.path()).expect("the provider block loads");
+
+        let model =
+            config.models["deepseek-v4.1-flash"].provider.as_ref().expect("the model block parses");
+        assert_eq!(model.sort.as_deref(), Some("price"));
+        assert_eq!(
+            model.order.as_deref(),
+            Some(&["deepinfra".to_owned(), "together".to_owned()][..]),
+        );
+        assert_eq!(model.quantizations.as_deref(), Some(&["fp8".to_owned()][..]));
+        assert_eq!(model.allow_fallbacks, Some(false));
+        assert_eq!(model.require_parameters, Some(true));
+        assert_eq!(
+            config.models["deepseek-v4.1-flash"].auto_compact_window,
+            Some(983_040),
+            "the old key still parses beside it",
+        );
+
+        // The accepted block round-trips through its serialized form.
+        let serialized = serde_json::to_string(model).expect("the block serializes");
+        let round_trip: forge_primitives::account::ProviderRouting =
+            serde_json::from_str(&serialized).expect("the serialized block parses back");
+        assert_eq!(&round_trip, model);
+
+        // The gateway's map carries only the model that sets a block.
+        let published = config.model_provider_routing();
+        assert_eq!(published.len(), 1, "a model with no block is not published");
+        assert_eq!(
+            published.get("deepseek-v4.1-flash"),
+            Some(model),
+            "the gateway sees the model's own block",
+        );
+    }
+
+    /// An empty `[models."<name>".provider]` table parses as an all-unset
+    /// block and contributes no routing: nothing is sent for it.
+    #[test]
+    fn an_empty_model_provider_table_contributes_no_routing() {
+        let dir = tempdir().expect("tempdir");
+        write_config(
+            dir.path(),
+            r#"
+[[orgs]]
+name = "Personal"
+accounts = ["OpenRouter-TM"]
+[[orgs.projects]]
+name = "forge"
+path = "~/Projects/forge"
+model = "deepseek-v4.1-flash"
+
+[[accounts]]
+display_name = "OpenRouter-TM"
+token = "t"
+models = ["deepseek-v4.1-flash"]
+provider = "openrouter"
+base_url = "https://openrouter.ai/api"
+
+[models."deepseek-v4.1-flash".provider]
+"#,
+        );
+        let config = load_from_dir(dir.path()).expect("the empty table loads");
+
+        let block = config.models["deepseek-v4.1-flash"]
+            .provider
+            .as_ref()
+            .expect("the empty table parses as a block");
+        assert!(block.is_empty(), "an empty table sets nothing");
+        assert!(
+            config.model_provider_routing().is_empty(),
+            "an empty table contributes no routing",
+        );
+    }
+
+    /// There is no account-level routing block: the key is refused as an
+    /// unknown `[[accounts]]` field.
+    #[test]
+    fn an_account_provider_routing_table_is_refused() {
+        let dir = tempdir().expect("tempdir");
+        write_config(
+            dir.path(),
+            r#"
+[[orgs]]
+name = "Personal"
+accounts = ["OpenRouter-TM"]
+[[orgs.projects]]
+name = "forge"
+path = "~/Projects/forge"
+
+[[accounts]]
+display_name = "OpenRouter-TM"
+token = "t"
+models = ["deepseek-v4.1-flash"]
+provider = "openrouter"
+base_url = "https://openrouter.ai/api"
+
+[accounts.provider_routing]
+quantizations = ["fp8"]
+"#,
+        );
+        let err = load_from_dir(dir.path()).expect_err("an account routing table is refused");
+        let message = err.to_string();
+        assert!(message.contains("unknown field"), "{message}");
+        assert!(message.contains("provider_routing"), "{message}");
+    }
+
+    /// An unknown field inside the model block fails the load and names
+    /// the field: schema refusal, not a value list.
+    #[test]
+    fn an_unknown_provider_block_field_is_refused_at_load() {
+        let dir = tempdir().expect("tempdir");
+        write_config(
+            dir.path(),
+            r#"
+[[orgs]]
+name = "Personal"
+accounts = ["OpenRouter-TM"]
+[[orgs.projects]]
+name = "forge"
+path = "~/Projects/forge"
+model = "deepseek-v4.1-flash"
+
+[[accounts]]
+display_name = "OpenRouter-TM"
+token = "t"
+models = ["deepseek-v4.1-flash"]
+provider = "openrouter"
+base_url = "https://openrouter.ai/api"
+
+[models."deepseek-v4.1-flash".provider]
+only = ["deepinfra"]
+"#,
+        );
+        let err = load_from_dir(dir.path()).expect_err("the unknown block field is refused");
+        let message = err.to_string();
+        assert!(message.contains("unknown field"), "{message}");
+        assert!(message.contains("only"), "the refused key is named: {message}");
+        assert!(message.contains("quantizations"), "the accepted keys are named: {message}");
+    }
+
+    /// Values forge does not know are not refused: the block loads, reaches
+    /// the gateway's map, and splices verbatim. The router alone validates.
+    #[test]
+    fn provider_values_forge_does_not_know_load_and_splice_verbatim() {
+        let dir = tempdir().expect("tempdir");
+        write_config(
+            dir.path(),
+            r#"
+[[orgs]]
+name = "Personal"
+accounts = ["OpenRouter-TM"]
+[[orgs.projects]]
+name = "forge"
+path = "~/Projects/forge"
+model = "deepseek-v4.1-flash"
+
+[[accounts]]
+display_name = "OpenRouter-TM"
+token = "t"
+models = ["deepseek-v4.1-flash"]
+provider = "openrouter"
+base_url = "https://openrouter.ai/api"
+
+[models."deepseek-v4.1-flash".provider]
+sort = "price-per-widget"
+order = ["future-provider"]
+quantizations = ["int7"]
+"#,
+        );
+        let config = load_from_dir(dir.path()).expect("unknown values load");
+
+        let published = config.model_provider_routing();
+        let block = published.get("deepseek-v4.1-flash").expect("the values reach the gateway");
+        let serialized = serde_json::to_string(block).expect("the block serializes");
+        assert_eq!(
+            serialized,
+            r#"{"sort":"price-per-widget","order":["future-provider"],"quantizations":["int7"]}"#,
+            "the unknown values ride in declaration order, as written",
+        );
+        let spliced =
+            forge_gateway::splice::splice_provider(br#"{"model":"m","messages":[]}"#, &serialized)
+                .expect("the block splices");
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&spliced).expect("the spliced body parses as JSON");
+        assert_eq!(parsed["provider"]["sort"], serde_json::json!("price-per-widget"));
+        assert_eq!(parsed["provider"]["quantizations"], serde_json::json!(["int7"]));
+    }
+
     /// A project's table carries only what it disagrees on, and every key it
     /// leaves out is an absent value rather than a default baked in at parse
     /// time - that absence is what lets the top-level table show through.
@@ -6015,6 +6450,257 @@ auto_compact_window = 983040
         assert!(
             logged.warns("model_parameters_unpinned"),
             "an entry no project pins warns even though an account declares it: {:?}",
+            logged.names(),
+        );
+    }
+
+    /// **A provider-only entry is read by an OpenRouter account's
+    /// declared model name, not by a project pin, so it is not an unused
+    /// table.** An entry setting `auto_compact_window` with no project
+    /// pin still is unread and warns.
+    #[test]
+    fn a_provider_only_model_entry_is_not_an_unread_table() {
+        let config_for = |stanza: &str| {
+            format!(
+                r#"
+[[orgs]]
+name = "Personal"
+accounts = ["Router"]
+
+[[orgs.projects]]
+name = "forge"
+path = "~/Projects/forge"
+model = "claude-sonnet-5"
+
+[[accounts]]
+display_name = "Router"
+token = "t"
+models = ["claude-sonnet-5", "deepseek-v4.1-flash"]
+provider = "openrouter"
+base_url = "https://openrouter.ai/api"
+{stanza}
+"#
+            )
+        };
+
+        let dir = tempdir().expect("tempdir");
+        write_config(
+            dir.path(),
+            &config_for("\n[models.\"deepseek-v4.1-flash\".provider]\nquantizations = [\"fp8\"]\n"),
+        );
+        let (loaded, logged) = load_capturing(dir.path());
+        assert!(loaded.is_ok(), "the provider-only entry loads");
+        assert!(
+            !logged.warns("model_parameters_unpinned"),
+            "a provider block is read by the account's declared name: {:?}",
+            logged.names(),
+        );
+        assert!(
+            !logged.warns("provider_block_unread"),
+            "an OpenRouter account serves the name, so the block is read: {:?}",
+            logged.names(),
+        );
+
+        let dir = tempdir().expect("tempdir");
+        write_config(
+            dir.path(),
+            &config_for("\n[models.\"deepseek-v4.1-flash\"]\nauto_compact_window = 100\n"),
+        );
+        let (loaded, logged) = load_capturing(dir.path());
+        assert!(loaded.is_ok(), "the unpinned window still loads");
+        assert!(
+            logged.warns("model_parameters_unpinned"),
+            "an auto_compact_window no project pins is unread: {:?}",
+            logged.names(),
+        );
+    }
+
+    /// **A provider block is read only on an OpenRouter account that
+    /// serves the name.** The routing map is keyed by a model name an
+    /// OpenRouter account declares or aliases; a block under any other
+    /// key would never be read by a forward, so the load warns naming
+    /// the model. A block keyed by an OpenRouter account's declared name,
+    /// or by an alias of one, warns nothing.
+    #[test]
+    fn a_provider_block_warns_unless_an_openrouter_account_serves_it() {
+        let config_for = |provider: &str, base_url: &str, block_key: &str| {
+            format!(
+                r#"
+[[orgs]]
+name = "Personal"
+accounts = ["Stargate"]
+
+[[orgs.projects]]
+name = "forge"
+path = "~/Projects/forge"
+model = "claude-sonnet-5"
+
+[[accounts]]
+display_name = "Stargate"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "{provider}"
+{base_url}
+
+[accounts.model_aliases]
+"claude-sonnet-5" = ["sonnet"]
+
+[models."{block_key}".provider]
+quantizations = ["fp8"]
+"#
+            )
+        };
+
+        // An Anthropic account serves the name, but no forward on it
+        // reads a block: the block is inert and warns.
+        let dir = tempdir().expect("tempdir");
+        write_config(dir.path(), &config_for("anthropic", "", "claude-sonnet-5"));
+        let (loaded, logged) = load_capturing(dir.path());
+        assert!(loaded.is_ok(), "the inert block still loads");
+        assert!(
+            logged.warns("provider_block_unread"),
+            "a block only an Anthropic account serves is unread: {:?}",
+            logged.names(),
+        );
+        let fields = logged.fields_for("provider_block_unread").expect("the captured warning");
+        assert!(fields.contains("model=claude-sonnet-5"), "the warning names the model: {fields}");
+
+        // No account at all serves this spelling.
+        let dir = tempdir().expect("tempdir");
+        write_config(dir.path(), &config_for("anthropic", "", "nobody-declares-this"));
+        let (loaded, logged) = load_capturing(dir.path());
+        assert!(loaded.is_ok(), "the inert block still loads");
+        let fields = logged.fields_for("provider_block_unread").expect("the captured warning");
+        assert!(
+            fields.contains("model=nobody-declares-this"),
+            "the warning names the model: {fields}",
+        );
+
+        // An OpenRouter account serves it, by declared name or alias:
+        // read, and silent.
+        for key in ["claude-sonnet-5", "sonnet"] {
+            let dir = tempdir().expect("tempdir");
+            write_config(
+                dir.path(),
+                &config_for("openrouter", "base_url = \"https://openrouter.ai/api\"", key),
+            );
+            let (loaded, logged) = load_capturing(dir.path());
+            assert!(loaded.is_ok(), "a served block ({key}) loads");
+            assert!(
+                !logged.warns("provider_block_unread"),
+                "a block keyed by an OpenRouter-served name ({key}) warns nothing: {:?}",
+                logged.names(),
+            );
+        }
+    }
+
+    /// **Only an account an org lists can serve a request, so only such
+    /// an account makes a provider block read.** An OpenRouter account
+    /// that is declared but named by no org's `accounts` or
+    /// `fallback_accounts` never reaches a forward, so a block keyed by
+    /// its model - directly or through its alias - is unread and warns.
+    /// The same account named by the org's fallback_accounts is listed,
+    /// and the block is read silently.
+    #[test]
+    fn an_org_unlisted_openrouter_account_does_not_make_a_provider_block_read() {
+        let config_for = |fallbacks: &str, block_key: &str| {
+            format!(
+                r#"
+[[orgs]]
+name = "Personal"
+accounts = ["Granite"]
+{fallbacks}
+
+[[orgs.projects]]
+name = "forge"
+path = "~/Projects/forge"
+model = "claude-sonnet-5"
+
+[[accounts]]
+display_name = "Granite"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+
+[[accounts]]
+display_name = "Spare"
+token = "t2"
+models = ["streamed-model"]
+provider = "openrouter"
+base_url = "https://openrouter.ai/api"
+
+[accounts.model_aliases]
+"streamed-model" = ["streamed"]
+
+[models."{block_key}".provider]
+quantizations = ["fp8"]
+"#
+            )
+        };
+
+        // Declared but named by no org: neither its declared name nor its
+        // alias reaches a forward, so both block spellings warn.
+        for key in ["streamed-model", "streamed"] {
+            let dir = tempdir().expect("tempdir");
+            write_config(dir.path(), &config_for("", key));
+            let (loaded, logged) = load_capturing(dir.path());
+            assert!(loaded.is_ok(), "the unlisted account still loads");
+            assert!(
+                logged.warns("provider_block_unread"),
+                "no org lists the serving account, so a block keyed by {key} is unread: {:?}",
+                logged.names(),
+            );
+            let fields = logged.fields_for("provider_block_unread").expect("the captured warning");
+            assert!(
+                fields.contains(&format!("model={key}")),
+                "the warning names the model: {fields}"
+            );
+        }
+
+        // Named by the org's fallback_accounts: the org can bind it, so
+        // the block is read and warns nothing.
+        let dir = tempdir().expect("tempdir");
+        write_config(dir.path(), &config_for("fallback_accounts = [\"Spare\"]", "streamed-model"));
+        let (loaded, logged) = load_capturing(dir.path());
+        assert!(loaded.is_ok(), "a fallback-listed account loads");
+        assert!(
+            !logged.warns("provider_block_unread"),
+            "an org's fallback_accounts lists the serving account: {:?}",
+            logged.names(),
+        );
+    }
+
+    /// **An empty provider table sets nothing and warns nothing.** A
+    /// zero-key table is allowed - a writer may leave one on disk after
+    /// unsetting every key - and contributes no routing and no splice, so
+    /// it is not an unread block even under a model no account serves.
+    #[test]
+    fn an_empty_provider_table_does_not_warn() {
+        let dir = tempdir().expect("tempdir");
+        write_config(
+            dir.path(),
+            r#"
+[[orgs]]
+name = "Personal"
+accounts = ["Stargate"]
+[[orgs.projects]]
+name = "forge"
+path = "~/Projects/forge"
+model = "claude-sonnet-5"
+[[accounts]]
+display_name = "Stargate"
+token = "t"
+models = ["claude-sonnet-5"]
+provider = "anthropic"
+
+[models."nobody-declares-this".provider]
+"#,
+        );
+        let (loaded, logged) = load_capturing(dir.path());
+        assert!(loaded.is_ok(), "an empty block loads");
+        assert!(
+            !logged.warns("provider_block_unread"),
+            "an empty block sets and sends nothing, so it is not unread: {:?}",
             logged.names(),
         );
     }

@@ -32,6 +32,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 pub use forge_primitives::account::Provider;
+pub use forge_primitives::account::ProviderRouting;
 pub use forge_primitives::usage::UsageSnapshot;
 pub use forge_primitives::usage::UsageSourceKind;
 pub use forge_primitives::usage::oauth::OauthUsageError;

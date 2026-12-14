@@ -203,7 +203,7 @@ An array of tables. At least one is required, or the load fails with
 | `base_url`      | string          | no       |         | The upstream base. Required for `"codex"`, `"openrouter"` and `"zai"`, and validated per provider. An `"anthropic"` account may omit it - the gateway constant is its upstream - or set it to reach an Anthropic-compatible endpoint.                                                                                                                                                                                      |
 | `models`        | list of strings | yes      |         | The canonical model names the account serves. Selection and the route's model gate match against this list; an empty list fails the load (`AccountModelsRequired`).                                                                                                                                                                                                                                                      |
 | `model_slugs`   | table           | no       | `{}`    | Canonical name -> upstream spelling, only where they differ. Every slug key must be in `models`, or the load fails (`AccountSlugUndeclared`).                                                                                                                                                                                                                                                                            |
-| `model_aliases` | table           | no       | `{}`    | Written as `[accounts.model_aliases]`. Canonical name -> the other names a request may arrive under for that model. Every key must be in `models`, or the load fails (`AccountAliasUndeclared`); an empty list fails (`AccountAliasEmpty`).                                                                                                                                                                              |
+| `model_aliases` | table           | no       | `{}`    | Written as `[accounts.model_aliases]`. Canonical name -> the other names a request may arrive under for that model. Every key must be in `models`, or the load fails (`AccountAliasUndeclared`); an empty list fails (`AccountAliasEmpty`); an alias names one model, so two models sharing one alias fails the load (`AccountAliasDuplicated`).                                                                                |
 | `env`           | table           | no       | `{}`    | Written as `[accounts.env]`. Provider-behaviour extras only - timeouts, context caps, fallback switches. Gateway keys (`ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`) declared here or in the global `[env]` layer are dropped at load and warned about: the flat `base_url` and `token` keys own them, and forge reads the account's endpoint and credential from those. |
 
 All accounts share one `claude` config directory, so MCP servers,
@@ -301,20 +301,40 @@ CLAUDE_CODE_AUTO_COMPACT_WINDOW = "950000"
 
 ## `[models."<name>"]`
 
-Optional per-model tables, keyed by the exact spelling a project's
-`model` pins - that is the name the read matches on, not what accounts
-declare - so one entry serves every project pinned to that model. Absent
-means no parameters are stamped and the `claude` CLI's own resolution
-stands. A table naming a model no project pins loads, but warns at boot:
-the entry is read by the projects' pins, and no pin carries that name.
+Optional per-model tables, keyed by a model name. Each key is read by its
+own lookup: `auto_compact_window` is read by the exact spelling a
+project's `model` pins, so one entry serves every project pinned to that
+model, and an entry setting it that no project pins warns at boot because
+nothing reads that key; the `provider` block is read by the model
+spelling in the request body first, then by the account's declared model
+name that spelling resolves to. When non-empty tables exist under both,
+the body's spelling wins; an empty body-spelling table does not shadow
+the declared-name block. The block applies only when the serving account declares
+the model, directly or through an alias. An absent `auto_compact_window`
+changes nothing: no parameter is stamped and the `claude` CLI's own
+resolution stands. An absent `provider` block sends no `provider` object.
+The two keys are independent: a provider-only entry is read, and a window
+without a block still stamps. A `provider` block no org-listed OpenRouter
+account declares or aliases also warns at boot (`provider_block_unread`),
+because no forward would read it: only an account an org names can bind
+a session. A table with no keys is exempt: it sets nothing and sends
+nothing, so it warns nothing.
 
 | Key                   | Type    | Required | Default | Notes                                                                     |
 | --------------------- | ------- | -------- | ------- | ------------------------------------------------------------------------- |
 | `auto_compact_window` | integer | no       | unset   | The window, in tokens, the CLI's auto-compaction triggers against.        |
+| `provider`            | table   | no       | unset   | Written as `[models."<name>".provider]`. The model's OpenRouter provider-routing block, sent only on `"openrouter"` accounts. Its keys are listed under [Provider routing](#provider-routing). |
 
 ```toml
 [models."deepseek-v4.1-flash"]
 auto_compact_window = 983040
+
+[models."deepseek-v4.1-flash".provider]
+quantizations = ["fp8"]
+allow_fallbacks = false
+require_parameters = true
+sort = "price"
+order = ["deepinfra", "together"]
 ```
 
 `auto_compact_window` is stamped onto the spawned child as
@@ -335,6 +355,49 @@ A value that is not a positive integer fails the load:
 not usable; it must name a positive window in tokens`. Unknown keys
 inside a `[models."<name>"]` table are rejected, so a mistyped key fails
 the load instead of quietly applying nothing.
+
+### Provider routing
+
+A model's `provider` table narrows which of OpenRouter's upstream hosts
+may serve a request that names that model. The block rides the request as
+OpenRouter's top-level `provider` object: forge splices it into the body
+byte-level, the way it splices the model slug, so nothing else about the
+request changes.
+
+The block lives only here, on the model table; there is no account-level
+form. It applies only when the account serving the request declares
+`provider = "openrouter"` and declares the request's model, directly or
+through an alias. The block is looked up by the model spelling in the
+request body first, then by the account's declared model name that
+spelling resolves to; when tables exist under both, the body's spelling
+wins. The lookup always runs on the client's spelling, before the
+account's upstream slug is spliced in, so a block keyed by the upstream
+slug is never read: key the table by the name the client sends. A
+`[models."<name>".provider]` table with no keys is allowed: it sets
+nothing, sends nothing, does not shadow a block keyed by the account's
+declared name, and may remain on disk. Every other forward - a
+non-OpenRouter account, or a model the account does not declare - is
+byte-identical.
+
+| Key                  | Type            | Notes                                                                    |
+| -------------------- | --------------- | ------------------------------------------------------------------------ |
+| `sort`               | string          | How the surviving hosts are ordered, such as `"price"`, `"throughput"` or `"latency"`. |
+| `order`              | list of strings | Provider slugs to try in this order.                                      |
+| `quantizations`      | list of strings | The precisions the request may be served at, such as `"fp8"`.             |
+| `allow_fallbacks`    | bool            | `false` refuses any host outside the filtered set.                        |
+| `require_parameters` | bool            | Only hosts that support every request parameter.                          |
+
+Every key is optional, and only the keys set are sent: a block that sets
+one key sends one key, and a model with no block sends no `provider`
+object at all. OpenRouter ANDs the filters, so a host must match every
+one that is set; `order` and `sort` order the survivors. With
+`allow_fallbacks = false`, an empty survivor set is the router's error
+rather than a fallback to an unfiltered host.
+
+forge validates no values: `sort`, the provider slugs in `order` and the
+quantizations pass through as written, and OpenRouter's router refuses a
+value it does not know. An unknown key inside the table fails the load,
+so a mistyped filter is refused instead of vanishing.
 
 ## `[handoff]`
 
@@ -1230,7 +1293,8 @@ for all three, and a test fails when a key the loader accepts has no class.
 | `[[accounts]]` - `display_name`, `provider`, `base_url`, `token`, `models`, `model_slugs`, `model_aliases` | Live. The pool gains or changes accounts, and retires a removed one: sessions bound to it keep working, new selections never see it, and usage probes follow the new set. A re-minted token reaches a bound session on its next request. |
 | `[[accounts]]` - `env` | Next session. Folded into each account's env at load, so the next spawn carries it; a running child keeps its own environment. |
 | `[env]` | Next session. Folded into each account's env at load, so the next spawn carries it. |
-| `[models."<name>"]` | Next session. The next spawn stamps the new parameters. |
+| `[models."<name>"] auto_compact_window` | Next session. The next spawn stamps the new parameters. |
+| `[models."<name>"] provider` | Live. The gateway's forward leg reads the block on its next request. |
 | `[handoff]`, `[orgs.projects.handoff]` | Live. The next handoff reads it. |
 | `[systemone]` | Next session. A session's MCP facade captures the client when it spawns, so a session already running keeps the tools it had. |
 | `[vault]` | Live. A reload that changes the section rebuilds the process-wide session, which locks it; a reload that leaves the section alone keeps it unlocked. |

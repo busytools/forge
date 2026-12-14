@@ -222,6 +222,13 @@ pub enum WorkspaceError {
     AccountAliasEmpty { path: PathBuf, alias: String },
 
     #[error(
+        "account in forge.toml at {} maps alias '{alias}' to more than one model: {}; an alias must name one model",
+        path.display(),
+        models.join(", ")
+    )]
+    AccountAliasDuplicated { path: PathBuf, alias: String, models: Vec<String> },
+
+    #[error(
         "project '{name}' in forge.toml at {} sets model '{model}' that no account in its org declares; every session's first request would fail",
         path.display()
     )]

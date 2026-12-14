@@ -1328,6 +1328,110 @@ enabled = true
         );
     }
 
+    /// **The model provider table writes through the generic writer.** All
+    /// five keys are a nested table of a new shape, and the file the writer
+    /// produces loads back with every key read - each leaf round-trips on
+    /// its own, not only the list keys.
+    #[test]
+    fn a_model_provider_table_writes_and_reloads() {
+        let document = document(FIXTURE);
+        let set: Vec<SettingsEditRequest> = [
+            ("sort", serde_json::json!("price")),
+            ("order", serde_json::json!(["deepinfra"])),
+            ("quantizations", serde_json::json!(["fp8"])),
+            ("allow_fallbacks", serde_json::json!(false)),
+            ("require_parameters", serde_json::json!(true)),
+        ]
+        .into_iter()
+        .map(|(leaf, value)| SettingsEditRequest {
+            area: "models".to_owned(),
+            key_path: format!("models.deepseek-v4.1-flash.provider.{leaf}"),
+            pattern: format!("models.*.provider.{leaf}"),
+            op: SettingsEditOp::Set,
+            value: Some(value),
+        })
+        .collect();
+        let out = apply(FIXTURE, &set, &document).expect("the provider edits apply");
+
+        assert!(out.contains("[models.\"deepseek-v4.1-flash\".provider]"), "{out}");
+        assert!(out.contains("quantizations = [\"fp8\"]"), "{out}");
+        assert!(out.contains("# the first account"), "the account's note stays: {out}");
+
+        let loaded =
+            crate::config::load_from_text(std::path::PathBuf::from("/tmp/forge.toml"), &out)
+                .expect("the written file loads");
+        let block = loaded.models["deepseek-v4.1-flash"]
+            .provider
+            .as_ref()
+            .expect("the written block loads");
+        assert_eq!(block.sort.as_deref(), Some("price"));
+        assert_eq!(block.order, Some(vec!["deepinfra".to_owned()]));
+        assert_eq!(block.quantizations, Some(vec!["fp8".to_owned()]));
+        assert_eq!(block.allow_fallbacks, Some(false));
+        assert_eq!(block.require_parameters, Some(true));
+        assert_eq!(
+            loaded.model_provider_routing().len(),
+            1,
+            "the written block reaches the gateway map",
+        );
+    }
+
+    /// **Unsetting every key leaves no routing.** The empty table may
+    /// remain on disk; `model_provider_routing()` publishes nothing for it,
+    /// so the gateway injects no block.
+    #[test]
+    fn unsetting_every_model_provider_key_leaves_no_routing() {
+        let fixture = document(FIXTURE);
+        let set: Vec<SettingsEditRequest> = [
+            ("sort", serde_json::json!("price")),
+            ("order", serde_json::json!(["deepinfra"])),
+            ("quantizations", serde_json::json!(["fp8"])),
+            ("allow_fallbacks", serde_json::json!(false)),
+            ("require_parameters", serde_json::json!(true)),
+        ]
+        .into_iter()
+        .map(|(leaf, value)| SettingsEditRequest {
+            area: "models".to_owned(),
+            key_path: format!("models.deepseek-v4.1-flash.provider.{leaf}"),
+            pattern: format!("models.*.provider.{leaf}"),
+            op: SettingsEditOp::Set,
+            value: Some(value),
+        })
+        .collect();
+        let written = apply(FIXTURE, &set, &fixture).expect("the five keys set");
+        let loaded =
+            crate::config::load_from_text(std::path::PathBuf::from("/tmp/forge.toml"), &written)
+                .expect("the written file loads");
+        assert_eq!(loaded.model_provider_routing().len(), 1, "premise: the block is published");
+
+        let document = document(&written);
+        let unset: Vec<SettingsEditRequest> =
+            ["sort", "order", "quantizations", "allow_fallbacks", "require_parameters"]
+                .into_iter()
+                .map(|leaf| {
+                    let (pattern, key_path) =
+                        key(&document, &format!("models.deepseek-v4.1-flash.provider.{leaf}"));
+                    // A cleared key is a `Set` with no value: the writer's
+                    // removal arm takes the leaf and keeps its table.
+                    SettingsEditRequest {
+                        area: "models".to_owned(),
+                        key_path,
+                        pattern,
+                        op: SettingsEditOp::Set,
+                        value: None,
+                    }
+                })
+                .collect();
+        let emptied = apply(&written, &unset, &document).expect("the five keys unset");
+        let loaded =
+            crate::config::load_from_text(std::path::PathBuf::from("/tmp/forge.toml"), &emptied)
+                .expect("the emptied file loads");
+        assert!(
+            loaded.model_provider_routing().is_empty(),
+            "an unset block publishes no routing: {emptied}",
+        );
+    }
+
     /// **A creation batch that also edits the org's account list lands
     /// both**, which is what makes the account usable in one save.
     #[test]
