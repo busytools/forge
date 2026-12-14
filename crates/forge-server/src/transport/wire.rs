@@ -2969,6 +2969,14 @@ fn fill_seat(
         // window's own boundaries through `Conversation::push`, so seeding
         // with the running total would count them twice.
         conversation.set_compaction_count(surface.seat_compaction_count_before(slot, from));
+        // **A front past the seat's first frame is a cut.** The ring starts
+        // above it and the transcript keeps the rows below it, so the rebuilt
+        // copy is a tail: its pages must carry a cursor that crosses into the
+        // transcript rather than the `null` a client reads as the
+        // conversation's first page.
+        if from > 1 {
+            conversation.mark_front_cut();
+        }
         conversations.replace(slot, conversation);
     }
     for frame in &frames {
@@ -9906,6 +9914,64 @@ mode = \"toggle\"
             held.lock().watermark(),
             want,
             "and the copy covers the number the answer carries",
+        );
+    }
+
+    /// **A window rebuilt from the ring is a TAIL, and its page says so.**
+    ///
+    /// An evicted seat reopens from the ring's front, which is a window cut:
+    /// the transcript has rows below it. A page that reached that front and
+    /// handed `cursor: null` would tell a client the conversation begins
+    /// there, and a seat whose window was evicted would open on its last few
+    /// turns with no way to page above them - the blank band a short window
+    /// leaves over the visible height.
+    #[tokio::test]
+    async fn an_evicted_seat_serves_a_cursor_below_its_rebuilt_window() {
+        let (fleet, _dir, state, seat, other, filler) = an_evictable_seat();
+        mint(&state, &fleet, &a_chat(&seat, opens_turn_at(1)));
+        drive(&state, &fleet, &a_connect_for(&other, filler));
+        assert!(state.conversations.get(&seat).is_none(), "the transcript-backed seat was evicted");
+
+        // Minted AFTER the eviction: the ring's frame is the whole rebuilt
+        // window, and the transcript's six turns sit below it.
+        drive(
+            &state,
+            &fleet,
+            &a_chat(
+                &seat,
+                a_frame(
+                    "{\"type\":\"user\",\"uuid\":\"after\",\"session_id\":\"s\",\
+                     \"message\":{\"role\":\"user\",\"content\":\
+                     [{\"type\":\"text\",\"text\":\"after the eviction\"}]}}",
+                ),
+            ),
+        );
+        let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
+        super::catch_up(&state, &seat, want).await.expect("the read settles, not refuses");
+        let held = super::conversation_for(&state, &seat, &mut super::OpenTimings::default(), want)
+            .await
+            .expect("the seat serves a copy again");
+
+        let (rows, cursor) = held.read(|held| {
+            let mut page = page_within(
+                held.messages(),
+                held.rendered(),
+                held.dropped(),
+                held.dropped_thinking(),
+                None,
+                SUBSCRIBE_TURNS,
+                usize::MAX,
+                "test",
+                None,
+            );
+            floor_cursor(&mut page, held.dropped());
+            (page.turns.len(), page.cursor)
+        });
+        assert_eq!(rows, 1, "the rebuilt window is the ring's one turn");
+        assert_eq!(
+            cursor.as_deref(),
+            Some("1"),
+            "its page hands the cursor below it, so the walk reaches the transcript",
         );
     }
 

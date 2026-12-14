@@ -201,6 +201,24 @@ impl Conversation {
         Self::new(Vec::new(), 0, 0)
     }
 
+    /// Say the window's front is a CUT: the conversation continues below it.
+    ///
+    /// **The base a page cursor is measured from, not a measurement.** A copy
+    /// rebuilt from the ring holds none of the messages the transcript keeps
+    /// below its front, so their count is unknowable here - and any positive
+    /// base is exact for every cursor this copy mints, because a cursor at or
+    /// under the base is answered from the transcript by the window's own
+    /// oldest row rather than by arithmetic on the number (`below_the_floor`).
+    /// Without it the page reaching the front hands `cursor: null`, which a
+    /// client reads as the conversation's first page: a seat whose window was
+    /// evicted then opens on its last few turns with no way to page above
+    /// them, and the loaded window stays shorter than the viewport.
+    pub fn mark_front_cut(&mut self) {
+        if self.dropped == 0 {
+            self.dropped = 1;
+        }
+    }
+
     /// The occupant this copy was last seeded for.
     pub fn occupant(&self) -> Option<&forge_primitives::SessionId> {
         self.occupant.as_ref()
