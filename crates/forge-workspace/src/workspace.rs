@@ -23972,8 +23972,11 @@ mod thread_activity_tests {
         assert_eq!(ws.session_activity(&seat), L::Running, "answered, the turn runs again");
     }
 
-    /// `activity` is populated by the `agents__list` read path only; the
-    /// `ThreadStatusChanged` event path leaves it `None`.
+    /// `activity` is derived by `thread_status_snapshot` - the
+    /// `agents__list` read path, the `agents__spawn` reply and a heal's
+    /// restarting `ThreadStatusChanged` use it - while
+    /// `ThreadEntry::to_status`, which the other event paths emit, leaves
+    /// it `None`.
     #[test]
     fn event_path_leaves_activity_none() {
         let (ws, _rx) = Workspace::testing_stub();
@@ -30420,7 +30423,8 @@ provider = "anthropic"
                     row.display_name.as_str(),
                     row.snapshot
                         .as_ref()
-                        .and_then(forge_primitives::usage::UsageSnapshot::five_hour_util),
+                        .and_then(|snapshot| snapshot.five_hour.as_ref())
+                        .map(|window| window.utilization),
                 )
             })
             .collect();
@@ -30681,12 +30685,12 @@ base_url = "https://openrouter.ai/api"
         }
     }
 
-    fn usage_at(five_hour_util: f64) -> forge_primitives::usage::UsageSnapshot {
+    fn usage_at(utilization: f64) -> forge_primitives::usage::UsageSnapshot {
         forge_primitives::usage::UsageSnapshot {
             source: forge_primitives::usage::UsageSourceKind::Oauth,
             fetched_at: std::time::SystemTime::UNIX_EPOCH,
             five_hour: Some(forge_primitives::usage::UsageWindow {
-                utilization: five_hour_util,
+                utilization,
                 resets_at: Some(
                     std::time::SystemTime::now() + std::time::Duration::from_secs(3600),
                 ),

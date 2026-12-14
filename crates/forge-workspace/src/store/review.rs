@@ -460,22 +460,8 @@ fn rfc3339_now() -> String {
     })
 }
 
-/// Test-only: write undecodable bytes into the `(project, branch)` row
-/// so a caller can exercise the load-error path (a corrupt / partially
-/// written redb row). Feature-gated for cross-crate test access.
-#[cfg(feature = "test-helpers")]
-pub fn write_corrupt_row_for_test(db: &Db, project: &str, branch: &str) -> anyhow::Result<()> {
-    let txn = db.database().begin_write()?;
-    {
-        let mut table = txn.open_table(REVIEW_THREADS)?;
-        table.insert((project, branch), b"not json".as_slice())?;
-    }
-    txn.commit()?;
-    Ok(())
-}
-
-/// Test-only sibling of [`write_corrupt_row_for_test`] for the `reviews`
-/// table, so a caller can exercise the reviews load-error path.
+/// Test-only: write undecodable bytes into the `reviews` table for a
+/// caller to exercise the reviews load-error path.
 #[cfg(feature = "test-helpers")]
 pub fn write_corrupt_reviews_row_for_test(
     db: &Db,

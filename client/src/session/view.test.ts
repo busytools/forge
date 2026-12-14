@@ -1574,8 +1574,6 @@ const withPool = (snapshot: unknown): HomeWire =>
         {
           display_name: 'Acct',
           state: 'ready',
-          last_error: null,
-          retry_after: null,
           auth: 'token',
           at_cap: false,
           cooling: false,
@@ -1595,8 +1593,6 @@ const withAccount = (state: ChipState, snapshot: unknown, cooling = false): Home
         {
           display_name: 'Acct',
           state: 'ready',
-          last_error: null,
-          retry_after: null,
           auth: 'token',
           at_cap: false,
           cooling,

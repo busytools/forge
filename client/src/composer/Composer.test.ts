@@ -5699,13 +5699,13 @@ describe('the frame', () => {
   /**
    * **The surface is still a container, for what rides on it.** The card's
    * ladder measures the card itself now (#2842), so the surface's remaining
-   * needs are the strip's compact-lane query, whose container it is, and the
-   * layout containment the takeover bar's fixed position is measured from.
+   * needs are the dock's chip-layout queries and the preview's stacked-table
+   * query, which resolve against it.
    */
-  it('keeps the surface a container for the strip and the takeover bar', () => {
+  it('keeps the surface a container for the dock', () => {
     expect(
       baseRule('.surf'),
-      'the surface lost its containment, so the strip lane query and the takeover bar go with it',
+      "the surface lost its containment, so the dock's chip queries and the preview's tables go with it",
     ).toContain('container-type: inline-size');
   });
 

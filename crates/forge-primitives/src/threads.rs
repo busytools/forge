@@ -51,7 +51,7 @@ pub struct ThreadStatus {
     pub label: String,
     pub charter: String,
     pub status: ThreadLiveness,
-    /// The session id the thread currently runs under.
+    /// The session id the thread runs, or last ran, under.
     pub session_id: String,
     /// The slot the thread fills, which is what addresses it.
     pub slot: crate::SessionSlot,
@@ -78,15 +78,17 @@ pub struct ThreadStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heal_next_at: Option<SystemTime>,
     /// What the thread's session is doing right now, on the axis
-    /// `status` does not answer: `status` is the spawn outcome and
-    /// stops moving once the thread connects, so a thread idle for an
-    /// hour still reads `Running` there.
+    /// `status` does not answer: `status` is the spawn outcome and does
+    /// not track turn activity, so a thread idle for an hour still reads
+    /// `Running` there; it moves only on a death, a heal or a failure.
     ///
     /// `None` means **this path does not derive activity**, not that
-    /// activity is unknown - do not project a state from it. The only
-    /// producer that populates it is `agents__list`;
-    /// `SessionUpdate::ThreadStatusChanged` leaves it `None` because
-    /// nothing on that path reads it.
+    /// activity is unknown - do not project a state from it. Activity is
+    /// derived by the status snapshot `agents__list` and the
+    /// `agents__spawn` reply read; a heal's restarting
+    /// `SessionUpdate::ThreadStatusChanged` carries the same snapshot,
+    /// while its failed and running transitions and other event paths
+    /// leave it `None`.
     ///
     /// `LoggedOut` has no producer anywhere in the tree. `AuthRequired`
     /// is derived, from the typed signals the CLI sends for an

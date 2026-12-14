@@ -331,11 +331,11 @@ const DRAWN: readonly Pair[] = [
   // rather than the dim rows' minima.
   ['--muted', 'color-mix(in srgb, #f85149 13%, var(--s2))', TEXT],
   ['--muted', 'color-mix(in srgb, #2ea043 16%, var(--s2))', TEXT],
-  // Two accent tints that carry text: the dictate popover's in-force row over
-  // its `--s1` ground, and the reveal's six-second flash over the page. Both
-  // draw `--muted` detail text while the tint is under it, because `--dim`
-  // measured 4.48 and 4.43 on them.
-  ['--muted', 'color-mix(in srgb, var(--accent) 8%, var(--s1))', TEXT],
+  // Two accent tints that carry text: the dictate popover's in-force row draws
+  // its name in `--accent` over its `--s1` ground, and the reveal's six-second
+  // flash draws `--muted` detail text over the page because `--dim` measured
+  // 4.43 there.
+  ['--accent', 'color-mix(in srgb, var(--accent) 8%, var(--s1))', TEXT],
   ['--muted', 'color-mix(in srgb, var(--accent) 16%, var(--bg))', TEXT],
 ];
 

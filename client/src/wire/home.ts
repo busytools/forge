@@ -560,8 +560,6 @@ interface GatewayWire {
 interface AccountLoadingRow {
   display_name: string;
   state: LoadingState;
-  last_error: unknown;
-  retry_after: unknown;
   auth: string;
   /** A usage window is at its cap with the reset ahead: selection refuses it. */
   at_cap: boolean;

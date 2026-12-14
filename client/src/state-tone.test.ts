@@ -350,8 +350,8 @@ describe('the sheet a state class draws in', () => {
       selectorParts('.box:focus-within:not(.rec, .tr, .done, .err)'),
       'a comma inside a function belongs to one selector',
     ).toEqual(['.box:focus-within:not(.rec, .tr, .done, .err)']);
-    expect(selectorParts('.strip .ti .st.err'), 'a selector that is no list').toEqual([
-      '.strip .ti .st.err',
+    expect(selectorParts('.pop .drow .nm'), 'a selector that is no list').toEqual([
+      '.pop .drow .nm',
     ]);
   });
 });

@@ -52,8 +52,6 @@ const POOL_FACTS = {
     {
       display_name: POOL_ACCOUNT,
       state: 'ready',
-      last_error: null,
-      retry_after: null,
       auth: 'oauth',
     },
   ],

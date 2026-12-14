@@ -39,7 +39,7 @@ are anchored to, and the writing.
 
 `web-queue.html` is the queued-prompt pile that draws above the composer:
 the variants it can be in, and the wire's own lifecycle it follows. It
-takes the session page's tokens, its `.strip` neighbours and its own
+takes the session page's tokens, its `.live-row` neighbours and its own
 spine, and [queue.md](./queue.md) is the page beside it.
 
 ## The spine

@@ -202,14 +202,20 @@ fn the_charter_reviews_before_the_push() {
 fn orchestrator_charter_hands_the_users_review_a_document() {
     assert!(
         DEFAULT_ORCHESTRATOR_CHARTER.contains(
-            "when the plan, spec or design is for the USER's own review, deliver it through \
-             `documents__hand_off` with `reviewable: true`"
+            "when a plan or spec YOU write is for the USER's own review, deliver it \
+             through `documents__hand_off` with `reviewable: true`"
         ),
         "the plan step hands the USER's review a document: {DEFAULT_ORCHESTRATOR_CHARTER}",
     );
     assert!(
         DEFAULT_ORCHESTRATOR_CHARTER.contains("a path in chat is not a hand-off"),
         "the correction is pinned: {DEFAULT_ORCHESTRATOR_CHARTER}",
+    );
+    assert!(
+        DEFAULT_ORCHESTRATOR_CHARTER
+            .contains("the review comes back to the session that handed it off"),
+        "the review returns to the hander, never the orchestrator by default: \
+         {DEFAULT_ORCHESTRATOR_CHARTER}",
     );
 }
 
@@ -408,7 +414,7 @@ fn the_charter_carries_the_one_shot_rule() {
 fn the_orchestrator_charter_requires_the_stage_skill_and_the_dispatch_list() {
     for (clause, why) in [
         (
-            "For a cut that builds, the plan names the cut's stage skill and the expected \
+            "For a cut that builds, the brief names the cut's stage skill and the expected \
              file-disjoint build slices, or the named reason it cannot split, so the \
              fan-out is decided before the branch is cut.",
             "the plan step decides the stage skill and the slices before the branch",
@@ -500,7 +506,7 @@ fn the_charter_settles_a_product_change_in_the_plan() {
         (
             "A change to what a person SEES - what appears, which rows, counts, visibility, \
              copy - and any capability the cut adds, removes or restores is decided in the \
-             plan with the user, before the branch is cut",
+             brief with the user, before the branch is cut",
             "the tested surfaces, the capability half and the plan-time decision are one \
              sentence",
         ),
@@ -1569,6 +1575,142 @@ fn the_charter_delegates_live_mutations_and_substantive_evaluation() {
             DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
             "the orchestrator charter states the delegation seams inconsistently ({why}): \
              {clause}",
+        );
+    }
+}
+
+/// A cut's whole workflow is named in the charter, stage by stage: the
+/// orchestrator's own acts and its never-acts, what the brief carries
+/// and what it may not, the approval point in the thread, and the full
+/// chain a feature or bugfix runs - with the report, research and
+/// live-mutation shapes beside it. A charter that omits a stage is
+/// invalid, so every clause is pinned and a reword drops none of them
+/// silently.
+#[test]
+fn the_orchestrator_charter_carries_the_cut_workflow() {
+    for (clause, why) in [
+        (
+            "On a cut's own work, your only acts are intake, the brief, dispatch, answering \
+             and unblocking",
+            "the orchestrator's own acts on a cut are enumerated",
+        ),
+        (
+            "the anchor at the reviewed head, merge preparation and putting deferred items \
+             to the user",
+            "the act list's tail is pinned, not only its head",
+        ),
+        (
+            "the thread owns the design and the code, and you never code, never decide the \
+             design, never test",
+            "the design and code belong to the thread, and the never-acts are stated",
+        ),
+        (
+            "your board, schedule, incident and close duties are unchanged",
+            "the acts list cannot be read as the orchestrator's whole job",
+        ),
+        (
+            "NO running tests, and NO live service mutation",
+            "the boundary matches the never-test rule at full strength",
+        ),
+        ("links the plan and its audit on the row", "the plan step links the plan and its audit"),
+        (
+            "where the plan is handed off as a reviewable document, the user's approval of \
+             that document is the plan's approval",
+            "a document hand-off's approval is the plan's approval",
+        ),
+        (
+            "the ask in one paragraph, the acceptance criteria, the scope boundary, the \
+             non-goals and the project's constraints",
+            "the brief's contents are pinned",
+        ),
+        (
+            "the brief carries no design decisions and no code, because the orchestrator does \
+             not decide the design",
+            "the brief's exclusions and their reason are pinned",
+        ),
+        (
+            "`forge-writing-plans` -> `forge-plan-audit` -> the user approves the thread's \
+             implementation plan IN THE THREAD",
+            "the approval point is the thread's implementation plan, audited first",
+        ),
+        (
+            "the thread readiness-audits the plan with `forge-plan-audit`",
+            "the plan audit names its owner and its skill",
+        ),
+        (
+            "`forge-brainstorming` (grill the user: concrete options, recommendations, edge \
+             cases, UX)",
+            "the brainstorm stage and what it grills are named",
+        ),
+        (
+            "`forge-spec` (numbered acceptance criteria, the test that proves each, non-goals)",
+            "the spec stage and its contents are named",
+        ),
+        (
+            "`forge-build` (TDD, file-disjoint subagents, targeted checks, GPG commits)",
+            "the build stage and its rules are named",
+        ),
+        ("`forge-review` (fresh adversarial lenses + judge)", "the review stage is named"),
+        (
+            "A bugfix runs the same chain: the reproduction is the brainstorm input and the \
+             failing test is the spec's first criterion",
+            "the bugfix's place in the chain is stated",
+        ),
+        (
+            "A report or research cut names its researcher or sweep up front - \
+             `forge-source-researcher` for source research, a sweep skill such as \
+             `forge-board-sweep` for a sweep",
+            "the report and research shapes name their worker",
+        ),
+        (
+            "The charter names `forge-thread` as the cut's stage skill and repeats the chain \
+             it runs",
+            "the single stage skill and the whole chain are one instruction",
+        ),
+        (
+            "A cut's spawn charter that omits a stage its track runs is invalid; the \
+             thread's hand-over names the skills it ran, one line per stage, and names any \
+             stage it skipped, and a skipped stage is a finding, not a shortcut",
+            "an omitted stage is a finding with a named report surface, and live mutation is \
+             scoped out by \"a cut's\"",
+        ),
+        (
+            "the charter carries that record as the brainstorm input and still requires the \
+             spec, the plan and the user's approval before any code",
+            "an orchestrator-chat decision still requires the full chain",
+        ),
+        (
+            "A reviewable spec or plan a THREAD writes lives under a configured document root",
+            "the document's home is a configured root, not a worktree",
+        ),
+        (
+            "an absolute path, `~`, or a `~/` entry in the project's `document_roots` in \
+             `forge.toml`, such as a git-excluded reports directory",
+            "the key, its absolute-path rule and the git-excluded example are named",
+        ),
+        (
+            "a missing root is added to the project's `document_roots` through the settings \
+             tools",
+            "a missing root has a named route",
+        ),
+        (
+            "placed there by the THREAD by absolute path and handed off by the thread itself \
+             with `documents__hand_off` `reviewable: true`",
+            "the thread places and hands off its own document",
+        ),
+        (
+            "you present a thread's document only when the thread genuinely cannot reach a \
+             document root",
+            "the orchestrator is the fallback, not the default hander",
+        ),
+        (
+            "'the file is in my worktree' is not that case",
+            "a worktree file is not a reason to route the hand-off through the orchestrator",
+        ),
+    ] {
+        assert!(
+            DEFAULT_ORCHESTRATOR_CHARTER.contains(clause),
+            "the orchestrator charter does not carry the cut workflow ({why}): {clause}",
         );
     }
 }

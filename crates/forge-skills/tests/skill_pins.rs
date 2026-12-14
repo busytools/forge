@@ -1309,3 +1309,56 @@ fn an_ordinary_word_skill_reference_is_caught_and_a_compound_is_not() {
         );
     }
 }
+
+/// **Every fix runs the full chain, and the plan is approved by the user
+/// in the thread before it builds.** The lite track is gone - a fix's
+/// reproduction is the brainstorm input and its failing test is the
+/// spec's first criterion - and Step 4 puts the plan to the user and
+/// takes their approval in this thread, not the orchestrator's.
+#[test]
+fn the_thread_skill_gates_the_plan_approval_and_fixes_run_the_full_chain() {
+    let thread = body("forge-thread").expect("the thread skill ships SKILL.md");
+    for clause in [
+        "put the plan to the user and take their approval in this thread before Step 5",
+        "Every fix runs the full track: the reproduction is the brainstorm input and the \
+         failing test is the spec's first criterion",
+        "writes: the audit result, the user's plan approval and the plan link",
+        "and the skills you ran, one line per stage, naming any stage you skipped",
+        "a spec or plan you write for review is placed under a configured project \
+         `document_roots` entry by absolute path and handed off by you",
+        "other material may come from your own tree",
+    ] {
+        assert!(thread.contains(clause), "the thread skill drops '{clause}'");
+    }
+    assert!(
+        !thread.contains("the lite track (a small fix"),
+        "the lite track must not come back: {thread}",
+    );
+}
+
+/// **No shipped skill offers a lite track.** `forge-thread` no longer has
+/// one, but `forge-router` is the classifier every session runs first and
+/// it must route a fix to the full track too - a track named in any other
+/// skill would resurrect the skip this cut removed.
+#[test]
+fn no_shipped_skill_offers_a_lite_track() {
+    for skill in shipped_skills() {
+        for (file, contents) in skill.files {
+            let lower = contents.to_lowercase();
+            assert!(
+                !lower.contains("lite track") && !lower.contains("lite-track"),
+                "{}/{} still names a lite track",
+                skill.name,
+                file,
+            );
+        }
+    }
+    let router = body("forge-router").expect("the router skill ships SKILL.md");
+    assert!(
+        router.contains(
+            "forge-thread -> forge-brainstorming on the full track (every fix included) and \
+             on the spec/research track"
+        ),
+        "the router routes every fix to the full track: {router}",
+    );
+}

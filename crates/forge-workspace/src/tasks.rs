@@ -698,31 +698,41 @@ impl std::fmt::Display for MoveError {
             Self::EvidenceMissingOrchestrator => write!(
                 f,
                 "this row names no evidence for its completion: the move stated no `evidence` \
-                 object, so there is nothing for forge to check. Move the row again stating \
-                 one - the commit (sha), the path the work left, or `orchestrator_verified`, your own \
-                 verification of an artifact the repository check cannot reach - for example \
-                 `\"evidence\": {{\"commit\": \"<sha>\", \"repo\": \"<absolute repository \
-                 path>\", \"excerpt\": \"<a line of the check's output>\"}}`. If this \
-                 session's catalogue does not offer `evidence` at all, it was resumed across \
-                 the field's addition and resends the tool list its transcript recorded: have \
-                 the user restart the session, then state it and move the row again"
+                 object, so there is nothing for forge to check. Write the claim with \
+                 `tasks__update` - the commit (sha), the path the work left, or \
+                 `orchestrator_verified`, your own verification of an artifact the repository \
+                 check cannot reach - for example `\"evidence\": {{\"commit\": \"<sha>\", \
+                 \"repo\": \"<absolute repository path>\", \"excerpt\": \"<a line of the check's \
+                 output>\"}}`, then move the row in that call; a row that owes the user's look \
+                 is parked by that completion, and you then approve it with the version the \
+                 call returned. If this session's catalogue does not offer \
+                 `evidence` at all, \
+                 it was resumed across the field's addition and resends the tool list its \
+                 transcript recorded: have the user restart the session, then state it and move \
+                 the row in that call; a row that owes the user's look is parked by that \
+                 completion, and you then approve it with the version the call returned"
             ),
             Self::EvidenceClaimlessOrchestrator => write!(
                 f,
                 "this row's `evidence` object named no claim: it carried no `commit`, no `path` \
-                 and no `orchestrator_verified`, so there is nothing for forge to check. Move the row \
-                 again with one - the commit (sha), the path the work left, or \
-                 `orchestrator_verified`, your own verification of an artifact the repository check \
-                 cannot reach - for example `\"evidence\": {{\"commit\": \"<sha>\", \"repo\": \
-                 \"<absolute repository path>\", \"excerpt\": \"<a line of the check's \
-                 output>\"}}`"
+                 and no `orchestrator_verified`, so there is nothing for forge to check. Write the \
+                 claim with `tasks__update` - the commit (sha), the path the work left, or \
+                 `orchestrator_verified`, your own verification of an artifact the repository \
+                 check cannot reach - for example `\"evidence\": {{\"commit\": \"<sha>\", \
+                 \"repo\": \"<absolute repository path>\", \"excerpt\": \"<a line of the check's \
+                 output>\"}}`, then move the row in that call; a row that owes the user's look \
+                 is parked by that completion, and you then approve it with the version the \
+                 call returned"
             ),
             Self::EvidenceUnverifiedOrchestrator(reason) => write!(
                 f,
                 "the completion's evidence did not verify: {reason}. Fix the artifact or the \
-                 evidence and move the row again. If the artifact lives in another repository, \
-                 state it in `evidence.repo` as an absolute path; an orchestrator's `orchestrator_verified` \
-                 stands for an artifact the check cannot reach"
+                 evidence, then write the claim with `tasks__update` - moving the row in that \
+                 call; a row that owes the user's look is parked by that completion, and you \
+                 then approve it with the version the call returned. If the artifact \
+                 lives in another repository, state it in `evidence.repo` as an absolute path; \
+                 an orchestrator's `orchestrator_verified` stands for an artifact the check \
+                 cannot reach"
             ),
             Self::OrchestratorVerificationOnly => write!(
                 f,
@@ -8403,6 +8413,15 @@ mod tests {
             "the refusal names the one field that fixes a foreign-repo claim: {said}",
         );
         assert!(
+            said.contains("write the claim with `tasks__update`")
+                && said.contains(
+                    "the row in that call; a row that owes the user's look is parked by \
+                           that completion"
+                )
+                && said.contains("approve it with the version the call returned"),
+            "the failed-check refusal names the claim route and both doors: {said}",
+        );
+        assert!(
             !said.contains("resumed or not") && !said.contains("spawn-time tool schema"),
             "a claim that arrived is never a stale-catalogue case: {said}",
         );
@@ -8508,6 +8527,15 @@ mod tests {
                      on {id}: {said}",
                 );
                 assert!(
+                    said.contains("Write the claim with `tasks__update`")
+                        && said.contains(
+                            "move the row in that call; a row that owes the user's look is \
+                             parked by that completion"
+                        )
+                        && said.contains("approve it with the version the call returned"),
+                    "the claimless refusal names the claim route and both doors on {id}: {said}",
+                );
+                assert!(
                     !said.contains("resumed across the field's addition"),
                     "a claimless block means the field was offered, so no catalogue case \
                      applies on {id}: {said}",
@@ -8521,8 +8549,24 @@ mod tests {
                     "the orchestrator's missing refusal names the absent object on {id}: {said}",
                 );
                 assert!(
+                    said.contains("Write the claim with `tasks__update`"),
+                    "the orchestrator's missing refusal names the claim's route on {id}: {said}",
+                );
+                assert!(
+                    said.contains(
+                        "then move the row in that call; a row that owes the user's \
+                                  look is parked by that completion, and you then approve it \
+                                  with the version the call returned"
+                    ),
+                    "the missing refusal states which door completes the row on {id}: {said}",
+                );
+                assert!(
                     said.contains("If this session's catalogue does not offer `evidence` at all")
-                        && said.contains("then state it and move the row again"),
+                        && said.contains(
+                            "then state it and move the row in that call; a row that owes the \
+                             user's look is parked by that completion, and you then approve it \
+                             with the version the call returned"
+                        ),
                     "the catalogue condition and its follow-through are pinned on {id}: {said}",
                 );
                 assert!(

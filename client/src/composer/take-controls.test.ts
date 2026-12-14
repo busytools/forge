@@ -22,7 +22,7 @@ const SHEET = readFileSync(new URL('../assets/web.css', import.meta.url), 'utf8'
  * phone's CSS width rather than a bound the app enforces.
  */
 const PHONES = [390, 320];
-/** The finger floor `.mic`, `.voice`, `.stop`, `.micb` and `.send` take under a coarse pointer. */
+/** The finger floor `.mic`, `.voice`, `.stop` and `.send` take under a coarse pointer. */
 const FLOOR = 44;
 /** The controls on the row while a turn runs: mic, voice, stop, and the send a draft adds. */
 const CONTROL_COUNTS = [3, 4];
@@ -148,9 +148,6 @@ describe('the take row at a phone width under a finger', () => {
       rule('.tc'),
       'the container is scoped to one mount, so the others measure the surface again',
     ).toContain('container-type: inline-size');
-    expect(coarse(), 'the dock and bar mic lost its finger floor').toMatch(
-      /\.micb \{ min-height: 44px; min-width: 44px; \}/,
-    );
     expect(SHEET, 'the count is no longer the reading the 330px step takes').toMatch(
       /@container \(max-width: 330px\) \{ \.tc \.ready, \.tc \.count \{ display: none; \} \}/,
     );

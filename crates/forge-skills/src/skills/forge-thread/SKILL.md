@@ -1,6 +1,6 @@
 ---
 name: forge-thread
-description: "Runs one line of work end to end - classifies the ask as a feature, a debug, a refactor or a spec/research cut, brainstorms and mocks with the user, writes the spec and the implementation plan, dispatches forge-build for the work, dispatches forge-review for adversarial verification, converges or takes non-convergence to the user, and hands the reviewed head over. Use when a brief or kick arrives, when the user says brainstorm, spec, plan, grill, mock or 'take this feature', or when the session is a thread. Not for supervising other threads or merging (forge-orchestrate), not for writing the code inline (forge-build), not for running the review axes (forge-review)."
+description: "Runs one line of work end to end - classifies the ask as a feature or behaviour change, a debug, a refactor or a spec/research cut, brainstorms and mocks with the user, writes the spec and the implementation plan, dispatches forge-build for the work, dispatches forge-review for adversarial verification, converges or takes non-convergence to the user, and hands the reviewed head over. Use when a brief or kick arrives, when the user says brainstorm, spec, plan, grill, mock or 'take this feature', or when the session is a thread. Not for supervising other threads or merging (forge-orchestrate), not for writing the code inline (forge-build), not for running the review axes (forge-review)."
 ---
 
 # forge-thread
@@ -11,13 +11,13 @@ Board: the cut row's spec link, plan link and ledger.
 
 ## Step 1
 
-Classify with forge-router; pick the full track (a feature, a debug or a refactor: spec and plan), the lite track (a small fix: the brief, the build and the verification, with no spec), or the spec/research track (a report or set: spec, plan and the set itself; its gate is the user's look, it never merges, and it carries a ledger only where a review loop runs).
+Classify with forge-router; pick the full track (a feature, a behaviour change, a debug or a refactor: spec and plan), or the spec/research track (a report or set: spec, plan and the set itself; its gate is the user's look, it never merges, and it carries a ledger only where a review loop runs). Every fix runs the full track: the reproduction is the brainstorm input and the failing test is the spec's first criterion.
 
 writes: the track line on the cut's row.
 
 ## Step 2
 
-Brainstorm, mock and grill with forge-brainstorming; for a UI change read forge-design-direction and forge-drawing-first, take tokens from forge-design-system, and use forge-dataviz when data is drawn; deliver a reviewable document with documents__hand_off from your own tree or a configured project `document_roots` entry - a document outside both is handed off by your orchestrator, or the project adds the root. When the work needs another project's agent, invoke forge-peer-handoff.
+Brainstorm, mock and grill with forge-brainstorming; for a UI change read forge-design-direction and forge-drawing-first, take tokens from forge-design-system, and use forge-dataviz when data is drawn; deliver a reviewable document with documents__hand_off: a spec or plan you write for review is placed under a configured project `document_roots` entry by absolute path and handed off by you; other material may come from your own tree; a document under neither a configured root nor your own tree is handed off by your orchestrator, or its root is added to the project's `document_roots` through the settings tools. When the work needs another project's agent, invoke forge-peer-handoff.
 
 writes: the agreed direction, the mock and the hand-off.
 
@@ -29,9 +29,9 @@ writes: the spec, its risk section and the row link.
 
 ## Step 4
 
-Plan with forge-writing-plans, then audit the plan with forge-plan-audit; link both on the row.
+Plan with forge-writing-plans, then audit the plan with forge-plan-audit; put the plan to the user and take their approval in this thread before Step 5; link both on the row.
 
-writes: the audit result and the plan link.
+writes: the audit result, the user's plan approval and the plan link.
 
 ## Step 5
 
@@ -53,6 +53,6 @@ writes: the final head, the ledger and the deferred list.
 
 ## Step 8
 
-Hand over; the hand-over carries the dispatch list - one line per subagent with its `subagent_type` and what it did, and the reason for any slice that stayed inline, and move your row off in-progress in the same turn, as the always-on block states. On a swap write `threads/<label>.md` with forge-handoff before the seat changes; when a session is stuck, invoke forge-damage-control before the swap.
+Hand over; the hand-over carries the dispatch list - one line per subagent with its `subagent_type` and what it did, and the reason for any slice that stayed inline - and the skills you ran, one line per stage, naming any stage you skipped, and move your row off in-progress in the same turn, as the always-on block states. On a swap write `threads/<label>.md` with forge-handoff before the seat changes; when a session is stuck, invoke forge-damage-control before the swap.
 
 writes: the hand-over message and the thread note.
