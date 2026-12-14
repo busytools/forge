@@ -157,9 +157,10 @@ fn log_availability(answer: &Availability) {
 }
 
 /// **Always on, on every platform**: the one place a release's ending exists
-/// whatever the gate is. Every arm stays at debug - the macOS gate raises a
-/// refusal a person can act on to `info` on its own status line, and this is
-/// the answer the command gave.
+/// whatever the gate is. Every arm stays at debug: on macOS the keychain's own
+/// status line raises a refusal a person can act on to `info`, and the phone's
+/// gate logs no status line, so there the answer is `debug` only - which the
+/// target keeps readable.
 fn log_release(purpose: &str, answer: &Release) {
     match answer {
         Release::Released { .. } => tracing::debug!(
@@ -249,10 +250,11 @@ mod tests {
     /// nothing stored is the one release a test can drive without a gesture.
     ///
     /// **The call runs inside the scoped subscriber**, on a runtime of its
-    /// own: `with_default` does not reach an await, and installing the global
-    /// bridge here would make the shell's own install test order-dependent.
-    /// The keychain read itself runs on the blocking pool, so its line is
-    /// pinned where it is written, in the macos tests.
+    /// own: the subscriber is thread-local, so it reaches the future polled
+    /// here but not the blocking pool's worker, which is why the keychain
+    /// read's line is pinned where it is written, in the macos tests. The
+    /// global bridge is not installed here, because that would make the
+    /// shell's own install test order-dependent.
     #[test]
     fn the_commands_leave_their_lines_through_the_shipped_bridge() {
         let _held = log_capture::capture();

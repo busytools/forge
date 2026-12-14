@@ -241,20 +241,23 @@ impl KeychainGate {
 /// **Always on**: the framework's status is the only place the platform's own
 /// answer exists, and it is what names a refusal the card draws. A gesture
 /// the person cancelled or a prompt the system could not raise is their own
-/// action and stays debug; a refusal they can act on is information. The
-/// target is kept at debug either way, so nothing here is silenced by the
+/// attempt and stays debug; a refusal they can act on is information.
+///
+/// **A failed match stays information**, though it is the person's own
+/// attempt: the same number is the framework's generic authorization failure,
+/// and an item invalidated by a changed fingerprint set may answer it - which
+/// the person fixes by enrolling again, not by retrying. The gate cannot tell
+/// the two apart, so the level takes the safer side.
+///
+/// The target is kept at debug either way, so nothing here is silenced by the
 /// demotion. `skip` is recorded because a skipped read hides an existing item
 /// and answers not-found, which is otherwise indistinguishable from a
 /// genuinely absent one.
 fn log_read(purpose: &str, skip: bool, status: OSStatus, release: &Release) {
     match release {
         Release::Refused { reason } => {
-            // The person's own attempts - a cancelled prompt, one the system
-            // could not raise, a finger that did not match - are theirs to
-            // retry; anything else is a state they have to fix.
-            let actionable = status != ERR_SEC_USER_CANCELED
-                && status != ERR_SEC_INTERACTION_NOT_ALLOWED
-                && status != SEC_AUTH_FAILED;
+            let actionable =
+                status != ERR_SEC_USER_CANCELED && status != ERR_SEC_INTERACTION_NOT_ALLOWED;
             if actionable {
                 tracing::info!(
                     event_name = "biometric_gate_read",
@@ -512,18 +515,38 @@ mod tests {
     /// biometry is a keyboard's Touch ID answers -25330 while that keyboard is
     /// paired to another machine (observed 2026-12-14: secd's ACL evaluation
     /// met `LAErrorBiometryDisconnected`, and the card drew a bare number).
-    /// The words name the accessory and where to check it; the password is the
-    /// card's own link, so the shared status map names no password path.
+    /// The words name the accessory and where to check it.
     #[test]
     fn the_removable_accessory_refusal_is_named() {
         let reason = message(ERR_SEC_AUTH_NEEDED);
         assert!(reason.contains("separate keyboard"), "the accessory is named: {reason}");
         assert!(reason.contains("paired to this Mac"), "and where to check it: {reason}");
         assert!(!reason.contains("-25330"), "the card does not draw a bare status: {reason}");
-        assert!(
-            !reason.to_lowercase().contains("password"),
-            "the status map serves every purpose, so it names no password path: {reason}",
-        );
+    }
+
+    /// **The shared status map names no password path.** It serves every
+    /// purpose, so a consumer's remedy would be drawn for the wrong one; the
+    /// card draws its own link. Every arm is checked, not just the one this
+    /// cut added.
+    #[test]
+    fn the_status_map_names_no_password_path() {
+        let named = [
+            ERR_SEC_USER_CANCELED,
+            ERR_SEC_INTERACTION_NOT_ALLOWED,
+            ERR_SEC_MISSING_ENTITLEMENT,
+            ERR_SEC_AUTH_NEEDED,
+            SEC_AUTH_FAILED,
+            SEC_ITEM_NOT_FOUND,
+            SEC_SUCCESS,
+            -12345,
+        ];
+        for status in named {
+            let reason = message(status);
+            assert!(
+                !reason.to_lowercase().contains("password"),
+                "a status the map names reaches every purpose: {status} says {reason}",
+            );
+        }
     }
 
     /// **A read's ending leaves its status, and a released blob is never in
@@ -563,13 +586,18 @@ mod tests {
                 && line.message.contains(&format!("status={ERR_SEC_AUTH_NEEDED}"))),
             "a refusal the person can act on is information: {lines:?}",
         );
-        for theirs in [ERR_SEC_USER_CANCELED, ERR_SEC_INTERACTION_NOT_ALLOWED, SEC_AUTH_FAILED] {
+        for theirs in [ERR_SEC_USER_CANCELED, ERR_SEC_INTERACTION_NOT_ALLOWED] {
             assert!(
                 ours.iter().any(|line| line.level == Level::Debug
                     && line.message.contains(&format!("status={theirs}"))),
                 "the person's own attempt stays debug: {lines:?}",
             );
         }
+        assert!(
+            ours.iter().any(|line| line.level == Level::Info
+                && line.message.contains(&format!("status={SEC_AUTH_FAILED}"))),
+            "a failed match stays information: it may be an item that must be re-enrolled: {lines:?}",
+        );
         assert!(
             ours.iter().any(|line| line.message.contains("skip=true")
                 && line.message.contains(&format!("status={SEC_ITEM_NOT_FOUND}"))),
@@ -607,11 +635,16 @@ mod tests {
                 "a not-found read logs the framework's own number: {lines:?}",
             ),
             Release::Refused { .. } => {
-                // **A refusal never logs success**: this is what a call site
-                // passing a fixed status would do.
+                // **The number is the one that refused it**: a call site
+                // passing a fixed status would log success or not-found, and
+                // neither can be what a refusal answers.
                 assert!(
                     !ours[0].message.contains(&format!("status={SEC_SUCCESS}")),
-                    "a refusal logs the number that refused it: {lines:?}"
+                    "a refusal does not log success: {lines:?}"
+                );
+                assert!(
+                    !ours[0].message.contains(&format!("status={SEC_ITEM_NOT_FOUND}")),
+                    "a refusal is not a missing item: {lines:?}"
                 );
                 assert!(
                     ours[0].message.contains("status="),
