@@ -428,7 +428,7 @@ describe('the rail', () => {
     expect(asleep?.name, "a closed orchestrator's project stayed out of asleep").toBe('proj');
 
     // A closing seat writes on no line: a thread closed while its ask was up
-    // does not keep the project's line alive under the asleep block.
+    // draws no row, so its ask is neither on the project's line nor on its own.
     const held: AgentRow = { ...thread, pending: 'question' };
     const closed = block(
       railGroups(
@@ -438,6 +438,7 @@ describe('the rail', () => {
       ),
     );
     expect(closed?.why, 'a closed seat still wrote on the project line').toBeNull();
+    expect(closed?.threads, 'a closing thread still drew its own row').toEqual([]);
   });
 
   /**

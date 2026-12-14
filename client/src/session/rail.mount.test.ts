@@ -348,7 +348,11 @@ describe('the rail on a project holding decision waits', () => {
  * rest of the file; a seat this file already closed would draw no line and
  * hide the very attribution this block tests.
  */
-function holding(orchestrator: PendingKind | null, thread: PendingKind | null): HomeWire {
+function holding(
+  orchestrator: PendingKind | null,
+  thread: PendingKind | null,
+  threadFailedTurn = false,
+): HomeWire {
   const template = homeWire.agents[0];
   const project = homeWire.projects[0];
   if (template === undefined || project === undefined) {
@@ -367,15 +371,26 @@ function holding(orchestrator: PendingKind | null, thread: PendingKind | null): 
   return {
     ...homeWire,
     projects: [{ ...project, project: { ...project.project, name: 'attrib' } }],
-    agents: [seat('orchestrator', orchestrator), seat('w1', thread)],
+    agents: [
+      seat('orchestrator', orchestrator),
+      {
+        ...seat('w1', thread),
+        failed_turn: threadFailedTurn ? at(1) : null,
+      },
+    ],
   };
+}
+
+/** Whether `el` is an ask/failure line, and not the tree's own `.why.where`. */
+function isAskLine(el: Element | null | undefined): el is HTMLElement {
+  return el?.classList.contains('why') === true && !el.classList.contains('where');
 }
 
 /** The words the rail draws under the project's own row, or `null`. */
 function projectLine(): string | null {
   const pr = document.querySelector('.rail .pj > .pr');
   const next = pr?.nextElementSibling;
-  return next?.classList.contains('why') ? (next.textContent?.trim() ?? null) : null;
+  return isAskLine(next) ? (next.textContent?.trim() ?? null) : null;
 }
 
 /** The words the rail draws under the thread row `label`, or `null`. */
@@ -384,7 +399,7 @@ function threadLine(label: string): string | null {
     (anchor) => anchor.textContent?.trim() === label,
   );
   const next = link?.closest('.wk')?.nextElementSibling;
-  return next?.classList.contains('why') ? (next.textContent?.trim() ?? null) : null;
+  return isAskLine(next) ? (next.textContent?.trim() ?? null) : null;
 }
 
 /**
@@ -425,5 +440,31 @@ describe('the rail on a held ask', () => {
     flushSync();
     expect(projectLine(), "the orchestrator's own ask lost its line").toBe('asked you a question');
     expect(threadLine('w1'), 'a thread wrote on the project line').toBeNull();
+  });
+
+  /// **The ask and the failure are independent on a thread's own row.** A
+  /// thread that holds a parked ask and has failed draws both - the ask first,
+  /// the reason it failed after - so neither is hidden behind the other.
+  it('draws both the ask and the failure when a thread holds both', () => {
+    app = mount(Rail, {
+      target: document.body,
+      props: {
+        home: holding(null, 'question', true),
+        current: ELSEWHERE,
+        now: NOW,
+        connection: recording(),
+      },
+    });
+    flushSync();
+    expect(threadLine('w1'), 'the ask was hidden under a failing thread').toBe(
+      'asked you a question',
+    );
+    const lines = [...document.querySelectorAll('.rail .pj > .why:not(.where)')].map((line) =>
+      line.textContent?.trim(),
+    );
+    expect(lines, 'the failure was dropped when the thread also held an ask').toEqual([
+      'asked you a question',
+      'a turn failed',
+    ]);
   });
 });

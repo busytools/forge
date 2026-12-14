@@ -190,11 +190,14 @@
           <!-- The ask and the failure both draw under the row they belong
                to, dim the way the view this client replaced drew its sub-row:
                the row's own mark carries the colour, and on the project's
-               line the words would read as the orchestrator's. The ask leads
-               the failure, the precedence the project's own line keeps. -->
+               line the words would read as the orchestrator's. They are
+               independent - the ask leads, the failure follows - so a failing
+               thread keeps both its ask and the reason it failed, and a heal
+               keeps its attempt count. -->
           {#if pending !== null}
             <div class="why">{pending}</div>
-          {:else if failed !== null}
+          {/if}
+          {#if failed !== null}
             <div class="why">{failed}</div>
           {/if}
           <!-- The tree a thread runs in, hung under the thread's own name:

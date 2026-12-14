@@ -891,8 +891,9 @@ export function railGroups(
       threads: threads.filter((row) => rankOfRow(row) !== 2),
       sleeping,
       // A closing seat writes on no line: the orchestrator's whole line goes
-      // with it, and a closing thread's own row (and its ask) is out of the
-      // drawn threads, folded into the sleepers instead.
+      // with it, and a closing thread's row (and the ask on it) leaves the
+      // drawn threads for the sleeper fold, which draws the seat and not its
+      // ask while the close settles.
       why: closing(orchestrator.slot) ? null : whyOf(orchestrator),
     });
     // The rows the heading hides when it folds: the project's own row and
