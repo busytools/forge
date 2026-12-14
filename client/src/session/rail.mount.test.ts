@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { homeWire } from '../dev/fixture.data';
 import type { Command } from '../protocol';
 import type { Connection } from '../socket';
-import type { AgentRow, AttentionRow, HomeWire } from '../wire/home';
+import type { AgentRow, AttentionRow, HomeWire, PendingKind } from '../wire/home';
 import type { SessionSlot } from '../wire/types';
 import Rail from './Rail.svelte';
 import { boxed } from './testing/props.svelte';
@@ -337,5 +337,93 @@ describe('the rail on a project holding decision waits', () => {
     props.home = waiting([]);
     flushSync();
     expect(mark(3), 'the answered row drops the mark on the open rail').toBeNull();
+  });
+});
+
+/**
+ * The fixture's orchestrator and one thread, each holding the given ask.
+ *
+ * A project of its own (`attrib`), because the closing-set the rail reads is
+ * module state and the failed-row test closes `proj/orchestrator` for the
+ * rest of the file; a seat this file already closed would draw no line and
+ * hide the very attribution this block tests.
+ */
+function holding(orchestrator: PendingKind | null, thread: PendingKind | null): HomeWire {
+  const template = homeWire.agents[0];
+  const project = homeWire.projects[0];
+  if (template === undefined || project === undefined) {
+    throw new Error('the fixture holds no project or agent');
+  }
+  const slot = (label: string): SessionSlot => ({ org: 'TestOrg', project: 'attrib', label });
+  const seat = (label: string, pending: PendingKind | null): AgentRow => ({
+    ...template,
+    slot: slot(label),
+    label,
+    lifecycle: 'Idle',
+    pending,
+    died: false,
+    failed_turn: null,
+  });
+  return {
+    ...homeWire,
+    projects: [{ ...project, project: { ...project.project, name: 'attrib' } }],
+    agents: [seat('orchestrator', orchestrator), seat('w1', thread)],
+  };
+}
+
+/** The words the rail draws under the project's own row, or `null`. */
+function projectLine(): string | null {
+  const pr = document.querySelector('.rail .pj > .pr');
+  const next = pr?.nextElementSibling;
+  return next?.classList.contains('why') ? (next.textContent?.trim() ?? null) : null;
+}
+
+/** The words the rail draws under the thread row `label`, or `null`. */
+function threadLine(label: string): string | null {
+  const link = [...document.querySelectorAll<HTMLAnchorElement>('.rail .wk a.rail-go')].find(
+    (anchor) => anchor.textContent?.trim() === label,
+  );
+  const next = link?.closest('.wk')?.nextElementSibling;
+  return next?.classList.contains('why') ? (next.textContent?.trim() ?? null) : null;
+}
+
+/**
+ * **The ask is attributed to the seat that raised it.** A thread's question
+ * draws under the thread's own row; only the orchestrator's own ask draws on
+ * the project line. The screenshot that opened this cut had a thread's
+ * question under the orchestrator, so a reader could not tell which seat to
+ * open.
+ */
+describe('the rail on a held ask', () => {
+  it("writes a thread's ask under the thread, never the orchestrator", () => {
+    app = mount(Rail, {
+      target: document.body,
+      props: {
+        home: holding(null, 'question'),
+        current: ELSEWHERE,
+        now: NOW,
+        connection: recording(),
+      },
+    });
+    flushSync();
+    expect(projectLine(), "a thread's ask wrote on the orchestrator's line").toBeNull();
+    expect(threadLine('w1'), 'the ask is drawn on the thread that raised it').toBe(
+      'asked you a question',
+    );
+  });
+
+  it("keeps the orchestrator's own ask on the project line", () => {
+    app = mount(Rail, {
+      target: document.body,
+      props: {
+        home: holding('question', null),
+        current: ELSEWHERE,
+        now: NOW,
+        connection: recording(),
+      },
+    });
+    flushSync();
+    expect(projectLine(), "the orchestrator's own ask lost its line").toBe('asked you a question');
+    expect(threadLine('w1'), 'a thread wrote on the project line').toBeNull();
   });
 });

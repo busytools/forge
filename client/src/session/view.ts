@@ -784,20 +784,32 @@ export function failedLine(row: Row): string | null {
 }
 
 /**
+ * The ask a row holds, in the rail's own words, or `null` when it holds none.
+ *
+ * **The ask is drawn on the seat that raised it.** The rail uses this for the
+ * orchestrator's line and, in its markup, for each thread's own row - so a
+ * thread's question reads under the thread, not under the orchestrator the
+ * project row belongs to.
+ */
+export function pendingLine(row: Row): string | null {
+  return row.pending === null ? null : PENDING_WORDS[row.pending];
+}
+
+/**
  * The reason line: what a person has to do about this project, in the row's
  * own words rather than a second vocabulary for the same asks.
  *
- * A project whose thread is held reads as held, whether or not its
- * orchestrator is the one held, so the threads are searched beside the
- * orchestrator. A failure is not shared that way: it stays on the seat that
- * failed, drawn on that seat's own row ({@link failedLine}), so the
- * project's line is the orchestrator's alone.
+ * **The project line is the orchestrator's alone.** A pending ask names the
+ * seat that raised it, and only the orchestrator's own ask writes here; a
+ * thread's ask draws on that thread's row ({@link pendingLine}), the way its
+ * failure draws on it ({@link failedLine}). Searching the threads here put a
+ * thread's question under the orchestrator, so a reader saw the orchestrator
+ * asked when the thread had asked.
  */
-function whyOf(orchestrator: Row, threads: Row[]): { line: string; bad: boolean } | null {
-  for (const row of [orchestrator, ...threads]) {
-    if (row.pending !== null) {
-      return { line: PENDING_WORDS[row.pending], bad: false };
-    }
+function whyOf(orchestrator: Row): { line: string; bad: boolean } | null {
+  const pending = pendingLine(orchestrator);
+  if (pending !== null) {
+    return { line: pending, bad: false };
   }
   // **A heal in progress is not a failure.** The orchestrator's line says
   // what forge is doing, in the quiet tone the drawing gives it, rather than
@@ -879,13 +891,9 @@ export function railGroups(
       threads: threads.filter((row) => rankOfRow(row) !== 2),
       sleeping,
       // A closing seat writes on no line: the orchestrator's whole line goes
-      // with it, and a closing thread is out of both searches.
-      why: closing(orchestrator.slot)
-        ? null
-        : whyOf(
-            orchestrator,
-            threads.filter((row) => !closing(row.slot)),
-          ),
+      // with it, and a closing thread's own row (and its ask) is out of the
+      // drawn threads, folded into the sleepers instead.
+      why: closing(orchestrator.slot) ? null : whyOf(orchestrator),
     });
     // The rows the heading hides when it folds: the project's own row and
     // every thread under it, drawn or folded.
