@@ -330,9 +330,6 @@ export class StreamGate {
         // snapshot announcing a new occupant is still the answer to the ask
         // that produced it, while a mark from before an earlier seal is not.
         const askedIn = state.generation;
-        // The newest pending ask mark, read before the shift below consumes
-        // one: a restarted answer is fresh when no frame arrived since it.
-        const latest = state.askedAt[state.askedAt.length - 1];
         // **A reconciled catch-up consumes no ask mark**: it is the shell's
         // own assembled record, not the answer to a connection ask, so a mark
         // still pending for a real answer stays to judge that answer. Every
@@ -361,16 +358,16 @@ export class StreamGate {
         // rewind, no ask.
         const sinceBaseline = state.framesSeen === state.framesAtBaseline;
         const sinceAsk =
-          latest !== undefined &&
-          latest.generation === askedIn &&
-          latest.frames === state.framesSeen;
+          mark !== undefined && mark.generation === askedIn && mark.frames === state.framesSeen;
         // **The outrun test stays for the settled-adoption guard only.**
         const outrun =
           state.framesSeen > state.framesAtBaseline && seq !== null && state.expecting > seq;
         const fresh =
           reconciled ||
           (restarted &&
-            (occupant !== state.epoch || state.restartSeen || sinceBaseline || sinceAsk));
+            (occupant !== state.epoch ||
+              state.restartSeen ||
+              (markCurrent && (sinceBaseline || sinceAsk))));
         if (fresh) {
           // **A fresh answer is authority for its whole epoch and count.**
           // The desktop shell marks its catch-up snapshot `reconciled`, and
