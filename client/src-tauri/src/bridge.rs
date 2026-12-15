@@ -2377,7 +2377,7 @@ impl Bridge {
             }
             "update" => {
                 let Some(update) = message.get("update") else { return };
-                let refresh = {
+                let (refresh, occupant) = {
                     let mut state = self.lock();
                     let refresh = state.records.apply(update);
                     // **The number rides the frame's envelope, not the
@@ -2388,10 +2388,12 @@ impl Bridge {
                         let span = message.get("span").and_then(Value::as_u64).unwrap_or(1);
                         state.records.reached(update, seq, span);
                     }
-                    refresh
+                    // **The fold and the forward are one locked section**, so
+                    // a visible beat cannot emit resume anchors over an update
+                    // this record already folded.
+                    self.forward_locked(&mut state, &message, None);
+                    (refresh, occupant_of(update))
                 };
-                self.forward(&message, None);
-                let occupant = occupant_of(update);
                 self.acted(refresh, occupant.as_deref());
             }
             // **A repaired stretch is folded into the copy too.** The server
@@ -2400,8 +2402,8 @@ impl Bridge {
             // them as well - otherwise the catch-up a later park hands back
             // would drop the repaired rows the page now draws (rule 25).
             "seat_frames" => {
+                let mut state = self.lock();
                 if let Some(frames) = message.get("frames").and_then(Value::as_array) {
-                    let mut state = self.lock();
                     for frame in frames {
                         let Some(update) = frame.get("update") else { continue };
                         let seq = frame.get("seq").and_then(Value::as_u64);
@@ -2419,7 +2421,9 @@ impl Bridge {
                         }
                     }
                 }
-                self.forward(&message, None);
+                // **The fold and the forward are one locked section**, as in
+                // the update arm.
+                self.forward_locked(&mut state, &message, None);
             }
             // Consumed here alone, provably unusable by the page: a reply is
             // `dispatch`'s own answer, correlated by id in `socket.rs`.
@@ -2667,6 +2671,16 @@ impl Bridge {
     /// test, and it is the page's own.
     fn forward(&self, message: &Value, framed: Option<(usize, f64)>) {
         let mut state = self.lock();
+        self.forward_locked(&mut state, message, framed);
+    }
+
+    /// Hand the page one frame under a state guard its caller already holds.
+    ///
+    /// **The update and repair arms call this under the same guard that folded
+    /// the record**, so no visible beat can emit resume anchors between the
+    /// fold and the forward. `emit` is a non-blocking send, so holding the
+    /// lock across it costs nothing.
+    fn forward_locked(&self, state: &mut State, message: &Value, framed: Option<(usize, f64)>) {
         let fresh = state.visible
             && state.last_beat.is_some_and(|at| at.elapsed() < Duration::from_millis(FRESH_MS));
         if !fresh {
@@ -2701,7 +2715,7 @@ impl Bridge {
                             continue;
                         }
                         self.park_frame(
-                            &mut state,
+                            state,
                             json!({ "kind": "update", "update": update.clone() }),
                         );
                     }
@@ -2713,7 +2727,7 @@ impl Bridge {
                 if let Some(object) = parked.as_object_mut() {
                     object.remove("seq");
                 }
-                self.park_frame(&mut state, parked);
+                self.park_frame(state, parked);
                 return;
             }
             // The chat is rebuilt from the record's conversation.
@@ -2728,10 +2742,9 @@ impl Bridge {
             if numbered && let Some(object) = parked.as_object_mut() {
                 object.remove("seq");
             }
-            self.park_frame(&mut state, parked);
+            self.park_frame(state, parked);
             return;
         }
-        drop(state);
         self.emit(ClientEvent::Inbound(message.clone()));
         // **A forwarded frame's own facts (#2513).** The page cannot see the
         // raw length - this half parsed it - so the size and the parse travel
@@ -3567,6 +3580,32 @@ mod tests {
         };
         assert_eq!(seen["kind"], "something_new");
         assert_eq!(seen["payload"]["a"], json!(1));
+    }
+
+    /// **The forward half runs under a state guard the caller holds.** The
+    /// update arm folds the record and forwards the frame under one lock, so
+    /// no visible beat can emit anchors between them; this pins the helper
+    /// the arm calls and its emit-under-guard contract.
+    #[test]
+    fn forward_locked_emits_under_the_guard_its_caller_holds() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        let message = json!({
+            "kind": "update",
+            "seq": 4,
+            "update": {
+                "context_usage_snapshot": { "percentage": 0.5, "key": seat()["session"] },
+            },
+        });
+        let mut state = bridge.lock();
+        state
+            .records
+            .snapshot(&seat(), json!({ "header": { "seq": 1 }, "conversation": { "turns": [] } }));
+        bridge.forward_locked(&mut state, &message, None);
+        drop(state);
+        let inbound = inbound_frames(&mut rx);
+        assert_eq!(inbound.len(), 1, "the held guard still forwards the frame: {inbound:?}");
+        assert_eq!(inbound[0]["update"]["context_usage_snapshot"]["percentage"], json!(0.5),);
     }
 
     /// **The socket's liveness beat reaches the page as `Alive`**, while the
