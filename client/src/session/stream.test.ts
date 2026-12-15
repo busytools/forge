@@ -788,6 +788,21 @@ describe('the stream gate', () => {
     expect(asked, 'the hole is asked over the restarted count').toEqual([{ from: 2, to: 2 }]);
   });
 
+  it('raises the floor when an adopted snapshot advances the stream', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    gate.inbound(anchors('occ', 6));
+    gate.inbound(update(6));
+    gate.inbound(update(7));
+    // The answer advances past the anchor floor and is adopted.
+    expect(gate.inbound(snap('occ', 8)), 'the advancing answer passes through').toHaveLength(1);
+    // A later answer below the raised floor is stale and dropped.
+    expect(gate.inbound(snap('occ', 7)), 'the below-floor answer passes through').toHaveLength(1);
+    expect(gate.inbound(update(8)), 'the successor passes').toHaveLength(1);
+    expect(asked, 'the below-floor answer rewound the stream into a phantom ask').toEqual([]);
+  });
+
   it('an anchor keeps its epoch against a stale snapshot of the previous occupant', () => {
     const { gate, asked, epochs } = aGate();
     gate.inbound(snap('A', 1));

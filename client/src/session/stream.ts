@@ -382,6 +382,7 @@ export class StreamGate {
           if (judged && !behindAnchor && !restartedOutrun) {
             state.expecting = seq;
             state.seenThrough = seq - 1;
+            if (state.floor !== null && seq > state.floor) state.floor = seq;
           }
         }
         // **The snapshot is the anchor**, set only after the adoption or
