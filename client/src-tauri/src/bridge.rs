@@ -6523,19 +6523,48 @@ mod tests {
         );
         drain(&mut rx);
 
-        bridge.lock().stream_gap = true;
+        // A numbered frame lands while the page is stale, so it goes into the
+        // parked ring stripped and opens the stream gap the open must answer.
+        park(&bridge);
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 2,
+                "span": 1,
+                "update": {
+                    "context_usage_snapshot": { "percentage": 0.25, "key": seat()["session"] },
+                },
+            }),
+        );
+        assert!(inbound_frames(&mut rx).is_empty(), "the parked update is held, not emitted");
+        {
+            let state = bridge.lock();
+            assert!(state.stream_gap, "the parked number owes anchors");
+            assert_eq!(state.parked.len(), 1, "the stripped update is in the ring");
+            assert!(state.parked[0].get("seq").is_none(), "the parked update is unnumbered");
+        }
+
         let id = bridge.lock().socket_id;
         bridge.socket_event(id, SocketEvent::Status(Status::Open));
         let inbound = inbound_frames(&mut rx);
-        let anchors = inbound
-            .iter()
-            .find(|frame| frame["kind"] == json!("seat_anchors"))
-            .expect("an open socket while visible emits the owed anchors");
-        let seats = anchors["seats"].as_array().expect("the anchors carry seats");
+        let kinds: Vec<Value> = inbound.iter().map(|frame| frame["kind"].clone()).collect();
+        assert_eq!(
+            kinds,
+            vec![json!("seat_anchors"), json!("update")],
+            "the anchors go ahead of the drained ring: {inbound:?}",
+        );
+        let seats = inbound[0]["seats"].as_array().expect("the anchors carry seats");
         assert_eq!(seats.len(), 1, "one held seat is anchored: {inbound:?}");
         assert_eq!(seats[0]["slot"], slot());
         assert_eq!(seats[0]["session_id"], json!("occ"));
-        assert_eq!(seats[0]["seq"], json!(1));
+        assert_eq!(seats[0]["seq"], json!(3), "the record folded the parked seq 2");
+        assert!(inbound[1].get("seq").is_none(), "the drained update carries no number");
+        assert_eq!(
+            inbound[1]["update"]["context_usage_snapshot"]["percentage"],
+            json!(0.25),
+            "the stripped update follows the anchors: {inbound:?}",
+        );
         assert!(!bridge.lock().stream_gap, "the anchors spend the gap");
 
         bridge.lock().stream_gap = true;
