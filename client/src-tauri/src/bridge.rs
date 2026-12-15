@@ -1672,6 +1672,14 @@ impl Bridge {
     /// counted and held, and the beat that finds it visible again is the one
     /// reconciled.
     ///
+    /// **A visible beat that finds a stream gap opens with the resume
+    /// anchors.** When a numbered seat frame was parked or withheld since the
+    /// last fresh beat (`State::stream_gap`), the beat spends the flag and
+    /// emits `seat_anchors` under the same bridge lock, before reconcile, and
+    /// forces reconcile even when the pulse is fresh and nothing was counted -
+    /// a reconnect while hidden stamps the pulse, so a quick return can
+    /// otherwise arrive before the spell is detected.
+    ///
     /// **A return is answered from what this half already holds, never by a
     /// whole read** - but for a conversation over [`CATCH_UP_BOUND_BYTES`],
     /// which is read once, bounded, rather than handed over whole. A page
@@ -1755,8 +1763,13 @@ impl Bridge {
     /// Tell the page where each held seat's folded record stands, so its
     /// ordering layers resume without asking for the frames a park withheld.
     ///
-    /// **Emitted under the bridge lock that flips the bridge fresh**, so a
-    /// socket-task `forward` cannot send a numbered frame ahead of it.
+    /// One entry per held seat subject whose record has a numeric
+    /// `header.seq`; `seq` is that record's `header.seq`, the next number the
+    /// seat's stream owes (one past the newest folded number), and
+    /// `session_id` is its `header.session_id` or `null` when the header has
+    /// none. **Emitted under the bridge lock that flips the bridge fresh**, so
+    /// a socket-task `forward` cannot send a numbered frame ahead of it, and
+    /// before the parked ring flush and the catch-up snapshot.
     fn emit_anchors(&self, state: &State) {
         let mut seats = Vec::new();
         for key in &state.order {
@@ -1826,10 +1839,11 @@ impl Bridge {
 
     /// The page is behind: hand it what the park would have handed it.
     ///
-    /// **`flush_parked` goes first**, and the frames it hands back are the
-    /// stream-only ones: a released seat, a dock's ending, a dictation's
-    /// close are frames the records do not rebuild, and a reconcile without
-    /// them would be the drop rule 25 forbids.
+    /// **`flush_parked` goes first once reconcile runs**, and the frames it
+    /// hands back are the stream-only ones: a released seat, a dock's ending,
+    /// a dictation's close are frames the records do not rebuild, and a
+    /// reconcile without them would be the drop rule 25 forbids. On a visible
+    /// beat the resume anchors precede this call (see [`Self::heartbeat`]).
     ///
     /// **Then the seat the page is drawing, and no other** (#2944). A seat's
     /// record is replayed as the snapshot the core would have carried, its
