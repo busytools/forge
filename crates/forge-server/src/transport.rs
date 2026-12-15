@@ -629,8 +629,12 @@ impl TransportState {
         let server_config = workspace.server_config();
         let budget_bytes =
             usize::try_from(server_config.conversation_memory_budget_bytes).unwrap_or(usize::MAX);
+        // **The evictor handle is always attached**, even at a zero budget:
+        // it is how fold-panic recovery sheds a ring (`discard_under_fill`)
+        // and how a budget eviction drops one; `evict_over_budget` returns
+        // early at `budget_bytes == 0`, so zero still means no total budget.
         let evictor: Option<Arc<dyn forge_workspace::ConversationEvictor>> =
-            if budget_bytes == 0 { None } else { Some(workspace.conversation_evictor()) };
+            Some(workspace.conversation_evictor());
         let state = Self {
             surface: Arc::new(ViewSurface::new(Arc::clone(workspace))),
             work: Arc::new(WorkCache::new()),
@@ -745,6 +749,18 @@ async fn sweep_uploads(uploads: std::sync::Weak<upload::Uploads>) {
 /// port 0 and know the address it bound, and so a caller that cannot bind
 /// decides for itself whether that is fatal - which is what keeps a busy
 /// port from becoming a new way for forge to refuse to start.
+///
+/// **A failed fold start fails serve loudly.** No healthy-looking socket may
+/// come up without a fold: every seat's copy, watermark and mark comes from
+/// that stream, so a serve with no fold accepts connections and never
+/// updates them.
+///
+/// **A stopped serve joins the fold thread before returning.** The thread
+/// holds a strong `Arc<TransportState>`, which holds the workspace, so
+/// dropping the handle and leaving the thread parked would keep the workspace
+/// alive for the process's life (#3080/#2936). The `FoldThread` guard's drop
+/// signals the thread and joins it, releasing the state before serve's future
+/// ends.
 pub async fn serve(
     state: Arc<TransportState>,
     listener: TcpListener,
@@ -770,13 +786,11 @@ pub async fn serve(
     // task nor the shared blocking pool: every apply takes a seat's fold
     // lock, so a saturated pool or a parked worker would stall the fold for
     // every seat, and every frame would pay a task handoff.
-    if let Err(err) = spawn_fold_thread(Arc::clone(&state), updates) {
-        tracing::error!(
-            event_name = "fold_thread_spawn_failed",
-            %err,
-            "the fold thread could not start; no seat's stream will fold",
-        );
-    }
+    //
+    // `_fold` stays alive for the whole of `serve`: its drop signals and
+    // joins the thread on return, error, and future cancellation alike.
+    let _fold = spawn_fold_thread(Arc::clone(&state), updates)
+        .map_err(|err| anyhow::anyhow!("start the stream fold: {err}"))?;
 
     let router = Router::new().route("/socket", get(connection::upgrade)).with_state(state);
     // Each connection carries the peer it was accepted from: the log names
@@ -786,14 +800,39 @@ pub async fn serve(
     Ok(())
 }
 
+/// The running stream fold, joined when it goes out of scope.
+///
+/// **The join is the point.** The fold thread owns a strong
+/// `Arc<TransportState>`, which reaches the workspace through the view
+/// surface and the read cache; a dropped [`std::thread::JoinHandle`] detaches
+/// the thread, which stays parked on the updates channel for the process's
+/// life and keeps the workspace alive with it (#3080/#2936). Dropping this
+/// guard signals the thread's stop watch and waits for it to exit, so the
+/// state is released before the guard's owner returns.
+struct FoldThread {
+    stop: tokio::sync::watch::Sender<bool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for FoldThread {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            let _ = self.stop.send(true);
+            let _ = handle.join();
+        }
+    }
+}
+
 /// Start the stream fold on its own dedicated OS thread.
 fn spawn_fold_thread(
     state: Arc<TransportState>,
     updates: tokio::sync::mpsc::UnboundedReceiver<SeatUpdate>,
-) -> std::io::Result<std::thread::JoinHandle<()>> {
-    std::thread::Builder::new()
+) -> std::io::Result<FoldThread> {
+    let (stop, stop_rx) = tokio::sync::watch::channel(false);
+    let handle = std::thread::Builder::new()
         .name("forge-fold".to_owned())
-        .spawn(move || fold_the_stream(state, updates))
+        .spawn(move || fold_the_stream(state, updates, stop_rx))?;
+    Ok(FoldThread { stop, handle: Some(handle) })
 }
 
 /// A caught panic's payload as text for a log record.
@@ -805,15 +844,49 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "a panic with no message".to_owned())
 }
 
-/// The variant tag of a frame, for a log record that names what failed
-/// without formatting its payload.
-fn frame_kind(update: &SessionUpdate) -> &'static str {
-    match update {
-        SessionUpdate::Connected { .. } => "connected",
-        SessionUpdate::SessionReplaced { .. } => "session_replaced",
-        SessionUpdate::Notice { .. } => "notice",
-        SessionUpdate::ChatAppended { .. } => "chat_appended",
-        _ => "other",
+/// A waker that unparks the fold thread, so the thread can block on a future.
+struct ThreadWake(std::thread::Thread);
+
+impl std::task::Wake for ThreadWake {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+/// Wait for the next frame on the fold channel, or `None` when the stop
+/// signal fires or the channel closes.
+///
+/// The fold thread is an OS thread rather than a runtime worker, so it blocks
+/// here with a minimal `block_on`: poll the select future, park the thread
+/// when it is pending, and let [`ThreadWake`] unpark it when either branch is
+/// ready. No unsafe.
+fn wait_for_frame(
+    updates: &mut tokio::sync::mpsc::UnboundedReceiver<SeatUpdate>,
+    stop: &mut tokio::sync::watch::Receiver<bool>,
+) -> Option<SeatUpdate> {
+    use std::future::Future as _;
+    use std::task::{Context, Poll};
+
+    let waker = std::task::Waker::from(Arc::new(ThreadWake(std::thread::current())));
+    let mut context = Context::from_waker(&waker);
+    let mut future = std::pin::pin!(async {
+        tokio::select! {
+            biased;
+            // `changed()` errors when the sender is dropped, which is also a
+            // stop: both branches answer `None`.
+            _ = stop.changed() => None,
+            frame = updates.recv() => frame,
+        }
+    });
+    loop {
+        match future.as_mut().poll(&mut context) {
+            Poll::Ready(frame) => return frame,
+            Poll::Pending => std::thread::park(),
+        }
     }
 }
 
@@ -833,45 +906,75 @@ fn frame_kind(update: &SessionUpdate) -> &'static str {
 /// its watermark reset, so the stream continues and the next read rebuilds
 /// the copy from the ring or seeds it from the transcript. Letting the panic
 /// reach the thread would stop the one fold and strand every seat.
+///
+/// **The seat's fill lock is taken before the catch and held through the
+/// panic handling.** A concurrent fill or transcript seed cannot interleave
+/// between the panic and the discard, and because the guard is held in this
+/// frame's outer scope rather than touched inside the unwinding closure the
+/// mutex is not poisoned by the unwind.
 // The fold thread's own Arc to the transport; the loop only borrows it, and
 // clippy cannot see the ownership the thread was handed.
 #[allow(clippy::needless_pass_by_value)]
 fn fold_the_stream(
     state: Arc<TransportState>,
     mut updates: tokio::sync::mpsc::UnboundedReceiver<SeatUpdate>,
+    mut stop: tokio::sync::watch::Receiver<bool>,
 ) {
     let mut probes = probe::ContextProbe::default();
-    while let Some(frame) = updates.blocking_recv() {
+    while let Some(frame) = wait_for_frame(&mut updates, &mut stop) {
         // A test's hold, so an encode's catch-up is driven rather than raced.
+        // The stop watch ends the wait too, so a teardown with a hold still
+        // armed cannot hang the joining drop.
         #[cfg(any(test, feature = "testing"))]
         while state.conversations.fold_is_held() {
+            if *stop.borrow() {
+                return;
+            }
             std::thread::sleep(Duration::from_millis(5));
         }
-        let slot = frame.update.slot().cloned();
         let seq = frame.seq;
-        let kind = frame_kind(&frame.update);
+        let kind = frame.update.kind();
+        // **One fill at a time per seat.** An encode's catch-up applies from
+        // the window when this loop cannot reach in time, and this loop
+        // receives those same frames afterwards: the seat's own lock is what
+        // makes the watermark check, the apply and the mark one step, so a
+        // frame crosses exactly once whichever path got there first. Taken
+        // before the catch so the panic handler still holds it.
+        let fill = frame.update.slot().map(|slot| state.conversations.fill_lock(slot));
+        let _filling = fill
+            .as_ref()
+            .map(|lock| lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
         let folded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            fold_one_frame(&state, frame)
+            let Some(update) = fold_one_frame(&state, &frame) else {
+                return;
+            };
+            request_context_usage(&state, &mut probes, update);
         }));
-        match folded {
-            Ok(Some(update)) => request_context_usage(&state, &mut probes, &update),
-            Ok(None) => {}
-            Err(payload) => {
-                let payload = panic_message(payload.as_ref());
-                let slot_text =
-                    slot.as_ref().map_or_else(|| "<none>".to_owned(), SessionSlot::display);
+        if let Err(payload) = folded {
+            let payload = panic_message(payload.as_ref());
+            let slot = frame.update.slot();
+            let slot_text = slot.map_or_else(|| "<none>".to_owned(), SessionSlot::display);
+            if let Some(slot) = slot {
                 tracing::error!(
                     event_name = "fold_frame_failed",
                     slot = %slot_text,
-                    ?seq,
+                    seq = seq.unwrap_or(0),
                     frame = kind,
                     payload = %payload,
                     "the fold of one frame panicked; the frame's seat copy is discarded and the \
                      stream continues",
                 );
-                if let Some(slot) = slot {
-                    state.conversations.discard(&slot);
-                }
+                state.conversations.discard_under_fill(slot);
+            } else {
+                tracing::error!(
+                    event_name = "fold_frame_failed",
+                    slot = %slot_text,
+                    seq = seq.unwrap_or(0),
+                    frame = kind,
+                    payload = %payload,
+                    "the fold of one frame panicked; the frame names no seat, so no copy is \
+                     discarded, and the stream continues",
+                );
             }
         }
     }
@@ -883,6 +986,13 @@ fn fold_the_stream(
 #[cfg(any(test, feature = "testing"))]
 pub(crate) static PANIC_FOLD: std::sync::Mutex<Option<(SessionSlot, u64)>> =
     std::sync::Mutex::new(None);
+
+/// Arm `PANIC_FOLD` for the frame `(slot, seq)`. Test-only helper for a
+/// test outside this module.
+#[cfg(any(test, feature = "testing"))]
+pub fn arm_fold_panic(slot: SessionSlot, seq: u64) {
+    *PANIC_FOLD.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((slot, seq));
+}
 
 /// Panic on this frame when a test armed [`PANIC_FOLD`] for it. Test-only.
 // The injected unwind is the recovery path under test, so the production ban
@@ -902,30 +1012,25 @@ fn panic_if_armed(frame: &SeatUpdate) {
 }
 
 /// Fold one stream frame into the live state and the conversations this
-/// transport holds, answering the update when it landed.
+/// transport holds, answering the borrowed update when it landed.
 ///
 /// Runs on the fold thread; split out so [`fold_the_stream`]'s panic
-/// containment wraps one frame.
-fn fold_one_frame(state: &TransportState, frame: SeatUpdate) -> Option<Arc<SessionUpdate>> {
+/// containment wraps one frame. **The caller holds the frame's seat fill lock
+/// for the whole of `fold_one_frame` and the context ask that follows it**,
+/// so the watermark check, the apply and the mark stay one step and the
+/// panic handler still owns the lock.
+fn fold_one_frame<'a>(state: &TransportState, frame: &'a SeatUpdate) -> Option<&'a SessionUpdate> {
     #[cfg(any(test, feature = "testing"))]
-    panic_if_armed(&frame);
+    panic_if_armed(frame);
     let seq = frame.seq;
-    let update = frame.update;
-    // **One fill at a time per seat.** An encode's catch-up applies from
-    // the window when this loop cannot reach in time, and this loop
-    // receives those same frames afterwards: the seat's own lock is what
-    // makes the watermark check, the apply and the mark one step, so a
-    // frame crosses exactly once whichever path got there first.
-    let fill = update.slot().map(|slot| state.conversations.fill_lock(slot));
-    let filling =
-        fill.as_ref().map(|lock| lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    let update = &frame.update;
     // **A frame an encode has already folded into the copy is not folded
     // again** - except a sealing one. A seal re-mints from 1, so its number
     // can equal the first new frame's, and a watermark that has taken that
     // frame must not take the seal's history away with it: the reseed it
     // carries is the only path the new epoch's rows have into the copy.
     let epoch_frame = matches!(
-        &*update,
+        &**update,
         crate::SessionUpdate::Connected { .. } | crate::SessionUpdate::SessionReplaced { .. }
     );
     if !epoch_frame
@@ -934,8 +1039,8 @@ fn fold_one_frame(state: &TransportState, frame: SeatUpdate) -> Option<Arc<Sessi
     {
         return None;
     }
-    crate::live::Live::lock(&state.live).apply(&update);
-    state.conversations.apply(&update, seq);
+    crate::live::Live::lock(&state.live).apply(update);
+    state.conversations.apply(update, seq);
     // **The watermark an answer is measured against.** Marked after the
     // apply, and only where there is a copy to take it: a seat nothing has
     // connected on yet holds no frames, so a number marked there would say
@@ -954,8 +1059,7 @@ fn fold_one_frame(state: &TransportState, frame: SeatUpdate) -> Option<Arc<Sessi
             state.conversations.consumed(slot, seq);
         }
     }
-    drop(filling);
-    Some(update)
+    Some(&frame.update)
 }
 
 /// Why the socket owes the core a fresh context reading, which is what an
@@ -1256,13 +1360,68 @@ mod tests {
         );
     }
 
+    /// **The served socket folds on its own named thread.** A test's own
+    /// [`spawn_fold_thread`] is not the boot path: this drives [`serve`] on a
+    /// pinned one-thread runtime, emits a frame on the socket's own stream,
+    /// and reads the lock probe for the seat's apply. The apply must land on
+    /// the dedicated `forge-fold` OS thread - never the runtime worker - and
+    /// aborting the serve task must join the fold so the thread releases its
+    /// `Arc<TransportState>`.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_served_socket_folds_on_its_own_named_thread() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        state.conversations.insert(&seat, crate::transport::conversation::Conversation::empty());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let updates = fleet.workspace().subscribe_mirror();
+        let served = tokio::spawn(crate::transport::serve(Arc::clone(&state), listener, updates));
+        let worker = std::thread::current().id();
+        let probe = crate::transport::conversation::lock_probe::arm();
+        fleet.emit(chat_update(&seat, "u-served", "fold me"));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while state.conversations.consumed_for(&seat) < 1 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the served socket's fold applied the frame",
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let locks = crate::transport::conversation::lock_probe::take_named(&probe);
+        let held = state.conversations.get(&seat).expect("the seat is held");
+        let covered = std::ptr::from_ref(Arc::as_ref(&held)).addr();
+        let recorded: Vec<(std::thread::ThreadId, Option<String>)> = locks
+            .iter()
+            .filter(|(seat_ptr, _, _)| *seat_ptr == covered)
+            .map(|(_, thread, name)| (*thread, name.clone()))
+            .collect();
+        assert!(
+            !recorded.is_empty(),
+            "the served socket's fold applied the frame through the seat's lock",
+        );
+        assert!(
+            recorded.iter().all(|(thread, _)| *thread != worker),
+            "the served socket's fold never took the seat's lock on the runtime worker: \
+             {recorded:?}",
+        );
+        assert!(
+            recorded.iter().all(|(_, name)| name.as_deref() == Some("forge-fold")),
+            "and every apply ran on the dedicated forge-fold thread: {recorded:?}",
+        );
+        served.abort();
+        let _ = served.await;
+    }
+
     /// **A panicked frame discards its seat's copy and the fold continues.**
     ///
     /// The fold runs on one dedicated thread for every seat, so a panic that
     /// reached it would stop every stream; and a frame marked consumed by a
-    /// later frame would skip the failed one. The panic is caught, the seat's
-    /// copy is discarded with its watermark reset, the other seat still folds,
-    /// and the next read rebuilds the panicked seat from its ring.
+    /// later frame would skip the failed one. The panic is caught while the
+    /// fold still holds the frame's seat fill lock, the seat's copy is
+    /// discarded with its watermark reset under that lock, the other seat
+    /// still folds, and the next read rebuilds the panicked seat from its
+    /// ring.
     #[tokio::test]
     async fn the_fold_survives_a_panicked_frame_and_recovers_the_seat() {
         let fleet = crate::testing::Fleet::new(&[("TestOrg", &["proj", "other"])])
@@ -1312,8 +1471,10 @@ mod tests {
     ///
     /// An epoch frame (`Connected`) resets the seat's watermark rather than
     /// marking it; a panic before that reset would leave the old epoch's
-    /// number standing and skip the new epoch's first frames. The discard
-    /// resets it, and the fold continues on the next seat's frame.
+    /// number standing and skip the new epoch's first frames. The panic is
+    /// caught while the fold still holds the frame's seat fill lock, the
+    /// discard resets the watermark under that lock, and the fold continues
+    /// on the next seat's frame.
     #[tokio::test]
     async fn the_fold_survives_a_panicked_epoch_frame() {
         let fleet = crate::testing::Fleet::new(&[("TestOrg", &["epoch", "epoch_other"])])

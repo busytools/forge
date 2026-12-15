@@ -3595,11 +3595,11 @@ async fn a_compaction_settling_inside_the_interval_still_asks() {
 /// as long as a test means to catch them.
 ///
 /// **A guard rather than the crate's `test_support::logged`, which runs a
-/// closure to completion on the caller's thread.** Every test here is a
-/// current-thread `#[tokio::test]`, so the server's connection tasks are polled
-/// on the test's own thread and the thread-local subscriber applies for as long
-/// as the guard is alive across the awaits. A record emitted from the fold's
-/// own OS thread is not on this thread; tests that catch those use
+/// closure to completion on the caller's thread.** The tests that use this
+/// guard are current-thread `#[tokio::test]`s, so the server's connection tasks
+/// are polled on the test's own thread and the thread-local subscriber applies
+/// for as long as the guard is alive across the awaits. A record emitted from
+/// the fold's own OS thread is not on this thread; tests that catch those use
 /// [`catch_records_global`].
 fn catch_records() -> (Arc<Mutex<Vec<u8>>>, tracing::subscriber::DefaultGuard) {
     let (written, subscriber) = record_sink();
@@ -15912,4 +15912,45 @@ async fn a_commit_diff_is_answered_over_the_socket() {
         }
         other => panic!("a commit diff must answer as its own variant, not {other:?}"),
     }
+}
+
+/// **A fold panic logs the failed frame's own fields.** The recovery site
+/// names the event, the seat, the frame's number and wire tag, the panic
+/// payload and its ERROR level, so the artefacts say which frame the fold
+/// could not apply without formatting the frame's payload.
+#[tokio::test]
+async fn a_fold_panic_logs_the_failed_frames_own_fields() {
+    install_capture();
+    let (_url, fleet) = a_server().await;
+    let seat = orchestrator_seat();
+    forge_server::transport::arm_fold_panic(seat.clone(), 1);
+    fleet.emit(SessionUpdate::ChatAppended {
+        key: seat.clone(),
+        msg: an_assistant_chunk(),
+        source: None,
+    });
+    let mut line = None;
+    for _ in 0..200 {
+        let caught = captured();
+        if let Some(found) = caught.lines().find(|line| {
+            line.contains("\"fold_frame_failed\"")
+                && line.contains("\"slot\":\"TestOrg/proj/orchestrator\"")
+        }) {
+            line = Some(found.to_owned());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let line =
+        line.unwrap_or_else(|| panic!("the fold panic logged a record; captured: {}", captured()));
+    let parsed: serde_json::Value = serde_json::from_str(&line).expect("the line is JSON");
+    assert_eq!(parsed["event_name"], "fold_frame_failed");
+    assert_eq!(parsed["slot"], "TestOrg/proj/orchestrator");
+    assert_eq!(parsed["seq"], 1);
+    assert_eq!(parsed["frame"], "chat_appended");
+    assert!(
+        parsed["payload"].as_str().is_some_and(|payload| payload.contains("injected fold panic")),
+        "the record carries the panic's message: {parsed}",
+    );
+    assert_eq!(parsed["level"], "ERROR");
 }

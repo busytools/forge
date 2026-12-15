@@ -332,6 +332,10 @@ impl ViewSurface {
 
     /// The fill window for `slot` ending at `want`, measured in one snapshot
     /// of the seat's retained frames.
+    ///
+    /// `None` is returned only when [`SeatWindowFront::First`] finds no usable
+    /// front; every other choice answers a window, and callers compare
+    /// `frames.len()` against `needed` to refuse a short range.
     pub fn seat_fill_window(
         &self,
         slot: &SessionSlot,

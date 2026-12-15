@@ -7680,14 +7680,17 @@ mod tests {
     }
 
     /// **The conversation lock covers only reading the call's target.** A
-    /// call-output poll runs off the loop on the blocking pool, and composing
-    /// the path or reading the file must not hold the seat's lock while it
-    /// runs: the fold of the seat's stream takes that lock to apply every
-    /// frame, so a parked read would stop every seat behind it (row d9f20f1d).
-    /// The read parks after reading the target and before composing the
-    /// path, checking existence, or reading the file; this proves the lock is
-    /// free across path composition and the file read (it times out if the
-    /// guard were still held).
+    /// call-output poll runs off the loop on the blocking pool, and resolving
+    /// or reading the file must not hold the seat's lock while it runs: the
+    /// fold of the seat's stream takes that lock to apply every frame, so a
+    /// parked read would stop every seat behind it (row d9f20f1d). The
+    /// target here is a `task_notification`'s `output_file` (a named path),
+    /// so the parked read proves the lock is free across path resolution and
+    /// the file read (it times out if the guard were still held).
+    /// `a_running_call_output_hold_keeps_the_lock_free_across_composition`
+    /// proves the same for a still-running call whose path is composed from
+    /// the seat's cwd and the sessions catalog's slug, across composition,
+    /// the existence check and the file read.
     #[tokio::test]
     async fn a_call_output_read_holds_the_conversation_lock_only_for_its_target() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -7815,6 +7818,88 @@ mod tests {
             call_output(&state, &seat, "tu-unknown").await,
             forge_primitives::CallOutput::NoPath,
             "a call with no frame is no-path",
+        );
+    }
+
+    /// **A running call's output read keeps the conversation lock free across
+    /// path composition and the existence check.** The sibling test above
+    /// proves the lock is released before the named-path read; this proves
+    /// it for a still-running call, whose path is composed from the seat's
+    /// cwd and the sessions catalog's slug before the file's existence is
+    /// checked. The read parks after taking the target out of the held copy
+    /// and before composing the path; a thread taking the seat's lock while
+    /// it is parked must succeed promptly and see the copy's message.
+    #[tokio::test]
+    async fn a_running_call_output_hold_keeps_the_lock_free_across_composition() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
+            .expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+
+        let base = tempfile::tempdir().expect("the task output base");
+        forge_workspace::output_tail::set_task_output_base(Some(base.path().to_path_buf()));
+        let _base_reset = TaskOutputBaseReset;
+        let cwd = state.surface.cwd_for_session(&seat).expect("the seat's cwd resolves");
+        let slug = forge_workspace::userdata::catalog::scan::project_key_for_directory(Some(
+            &cwd.to_string_lossy(),
+        ));
+        let uid = std::fs::metadata(base.path()).expect("the base metadata").uid();
+        let tasks =
+            base.path().join(format!("claude-{uid}")).join(slug).join("sess-1").join("tasks");
+        std::fs::create_dir_all(&tasks).expect("create the planted tasks tree");
+        std::fs::write(tasks.join("t-1.output"), "one\n").expect("plant the output file");
+
+        let msg: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": "t-1",
+            "description": "watch",
+            "uuid": "u-1",
+            "session_id": "sess-1",
+            "tool_use_id": "tu-1",
+        }))
+        .expect("a task_started frame");
+        state
+            .conversations
+            .apply(&SessionUpdate::ChatAppended { key: seat.clone(), msg, source: None }, Some(1));
+
+        let hold = super::call_output_hold::arm(&seat, "tu-1");
+        let reader = {
+            let state = Arc::clone(&state);
+            let seat = seat.clone();
+            tokio::spawn(async move { super::call_output(&state, &seat, "tu-1").await })
+        };
+        tokio::time::timeout(Duration::from_secs(10), hold.entered().notified())
+            .await
+            .expect("the read parked after reading the target and before composing the path");
+
+        let copy = state.conversations.get(&seat).expect("the seat is held");
+        let locked = tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::task::spawn_blocking(move || {
+                let conversation = copy.lock();
+                conversation.messages().len()
+            }),
+        )
+        .await
+        .expect("the conversation lock is free while composition and the existence check run")
+        .expect("the lock probe ran");
+        assert_eq!(locked, 1, "the free lock still sees the copy's one message");
+
+        hold.release();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(10), reader)
+                .await
+                .expect("the read finishes once released")
+                .expect("the read task did not panic"),
+            forge_primitives::CallOutput::Lines(vec!["one".to_owned()]),
+            "the parked read still composes the path and answers the file's tail",
         );
     }
 

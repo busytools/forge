@@ -2141,6 +2141,23 @@ fn folded_len(frames: &[Value]) -> usize {
 /// client reads that as the end of the history rather than as a delay.
 const SEED_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
+/// Whether `held` may answer as `slot`'s current copy: the loose occupant
+/// match, except while the seat's latest epoch opened on rows a copy could
+/// be missing - then only a copy proven for the header's occupant answers
+/// (`Held::sealed_for`), so an occupant-less copy waits for the seal.
+fn copy_is_current(
+    surface: &ViewSurface,
+    slot: &SessionSlot,
+    held: &Held,
+    occupant: Option<&forge_primitives::SessionId>,
+) -> bool {
+    if occupant.is_some() && surface.seat_epoch_opened_with_rows(slot) {
+        held.sealed_for(occupant)
+    } else {
+        held.holds_occupant(occupant)
+    }
+}
+
 /// The seat's conversation, answering from its own transcript when the
 /// stream holds none.
 ///
@@ -2176,7 +2193,7 @@ pub async fn conversation_for(
     // **A copy of another occupant is no copy.** Answering with it would pair
     // the new epoch's count with rows it never wrote.
     let occupant = state.surface.header(slot).session_id;
-    let current = |held: &Arc<Held>| held.holds_occupant(occupant.as_ref());
+    let current = |held: &Arc<Held>| copy_is_current(&state.surface, slot, held, occupant.as_ref());
     if let Some(held) = state.conversations.get(slot) {
         if current(&held) {
             return Some(held);
@@ -2833,8 +2850,10 @@ async fn catch_up(state: &TransportState, slot: &SessionSlot, want: u64) -> Resu
     // the catch-up wait on every read of an evicted seat and still find the
     // gap. The waits run only where a copy can arrive.
     let occupant = state.surface.header(slot).session_id;
-    let has_copy =
-        state.conversations.get(slot).is_some_and(|held| held.holds_occupant(occupant.as_ref()));
+    let has_copy = state
+        .conversations
+        .get(slot)
+        .is_some_and(|held| copy_is_current(&state.surface, slot, &held, occupant.as_ref()));
     if has_copy && state.conversations.await_consumed(slot, want, CATCH_UP_WAIT).await {
         return Ok(());
     }
@@ -3017,9 +3036,17 @@ fn fill_seat(
         // **The replacement is whole before it is installed.** Ring frames are
         // applied to the local copy, never through the held map, so a
         // concurrent read cannot see an empty or partial replacement. Ring
-        // frames are never epoch frames: seals are kept out of the ring.
-        for frame in &frames {
-            apply_frame_to(&mut conversation, &frame.update, frame.seq, slot);
+        // frames are never epoch frames: seals are kept out of the ring. A
+        // replay that panics sheds the ring instead of panicking the read
+        // again on every attempt.
+        let replayed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            for frame in &frames {
+                apply_frame_to(&mut conversation, &frame.update, frame.seq, slot);
+            }
+        }));
+        if let Err(payload) = replayed {
+            shed_after_replay_panic(conversations, slot, want, payload.as_ref());
+            return Ok(());
         }
         if existing.is_some() && rebuild {
             tracing::warn!(
@@ -3038,11 +3065,38 @@ fn fill_seat(
         conversations.consumed(slot, want);
         return Ok(());
     }
-    for frame in &frames {
-        conversations.apply(&frame.update, frame.seq);
+    let replayed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        for frame in &frames {
+            conversations.apply(&frame.update, frame.seq);
+        }
+    }));
+    if let Err(payload) = replayed {
+        shed_after_replay_panic(conversations, slot, want, payload.as_ref());
+        return Ok(());
     }
     conversations.consumed(slot, want);
     Ok(())
+}
+
+/// Log a replayed window frame's panic and shed the seat's held copy and
+/// ring so the next read seeds from the transcript instead of replaying the
+/// same panicking frame again. The caller still holds the seat's fill lock.
+fn shed_after_replay_panic(
+    conversations: &Conversations,
+    slot: &SessionSlot,
+    want: u64,
+    payload: &(dyn std::any::Any + Send),
+) {
+    let payload = super::panic_message(payload);
+    tracing::error!(
+        event_name = "seat_fill_frame_failed",
+        slot = %slot.display(),
+        want,
+        payload = %payload,
+        "a frame could not be replayed into the seat's copy; the ring is shed and the seat will \
+         seed from the transcript",
+    );
+    conversations.shed_after_fill_panic(slot);
 }
 
 /// Whether `slot`'s copy is missing rows its epoch opened on.
@@ -3054,8 +3108,10 @@ fn fill_seat(
 /// read in that mint gap can still synthesise a copy.
 fn awaits_seal_history(state: &TransportState, slot: &SessionSlot) -> bool {
     let occupant = state.surface.header(slot).session_id;
-    let matching =
-        state.conversations.get(slot).is_some_and(|held| held.holds_occupant(occupant.as_ref()));
+    let matching = state
+        .conversations
+        .get(slot)
+        .is_some_and(|held| copy_is_current(&state.surface, slot, &held, occupant.as_ref()));
     !matching && state.surface.seat_epoch_opened_with_rows(slot)
 }
 
@@ -9832,6 +9888,52 @@ mode = \"toggle\"
             .collect()
     }
 
+    /// The process-wide JSON capture for records emitted on the fold or a
+    /// blocking thread. **Installed once per process**: a `OnceLock` keeps a
+    /// same-process runner from installing a second global subscriber, and the
+    /// production filter is used so every record the shipped log enables
+    /// reaches the buffer.
+    static CAPTURED: std::sync::OnceLock<Arc<Mutex<Vec<u8>>>> = std::sync::OnceLock::new();
+
+    struct CaptureSink(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CaptureSink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("the capture is not poisoned").extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Install the capture and answer its buffer, shaped the way the shipped
+    /// log is: one JSON line per record, the fields flattened.
+    fn install_capture() -> Arc<Mutex<Vec<u8>>> {
+        let buffer = CAPTURED.get_or_init(|| {
+            let buffer = Arc::new(Mutex::new(Vec::<u8>::new()));
+            let sink = Arc::clone(&buffer);
+            let subscriber = tracing_subscriber::fmt()
+                .json()
+                .flatten_event(true)
+                .with_env_filter(crate::logging::DEFAULT_LOG_DIRECTIVES)
+                .with_writer(move || CaptureSink(Arc::clone(&sink)))
+                .with_ansi(false)
+                .finish();
+            let _ = tracing::subscriber::set_global_default(subscriber);
+            buffer
+        });
+        Arc::clone(buffer)
+    }
+
+    /// Everything the capture has written so far.
+    fn captured() -> String {
+        let buffer =
+            CAPTURED.get().expect("the capture was installed").lock().expect("not poisoned");
+        String::from_utf8(buffer.clone()).expect("the capture holds utf-8")
+    }
+
     /// The words one message carries.
     fn text_of(message: &Message) -> String {
         let Message::User { message, .. } = message else {
@@ -10100,18 +10202,103 @@ mode = \"toggle\"
         );
     }
 
+    /// **A sealed copy behind its ring rebuilds from the ring's front.** The
+    /// seat's latest epoch opened on history a seal frame carried, and that
+    /// seal was applied to the held copy, which is therefore proven for the
+    /// header's occupant (`sealed_for`). When the ring later sheds the frames
+    /// below the copy's watermark, the fill rebuilds the copy from the
+    /// window's front rather than refusing `AwaitsSeal` for the rest of the
+    /// epoch: the seal's history is already consumed, so the rows below the
+    /// front are old and the transcript answers them. A strict check that
+    /// refused this rebuild would strand the seat behind its own seal.
+    #[tokio::test]
+    async fn a_sealed_copy_behind_its_ring_rebuilds_from_the_windows_front() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let domain = fleet.workspace().domain_session_for(&seat).expect("the seat is registered");
+        let session_id = forge_primitives::SessionId::new("0f3a5c6d-7e8f-4a9b-8c0d-1e2f3a4b5c6d");
+        domain.lock().session_id = Some(session_id.clone());
+        install_capture();
+        let state = a_budgeted_transport(&fleet, usize::MAX);
+        forge_workspace::set_seat_ring_cap(&fleet.workspace(), 2);
+        state.conversations.insert(&seat, crate::transport::conversation::Conversation::empty());
+        // The seal carries one row and is applied: the copy touches the seal
+        // frame's number, so it is proven for the header's occupant; the mark
+        // says the epoch opened on rows, and the mint cleared the ring.
+        drive(&state, &fleet, &a_connect_for(&seat, vec![opens_turn_at(0)]));
+        let settled = state.conversations.get(&seat).expect("the seal seeded the copy");
+        assert!(
+            settled.sealed_for(Some(&session_id)),
+            "the copy proves its epoch's seal for the header's occupant",
+        );
+        assert_eq!(state.conversations.consumed_for(&seat), 1, "the seal's number is marked");
+        assert!(state.surface.seat_epoch_opened_with_rows(&seat), "the epoch opened on rows");
+        // Four frames after the seal: the ring cap keeps only the last two,
+        // and the copy stays at the seal's watermark.
+        for at in 1..5u32 {
+            fleet.emit(a_chat(&seat, opens_turn_at(at)));
+        }
+        let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
+        assert_eq!(want, 4, "the post-seal frames are numbered from 1 again");
+        assert_eq!(
+            state.surface.seat_oldest_kept_seq(&seat),
+            Some(3),
+            "the ring's front is past the range's base above the watermark",
+        );
+        super::catch_up(&state, &seat, want)
+            .await
+            .expect("the sealed copy rebuilds rather than awaiting a seal");
+        let held = state.conversations.get(&seat).expect("the held copy rebuilt");
+        let texts: Vec<String> = held.lock().messages().iter().map(text_of).collect();
+        assert_eq!(
+            texts,
+            vec!["turn 3".to_owned(), "turn 4".to_owned()],
+            "the rebuild is the ring's last two turns",
+        );
+        assert!(held.lock().dropped() > 0, "the rebuilt copy is marked a tail");
+        assert_eq!(
+            state.conversations.consumed_for(&seat),
+            want,
+            "and marks the number an answer carries",
+        );
+        let caught = captured();
+        let line = caught
+            .lines()
+            .find(|line| {
+                line.contains("\"seat_copy_rebuilt\"")
+                    && line.contains("\"slot\":\"TestOrg/proj/orchestrator\"")
+                    && line.contains("\"want\":4")
+            })
+            .unwrap_or_else(|| panic!("the rebuild logs its own record; caught: {caught}"));
+        let parsed: serde_json::Value = serde_json::from_str(line).expect("the line is JSON");
+        assert_eq!(parsed["event_name"], "seat_copy_rebuilt");
+        assert_eq!(parsed["slot"], "TestOrg/proj/orchestrator");
+        assert_eq!(parsed["want"], 4);
+        assert_eq!(parsed["prior"], 1);
+        assert_eq!(parsed["from"], 3);
+        assert_eq!(parsed["got"], 2);
+        assert!(
+            parsed["dropped"].as_u64().is_some_and(|dropped| dropped > 0),
+            "the rebuilt copy's dropped count is logged: {parsed}",
+        );
+    }
+
     /// **A held copy the ring still reaches fills without a tail.** The ring
-    /// has already shed the front of the seat's stream, yet the range above
-    /// the copy's watermark is still fully in the window: the fill applies
-    /// those frames onto the copy it holds and leaves its own rows and its
-    /// front alone. Rebuilding unconditionally from the ring's front would
-    /// drop the rows the copy already holds and mark it a tail.
+    /// has already shed the front of the seat's stream, strictly below the
+    /// range above the copy's watermark, yet that range is still fully in the
+    /// window: the fill applies those frames onto the copy it holds and
+    /// leaves its own rows and its front alone. Rebuilding unconditionally
+    /// from the ring's front would drop the rows the copy already holds, hand
+    /// the copy a duplicate of the turn at its watermark, and mark it a tail.
     #[tokio::test]
     async fn a_present_copy_the_ring_still_reaches_fills_without_a_tail() {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         let state = a_budgeted_transport(&fleet, usize::MAX);
-        forge_workspace::set_seat_ring_cap(&fleet.workspace(), 3);
+        forge_workspace::set_seat_ring_cap(&fleet.workspace(), 5);
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
         state.conversations.insert(
             &seat,
@@ -10122,25 +10309,26 @@ mode = \"toggle\"
             ),
         );
         state.conversations.consumed(&seat, 3);
-        for at in 0..6u32 {
+        for at in 0..7u32 {
             fleet.emit(a_chat(&seat, opens_turn_at(at)));
         }
         let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
-        assert_eq!(want, 6, "the seat minted six numbered frames");
+        assert_eq!(want, 7, "the seat minted seven numbered frames");
         assert_eq!(
             state.surface.seat_oldest_kept_seq(&seat),
-            Some(4),
-            "the ring has shed the seat's first three frames, so its front is past the range",
+            Some(3),
+            "the ring's front sits strictly below the range's base (4), yet holds it whole",
         );
         super::catch_up(&state, &seat, want).await.expect("the held copy fills");
         let held = state.conversations.get(&seat).expect("the copy is held");
         let texts: Vec<String> = held.lock().messages().iter().map(text_of).collect();
         assert_eq!(
             texts,
-            (0..6).map(|at| format!("turn {at}")).collect::<Vec<_>>(),
-            "the copy keeps its original three rows and appends the three new ones",
+            (0..7).map(|at| format!("turn {at}")).collect::<Vec<_>>(),
+            "the copy keeps its original three rows and appends the four new ones, with no turn 2 twice",
         );
         assert_eq!(held.lock().dropped(), 0, "and its front is the conversation's own start");
+        assert_eq!(state.conversations.consumed_for(&seat), want, "and it marks what it covers");
     }
 
     /// **A copy with no recorded occupant cannot prove its seal landed.** An
@@ -10378,8 +10566,8 @@ mode = \"toggle\"
 
     /// **The production switch reads the config.** `for_workspace` is the one
     /// site that turns `conversation_memory_budget_bytes` into the transport's
-    /// budget and decides whether the ring evictor comes with it; a transport
-    /// a test builds by hand cannot see that site at all.
+    /// budget and attaches the workspace's ring evictor; a transport a test
+    /// builds by hand cannot see that site at all.
     #[tokio::test]
     async fn the_transport_carries_the_configured_budget_from_the_workspace() {
         let dir = tempfile::tempdir().expect("a config dir of its own");
@@ -10395,11 +10583,15 @@ mode = \"toggle\"
             268_435_456,
             "the file's value reaches the transport",
         );
-        assert!(state.conversations.has_ring_evictor(), "and a non-zero budget brings the evictor");
+        assert!(state.conversations.has_ring_evictor(), "and the evictor is attached");
     }
 
     /// **Zero is the opt-out on the production path too**, not just in a
-    /// hand-built set: no total budget, and no ring evictor to apply one.
+    /// hand-built set: no total budget. The ring evictor handle is still
+    /// attached, because the handle is not the budget switch - it is how
+    /// fold-panic recovery sheds a ring and how a budget eviction drops one;
+    /// zero still disables over-budget eviction (`evict_over_budget` returns
+    /// early at a zero budget).
     #[tokio::test]
     async fn a_zero_budget_leaves_the_transport_unbounded() {
         let dir = tempfile::tempdir().expect("a config dir of its own");
@@ -10411,6 +10603,201 @@ mode = \"toggle\"
         .expect("a fleet");
         let state = crate::transport::TransportState::for_workspace(&fleet.workspace());
         assert_eq!(state.conversations.budget_bytes(), 0, "zero means no total budget");
-        assert!(!state.conversations.has_ring_evictor(), "and nothing to evict with");
+        assert!(
+            state.conversations.has_ring_evictor(),
+            "the ring handle is still attached for panic recovery; zero disables over-budget eviction",
+        );
+    }
+
+    /// **A fold panic on a seat whose seal carried rows sheds the ring and its
+    /// mark.** The seal frame was already consumed by the fold and its history
+    /// lived only in the discarded copy; leaving `sealed_with_rows` set would
+    /// refuse every later read `AwaitsSeal` for the rest of the epoch.
+    /// Recovery evicts the ring (which clears the mark), so the next read
+    /// settles and seeds from the transcript.
+    #[tokio::test]
+    async fn the_fold_recovers_a_panicked_seat_whose_seal_carried_rows() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
+        let rows = transcript_rows(3);
+        let refs: Vec<&str> = rows.iter().map(String::as_str).collect();
+        fleet
+            .seed_transcript("TestOrg", "proj", "orchestrator", &refs)
+            .expect("the session's transcript");
+        let state = Arc::new(a_budgeted_transport(&fleet, usize::MAX));
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        state.conversations.insert(&seat, crate::transport::conversation::Conversation::empty());
+        // The with-rows seal is emitted and applied through the helper, so it
+        // is marked consumed at its number and the seat holds its history.
+        drive(&state, &fleet, &a_connect_for(&seat, vec![opens_turn_at(0)]));
+        assert!(state.surface.seat_epoch_opened_with_rows(&seat), "the seal carried a row");
+        let updates = fleet.workspace().subscribe_mirror();
+        let _folding = crate::transport::spawn_fold_thread(Arc::clone(&state), updates)
+            .expect("the fold thread starts");
+        // The next ordinary frame is numbered 1 again and panics inside the
+        // fold while the seat's fill lock is held.
+        crate::transport::arm_fold_panic(seat.clone(), 1);
+        fleet.emit(a_chat(&seat, opens_turn_at(1)));
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while state.conversations.get(&seat).is_some() || !state.conversations.was_evicted(&seat) {
+            assert!(tokio::time::Instant::now() < deadline, "the fold discarded the panicked seat");
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(
+            !state.surface.seat_epoch_opened_with_rows(&seat),
+            "the seal's mark is cleared with the ring, so the next read is not refused AwaitsSeal",
+        );
+        assert_eq!(
+            state.surface.seat_oldest_kept_seq(&seat),
+            None,
+            "the ring is shed so nothing can rebuild past the seal's rows",
+        );
+        assert_eq!(state.conversations.consumed_for(&seat), 0, "and the watermark is reset");
+        let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
+        super::catch_up(&state, &seat, want)
+            .await
+            .expect("the next read settles instead of awaiting a seal");
+        let held = super::conversation_for(&state, &seat, &mut super::OpenTimings::default(), want)
+            .await
+            .expect("the seat seeds from the transcript");
+        let texts: Vec<String> = held.lock().messages().iter().map(text_of).collect();
+        assert_eq!(
+            texts,
+            (0..3).map(|at| format!("turn {at}")).collect::<Vec<_>>(),
+            "the transcript's own rows, in order",
+        );
+    }
+
+    /// **A fold panic on the with-rows seal frame itself sheds the ring and
+    /// its mark too.** The seal's rows never reach a copy at all; the next
+    /// read settles and seeds from the transcript rather than refusing
+    /// `AwaitsSeal` forever.
+    #[tokio::test]
+    async fn the_fold_recovers_a_panicked_seal_frame_whose_epoch_opened_with_rows() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
+        let rows = transcript_rows(2);
+        let refs: Vec<&str> = rows.iter().map(String::as_str).collect();
+        fleet
+            .seed_transcript("TestOrg", "proj", "orchestrator", &refs)
+            .expect("the session's transcript");
+        let state = Arc::new(a_budgeted_transport(&fleet, usize::MAX));
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        state.conversations.insert(&seat, crate::transport::conversation::Conversation::empty());
+        let updates = fleet.workspace().subscribe_mirror();
+        let _folding = crate::transport::spawn_fold_thread(Arc::clone(&state), updates)
+            .expect("the fold thread starts");
+        crate::transport::arm_fold_panic(seat.clone(), 1);
+        fleet.emit(a_connect_for(&seat, vec![opens_turn_at(0)]));
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while state.conversations.get(&seat).is_some() || !state.conversations.was_evicted(&seat) {
+            assert!(tokio::time::Instant::now() < deadline, "the fold discarded the panicked seat");
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(!state.surface.seat_epoch_opened_with_rows(&seat), "the mark is shed");
+        assert_eq!(state.surface.seat_oldest_kept_seq(&seat), None, "and the ring is shed");
+        assert_eq!(state.conversations.consumed_for(&seat), 0, "and the watermark is reset");
+        super::catch_up(&state, &seat, 1)
+            .await
+            .expect("the next read settles instead of awaiting a seal");
+        let held = super::conversation_for(&state, &seat, &mut super::OpenTimings::default(), 1)
+            .await
+            .expect("the seat seeds from the transcript");
+        let texts: Vec<String> = held.lock().messages().iter().map(text_of).collect();
+        assert_eq!(
+            texts,
+            (0..2).map(|at| format!("turn {at}")).collect::<Vec<_>>(),
+            "the transcript's own rows, in order",
+        );
+    }
+
+    /// **A panicking replayed ring frame sheds the ring and seeds from the
+    /// transcript.** The recovery path replays the ring's frames through the
+    /// shared apply helper inside the fill's blocking task; a deterministic
+    /// apply panic there would fail every read with `Failed` forever unless
+    /// the fill catches it, sheds the ring, and lets the read fall back to
+    /// the transcript seed.
+    #[tokio::test]
+    async fn the_fill_sheds_a_seat_whose_replayed_ring_frame_panics() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
+        let rows = transcript_rows(3);
+        let refs: Vec<&str> = rows.iter().map(String::as_str).collect();
+        fleet
+            .seed_transcript("TestOrg", "proj", "orchestrator", &refs)
+            .expect("the session's transcript");
+        let state = a_budgeted_transport(&fleet, usize::MAX);
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        crate::transport::conversation::arm_panic_apply(&seat, 1);
+        state.conversations.insert(&seat, crate::transport::conversation::Conversation::empty());
+        fleet.emit(a_chat(&seat, opens_turn_at(1)));
+        let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
+        assert_eq!(want, 1, "the seat minted one numbered frame");
+        super::catch_up(&state, &seat, want)
+            .await
+            .expect("a panicking replayed frame must not fail the read");
+        assert_eq!(
+            state.surface.seat_oldest_kept_seq(&seat),
+            None,
+            "the ring is shed so the panicking frame cannot replay again",
+        );
+        let held = super::conversation_for(&state, &seat, &mut super::OpenTimings::default(), want)
+            .await
+            .expect("the seat seeds from the transcript");
+        let texts: Vec<String> = held.lock().messages().iter().map(text_of).collect();
+        assert_eq!(
+            texts,
+            (0..3).map(|at| format!("turn {at}")).collect::<Vec<_>>(),
+            "the transcript's own rows stand in for the shed ring",
+        );
+    }
+
+    /// **An occupant-less copy cannot answer while a seal-with-rows is
+    /// pending.** With the header naming the new occupant and the mark set,
+    /// `conversation_for` and `awaits_seal_history` must use the strict
+    /// `sealed_for` proof: the loose `holds_occupant` match would answer the
+    /// stale occupant-less copy straight away instead of waiting for the seal
+    /// to land.
+    #[tokio::test]
+    async fn an_occupant_less_copy_cannot_answer_while_a_seal_with_rows_is_pending() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let domain = fleet.workspace().domain_session_for(&seat).expect("the seat is registered");
+        let next = forge_primitives::SessionId::new("0f3a5c6d-7e8f-4a9b-8c0d-1e2f3a4b5c6d");
+        domain.lock().session_id = Some(next.clone());
+        let state = a_budgeted_transport(&fleet, usize::MAX);
+        let copy = state.conversations.insert(
+            &seat,
+            crate::transport::conversation::Conversation::new(vec![opens_turn_at(9)], 0, 0),
+        );
+        // Mint the seal with history but do not apply it: the mark is set and
+        // the stale occupant-less copy is all the transport holds.
+        fleet.emit(a_connect_for(&seat, vec![opens_turn_at(0)]));
+        assert!(
+            state.surface.seat_epoch_opened_with_rows(&seat),
+            "the seal-with-rows minted its mark",
+        );
+        assert!(
+            !super::copy_is_current(&state.surface, &seat, &copy, Some(&next)),
+            "an occupant-less copy cannot prove the pending seal for the header's occupant",
+        );
+        assert!(
+            super::awaits_seal_history(&state, &seat),
+            "the stale occupant-less copy does not satisfy the pending seal",
+        );
+        let answered =
+            super::conversation_for(&state, &seat, &mut super::OpenTimings::default(), 1).await;
+        assert!(
+            answered.is_none(),
+            "the stale occupant-less copy must not answer while the seal is pending",
+        );
     }
 }
