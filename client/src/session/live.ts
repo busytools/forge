@@ -216,6 +216,19 @@ interface Seat {
    */
   asking: boolean;
   /**
+   * Whether the read ask in flight was asked before an anchor or a numbered
+   * seal reset the run.
+   *
+   * **The stream gate's old-generation ask mark, mirrored on this seat.** An
+   * anchor or a numbered seal clears the gate's old ask marks to a new
+   * generation; a read already in flight when the run reset answers for the
+   * run before it, so its same-epoch `restarted` snapshot must not be adopted
+   * as fresh authority (an epoch change or the parked-seal witness still
+   * admit it). Cleared when the snapshot answer lands, and on every path that
+   * ends an ask without one.
+   */
+  answerSpansReset: boolean;
+  /**
    * Whether a whole read was already asked for after a `seat_range` refusal
    * for the current epoch: a burst of refusals for one occupant change buys
    * one read, not one per refusal.
@@ -848,6 +861,7 @@ function createSeat(
     wanted: null,
     replaceFor: undefined,
     asking: false,
+    answerSpansReset: false,
     refusedEpoch: false,
     epoch: null,
     lastSeq: 0,
@@ -1089,6 +1103,7 @@ function createSeat(
     outputs.clear(key);
     clearHeld();
     seat.restartSeen = false;
+    seat.answerSpansReset = false;
     pageReturns?.release();
     visited.delete(key);
   }
@@ -1299,6 +1314,7 @@ function createSeat(
       return;
     }
     seat.asking = true;
+    seat.answerSpansReset = false;
     // **What the ask is for**, so a burst of frames naming the same
     // replacement joins it rather than buying a second encode.
     seat.replaceFor = options?.replace;
@@ -1420,6 +1436,7 @@ function createSeat(
     seat.asking = connection.holds(subject);
     seat.askingReview = seat.review;
     seat.askedAt = seat.seen;
+    seat.answerSpansReset = false;
     watchStore();
   }
 
@@ -1719,6 +1736,8 @@ function createSeat(
         seat.seen = 0;
         seat.askedAt = 0;
         seat.restartSeen = false;
+        // A read in flight when the seal lands answers for the run it ended.
+        if (seat.asking) seat.answerSpansReset = true;
         seat.repoEventThrough = seat.seen;
         seat.floor = null;
         seat.rangeAskBaseline = baseRangeAsks();
@@ -1924,6 +1943,11 @@ function createSeat(
           // after an epoch change - is marked stale (`wireStale`) so
           // new-epoch frames wait for the fresh record. A numbered seal resets
           // the run separately in `applyFrame`.
+          //
+          // **An ask already in flight predates this anchor.** Every anchor
+          // clears the stream gate's old-generation ask marks; mirror that so
+          // a pre-anchor answer is not adopted as restarted fresh authority.
+          if (seat.asking) seat.answerSpansReset = true;
           const changed = anchor.session_id !== seat.epoch;
           // A lowering same-epoch anchor is a run restart: the next owed
           // number dropped at or below the newest one already applied.
@@ -1979,6 +2003,7 @@ function createSeat(
             named === undefined || (typeof named !== 'string' && subjectKey(named) === key);
           if (ours && seat.held?.state().kind === 'refused') {
             seat.asking = false;
+            seat.answerSpansReset = false;
             // A refusal is the seat's own answer and a page draws why from it,
             // rather than keeping the record it read before the refusal.
             // A read wanted mid-flight is served by the refusal beat, which
@@ -1994,6 +2019,7 @@ function createSeat(
           // goes is an open - a read has no subscription to ride.
           if (ours && !connection.holds(subject)) {
             seat.asking = false;
+            seat.answerSpansReset = false;
             retrySeat();
           }
           return;
@@ -2077,6 +2103,8 @@ function createSeat(
         // thing, so `===` never matches it.
         if (subjectKey(message.subject) !== key) return;
         seat.asking = false;
+        const predates = seat.answerSpansReset;
+        seat.answerSpansReset = false;
         // Any answer clears the refusal mark, even a stale one dropped below:
         // the refusal burst's read has been answered for the epoch.
         seat.refusedEpoch = false;
@@ -2084,12 +2112,14 @@ function createSeat(
         // **What tells a stale answer from a counter that started over.**
         // Frames after the ask (or after the anchor the seat resumed from)
         // mean the answer was encoded before them; with nothing moved, a
-        // lower count is the stream restarted under it.
+        // lower count is the stream restarted under it - unless the ask was
+        // already in flight when an anchor or numbered seal reset the run
+        // (`predates`), which cannot be the restarted run's authority.
         const moved = seat.seen !== seat.askedAt;
         const fresh =
           message.reconciled === true ||
           (message.restarted === true &&
-            (reach.epoch !== seat.epoch || !moved || seat.restartSeen));
+            (reach.epoch !== seat.epoch || seat.restartSeen || (!predates && !moved)));
         if (fresh) {
           // **A fresh answer is authority for its whole epoch and count.**
           // The desktop shell's catch-up snapshot is marked `reconciled`, and
@@ -2290,6 +2320,7 @@ function createSeat(
         // is from before it: the answer the reconnect brings is the whole
         // record, so one is wanted.
         seat.asking = false;
+        seat.answerSpansReset = false;
         // **The run is unknown while the socket is down.** A reconnect's
         // seat answer can beat the home answer that names the new run, and a
         // stored proof must not be compared against the run it left.

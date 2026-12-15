@@ -6633,6 +6633,37 @@ describe('the seat sequence', () => {
     page.stop();
   });
 
+  /**
+   * **A restarted snapshot answering an ask that predates an anchor is not
+   * adopted.** The anchor reset the run while the subscribe ask was in
+   * flight; the answer to that pre-reset ask cannot be the restarted run's
+   * fresh authority, so the seat keeps the anchor's count and asks for the
+   * real hole above it.
+   */
+  it('does not adopt a restarted snapshot answering an ask that predates an anchor', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    // The subscribe ask is in flight: the seat is asking.
+    page.land({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
+    });
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
+        { epoch: 'occ', seq: 1 },
+        { restarted: true },
+      ),
+    );
+    expect(page.read().wire, 'the pre-reset answer was adopted as a record').toBeNull();
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('nine', 'u9') } }, 9));
+    expect(connection.ranges, 'the pre-reset answer rewound the count below the anchor').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'occ', from: 6, to: 8 },
+    ]);
+    page.stop();
+  });
+
   it('a numbered seal then a restarted snapshot adopts the restarted run', () => {
     const connection = drivable();
     const page = watch(connection);
