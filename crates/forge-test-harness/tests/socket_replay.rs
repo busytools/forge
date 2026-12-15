@@ -1581,6 +1581,56 @@ fn frames_record() -> Value {
             },
         })),
     );
+    // **The terminal wire shapes at v51.** The record samples the three
+    // terminal updates so a field the cut removed - `input_expected` on the
+    // state a summary carries, and the hand-off's `secret` - cannot come
+    // back without moving the record. A rename here would leave the strip
+    // and the hand-off card reading fields a frame no longer sends.
+    payload_sampled.insert(
+        "TerminalChanged".to_owned(),
+        shape_of(&an_update(SessionUpdate::TerminalChanged {
+            key: seat.clone(),
+            terminal: Some(forge_primitives::terminal::TerminalSummary {
+                id: 1,
+                seat: seat.clone(),
+                shell: "/bin/zsh".to_owned(),
+                cwd: "/proj".to_owned(),
+                cols: 120,
+                rows: 30,
+                alive: true,
+                state: forge_primitives::terminal::TerminalState {
+                    running: true,
+                    exit: None,
+                    source: forge_primitives::terminal::TerminalSource::Exact,
+                },
+                title: "zsh".to_owned(),
+                held: false,
+            }),
+        })),
+    );
+    payload_sampled.insert(
+        "TerminalHandOffPending".to_owned(),
+        shape_of(&an_update(SessionUpdate::TerminalHandOffPending {
+            key: seat.clone(),
+            handoff: forge_primitives::terminal::TerminalHandOff {
+                id: uuid::Uuid::from_u128(7),
+                reason: "the sudo password".to_owned(),
+                terminal: 1,
+            },
+        })),
+    );
+    payload_sampled.insert(
+        "TerminalHandOffResolved".to_owned(),
+        shape_of(&an_update(SessionUpdate::TerminalHandOffResolved {
+            key: seat.clone(),
+            id: uuid::Uuid::from_u128(7),
+            answer: forge_primitives::terminal::TerminalHandOffAnswer {
+                ending: forge_primitives::browser::HandOffEnding::Done,
+                source: forge_primitives::browser::HandOffSource::Dock,
+                client: Some(9),
+            },
+        })),
+    );
     // **The document hand-off's ask, whose fields a viewer opens by and
     // answers by.** A rename here - the id an answer names, the path a
     // route addresses, or the flag deciding whether comments are offered -

@@ -2155,6 +2155,7 @@ pub(crate) fn expand_home(path: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_capture::WarnedEvents;
     use forge_primitives::server::DEFAULT_SERVER_PORT;
     use std::fs;
     use std::net::{IpAddr, Ipv4Addr};
@@ -2214,82 +2215,6 @@ provider = "anthropic"
         write_config(dir.path(), &typo);
         let err = load_from_dir(dir.path()).expect_err("an unknown connector is refused");
         assert!(err.to_string().contains("githubx"), "the refusal names the typo: {err}");
-    }
-
-    /// One logged event: its level and the `event_name` it carries. A
-    /// config that declares something forge ignores must warn at WARN with
-    /// its own name, and the level is half of that: these targets are not
-    /// raised by the default filters, so a warn demoted to debug is a warn
-    /// that stopped being seen.
-    #[derive(Default, Clone)]
-    struct WarnedEvents(std::sync::Arc<std::sync::Mutex<Vec<(tracing::Level, String, String)>>>);
-
-    struct CollectEventName {
-        name: String,
-        fields: Vec<String>,
-    }
-
-    impl tracing::field::Visit for CollectEventName {
-        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-            if field.name() == "event_name" {
-                self.name = value.to_owned();
-            } else {
-                self.fields.push(format!("{}={}", field.name(), value));
-            }
-        }
-
-        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-            if field.name() == "event_name" {
-                self.name = format!("{value:?}").trim_matches('"').to_owned();
-            } else {
-                self.fields.push(format!("{}={:?}", field.name(), value));
-            }
-        }
-    }
-
-    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for WarnedEvents {
-        fn on_event(
-            &self,
-            event: &tracing::Event<'_>,
-            _ctx: tracing_subscriber::layer::Context<'_, S>,
-        ) {
-            let mut visitor = CollectEventName { name: String::new(), fields: Vec::new() };
-            event.record(&mut visitor);
-            if !visitor.name.is_empty() {
-                self.0.lock().expect("capture").push((
-                    *event.metadata().level(),
-                    visitor.name,
-                    visitor.fields.join(" "),
-                ));
-            }
-        }
-    }
-
-    impl WarnedEvents {
-        /// Whether `event` was logged, at WARN.
-        fn warns(&self, event: &str) -> bool {
-            self.0
-                .lock()
-                .expect("capture")
-                .iter()
-                .any(|(level, name, _)| name == event && *level == tracing::Level::WARN)
-        }
-
-        /// Every event name logged, in order.
-        fn names(&self) -> Vec<String> {
-            self.0.lock().expect("capture").iter().map(|(_, name, _)| name.clone()).collect()
-        }
-
-        /// The rendered fields of the last event carrying `name`.
-        fn fields_for(&self, name: &str) -> Option<String> {
-            self.0
-                .lock()
-                .expect("capture")
-                .iter()
-                .rev()
-                .find(|(_, event, _)| event == name)
-                .map(|(_, _, fields)| fields.clone())
-        }
     }
 
     /// Load `dir`, capturing every `event_name` the load logs.

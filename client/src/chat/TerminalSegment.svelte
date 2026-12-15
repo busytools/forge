@@ -50,10 +50,6 @@
     if (!held.alive) return 'exited';
     if (held.held) return 'waiting for you';
     if (mine) return 'you have control';
-    if (held.state.input_expected?.kind === 'password') return 'a password is wanted';
-    // **A `prompt` is the shell's own prompt, not a person's turn**: only a
-    // password or a yes/no question is the terminal waiting for the person.
-    if (held.state.input_expected?.kind === 'confirm') return 'waiting for you';
     if (held.state.running) return 'a command is running';
     return 'idle';
   });
@@ -63,9 +59,7 @@
       ? 'idle'
       : !live.alive
         ? 'bad'
-        : live.held ||
-            live.state.input_expected?.kind === 'password' ||
-            live.state.input_expected?.kind === 'confirm'
+        : live.held
           ? 'held'
           : live.state.running
             ? 'running'

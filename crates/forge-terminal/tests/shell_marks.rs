@@ -173,13 +173,7 @@ fn an_unknown_shell_falls_back_to_the_heuristic() {
     let mut settled = false;
     while Instant::now() < deadline {
         let state = terminal.state();
-        if terminal.screen().text.contains("FALLBACK")
-            && !state.running
-            && state
-                .input_expected
-                .as_ref()
-                .is_some_and(|expected| expected.kind == forge_terminal::InputKind::Prompt)
-        {
+        if terminal.screen().text.contains("FALLBACK") && !state.running {
             settled = true;
             break;
         }

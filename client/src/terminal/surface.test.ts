@@ -99,7 +99,7 @@ import {
   surface,
 } from './surface.svelte';
 import type { Connection } from '../socket';
-import type { TerminalSummary } from '../wire/terminal';
+import { terminalSummaryFrom, type TerminalSummary } from '../wire/terminal';
 
 const seat = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 
@@ -110,7 +110,7 @@ function terminalSummary(over: Partial<TerminalSummary> = {}): TerminalSummary {
     shell: '/bin/zsh',
     cwd: '/tmp',
     alive: true,
-    state: { running: false, input_expected: null },
+    state: { running: false },
     held: false,
     ...over,
   };
@@ -438,6 +438,61 @@ describe('the terminal surface store', () => {
       line({ terminal: terminalSummary({ alive: false }), controlReason: refused }),
       'an exited shell',
     ).toBe('the shell exited');
+  });
+
+  it('never words a state sentence for an input a v50 server inferred', () => {
+    const line = (over: {
+      terminal?: TerminalSummary | null;
+      controller?: number | null;
+      controlReason?: string | null;
+    }) =>
+      terminalStateLine({
+        phase: 'live',
+        reason: null,
+        terminal: over.terminal === undefined ? terminalSummary() : over.terminal,
+        viewer: 9,
+        controller: over.controller ?? null,
+        controlReason: over.controlReason ?? null,
+      });
+
+    // **A v50 server's inferred `input_expected` is not this build's word**:
+    // the record still parses, and the surviving sentence is the one the
+    // state really carries - never the removed "the agent is waiting for input".
+    const asked = (kind: 'password' | 'confirm', running: boolean, held: boolean) =>
+      terminalSummaryFrom({
+        id: 1,
+        shell: '/bin/zsh',
+        cwd: '/tmp',
+        alive: true,
+        state: { running, input_expected: { kind } },
+        held,
+      });
+
+    const running = line({ terminal: asked('password', true, false) });
+    expect(running, 'a running shell stays the running sentence').toBe(
+      'the agent is running a command',
+    );
+    expect(running).not.toBe('the agent is waiting for input');
+
+    const waiting = line({ terminal: asked('password', false, true) });
+    expect(waiting, 'a parked hand-off stays waiting for you').toBe('waiting for you');
+    expect(waiting).not.toBe('the agent is waiting for input');
+
+    // The idle/uncontrolled record is the discriminating case: the removed
+    // branch worded this as "the agent is waiting for input" at v50.
+    const idle = line({ terminal: asked('password', false, false) });
+    expect(idle).toBe('view only');
+    expect(idle).not.toBe('the agent is waiting for input');
+
+    // The confirm kind's removed arm is pinned beside the password arm: the
+    // idle record with a v50 confirm still reads view only, never the removed
+    // inferred-input copy and never the held sentence its confirm arm used.
+    const confirmed = line({ terminal: asked('confirm', false, false) });
+    expect(confirmed, 'a v50 confirm input reads view only').toBe('view only');
+    expect(confirmed, 'not the removed inferred-input copy').not.toBe(
+      'the agent is waiting for input',
+    );
+    expect(confirmed, 'nor the held sentence the confirm arm used').not.toBe('waiting for you');
   });
 
   it('draws the take press until the server answers, and the refusal when it refuses', async () => {

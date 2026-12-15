@@ -15255,8 +15255,7 @@ async fn a_terminal_opens_types_and_closes_over_the_socket() {
     // A fleet whose project directory exists, because the terminal spawns in
     // that cwd and refuses one a PTY cannot enter.
     let dir = tempfile::tempdir().expect("a config dir");
-    std::fs::create_dir_all(dir.path().join("proj")).expect("the project's directory");
-    let fleet = Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("the fleet builds");
+    let fleet = fleet_without_sudo(dir.path());
     // A live session, because a seat with none holds no terminal.
     fleet.install_agent("TestOrg", "proj", "orchestrator");
     let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
@@ -15437,6 +15436,22 @@ async fn attach_answering(url: &str, seat: &SessionSlot, id: Option<u16>) -> (Cl
     (socket, id, viewer)
 }
 
+/// A fleet whose project PATH cannot resolve a real `sudo`, so a terminal
+/// hand-off ending fails open without running the host's sudo.
+fn fleet_without_sudo(dir: &std::path::Path) -> Fleet {
+    std::fs::create_dir_all(dir.join("proj")).expect("the project's directory");
+    let no_sudo = dir.join("no-sudo-bin");
+    std::fs::create_dir_all(&no_sudo).expect("the terminal PATH directory");
+    let no_sudo = no_sudo.display().to_string();
+    Fleet::in_dir_with_server_and_env(
+        dir,
+        &[("TestOrg", &["proj"])],
+        "",
+        &[("PATH", no_sudo.as_str())],
+    )
+    .expect("the fleet builds")
+}
+
 /// **A parked hand-off takes an explicit take, and that is the keyboard's
 /// only door.** Two answering clients watch the same terminal: the client that
 /// takes control types, the other is a viewer and is told who holds it, and
@@ -15445,8 +15460,7 @@ async fn attach_answering(url: &str, seat: &SessionSlot, id: Option<u16>) -> (Cl
 #[tokio::test]
 async fn a_parked_handoff_takes_an_explicit_take() {
     let dir = tempfile::tempdir().expect("a config dir");
-    std::fs::create_dir_all(dir.path().join("proj")).expect("the project's directory");
-    let fleet = Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("the fleet builds");
+    let fleet = fleet_without_sudo(dir.path());
     fleet.install_agent("TestOrg", "proj", "orchestrator");
     let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
     let seat = orchestrator_seat();

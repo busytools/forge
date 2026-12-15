@@ -320,6 +320,54 @@ describe('the browser hand-off read', () => {
   });
 });
 
+describe('the terminal hand-off read', () => {
+  /**
+   * **A v50 server's `secret` flag is not carried**: this build keeps no
+   * secret field and no copy for hidden typing, so a payload that still names
+   * one narrows to the facts the card draws.
+   */
+  it('reads the id, the reason and the terminal a v50 payload names, and drops its secret', () => {
+    const asked = askFrom({
+      kind: 'terminal_hand_off',
+      request: { id: 'h1', reason: 'sudo password', terminal: 1, secret: true },
+    });
+    expect(asked).toEqual({
+      kind: 'terminal_hand_off',
+      request: { id: 'h1', reason: 'sudo password', terminal: 1 },
+    });
+  });
+
+  it('reads a missing id, reason or terminal as empty, not as something invented', () => {
+    const asked = askFrom({ kind: 'terminal_hand_off', request: {} });
+    expect(asked).toEqual({
+      kind: 'terminal_hand_off',
+      request: { id: '', reason: '', terminal: null },
+    });
+  });
+
+  it('reads a value of the wrong type as absent', () => {
+    const asked = askFrom({
+      kind: 'terminal_hand_off',
+      request: { id: 7, reason: true, terminal: 'one' },
+    });
+    expect(asked).toEqual({
+      kind: 'terminal_hand_off',
+      request: { id: '', reason: '', terminal: null },
+    });
+  });
+
+  it('keeps a numeric terminal of zero rather than reading it as none', () => {
+    const asked = askFrom({
+      kind: 'terminal_hand_off',
+      request: { id: 'h1', reason: 'sudo password', terminal: 0 },
+    });
+    expect(asked).toEqual({
+      kind: 'terminal_hand_off',
+      request: { id: 'h1', reason: 'sudo password', terminal: 0 },
+    });
+  });
+});
+
 /**
  * **The record's re-hand of a landing nobody sent parses as the landing it
  * is, marked carried** (#1360): the composer reads it off the record with

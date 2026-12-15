@@ -140,7 +140,15 @@ impl TerminalTool {
                  terminal__hand_off), or a command the person should be able to watch. `cwd` \
                  applies only when the terminal is first created; later opens return the same \
                  terminal. `command` is typed into the shell once it is ready (text, then \
-                 Enter). `cols` and `rows` set the size when both are given."
+                 Enter). `cols` and `rows` set the size when both are given. A `sudo`, password \
+                 or other TTY prompt goes through `terminal__open` and `terminal__hand_off`, \
+                 never a command pasted into chat for the person to run. The terminal tools \
+                 are on the forge MCP server: if they are not in your visible tool list, \
+                 search with your tool-search tool (for example `ToolSearch` or `tool_search`) \
+                 for `terminal` and use the `mcp__forge__terminal__*` tools it returns \
+                 (through an execute wrapper such as `tool_exec` when your provider has one). \
+                 If your tool list offers no way to find the terminal tools or call them, tell \
+                 the person rather than concluding the terminal is unavailable."
             }
             Self::Write => {
                 "Type into this seat's terminal. `text` is typed as-is; `keys` is one or more \
@@ -169,7 +177,10 @@ impl TerminalTool {
                  for the quiet window), or an object {pattern: \"text\"} (the screen contains \
                  it). `timeout_ms` defaults to 30000; `matched` says whether the condition \
                  arrived before it. The answer carries the current screen text and cursor, so \
-                 you usually do not need a separate read."
+                 you usually do not need a separate read. If the wait times out while another \
+                 terminal action holds the seat, the answer returns none of the screen text \
+                 and cursor 0 rather than reading the screen; read again once the action \
+                 finishes."
             }
             Self::Resize => {
                 "Resize this seat's terminal, in columns and rows. A client's attach resizes it \
@@ -203,8 +214,15 @@ impl TerminalTool {
                  what they should do. The answer is the ending only - done means carry on; \
                  not_now means decide what to do instead; feedback means they sent you a message \
                  about it. Verify the outcome by reading the artifact or the terminal, never by \
-                 assuming. `secret: true` on the card means the program is reading with ECHO \
-                 off, so their typing is hidden."
+                 assuming. A `sudo`, password \
+                 or other TTY prompt goes through `terminal__open` and `terminal__hand_off`, \
+                 never a command pasted into chat for the person to run. The terminal tools \
+                 are on the forge MCP server: if they are not in your visible tool list, \
+                 search with your tool-search tool (for example `ToolSearch` or `tool_search`) \
+                 for `terminal` and use the `mcp__forge__terminal__*` tools it returns \
+                 (through an execute wrapper such as `tool_exec` when your provider has one). \
+                 If your tool list offers no way to find the terminal tools or call them, tell \
+                 the person rather than concluding the terminal is unavailable."
             }
             Self::Run => {
                 "Run one command in a fresh terminal and answer its exit and text. This is \
@@ -757,6 +775,34 @@ mod tests {
             "a stored password is not the person's alone, so the example is qualified: \
              {description}",
         );
+    }
+
+    /// **A sudo or other TTY prompt is routed to the seat's terminal and the
+    /// hand-off, never to chat**, and both descriptions carry the tool-search
+    /// note verbatim for a provider that hides the tools.
+    #[test]
+    fn terminal_descriptions_route_sudo_to_the_hand_off_and_name_the_tool_search() {
+        const TTY_ROUTE: &str = "A `sudo`, password or other TTY prompt goes through \
+            `terminal__open` and `terminal__hand_off`, never a command pasted into chat for the \
+            person to run. The terminal tools are on the forge MCP server: if they are not in \
+            your visible tool list, search with your tool-search tool (for example `ToolSearch` \
+            or `tool_search`) for `terminal` and use the `mcp__forge__terminal__*` tools it \
+            returns (through an execute wrapper such as `tool_exec` when your provider has \
+            one). If your tool list offers no way to find the terminal tools or call them, tell \
+            the person rather than concluding the terminal is unavailable.";
+        for (tool, description) in [
+            ("terminal__open", TerminalTool::Open.description()),
+            ("terminal__hand_off", TerminalTool::HandOff.description()),
+        ] {
+            assert!(
+                description.contains(TTY_ROUTE),
+                "{tool} description drops the TTY-prompt route: {description}"
+            );
+            assert!(description.contains("sudo"), "{tool} keeps 'sudo' searchable");
+            assert!(description.contains("terminal"), "{tool} keeps 'terminal' searchable");
+            assert!(description.contains("ToolSearch"), "{tool} keeps 'ToolSearch' present");
+            assert!(description.contains("tool_exec"), "{tool} keeps 'tool_exec' present");
+        }
     }
 
     /// A write carries the text and the named keys, parsed to their bytes,

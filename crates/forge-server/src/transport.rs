@@ -486,10 +486,19 @@ pub mod wire;
 /// draws the refusal; the numbers move because the subscription shape did.
 /// `baselines/socket/49/` is the record a v49 server emits.
 ///
+/// **v51 removes the terminal's inferred input state and hand-off secret.**
+/// `TerminalState` loses `input_expected` (the password/confirm/prompt
+/// inference forge guessed from termios and screen shape) and
+/// `TerminalHandOff` loses `secret`; the agent reads the terminal screen
+/// itself when deciding to hand off. A v50 client ignores the missing fields,
+/// and a v51 client's narrowed decoder ignores them from a v50 server; the
+/// shape change moves the number. `baselines/socket/51/` is the record a v51
+/// server emits.
+///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 50;
+pub const PROTOCOL_VERSION: u32 = 51;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long
