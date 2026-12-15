@@ -7055,6 +7055,120 @@ describe('the seat sequence', () => {
   });
 
   /**
+   * **Held moments and takes are epoch-bound.** A page-only moment parked
+   * while the record is stale replays only onto a fresh record of the same
+   * epoch; an epoch-changing anchor or a numbered-seal restart moves the seat
+   * to another run, and the old moment is dropped rather than drawn onto it.
+   */
+  it('drops a held moment when another epoch-changing anchor replaces the stale epoch', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'A' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }] });
+    page.land(
+      updateOf({
+        mcp_operation_error: {
+          key: ORCHESTRATOR,
+          error: { server_name: 'github', operation: 'mcp_status', message: 'old-epoch moment' },
+        },
+      }),
+    );
+    // A second epoch change: the moment tagged B is no longer this seat's.
+    page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: 'C', seq: 5 }] });
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'C' } },
+        { epoch: 'C', seq: 5 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.header.session_id, 'the fresh C record did not land').toBe('C');
+    expect(page.read().wire?.mcp_operation_error, 'an old-epoch moment replayed').toBeNull();
+    page.stop();
+  });
+
+  it('drops held moments and takes when a numbered seal restarts the run', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'A' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }] });
+    page.land(
+      updateOf({
+        mcp_operation_error: {
+          key: ORCHESTRATOR,
+          error: { server_name: 'github', operation: 'mcp_status', message: 'old-run moment' },
+        },
+      }),
+    );
+    page.land(updateOf({ dictate_started: { key: ORCHESTRATOR, floor_db: -50, generation: 1 } }));
+    // The numbered seal restarts the run under the same occupant: the held
+    // moment and take are tagged with this epoch too, so only the clear
+    // keeps them off the restarted record.
+    page.land(frameOf(occupant('B'), 6));
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
+        { epoch: 'B', seq: 1 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the restarted record did not land').toBe('restarted');
+    expect(page.read().wire?.mcp_operation_error, 'a pre-restart moment replayed').toBeNull();
+    expect(page.read().wire?.composer.take, 'a pre-restart take replayed').toBeNull();
+    page.stop();
+  });
+
+  it('replays held page-only moments for a same-epoch stale fresh record', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'A' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }] });
+    page.land(
+      updateOf({
+        mcp_operation_error: {
+          key: ORCHESTRATOR,
+          error: { server_name: 'github', operation: 'mcp_status', message: 'same-epoch moment' },
+        },
+      }),
+    );
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'B' } },
+        { epoch: 'B', seq: 5 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.header.session_id, 'the fresh B record did not land').toBe('B');
+    expect(page.read().wire?.mcp_operation_error, 'the same-epoch moment did not replay').toEqual({
+      server_name: 'github',
+      operation: 'mcp_status',
+      message: 'same-epoch moment',
+    });
+    page.stop();
+  });
+
+  /**
    * **A null-epoch snapshot behind a named anchor cannot revert it.**
    * The anchor names the occupant whose stream the record stands on; an
    * unmarked null-occupant answer behind it is stale and dropped.

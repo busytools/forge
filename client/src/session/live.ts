@@ -118,7 +118,9 @@ interface Seat {
    * `dictate_level` at 20Hz, so a frame cap evicted `dictate_started` and
    * replayed the tail onto a record with no take to fold it onto. Repeated
    * level frames per take keep only the newest, and the cap drops the oldest
-   * whole take lifecycle. Replayed in `publish`.
+   * whole take lifecycle. Each lifecycle is tagged with the `epoch` current
+   * when it was buffered; `publish` replays only the ones whose tag matches
+   * the fresh record's occupant, dropping the rest.
    */
   heldTakes: HeldTake[];
   /**
@@ -128,10 +130,13 @@ interface Seat {
    * **The record does not rebuild these** - `mcp_operation_error`, the
    * page-only variants other listeners fold and variants this client does
    * not know - so they replay in `publish`. Record-ignored variants and
-   * `voice_audio` are not held. Bounded: past `HELD_MOMENTS_CAP` the oldest
-   * entry is dropped.
+   * `voice_audio` are not held. Each is tagged with the `epoch` current when
+   * it was buffered; `publish` replays only the ones whose tag matches the
+   * fresh record's occupant, dropping the rest. **Bounded:** past
+   * `HELD_MOMENTS_CAP` the oldest entry is evicted and reported rather than
+   * dropped in silence.
    */
-  heldMoments: SessionUpdate[];
+  heldMoments: HeldMoment[];
   /**
    * The server's own words for turning the subscription down, or `null`.
    *
@@ -331,6 +336,8 @@ interface Seat {
 
 /** One take's held frames while the record is stale, in arrival order. */
 interface HeldTake {
+  /** The `seat.epoch` current when this lifecycle was buffered. */
+  epoch: string | null;
   /**
    * The generation the take's frames name, or `undefined` when they name
    * none (`apply.ts`'s `ofThisTake` treats an absent generation as the live
@@ -338,6 +345,13 @@ interface HeldTake {
    */
   generation: unknown;
   frames: SessionUpdate[];
+}
+
+/** One non-record-backed update held while the record is stale. */
+interface HeldMoment {
+  /** The `seat.epoch` current when this update was buffered. */
+  epoch: string | null;
+  update: SessionUpdate;
 }
 
 /**
@@ -1032,8 +1046,7 @@ function createSeat(
     releaseConversation(connection, key);
     // The answers its calls were opened with are the same conversation's.
     outputs.clear(key);
-    seat.heldTakes.length = 0;
-    seat.heldMoments.length = 0;
+    clearHeld();
     pageReturns?.release();
     visited.delete(key);
   }
@@ -1041,6 +1054,12 @@ function createSeat(
   // A seat made on a connection that is already closed never hears the close
   // that would release it, so it takes no page listener at all.
   if (connection.status() !== 'closed') pageReturns?.listen();
+
+  /** Drop the takes and moments held for a previous occupant or run. */
+  function clearHeld(): void {
+    seat.heldTakes.length = 0;
+    seat.heldMoments.length = 0;
+  }
 
   /**
    * Take a record - and the refusal that goes with it - and write it at once.
@@ -1061,15 +1080,20 @@ function createSeat(
         // **The takes and moments held while the record was stale replay
         // onto the fresh record**, in arrival order: the take is this
         // connection's own live state and a page-only moment is a frame the
-        // record does not rebuild.
+        // record does not rebuild. **Only entries tagged with the fresh
+        // record's occupant replay**: a moment or take buffered for another
+        // epoch (or a reset run) is not this record's to draw, so it is
+        // dropped with the rest.
+        const epoch = record.header.session_id;
         for (const take of seat.heldTakes) {
+          if (take.epoch !== epoch) continue;
           for (const frame of take.frames) record = applyTake(record, frame);
         }
-        seat.heldTakes.length = 0;
         for (const moment of seat.heldMoments) {
-          record = applyUpdate(record, moment);
+          if (moment.epoch !== epoch) continue;
+          record = applyUpdate(record, moment.update);
         }
-        seat.heldMoments.length = 0;
+        clearHeld();
       }
     }
     seat.wire = record;
@@ -1551,16 +1575,17 @@ function createSeat(
     if (generation !== undefined) {
       for (let at = seat.heldTakes.length - 1; at >= 0; at -= 1) {
         const held = seat.heldTakes[at];
-        if (held !== undefined && held.generation === generation) {
+        if (held !== undefined && held.generation === generation && held.epoch === seat.epoch) {
           lifecycle = held;
           break;
         }
       }
     } else {
-      lifecycle = seat.heldTakes[seat.heldTakes.length - 1];
+      const last = seat.heldTakes[seat.heldTakes.length - 1];
+      lifecycle = last !== undefined && last.epoch === seat.epoch ? last : undefined;
     }
     if (lifecycle === undefined) {
-      lifecycle = { generation, frames: [] };
+      lifecycle = { epoch: seat.epoch, generation, frames: [] };
       seat.heldTakes.push(lifecycle);
       while (seat.heldTakes.length > HELD_TAKES_CAP) seat.heldTakes.shift();
     }
@@ -1619,6 +1644,7 @@ function createSeat(
         // Frames held under the old run are not the restarted one's to draw.
         seat.repairHeld.length = 0;
         seat.owed.length = 0;
+        clearHeld();
         // A record of another occupant is not the new run's to draw onto; the
         // catch-up record replaces it.
         if (seat.wire !== null && seat.wire.header.session_id !== occupant) {
@@ -1677,8 +1703,11 @@ function createSeat(
       ) {
         return;
       }
-      seat.heldMoments.push(frame.update);
-      if (seat.heldMoments.length > HELD_MOMENTS_CAP) seat.heldMoments.shift();
+      seat.heldMoments.push({ epoch: seat.epoch, update: frame.update });
+      if (seat.heldMoments.length > HELD_MOMENTS_CAP) {
+        seat.heldMoments.shift();
+        report('a stale seat dropped its oldest held moment past the cap', HELD_MOMENTS_CAP);
+      }
       return;
     }
 
@@ -1798,6 +1827,8 @@ function createSeat(
           if (changed) {
             // A new epoch's refusals buy their own read.
             seat.refusedEpoch = false;
+            // Held takes and moments belonged to the old occupant's run.
+            clearHeld();
           }
           // A record of another occupant - `null` included - is stale until
           // the fresh record lands.
@@ -1960,6 +1991,7 @@ function createSeat(
           // between snapshots) is marked `restarted`. A restarted snapshot
           // the frames outran since the ask or the anchor is stale and falls
           // through to the stale-answer handling below.
+          if (message.restarted === true || reach.epoch !== seat.epoch) clearHeld();
           seat.restartSeen = false;
           seat.epoch = reach.epoch;
           seat.lastSeq = reach.seq === null ? 0 : reach.seq - 1;
@@ -2011,6 +2043,7 @@ function createSeat(
         // holds numbers belongs to a stream that is gone - and the answer is
         // read afresh rather than reconciled with it.
         if (reach.epoch !== seat.epoch) {
+          clearHeld();
           seat.restartSeen = false;
           seat.epoch = reach.epoch;
           seat.lastSeq = reach.seq === null ? 0 : reach.seq - 1;
