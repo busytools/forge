@@ -172,10 +172,13 @@ interface Seat {
    */
   asking: boolean;
   /**
-   * Whether a whole read has already been asked for after a `seat_range`
-   * refusal for the current epoch: a burst of refusals for one occupant
-   * change buys one read, not one per refusal. Cleared by a snapshot answer
-   * or an occupant-change frame.
+   * Whether a whole read was already asked for after a `seat_range` refusal
+   * for the current epoch: a burst of refusals for one occupant change buys
+   * one read, not one per refusal.
+   *
+   * Cleared by a snapshot answer (a dropped stale answer included, since the
+   * clear runs before any staleness check), by an occupant-change REPLACES
+   * frame, and by an epoch-changing `seat_anchors` entry.
    */
   refusedEpoch: boolean;
   /**
@@ -1357,6 +1360,8 @@ function createSeat(
         seat.lastSeq = 0;
         seat.seen = 0;
         seat.anchorAt = null;
+        // A new epoch's refusals buy their own read: the previous occupant's
+        // refusal mark is not this one's.
         seat.refusedEpoch = false;
         // Frames held under the old epoch are not the new one's to draw.
         seat.repairHeld.length = 0;
@@ -1484,6 +1489,7 @@ function createSeat(
           // epoch all the same.
           const changed = anchor.session_id !== seat.epoch;
           if (changed) {
+            // A new epoch's refusals buy their own read.
             seat.refusedEpoch = false;
             if (
               seat.wire !== null &&
@@ -1564,6 +1570,8 @@ function createSeat(
           // read already on its way answers for the new one, and a latched
           // want per refusal would buy a second whole encode when it lands.
           if (seat.refusedEpoch) return;
+          // This epoch's refusals now share one read until a snapshot answer
+          // or an occupant change clears the mark.
           seat.refusedEpoch = true;
           reread();
         }
@@ -1609,6 +1617,8 @@ function createSeat(
         // thing, so `===` never matches it.
         if (subjectKey(message.subject) !== key) return;
         seat.asking = false;
+        // Any answer clears the refusal mark, even a stale one dropped below:
+        // the refusal burst's read has been answered for the epoch.
         seat.refusedEpoch = false;
         const reach = reachOf(message.data);
         // **An occupant change is a wipe, not a merge.** A `/new` or a
