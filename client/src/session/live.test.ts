@@ -7482,23 +7482,19 @@ describe('the seat sequence', () => {
       page.land(frozen);
       expect(note, 'a duplicate numbered event was noted again').toHaveBeenCalledTimes(1);
       // A later distinct numbered event still notes.
-      page.land(
-        frameOf(
-          {
-            chat_appended: {
-              key: ORCHESTRATOR,
-              msg: {
-                type: 'system',
-                subtype: 'vcs_state_changed',
-                kind: 'push',
-                branch: 'main',
-                uuid: 'v3',
-              },
-            },
+      const push: SessionUpdate = {
+        chat_appended: {
+          key: ORCHESTRATOR,
+          msg: {
+            type: 'system',
+            subtype: 'vcs_state_changed',
+            kind: 'push',
+            branch: 'main',
+            uuid: 'v3',
           },
-          6,
-        ),
-      );
+        },
+      };
+      page.land(frameOf(push, 6));
       expect(note, 'a later distinct numbered event was not noted').toHaveBeenCalledTimes(2);
       expect(git.noteNow()?.line, 'the later event did not reach the strip').toBe('pushed main');
       page.land(
@@ -7513,6 +7509,22 @@ describe('the seat sequence', () => {
         note,
         'replaying the fresh record noted the repository event again',
       ).toHaveBeenCalledTimes(2);
+      // The catch-up snapshot sits below the events already noted while
+      // stale; repairs for those numbers must not note them again.
+      page.land(
+        repairOf(ORCHESTRATOR, [
+          { seq: 5, update: { chat_appended: { key: ORCHESTRATOR, msg: event.msg } } },
+          { seq: 6, update: push },
+        ]),
+      );
+      expect(
+        note,
+        'a repair for an event already noted while stale noted it again',
+      ).toHaveBeenCalledTimes(2);
+      expect(git.noteNow()?.line, 'the earlier repair overwrote the newer event').toBe(
+        'pushed main',
+      );
+      expect(connection.ranges, 'the repairs opened a range ask').toEqual([]);
       note.mockRestore();
       page.stop();
     }

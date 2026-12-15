@@ -302,13 +302,18 @@ interface Seat {
    */
   seen: number;
   /**
-   * The newest numbered `chat_appended` the frozen-wire branch has noted on
-   * the repository strip, re-baselined with the stream.
+   * The highest numbered `chat_appended` already noted on the repository
+   * strip in the current numbering run.
    *
    * **While `wireStale`, record-backed `chat_appended` frames are frozen and
    * never reach the normal `reach <= seat.lastSeq` guard**, so a duplicate
    * numbered answer would note the strip twice for one event; this watermark
-   * notes each numbered event once, while unnumbered events still note.
+   * notes each numbered event once, while unnumbered events still note. It
+   * also keeps a repair from re-noting an event already noted while stale:
+   * numbering continues within a run, so only a real run restart or a new
+   * epoch resets it downward (a numbered seal, a restarting anchor, an epoch
+   * wipe or a restarted/epoch-changing fresh snapshot); every other adoption
+   * and anchor keeps the higher of the watermark and `seen`.
    */
   repoEventThrough: number;
   /**
@@ -1118,7 +1123,6 @@ function createSeat(
     seat.heldMoments.length = 0;
     reportedMomentsOverflow = false;
     reportedTakesOverflow = false;
-    seat.repoEventThrough = seat.seen;
   }
 
   /**
@@ -1145,7 +1149,7 @@ function createSeat(
       // run it belonged to has been answered for.
       if (adopted) {
         seat.restartSeen = false;
-        seat.repoEventThrough = seat.seen;
+        seat.repoEventThrough = Math.max(seat.repoEventThrough, seat.seen);
       }
       if (stale) {
         // **The takes and moments held while the record was stale replay
@@ -1512,7 +1516,7 @@ function createSeat(
     seat.owed.length = 0;
     for (const frame of waiting) {
       seat.lastSeq = Math.max(seat.lastSeq, frame.seq + frame.span - 1);
-      draw(frame.update);
+      draw(frame.update, { reach: frame.seq + frame.span - 1 });
     }
   }
 
@@ -1537,7 +1541,7 @@ function createSeat(
     seat.repairHeld = inside;
     for (const frame of above.sort((a, b) => a.seq - b.seq)) {
       seat.lastSeq = Math.max(seat.lastSeq, frame.seq + frame.span - 1);
-      draw(frame.update);
+      draw(frame.update, { reach: frame.seq + frame.span - 1 });
     }
   }
 
@@ -1604,11 +1608,22 @@ function createSeat(
    *
    * Nothing reaches a seat whose first read has not landed: the read answers
    * the frames to come as well, and drawing before it would double every row
-   * it carries.
+   * it carries. A numbered frame also obeys the repository watermark: a
+   * repair for an event already noted while stale must not note it again, so
+   * only a number above `repoEventThrough` reaches the strip.
    */
-  function draw(update: SessionUpdate): void {
+  function draw(update: SessionUpdate, numbered?: { reach: number }): void {
     if (seat.wire === null || seat.wireStale) return;
-    if (held !== null) noteRepositoryEvent(update, held);
+    if (held !== null) {
+      if (numbered === undefined) {
+        noteRepositoryEvent(update, held);
+      } else if (variantOf(update)[0] === 'chat_appended') {
+        if (numbered.reach > seat.repoEventThrough) {
+          seat.repoEventThrough = numbered.reach;
+          noteRepositoryEvent(update, held);
+        }
+      }
+    }
     const next = applyUpdate(seat.wire, update);
     // An update this record has nothing to do with: publishing it would
     // redraw every reader of the page for no change at all.
@@ -1738,7 +1753,7 @@ function createSeat(
         seat.restartSeen = false;
         // A read in flight when the seal lands answers for the run it ended.
         if (seat.asking) seat.answerSpansReset = true;
-        seat.repoEventThrough = seat.seen;
+        seat.repoEventThrough = 0;
         seat.floor = null;
         seat.rangeAskBaseline = baseRangeAsks();
         // Frames held under the old run are not the restarted one's to draw.
@@ -1857,7 +1872,7 @@ function createSeat(
         // Nothing is coming, so nothing waits: this frame draws unordered,
         // the fallback a closed socket has always had.
         seat.lastSeq = Math.max(seat.lastSeq, reach);
-        draw(frame.update);
+        draw(frame.update, { reach });
         drain();
         return;
       }
@@ -1878,7 +1893,7 @@ function createSeat(
       }
       seat.lastSeq = Math.max(seat.lastSeq, reach);
       fillRanges(seat.owed, seq, reach);
-      draw(frame.update);
+      draw(frame.update, { reach });
       drain();
       return;
     }
@@ -1976,7 +1991,10 @@ function createSeat(
           // The anchor is the baseline the next answer is judged against:
           // frames before it are not news the answer was outrun by.
           seat.askedAt = seat.seen;
-          seat.repoEventThrough = seat.seen;
+          // A restart re-baselines the repository watermark to the new run;
+          // a continuing run keeps any higher number already noted.
+          seat.repoEventThrough =
+            changed || lowered ? seat.seen : Math.max(seat.repoEventThrough, seat.seen);
           break;
         }
         return;
@@ -2128,13 +2146,14 @@ function createSeat(
           // between snapshots) is marked `restarted`. A restarted snapshot
           // the frames outran since the ask or the anchor is stale and falls
           // through to the stale-answer handling below.
-          if (message.restarted === true || reach.epoch !== seat.epoch) clearHeld();
+          const restart = message.restarted === true || reach.epoch !== seat.epoch;
+          if (restart) clearHeld();
           seat.restartSeen = false;
           seat.epoch = reach.epoch;
           seat.lastSeq = reach.seq === null ? 0 : reach.seq - 1;
           seat.seen = seat.lastSeq;
           seat.askedAt = seat.seen;
-          seat.repoEventThrough = seat.seen;
+          seat.repoEventThrough = restart ? seat.seen : Math.max(seat.repoEventThrough, seat.seen);
           seat.floor = reach.seq;
           seat.rangeAskBaseline = baseRangeAsks();
           seat.owed.length = 0;
@@ -2172,7 +2191,7 @@ function createSeat(
             }
             seat.restartSeen = false;
             seat.askedAt = seat.seen;
-            seat.repoEventThrough = seat.seen;
+            seat.repoEventThrough = Math.max(seat.repoEventThrough, seat.seen);
             seat.rangeAskBaseline = baseRangeAsks();
             seat.owed.length = 0;
             seat.repairHeld.length = 0;
@@ -2260,7 +2279,7 @@ function createSeat(
         }
         seat.restartSeen = false;
         seat.askedAt = seat.seen;
-        seat.repoEventThrough = seat.seen;
+        seat.repoEventThrough = Math.max(seat.repoEventThrough, seat.seen);
         answeredRead();
         return;
       }
