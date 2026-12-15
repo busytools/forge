@@ -653,17 +653,20 @@ pub struct SessionHeaderWire {
     /// The occupant's id, or `None` when there is no occupant to name:
     /// nothing started, nothing connected yet, or an id dropped since.
     ///
-    /// **This is the epoch [`Self::seq`] belongs to.** Every frame the seat's
-    /// stream carries is numbered, and a change of occupant starts the count
-    /// over at 1 - so a client that reads this id with the number below knows
-    /// which frames it missed and which it never had.
+    /// **This is the epoch [`Self::seq`] belongs to.** Every numbered frame
+    /// the seat's stream carries is numbered under this epoch, and a change
+    /// of occupant starts the count over at 1 - so a client that reads this
+    /// id with the number below knows which frames it missed and which it
+    /// never had.
     pub session_id: Option<forge_primitives::SessionId>,
-    /// The number the seat's next frame will carry.
+    /// The number the seat's next numbered frame will carry.
     ///
     /// A client that attaches mid-stream reads where the stream stands, so
-    /// the frames it hears from here continue the count it holds rather than
-    /// looking like a gap. It is the successor - never 0, never the last
-    /// number minted.
+    /// the numbered frames it hears from here continue the count it holds
+    /// rather than looking like a gap. It is the successor - never 0, never
+    /// the last number minted. Two kinds of frame on the seat's stream are
+    /// unsequenced and carry no seat number: the `voice_audio` clip and the
+    /// `dictate_*` take family.
     pub seq: u64,
     pub model: Option<Value>,
     pub effort: Value,

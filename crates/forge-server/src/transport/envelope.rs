@@ -630,11 +630,13 @@ pub enum ServerMessage {
         /// a frame belonging to no seat, for a take's frame, and for a
         /// `VoiceAudio` clip.
         ///
-        /// **A client reads the numbers to see what it missed.** Every frame
-        /// the workspace emits for a seat is numbered on that seat's counter,
-        /// so a client that reads 5 and then 7 knows exactly one frame went
-        /// missing and asks the seat for it (`seat_range`); the snapshot's
-        /// `header.seq` says where a fresh reader joins.
+        /// **A client reads the numbers to see what it missed.** Every
+        /// numbered frame the workspace emits for a seat is numbered on that
+        /// seat's counter, so a client that reads 5 and then 7 knows exactly
+        /// one frame went missing and asks the seat for it (`seat_range`);
+        /// the snapshot's `header.seq` says where a fresh reader joins. The
+        /// unsequenced frames are the `voice_audio` clip and the `dictate_*`
+        /// take family, described below.
         ///
         /// **A take names a seat and is still `None`.** The `Dictate*` family
         /// rides the connection's `dictate` subject rather than the seat's,

@@ -14,14 +14,14 @@ use crate::protocol::SessionUpdate;
 /// One frame on the stream: the update, and the number the seat's own
 /// counter minted for it.
 ///
-/// **The number is what makes a miss detectable.** Every frame the workspace
-/// emits for a seat is numbered on that seat's counter - whichever site
-/// emitted it - so a client that reads 5 and then 7 knows exactly one frame
-/// went missing and can ask for it. `seq` is `None` for a frame belonging to
-/// no seat, for a take's frame, and for a `VoiceAudio` clip: a take rides the
-/// connection's `dictate` subject, never a seat subscription, and a voice
-/// clip orders itself by its inner clip `seq`, so neither carries a seat
-/// number.
+/// **The number is what makes a miss detectable.** Every numbered frame the
+/// workspace emits for a seat is numbered on that seat's counter - whichever
+/// site emitted it - so a client that reads 5 and then 7 knows exactly one
+/// frame went missing and can ask for it. `seq` is `None` for a frame
+/// belonging to no seat and for an unsequenced frame: a take's frame and a
+/// `VoiceAudio` clip carry none because a take rides the connection's
+/// `dictate` subject, never a seat subscription, and a voice clip orders
+/// itself by its inner clip `seq`, so neither consumes a seat number.
 #[derive(Clone, Debug)]
 pub struct SeatUpdate {
     pub seq: Option<u64>,
