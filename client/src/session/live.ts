@@ -121,12 +121,14 @@ interface Seat {
    * **Coalesced by take, not a raw frame FIFO.** A live take streams
    * `dictate_level` at 20Hz, so a frame cap evicted `dictate_started` and
    * replayed the tail onto a record with no take to fold it onto. Repeated
-   * level frames per take keep only the newest, and the cap drops the oldest
-   * whole take lifecycle. Each lifecycle is tagged with the `epoch` current
-   * when it was buffered, and each frame carries the per-seat arrival order
-   * that puts it beside `heldMoments` in `publish`: the replay is a merge of
-   * both kinds in arrival order, and only entries whose tag matches the fresh
-   * record's occupant replay.
+   * level frames per take keep only the newest, and past `HELD_TAKES_CAP`
+   * the oldest whole take lifecycle is evicted, reported once per overflow
+   * episode with the seat's slot rather than dropped in silence. Each
+   * lifecycle is tagged with the `epoch` current when it was buffered, and
+   * each frame carries the per-seat arrival order that puts it beside
+   * `heldMoments` in `publish`: the replay is a merge of both kinds in
+   * arrival order, and only entries whose tag matches the fresh record's
+   * occupant replay.
    */
   heldTakes: HeldTake[];
   /**
@@ -142,8 +144,8 @@ interface Seat {
    * Each is tagged with the `epoch` current when it was buffered and the
    * per-seat arrival order; `publish` replays only the ones whose epoch tag
    * matches the fresh record's occupant, dropping the rest. **Bounded:** past
-   * `HELD_MOMENTS_CAP` the oldest entry is evicted and reported rather than
-   * dropped in silence.
+   * `HELD_MOMENTS_CAP` the oldest entry is evicted and reported once per
+   * overflow episode rather than dropped in silence.
    */
   heldMoments: HeldMoment[];
   /**
@@ -443,7 +445,8 @@ const REPAIR_HELD_CAP = 256;
  *
  * **Whole lifecycles, not frames.** A take is coalesced to its transitions
  * and newest level, so four takes is a bounded list that keeps a take's
- * `dictate_started` with its tail.
+ * `dictate_started` with its tail; an eviction past the cap is reported once
+ * per overflow episode.
  */
 const HELD_TAKES_CAP = 4;
 
@@ -856,6 +859,14 @@ function createSeat(
   let holdOrder = 0;
 
   /**
+   * Whether this stale episode already reported an overflow of held moments
+   * or held takes. One report per kind per episode, reset by `clearHeld`, so
+   * a long overflow cannot flood the console frame by frame.
+   */
+  let reportedMomentsOverflow = false;
+  let reportedTakesOverflow = false;
+
+  /**
    * The frame a publish is waiting for, or `null`.
    *
    * **Applying an update is immediate and only the redraw waits.** A frame is
@@ -1076,6 +1087,8 @@ function createSeat(
   function clearHeld(): void {
     seat.heldTakes.length = 0;
     seat.heldMoments.length = 0;
+    reportedMomentsOverflow = false;
+    reportedTakesOverflow = false;
   }
 
   /**
@@ -1598,8 +1611,9 @@ function createSeat(
    * take to fold it onto. Frames group by generation (`apply.ts`'s
    * `ofThisTake`: an absent generation is the live take), repeated level
    * frames keep only the newest, and past the cap the oldest whole take
-   * lifecycle goes. Every frame carries the seat's arrival order so `publish`
-   * replays it in sequence with the held moments.
+   * lifecycle goes, reported once per overflow episode with the seat's slot.
+   * Every frame carries the seat's arrival order so `publish` replays it in
+   * sequence with the held moments.
    */
   function holdTake(update: SessionUpdate): void {
     const [name, payload] = variantOf(update);
@@ -1623,7 +1637,16 @@ function createSeat(
     if (lifecycle === undefined) {
       lifecycle = { epoch: seat.epoch, generation, frames: [] };
       seat.heldTakes.push(lifecycle);
-      while (seat.heldTakes.length > HELD_TAKES_CAP) seat.heldTakes.shift();
+      while (seat.heldTakes.length > HELD_TAKES_CAP) {
+        seat.heldTakes.shift();
+        if (!reportedTakesOverflow) {
+          reportedTakesOverflow = true;
+          report('a stale seat dropped held takes past the cap', {
+            slot: held,
+            cap: HELD_TAKES_CAP,
+          });
+        }
+      }
     }
     if (name === 'dictate_level') {
       for (let at = lifecycle.frames.length - 1; at >= 0; at -= 1) {
@@ -1741,7 +1764,13 @@ function createSeat(
       holdOrder += 1;
       if (seat.heldMoments.length > HELD_MOMENTS_CAP) {
         seat.heldMoments.shift();
-        report('a stale seat dropped its oldest held moment past the cap', HELD_MOMENTS_CAP);
+        if (!reportedMomentsOverflow) {
+          reportedMomentsOverflow = true;
+          report('a stale seat dropped held moments past the cap', {
+            slot: held,
+            cap: HELD_MOMENTS_CAP,
+          });
+        }
       }
       return;
     }

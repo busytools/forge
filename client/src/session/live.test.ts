@@ -7188,6 +7188,92 @@ describe('the seat sequence', () => {
     page.stop();
   });
 
+  /**
+   * **A held-cap overflow is reported once per kind per episode, with the
+   * seat identity.** A long stale window must not flood the console frame
+   * by frame, and a fresh record starts a new episode that reports again.
+   */
+  it('reports each held-cap overflow once per stale episode with the seat identity', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'old' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }] });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const overflow = (prefix: string): void => {
+      for (let at = 0; at < 300; at += 1) {
+        page.land(
+          updateOf({
+            mcp_operation_error: {
+              key: ORCHESTRATOR,
+              error: { server_name: 'github', operation: 'mcp_status', message: `${prefix} ${at}` },
+            },
+          }),
+        );
+      }
+      for (let generation = 1; generation <= 5; generation += 1) {
+        page.land(updateOf({ dictate_started: { key: ORCHESTRATOR, floor_db: -50, generation } }));
+        page.land(
+          updateOf({
+            dictate_ended: {
+              key: ORCHESTRATOR,
+              outcome: { landed: { text: `${prefix} take ${generation}`, truncated: false } },
+              generation,
+              surface: 'review',
+            },
+          }),
+        );
+      }
+    };
+    const momentWarns = () =>
+      warn.mock.calls.filter((call) => String(call[0]).includes('held moments past the cap'));
+    const takeWarns = () =>
+      warn.mock.calls.filter((call) => String(call[0]).includes('held takes past the cap'));
+
+    overflow('first');
+    expect(momentWarns(), 'the moments cap reported more than once in one episode').toHaveLength(1);
+    expect(takeWarns(), 'the takes cap reported more than once in one episode').toHaveLength(1);
+    expect(momentWarns()[0]?.[0]).toBe(
+      'forge client: a stale seat dropped held moments past the cap',
+    );
+    expect(momentWarns()[0]?.[1]).toEqual({ slot: ORCHESTRATOR, cap: 256 });
+    expect(takeWarns()[0]?.[0]).toBe('forge client: a stale seat dropped held takes past the cap');
+    expect(takeWarns()[0]?.[1]).toEqual({ slot: ORCHESTRATOR, cap: 4 });
+
+    // The fresh record lands and resets the episode; a second stale episode
+    // reports each overflow again.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'new' } },
+        { epoch: 'B', seq: 5 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.header.session_id, 'the fresh record did not land').toBe('B');
+    page.land({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'C', seq: 5 }],
+    });
+    overflow('second');
+    expect(
+      momentWarns(),
+      'the second stale episode did not report the moments overflow again',
+    ).toHaveLength(2);
+    expect(
+      takeWarns(),
+      'the second stale episode did not report the takes overflow again',
+    ).toHaveLength(2);
+    warn.mockRestore();
+    page.stop();
+  });
+
   it('freezes seq-less record-backed frames instead of replaying them', () => {
     const connection = drivable();
     const page = watch(connection);
