@@ -160,6 +160,41 @@ describe('the call row, mounted', () => {
   });
 
   /**
+   * The settle ask is the one that supersedes a read still outstanding: the row
+   * marks it final, while the open and the tick carry the id alone.
+   */
+  it('marks the settle ask final and the running asks not', () => {
+    vi.useFakeTimers();
+    try {
+      const asked: [string, boolean | undefined][] = [];
+      const app = mount(Refold, {
+        target: document.body,
+        props: {
+          call: { ...backgrounded, status: 'in_progress' as const },
+          onreadoutput: (id: string, final?: boolean) => {
+            asked.push([id, final]);
+          },
+        },
+      }) as unknown as { settle: () => void };
+      try {
+        flushSync();
+        vi.advanceTimersByTime(TICK_MS);
+        app.settle();
+        flushSync();
+        expect(asked, 'the running asks carry no final flag, the settle ask is final').toEqual([
+          ['toolu_bgwatch', undefined],
+          ['toolu_bgwatch', undefined],
+          ['toolu_bgwatch', true],
+        ]);
+      } finally {
+        void unmount(app);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /**
    * **A run in flight is the case the fold's re-handing would storm.** The
    * row receives a NEW object on every frame its streaming turn appends, and
    * the settle guard does not cover the running path - so a running row that

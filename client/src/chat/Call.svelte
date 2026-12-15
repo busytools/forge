@@ -66,8 +66,11 @@
      * `null` for a row that is not in a column: the ask is a wire round trip
      * and a row drawn without one (a fixture, another view) draws the ack it
      * already has rather than inventing an ask nobody hears.
+     *
+     * `final` marks the one ask made when the call settles, which supersedes
+     * a read the column still has outstanding.
      */
-    onreadoutput?: ((callId: string) => void) | null;
+    onreadoutput?: ((callId: string, final?: boolean) => void) | null;
     /**
      * The fold's own name for this row, which the row draws in `data-k`.
      *
@@ -417,6 +420,9 @@
    * for the tail's final state: the tick's last answer is the file as it
    * stood a moment before the end.
    *
+   * **The settle ask is final**: it supersedes a read the column still has
+   * outstanding, so a delayed tick cannot swallow the ending tail.
+   *
    * **Not once per re-fold.** The fold hands this row a NEW object on every
    * frame its turn appends, so an effect that depended on the call would ask
    * per frame of the row's own streaming turn - a dispatch, a file read and
@@ -438,7 +444,7 @@
     if (!running) {
       if (asked === id) return;
       asked = id;
-      onreadoutput(id);
+      onreadoutput(id, true);
       return;
     }
     onreadoutput(id);
