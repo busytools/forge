@@ -1089,6 +1089,100 @@ describe('the stream gate', () => {
     expect(asked, 'only the hole above the anchor was asked').toEqual([{ from: 2, to: 2 }]);
   });
 
+  it('a seq-less first snapshot without an occupant captures the shared range-ask baseline', () => {
+    const count = 0;
+    const asked: { from: number; to: number }[] = [];
+    const gate = new StreamGate({
+      ask: (_slot, _epoch, from, to) => {
+        asked.push({ from, to });
+        return true;
+      },
+      emit: () => {},
+      follows: () => true,
+      rangeAsks: () => count,
+    });
+    // No occupant and no numeric seq: neither the occupant wipe nor the
+    // settled-adoption block runs, so only the anchor's own capture sets the
+    // baseline.
+    gate.inbound({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      data: { header: {} },
+    } as unknown as ServerMessage);
+    const refusal = {
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed",
+      seat: ORCHESTRATOR,
+    } as unknown as ServerMessage;
+    gate.inbound(refusal);
+    expect(gate.inbound(update(1)), 'the anchor kept its count').toHaveLength(1);
+    expect(gate.inbound(update(3)), 'a hole above it is held').toHaveLength(0);
+    expect(asked, 'only the hole above the anchor was asked').toEqual([{ from: 2, to: 2 }]);
+  });
+
+  it('an occupant wipe captures the shared range-ask baseline', () => {
+    let count = 0;
+    const asked: { from: number; to: number }[] = [];
+    const gate = new StreamGate({
+      ask: (_slot, _epoch, from, to) => {
+        asked.push({ from, to });
+        return true;
+      },
+      emit: () => {},
+      follows: () => true,
+      rangeAsks: () => count,
+    });
+    gate.inbound(snap('occ', 1));
+    count = 1;
+    // Another occupant with no numeric seq: the wipe runs, and the
+    // settled-adoption block is skipped.
+    gate.inbound({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      data: { header: { session_id: 'other' } },
+    } as unknown as ServerMessage);
+    const refusal = {
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed",
+      seat: ORCHESTRATOR,
+    } as unknown as ServerMessage;
+    gate.inbound(refusal);
+    expect(gate.inbound(update(1)), 'the anchor kept its count').toHaveLength(1);
+    expect(gate.inbound(update(3)), 'a hole above it is held').toHaveLength(0);
+    expect(asked, 'only the hole above the anchor was asked').toEqual([{ from: 2, to: 2 }]);
+  });
+
+  it('a settled snapshot adoption captures the shared range-ask baseline', () => {
+    let count = 0;
+    const asked: { from: number; to: number }[] = [];
+    const gate = new StreamGate({
+      ask: (_slot, _epoch, from, to) => {
+        asked.push({ from, to });
+        return true;
+      },
+      emit: () => {},
+      follows: () => true,
+      rangeAsks: () => count,
+    });
+    gate.inbound(anchors('occ', 6));
+    count = 1;
+    // Same epoch, non-fresh and settled: the adoption re-captures the
+    // baseline.
+    gate.inbound(snap('occ', 7));
+    const refusal = {
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed",
+      seat: ORCHESTRATOR,
+    } as unknown as ServerMessage;
+    gate.inbound(refusal);
+    expect(gate.inbound(update(7)), 'the raised floor kept its count').toHaveLength(1);
+    expect(gate.inbound(update(9)), 'a hole above the raised floor is held').toHaveLength(0);
+    expect(asked, 'the hole above the raised floor was asked').toEqual([{ from: 8, to: 8 }]);
+  });
+
   it('a refusal after a post-anchor range ask still unanchors the seat', () => {
     const { gate, asked } = aGate();
     gate.inbound(snap('occ', 1));
