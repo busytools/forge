@@ -199,6 +199,14 @@ interface Seat {
    */
   lastSeq: number;
   /**
+   * The newest number a live anchor named for this epoch, or `null`.
+   *
+   * **Answers behind the anchor floor predate the shell's folded record.**
+   * An answer below it is dropped instead of rewinding `lastSeq` or owing a
+   * range for numbers the anchor already accounts for.
+   */
+  anchorAt: number | null;
+  /**
    * The newest number this seat has SEEN, applied or held above a hole.
    *
    * **What tells an answer the stream has outrun.** A frame held above a hole
@@ -628,6 +636,7 @@ function createSeat(
     refusedEpoch: false,
     epoch: null,
     lastSeq: 0,
+    anchorAt: null,
     seen: 0,
     askedAt: 0,
     owed: [],
@@ -1345,6 +1354,7 @@ function createSeat(
         seat.epoch = occupant;
         seat.lastSeq = 0;
         seat.seen = 0;
+        seat.anchorAt = null;
         seat.refusedEpoch = false;
         // Frames held under the old epoch are not the new one's to draw.
         seat.repairHeld.length = 0;
@@ -1456,8 +1466,6 @@ function createSeat(
           if (subjectKey({ session: anchor.slot }) !== key) continue;
           // **The record carries the parked stretch.** The shell folded it;
           // a repair owed before the park answers a stream that has moved on.
-          // **The record carries the parked stretch.** The shell folded it;
-          // a repair owed before the park answers a stream that has moved on.
           const changed = anchor.session_id !== seat.epoch;
           if (changed) {
             seat.refusedEpoch = false;
@@ -1472,6 +1480,7 @@ function createSeat(
           seat.owed.length = 0;
           seat.repairHeld.length = 0;
           seat.epoch = anchor.session_id;
+          seat.anchorAt = anchor.seq - 1;
           seat.lastSeq = anchor.seq - 1;
           if (changed) {
             seat.seen = seat.lastSeq;
@@ -1532,6 +1541,7 @@ function createSeat(
           // just ended; the whole read that follows answers for the new one.
           seat.repairHeld.length = 0;
           seat.owed.length = 0;
+          seat.anchorAt = null;
           // **One refusal burst buys one read.** Several asks in flight across
           // one occupant change all come back refused for the same epoch; the
           // read already on its way answers for the new one, and a latched
@@ -1592,6 +1602,7 @@ function createSeat(
           seat.epoch = reach.epoch;
           seat.lastSeq = reach.seq === null ? 0 : reach.seq - 1;
           seat.seen = seat.lastSeq;
+          seat.anchorAt = null;
           // Old-epoch holds and holes answer for a stream that is gone.
           seat.owed.length = 0;
           seat.repairHeld.length = 0;
@@ -1610,32 +1621,51 @@ function createSeat(
         // answer that never comes, so it is taken: never a merge, and never a
         // loop.
         const moved = seat.seen !== seat.askedAt;
-        if (reach.seq !== null && reach.seq - 1 < seat.lastSeq && moved && seat.wire !== null) {
-          // **The record the frames carried forward IS the record for
-          // everything a frame carries**, so a stale answer of the SAME
-          // occupant is dropped rather than asked for again: one more encode
-          // would be outrun too, and a whole read is 2.4-3.7 MB on a slow
-          // link (#1472, #2563). Its four read-only slices have no frame and
-          // are taken anyway (#2563).
-          //
-          // **A swap's answer is the exception, and taking it is the fix.**
-          // The wipe restarts the count WITHOUT clearing the record, so the
-          // frames have merged onto the PREVIOUS occupant's conversation -
-          // dropping the answer leaves those rows standing, and taking it is
-          // the replace the wipe was waiting for (#2276). What the answer does
-          // not carry is fetched by number rather than by a whole record.
-          if (seat.wire.header.session_id === reach.epoch) {
-            absorbReadOnly();
-            // A read wanted while the answer was in flight is still owed.
+        if (reach.seq !== null && reach.seq - 1 < seat.lastSeq) {
+          // **An answer behind the anchor floor, or arriving while the
+          // record still belongs to a previous occupant, predates what is
+          // held.** Taking it would rewind the count or owe a range for
+          // numbers the anchor already accounts for; drop it and wait for the
+          // catch-up record.
+          if ((seat.anchorAt !== null && reach.seq - 1 < seat.anchorAt) || seat.wireStale) {
+            if (
+              !seat.wireStale &&
+              seat.wire !== null &&
+              seat.wire.header.session_id === reach.epoch
+            ) {
+              absorbReadOnly();
+            }
             serveWanted();
             return;
           }
-          takeOutrun(reach.seq);
-          return;
+          if (moved && seat.wire !== null) {
+            // **The record the frames carried forward IS the record for
+            // everything a frame carries**, so a stale answer of the SAME
+            // occupant is dropped rather than asked for again: one more encode
+            // would be outrun too, and a whole read is 2.4-3.7 MB on a slow
+            // link (#1472, #2563). Its four read-only slices have no frame and
+            // are taken anyway (#2563).
+            //
+            // **A swap's answer is the exception, and taking it is the fix.**
+            // The wipe restarts the count WITHOUT clearing the record, so the
+            // frames have merged onto the PREVIOUS occupant's conversation -
+            // dropping the answer leaves those rows standing, and taking it is
+            // the replace the wipe was waiting for (#2276). What the answer does
+            // not carry is fetched by number rather than by a whole record.
+            if (seat.wire.header.session_id === reach.epoch) {
+              absorbReadOnly();
+              // A read wanted while the answer was in flight is still owed.
+              serveWanted();
+              return;
+            }
+            takeOutrun(reach.seq);
+            return;
+          }
         }
         if (reach.seq !== null) {
           seat.lastSeq = reach.seq - 1;
           seat.seen = Math.max(seat.seen, seat.lastSeq);
+          seat.anchorAt = null;
           acceptCarry();
         }
         answeredRead();

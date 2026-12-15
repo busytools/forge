@@ -5565,6 +5565,79 @@ describe('the seat sequence', () => {
   });
 
   /**
+   * **A replacement answer behind the anchor floor is dropped.** The shell's
+   * anchor names the record at 7, so an answer encoded at 1 predates it: it
+   * must not rewind the seat or owe a range for numbers the anchor covers.
+   */
+  it('drops an answer that predates the anchor floor', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'A', seq: 1 }));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('old', 'ua') } }, 1));
+    page.land({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 7 }],
+    });
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'B', seq: 1 }));
+    expect(connection.ranges, 'the answer predating the anchor rewound or asked').toHaveLength(0);
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('seven', 'u7') } }, 7));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('eight', 'u8') } }, 8));
+    paint();
+    expect(connection.ranges, 'frames above the anchored floor opened a range ask').toEqual([]);
+    expect(spoken(page), 'frames above the anchored floor drew over the old record').toEqual([
+      'old',
+    ]);
+    page.stop();
+  });
+
+  /**
+   * **A same-epoch answer behind a live anchor is dropped, not adopted.**
+   * With no frame since the ask, the old rule read the lower number as a
+   * restart and rewound; the anchor names the record's standing after the
+   * park, so the lower answer is stale.
+   */
+  it('drops a same-epoch answer behind the anchor floor', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 1 }));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+    page.land({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
+    });
+    rereadSeat(connection, ORCHESTRATOR);
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 3 }));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
+    paint();
+    expect(connection.ranges, 'the stale answer opened a range ask').toEqual([]);
+    expect(spoken(page), 'the stale answer rewound the seat off its anchor').toContain('six');
+    expect(spoken(page), 'precondition: the drawn row survived the dropped answer').toContain(
+      'one',
+    );
+    page.stop();
+  });
+
+  /**
+   * **The anchor floor is the floor for the hole above it.** An anchor at 3
+   * says the record holds numbers 1..2; a frame at 6 owes only 3..5.
+   */
+  it('opens only the hole above the anchored floor', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'A', seq: 1 }));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+    page.land({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 3 }],
+    });
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
+    expect(connection.ranges, 'the hole above the anchored floor was not asked exactly').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'B', from: 3, to: 5 },
+    ]);
+    page.stop();
+  });
+
+  /**
    * **One refusal burst buys one whole read.** Several asks in flight across
    * one occupant change all come back refused for the same epoch; the read
    * already on its way answers for the new one.
