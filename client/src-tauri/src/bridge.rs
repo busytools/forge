@@ -2756,29 +2756,15 @@ impl Bridge {
     /// A ring this full is a park of hours with everything except the chat,
     /// held-seat snapshots, and folded repair frames held; on the
     /// pathological overflow the OLDEST goes, and the dropped frame is
-    /// answered back so the caller logs one warning for the whole answer
-    /// rather than one under the lock per dropped frame.
+    /// answered back so the caller records it in its bounded drop account and
+    /// logs one warning for the whole answer rather than one under the lock
+    /// per dropped frame. The caller describes and drops each evicted value
+    /// as it goes, so a repair answer overflowing by thousands never holds
+    /// every evicted frame until the loop ends.
     fn park_frame(state: &mut State, frame: Value) -> Option<Value> {
         let gone = if state.parked.len() >= PARKED_RING { state.parked.pop_front() } else { None };
         state.parked.push_back(frame);
         gone
-    }
-
-    /// One warning line for the frames a park dropped: the count and a
-    /// bounded sample of what went.
-    fn log_parked_overflow(dropped: &[Value]) {
-        const NAMED: usize = 3;
-        if dropped.is_empty() {
-            return;
-        }
-        let targets = dropped.iter().take(NAMED).map(describe).collect::<Vec<_>>().join(", ");
-        let more = dropped.len().saturating_sub(NAMED);
-        let more = if more == 0 { String::new() } else { format!(" (+{more} more)") };
-        tauri_plugin_log::log::warn!(
-            "the parked ring is full and drops the oldest frames (event_name \
-             bridge_parked_ring_full, cap {PARKED_RING}, dropped {}): {targets}{more}",
-            dropped.len()
-        );
     }
 
     /// Hand the page one frame, unless it is presumed parked.
@@ -2857,7 +2843,7 @@ impl Bridge {
                 // rest park as unnumbered updates so page-level events still
                 // reach the page on return (rule 25).
                 if let Some(frames) = message.get("frames").and_then(Value::as_array) {
-                    let mut dropped = Vec::new();
+                    let mut drops = ParkedDrops::new();
                     for frame in frames {
                         let Some(update) = frame.get("update") else { continue };
                         if records::rebuilt_by_record(update) {
@@ -2867,10 +2853,10 @@ impl Bridge {
                             state,
                             json!({ "kind": "update", "update": update.clone() }),
                         ) {
-                            dropped.push(gone);
+                            drops.record(&gone);
                         }
                     }
-                    Self::log_parked_overflow(&dropped);
+                    drops.log();
                     return;
                 }
                 // A repair answer without readable frames still reaches the
@@ -2879,9 +2865,11 @@ impl Bridge {
                 if let Some(object) = parked.as_object_mut() {
                     object.remove("seq");
                 }
+                let mut drops = ParkedDrops::new();
                 if let Some(gone) = Self::park_frame(state, parked) {
-                    Self::log_parked_overflow(&[gone]);
+                    drops.record(&gone);
                 }
+                drops.log();
                 return;
             }
             // The chat is rebuilt from the record's conversation.
@@ -2898,9 +2886,11 @@ impl Bridge {
             if numbered && let Some(object) = parked.as_object_mut() {
                 object.remove("seq");
             }
+            let mut drops = ParkedDrops::new();
             if let Some(gone) = Self::park_frame(state, parked) {
-                Self::log_parked_overflow(&[gone]);
+                drops.record(&gone);
             }
+            drops.log();
             return;
         }
         if message.get("kind").and_then(Value::as_str) == Some("snapshot")
@@ -3282,6 +3272,45 @@ fn describe(message: &Value) -> String {
     match frame_target(message) {
         Some(target) => format!("{base} ({target})"),
         None => base,
+    }
+}
+
+/// A bounded account of the frames a park dropped: the total and the first
+/// few named targets. Each evicted frame is described as it is recorded and
+/// dropped by its caller straight away, so a large repair answer holds a few
+/// strings rather than every evicted value until the loop ends, and the whole
+/// answer still logs one summary warning.
+struct ParkedDrops {
+    count: usize,
+    sample: Vec<String>,
+}
+
+impl ParkedDrops {
+    const NAMED: usize = 3;
+
+    fn new() -> Self {
+        Self { count: 0, sample: Vec::new() }
+    }
+
+    fn record(&mut self, gone: &Value) {
+        self.count += 1;
+        if self.sample.len() < Self::NAMED {
+            self.sample.push(describe(gone));
+        }
+    }
+
+    fn log(&self) {
+        if self.count == 0 {
+            return;
+        }
+        let targets = self.sample.join(", ");
+        let more = self.count.saturating_sub(self.sample.len());
+        let more = if more == 0 { String::new() } else { format!(" (+{more} more)") };
+        tauri_plugin_log::log::warn!(
+            "the parked ring is full and drops the oldest frames (event_name \
+             bridge_parked_ring_full, cap {PARKED_RING}, dropped {}): {targets}{more}",
+            self.count
+        );
     }
 }
 
@@ -8074,8 +8103,8 @@ mod tests {
     }
 
     /// **One overflow warning per parked repair answer**, not one per dropped
-    /// frame: the loop collects what went and logs once with the count and a
-    /// bounded sample of the dropped targets.
+    /// frame: the drop account keeps the count and a bounded sample of what
+    /// went, and logs once for the whole answer.
     #[test]
     fn a_parked_repair_answer_logs_one_overflow_line() {
         let _held = crate::log_capture::capture();
@@ -8109,6 +8138,50 @@ mod tests {
             .collect();
         assert_eq!(lines.len(), 1, "one summary line for the whole answer: {lines:?}");
         assert!(lines[0].contains("dropped 1"), "the line names the count: {lines:?}");
+    }
+
+    /// **The drop account is bounded**: an answer overflowing by several
+    /// frames logs one line naming the first three targets and the rest as a
+    /// count, rather than holding every evicted value until the loop ends.
+    #[test]
+    fn a_parked_repair_answer_overflow_keeps_a_bounded_sample() {
+        let _held = crate::log_capture::capture();
+        let (bridge, _rx) = bridge();
+        park(&bridge);
+        let frames: Vec<Value> = (0..PARKED_RING + 5)
+            .map(|at| {
+                json!({
+                    "seq": at + 1,
+                    "update": { "notice": {
+                        "key": seat()["session"],
+                        "id": format!("n{at}"),
+                        "severity": "info",
+                        "text": "a line",
+                    } },
+                })
+            })
+            .collect();
+        sent(
+            &bridge,
+            json!({
+                "kind": "seat_frames",
+                "slot": slot(),
+                "epoch": "occ",
+                "frames": frames,
+            }),
+        );
+        let lines: Vec<String> = crate::log_capture::lines()
+            .into_iter()
+            .filter(|line| line.contains("bridge_parked_ring_full"))
+            .collect();
+        assert_eq!(lines.len(), 1, "one summary line for the whole answer: {lines:?}");
+        assert!(lines[0].contains("dropped 5"), "the line names the total: {lines:?}");
+        assert!(lines[0].contains("(+2 more)"), "only a sample is named: {lines:?}");
+        assert_eq!(
+            lines[0].matches("update notice").count(),
+            3,
+            "the sample is bounded to three targets: {lines:?}",
+        );
     }
 
     /// Answer one attach the stub heard, as the server's `ok` reply naming
