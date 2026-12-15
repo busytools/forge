@@ -1911,10 +1911,12 @@ impl Bridge {
     /// The page is behind: hand it what the park would have handed it.
     ///
     /// **`flush_parked` goes first once reconcile runs**, and the frames it
-    /// hands back are the stream-only ones: a released seat, a dock's ending,
-    /// a dictation's close are frames the records do not rebuild, and a
-    /// reconcile without them would be the drop rule 25 forbids. On a visible
-    /// beat the resume anchors precede this call (see [`Self::heartbeat`]).
+    /// hands back are the ones no record rebuilds: stream-only frames (a
+    /// released seat, a dock's ending, a dictation's close), non-seat
+    /// snapshots, and a repair answer's unfolded updates - see
+    /// [`Self::flush_parked`]. A reconcile without them would be the drop rule
+    /// 25 forbids. On a visible beat the resume anchors precede this call (see
+    /// [`Self::heartbeat`]).
     ///
     /// **Then the seat the page is drawing, and no other** (#2944). A seat's
     /// record is replayed as the snapshot the core would have carried, its
