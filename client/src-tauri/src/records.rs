@@ -338,7 +338,8 @@ pub(crate) fn variant_name(update: &Value) -> Option<&str> {
 /// the queue empty here, but the page-only `queue_ended` ending line it draws
 /// is not rebuilt by the snapshot; `mcp_operation_error` is a moment the page
 /// folds from the frame itself, and a snapshot resets it to null. Both park
-/// unnumbered and reach the page.
+/// unnumbered and reach the page. The separate `bridge::rebuilt_by_records`
+/// names only the park's chat case, not this set.
 pub(crate) fn rebuilt_by_record(update: &Value) -> bool {
     matches!(
         variant_name(update),

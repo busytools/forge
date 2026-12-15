@@ -3013,10 +3013,10 @@ fn occupant_of(update: &Value) -> Option<String> {
 /// well as the record, so a park that ate it would lose the row from the pile
 /// a reader is looking at.
 ///
-/// **This names only the chat case.** The other rebuilt frames are matched in
-/// `Bridge::forward_locked`'s park branch: a held seat's `snapshot` and the
-/// record-folded frames of a `seat_frames` repair answer (see
-/// `records::rebuilt_by_record`).
+/// **This names only the chat case, not `records::rebuilt_by_record`.** The
+/// other rebuilt frames are matched in `Bridge::forward_locked`'s park branch:
+/// a held seat's `snapshot` and the record-rebuilt frames of a `seat_frames`
+/// repair answer (see `records::rebuilt_by_record`).
 fn rebuilt_by_records(message: &Value) -> bool {
     message.get("kind").and_then(Value::as_str) == Some("update")
         && message
