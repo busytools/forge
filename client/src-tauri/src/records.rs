@@ -128,13 +128,48 @@ impl Records {
     /// answer, which the shell's catch-up beat counts as that seat's read
     /// (see `Bridge`'s snapshot arm).
     pub fn snapshot(&mut self, subject: &Value, data: Value) -> bool {
+        self.snapshot_reset(subject, data).0
+    }
+
+    /// A snapshot for a subject this side reads, answering `(written,
+    /// restarted)`.
+    ///
+    /// **`restarted` marks a seat record the answer restarted**: a previous
+    /// record was held for the seat and the new one either changed the
+    /// header's occupant (`header.session_id`, missing and null both read as
+    /// none) or lowered its numeric `header.seq`. A same-occupant restart and
+    /// a replacement record both land this way, so the page treats the
+    /// snapshot as fresh authority instead of a stale answer behind its
+    /// stream. The first snapshot for a seat, a non-seat subject and a normal
+    /// advance are not restarts.
+    pub fn snapshot_reset(&mut self, subject: &Value, data: Value) -> (bool, bool) {
         let key = subject_key(subject);
         if key.is_empty() || (subject.get("session").is_none() && key != "home") {
-            return false;
+            return (false, false);
         }
         let seat = subject.get("session").is_some();
+        let restarted = seat && self.restarted(&key, &data);
         self.subjects.insert(key, Held::Ready(data));
-        seat
+        (seat, restarted)
+    }
+
+    /// Whether `next` restarts the seat record held under `key`.
+    fn restarted(&self, key: &str, next: &Value) -> bool {
+        let Some(Held::Ready(previous)) = self.subjects.get(key) else {
+            return false;
+        };
+        let previous_epoch = previous.pointer("/header/session_id").and_then(Value::as_str);
+        let next_epoch = next.pointer("/header/session_id").and_then(Value::as_str);
+        if previous_epoch != next_epoch {
+            return true;
+        }
+        matches!(
+            (
+                previous.pointer("/header/seq").and_then(Value::as_u64),
+                next.pointer("/header/seq").and_then(Value::as_u64),
+            ),
+            (Some(old), Some(new)) if new < old
+        )
     }
 
     /// A subscribe the core refused: the seat answers "refused" so a page
@@ -1232,6 +1267,67 @@ mod tests {
 
         records.snapshot(&seat(), record());
         assert!(records.read(key()).is_some(), "a seat's record is the mirror's own");
+    }
+
+    /// **A snapshot that restarts a seat's stream is flagged.** A held seat
+    /// whose answer lowered the folded count or changed occupant is a fresh
+    /// run the page must treat as authority; the first snapshot, a non-seat
+    /// subject and a normal advance are not.
+    #[test]
+    fn snapshot_reset_flags_a_restarted_seat_record() {
+        let mut records = Records::new();
+        let first = json!({ "header": { "session_id": "a", "seq": 5 } });
+        assert_eq!(
+            records.snapshot_reset(&seat(), first),
+            (true, false),
+            "the first snapshot is not a restart"
+        );
+
+        let ahead = json!({ "header": { "session_id": "a", "seq": 8 } });
+        assert_eq!(
+            records.snapshot_reset(&seat(), ahead),
+            (true, false),
+            "a normal advance is not a restart"
+        );
+
+        let lower = json!({ "header": { "session_id": "a", "seq": 3 } });
+        assert_eq!(
+            records.snapshot_reset(&seat(), lower),
+            (true, true),
+            "a lowered count is a restart"
+        );
+
+        let changed = json!({ "header": { "session_id": "b", "seq": 9 } });
+        assert_eq!(
+            records.snapshot_reset(&seat(), changed),
+            (true, true),
+            "a changed epoch is a restart"
+        );
+
+        let absent = json!({ "header": { "seq": 10 } });
+        assert_eq!(
+            records.snapshot_reset(&seat(), absent),
+            (true, true),
+            "a missing epoch reads as none and differs from the held one"
+        );
+
+        let null = json!({ "header": { "session_id": null, "seq": 11 } });
+        assert_eq!(
+            records.snapshot_reset(&seat(), null),
+            (true, false),
+            "missing and null are the same None epoch"
+        );
+
+        assert_eq!(
+            records.snapshot_reset(&json!("home"), json!({ "header": { "seq": 5 } })),
+            (false, false),
+            "a non-seat subject never restarts"
+        );
+        assert_eq!(
+            records.snapshot_reset(&json!("home"), json!({ "header": { "seq": 1 } })),
+            (false, false),
+            "a lowered non-seat count is not a restart either"
+        );
     }
 
     /// A snapshot is what a reader gets, and a seat update patches it in

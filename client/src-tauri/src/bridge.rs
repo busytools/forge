@@ -2314,7 +2314,7 @@ impl Bridge {
                 // **Any answer ends the retry**: the seat has spoken, whether
                 // this snapshot is the catch-up's or a live read's.
                 state.catch_up_failed.remove(&key);
-                let seat_written = state.records.snapshot(subject, data);
+                let (seat_written, restarted) = state.records.snapshot_reset(subject, data);
                 // **Every whole read's answer is that beat's read.** The
                 // page's own ask, a reconnect's re-subscribe and a
                 // replacement read all answer here, never through
@@ -2342,8 +2342,13 @@ impl Bridge {
                 // page cannot see the raw length - this half parsed it - so
                 // the size and the parse travel beside the frame.
                 let mut frame = message;
-                if catch_up && let Some(object) = frame.as_object_mut() {
-                    object.insert("reconciled".to_owned(), json!(true));
+                if let Some(object) = frame.as_object_mut() {
+                    if catch_up {
+                        object.insert("reconciled".to_owned(), json!(true));
+                    }
+                    if restarted {
+                        object.insert("restarted".to_owned(), json!(true));
+                    }
                 }
                 self.forward(&frame, Some((bytes, parse_ms)));
                 // **The home roster is where an ask is announced.** A page
@@ -3685,6 +3690,60 @@ mod tests {
         };
         assert_eq!(seen["kind"], "something_new");
         assert_eq!(seen["payload"]["a"], json!(1));
+    }
+
+    /// **A snapshot that restarted the seat's record is marked for the page.**
+    /// A lowered count or changed occupant is a fresh run, not a stale answer
+    /// behind the page's stream; a normal advance is left as it was.
+    #[tokio::test]
+    async fn a_restarted_seat_snapshot_is_forwarded_marked() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 5 },
+                "conversation": { "turns": [] },
+            })),
+        );
+        let first = event(&mut rx, is_inbound_kind("snapshot")).await;
+        let ClientEvent::Inbound(first) = first else { unreachable!("filtered to inbound") };
+        assert!(first.get("restarted").is_none(), "the first snapshot is no restart: {first}");
+
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 9 },
+                "conversation": { "turns": [] },
+            })),
+        );
+        let ahead = event(&mut rx, is_inbound_kind("snapshot")).await;
+        let ClientEvent::Inbound(ahead) = ahead else { unreachable!("filtered to inbound") };
+        assert!(ahead.get("restarted").is_none(), "a normal advance is not marked: {ahead}");
+
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 4 },
+                "conversation": { "turns": [] },
+            })),
+        );
+        let lower = event(&mut rx, is_inbound_kind("snapshot")).await;
+        let ClientEvent::Inbound(lower) = lower else { unreachable!("filtered to inbound") };
+        assert_eq!(lower["restarted"], json!(true), "a lowered count is marked: {lower}");
+
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "next", "seq": 10 },
+                "conversation": { "turns": [] },
+            })),
+        );
+        let epoch = event(&mut rx, is_inbound_kind("snapshot")).await;
+        let ClientEvent::Inbound(epoch) = epoch else { unreachable!("filtered to inbound") };
+        assert_eq!(epoch["restarted"], json!(true), "a changed epoch is marked: {epoch}");
     }
 
     /// **The forward half runs under a state guard the caller holds.** The
