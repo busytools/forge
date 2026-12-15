@@ -302,6 +302,17 @@ struct State {
     /// since the bridge was last fresh. The resume anchors are owed once one
     /// has, because the page's stream numbering skipped those numbers.
     stream_gap: bool,
+    /// Held seat keys whose snapshot was withheld from a parked page since
+    /// the record last handed the page a copy.
+    ///
+    /// **A withheld snapshot is a whole read that never reached the page.**
+    /// A seat whose stored record still exceeds [`CATCH_UP_BOUND_BYTES`] must
+    /// be read on return rather than handed over, and the last-read stamp
+    /// cannot skip that read: the answer that stamped it was the one
+    /// withheld, so its beat would rate-limit the return into never
+    /// delivering. Cleared by a fresh forward, a catch-up hand-off, connect,
+    /// an open socket, or the watch's release.
+    withheld_snapshots: HashSet<String>,
     /// Seats with a fresh read in flight that no snapshot has answered yet.
     ///
     /// **Two kinds of read hold it**: a REPLACES frame's, and an over-bound
@@ -532,6 +543,7 @@ impl Bridge {
                 suppressed: 0,
                 parked: VecDeque::new(),
                 stream_gap: false,
+                withheld_snapshots: HashSet::new(),
                 refreshing: HashSet::new(),
                 page_asks: HashMap::new(),
                 catch_up_failed: HashSet::new(),
@@ -1022,6 +1034,7 @@ impl Bridge {
             state.suppressed = 0;
             // A new page instance has no stream state to re-anchor.
             state.stream_gap = false;
+            state.withheld_snapshots.clear();
             state.refreshing.clear();
             state.page_asks.clear();
             state.catch_up_failed.clear();
@@ -1071,6 +1084,7 @@ impl Bridge {
                 state.records.release(&key);
                 state.behind.remove(&key);
                 state.catch_up_reads.remove(&key);
+                state.withheld_snapshots.remove(&key);
             }
             wanted
         };
@@ -1214,6 +1228,7 @@ impl Bridge {
             state.behind.remove(&key);
             state.catch_up_failed.remove(&key);
             state.catch_up_reads.remove(&key);
+            state.withheld_snapshots.remove(&key);
         }
         if let Some(socket) = &state.socket {
             socket.unsubscribe(what.clone());
@@ -1405,6 +1420,7 @@ impl Bridge {
         state.behind.remove(&key);
         state.catch_up_failed.remove(&key);
         state.catch_up_reads.remove(&key);
+        state.withheld_snapshots.remove(&key);
         // **The socket gives back the wire's count.** A relist raises it
         // above this side's readers, so looping the readers would leave a
         // subscription and its work-watch hold standing.
@@ -1934,6 +1950,7 @@ impl Bridge {
             if state.page_asks.contains_key(key) {
                 state.behind.remove(key);
                 state.catch_up_failed.remove(key);
+                state.withheld_snapshots.remove(key);
                 // **The mark the page's answer must not wear.** A catch-up
                 // read left pending by a refusal would otherwise stamp the
                 // page's own answer as `reconciled`, a landing the page did
@@ -1963,9 +1980,11 @@ impl Bridge {
             // has not moved since the last one - the page's copy is current
             // and the encode would say what it already holds.
             let moved = state.records.moved(key);
-            let due = state.catch_up_reads.get(key).is_none_or(|last| {
-                moved > last.folds && last.at.elapsed() >= state.catch_up_interval
-            });
+            let withheld = state.withheld_snapshots.remove(key);
+            let due = withheld
+                || state.catch_up_reads.get(key).is_none_or(|last| {
+                    moved > last.folds && last.at.elapsed() >= state.catch_up_interval
+                });
             if !due {
                 // No read goes, so nothing answers: the coalescing mark and
                 // the catch-up flag go with it rather than marking a later
@@ -2024,6 +2043,7 @@ impl Bridge {
         let bytes = serde_json::to_vec(&snapshot).map_or(0, |raw| raw.len());
         state.behind.remove(key);
         state.catch_up_failed.remove(key);
+        state.withheld_snapshots.remove(key);
         self.emit(ClientEvent::Inbound(snapshot));
         self.emit(ClientEvent::Framed {
             subject: what,
@@ -2197,6 +2217,7 @@ impl Bridge {
                 // The reopen's reads are the page's own again, so the
                 // catch-up beat starts over with them.
                 state.catch_up_reads.clear();
+                state.withheld_snapshots.clear();
                 // The reopen re-subscribed every held subject, so a
                 // replacement mark from before it is spent.
                 state.replace_for.clear();
@@ -2731,17 +2752,24 @@ impl Bridge {
             // **A held seat's snapshot is rebuilt by its folded record and the
             // catch-up.** Parking it would flush a pre-resume record after the
             // resume anchors; withholding it forces the anchors and lets the
-            // catch-up hand the record to the shown seat.
-            let seat_snapshot = kind == "snapshot"
-                && message
-                    .get("subject")
-                    .filter(|subject| subject.get("session").is_some())
-                    .map(records::subject_key)
-                    .is_some_and(|key| state.held.contains_key(&key));
+            // catch-up hand the record to the shown seat, and the key stays
+            // marked so an over-bound record is read on return rather than
+            // skipped by the stamp this withheld answer left.
+            let seat_snapshot_key = (kind == "snapshot")
+                .then(|| {
+                    message
+                        .get("subject")
+                        .filter(|subject| subject.get("session").is_some())
+                        .map(records::subject_key)
+                        .filter(|key| state.held.contains_key(key))
+                })
+                .flatten();
+            let seat_snapshot = seat_snapshot_key.is_some();
             if numbered || kind == "seat_frames" || seat_snapshot {
                 state.stream_gap = true;
             }
-            if seat_snapshot {
+            if let Some(key) = seat_snapshot_key {
+                state.withheld_snapshots.insert(key);
                 return;
             }
             if kind == "seat_frames" {
@@ -2787,6 +2815,12 @@ impl Bridge {
             }
             Self::park_frame(state, parked);
             return;
+        }
+        if message.get("kind").and_then(Value::as_str) == Some("snapshot")
+            && let Some(subject) =
+                message.get("subject").filter(|subject| subject.get("session").is_some())
+        {
+            state.withheld_snapshots.remove(&records::subject_key(subject));
         }
         self.emit(ClientEvent::Inbound(message.clone()));
         // **A forwarded frame's own facts (#2513).** The page cannot see the
@@ -4235,6 +4269,72 @@ mod tests {
             reads_of(&heard, &seat()),
             0,
             "a second read inside the beat is the storm the interval bounds: {heard:?}",
+        );
+    }
+
+    /// **A withheld snapshot forces the return's catch-up read even inside
+    /// the beat.** The over-bound record's whole-read answer was withheld
+    /// from the parked page and stamped the beat at its arrival; without the
+    /// mark that return sees nothing moved and skips the read the page is
+    /// owed.
+    #[tokio::test]
+    async fn a_withheld_snapshot_forces_the_over_bound_catch_up_read() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        bridge.lock().catch_up_interval = Duration::from_secs(3600);
+        let key = records::subject_key(&seat());
+
+        park(&bridge);
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        assert!(inbound_frames(&mut rx).is_empty(), "the parked seat snapshot is withheld");
+        {
+            let state = bridge.lock();
+            assert!(
+                state.withheld_snapshots.contains(&key),
+                "the withheld snapshot is marked for the return",
+            );
+            assert!(state.parked.is_empty(), "it is withheld, not parked");
+            assert!(state.stream_gap, "the withheld snapshot owes anchors");
+            assert!(
+                state.catch_up_reads.contains_key(&key),
+                "precondition: the parked answer stamped the beat",
+            );
+        }
+
+        bridge.heartbeat(Some(true));
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(
+            reads_of(&heard, &seat()),
+            1,
+            "the withheld snapshot forces the over-bound catch-up read: {heard:?}",
+        );
+        assert!(
+            !bridge.lock().withheld_snapshots.contains(&key),
+            "the read spends the withheld mark",
+        );
+
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "context": { "percent": 0.1 } },
+                "conversation": { "turns": [], "cursor": "caught" },
+            })),
+        );
+        let ClientEvent::Inbound(caught) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(caught["reconciled"], json!(true), "the answer lands as the catch-up");
+        assert_eq!(
+            caught["data"]["conversation"]["cursor"],
+            json!("caught"),
+            "the read's answer is delivered",
         );
     }
 
@@ -5799,11 +5899,16 @@ mod tests {
             })),
         );
         assert!(inbound_frames(&mut rx).is_empty(), "a parked seat snapshot is not emitted");
+        let key = records::subject_key(&seat());
         {
             let state = bridge.lock();
             assert_eq!(state.suppressed, 1, "the parked snapshot was counted");
             assert!(state.parked.is_empty(), "the seat snapshot is withheld, not parked");
             assert!(state.stream_gap, "the withheld snapshot owes resume anchors");
+            assert!(
+                state.withheld_snapshots.contains(&key),
+                "the withheld snapshot is marked for the return",
+            );
         }
 
         bridge.heartbeat(Some(true));
@@ -5819,10 +5924,18 @@ mod tests {
         assert_eq!(seats[0]["seq"], json!(4), "the folded record carries the withheld snapshot");
         assert_eq!(inbound[1]["subject"], seat());
         assert_eq!(inbound[1]["reconciled"], json!(true));
+        assert!(
+            inbound[1].get("restarted").is_none(),
+            "the hand-off is the record, not a restart mark: {inbound:?}",
+        );
         assert_eq!(
             inbound[1]["data"]["header"]["context"]["percent"],
             json!(0.9),
             "the catch-up carries the record the withheld snapshot seeded: {inbound:?}",
+        );
+        assert!(
+            !bridge.lock().withheld_snapshots.contains(&key),
+            "the hand-off spends the withheld mark",
         );
     }
 
