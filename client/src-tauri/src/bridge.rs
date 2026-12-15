@@ -300,7 +300,7 @@ struct State {
     /// this beside the pulse's age.
     visible: bool,
     suppressed: u64,
-    /// Frames the records do not rebuild, held while the page is parked.
+    /// Frames the park kept back, held while the page is parked.
     ///
     /// **Drained by a hidden beat's flush, the reconcile on return, a
     /// `Status::Open`, or a fresh `connect`.** No parked `update` envelope
@@ -1900,19 +1900,19 @@ impl Bridge {
     /// is a non-blocking send, so holding the lock across it costs nothing.
     ///
     /// **A hidden page is owed this much and nothing else.** The ring holds
-    /// every frame the records do not rebuild, while a seat's chat, a held
-    /// seat's snapshot and the record-folded frames of a `seat_frames` repair
-    /// answer are withheld: what it does hold is stream-only frames (a
-    /// released seat, a dock's ending, a dictation's close), non-seat
-    /// snapshots, non-seat patch and error frames, unsequenced updates
-    /// (`voice_audio` and the like), the repair answer's unfolded frames as
-    /// unnumbered updates, and non-chat numbered updates with their envelope
-    /// `seq` stripped. It goes back on
-    /// each hidden beat, which is the page's proof that it runs, so a
-    /// read-aloud behind a hidden window plays at the beat's cadence rather
-    /// than live - and the ring's cap drops the oldest on overflow, so a long
-    /// hidden spell can lose its first frames. What waits for the return is
-    /// the record hand-off and the resume anchors.
+    /// what the park kept back, while a seat's chat frames, a held seat's
+    /// snapshot and the record-folded frames of a `seat_frames` repair answer
+    /// are withheld: it holds stream-only frames (a released seat, a dock's
+    /// ending, a dictation's close), non-seat snapshots, patch and error
+    /// frames (all of them, a seat's included - a seat's patch is folded into
+    /// the record and still parked here), unsequenced updates (`voice_audio`
+    /// and the like), the repair answer's unfolded frames as unnumbered
+    /// updates, and non-chat numbered updates with their envelope `seq`
+    /// stripped. It goes back on each hidden beat, which is the page's proof
+    /// that it runs, so a read-aloud behind a hidden window plays at the
+    /// beat's cadence rather than live - and the ring's cap drops the oldest
+    /// on overflow, so a long hidden spell can lose its first frames. What
+    /// waits for the return is the record hand-off and the resume anchors.
     fn flush_parked(&self) {
         let mut state = self.lock();
         while let Some(message) = state.parked.pop_front() {
@@ -1923,10 +1923,10 @@ impl Bridge {
     /// The page is behind: hand it what the park would have handed it.
     ///
     /// **`flush_parked` goes first once reconcile runs**, and the frames it
-    /// hands back are the ones no record rebuilds: stream-only frames (a
-    /// released seat, a dock's ending, a dictation's close), non-seat
-    /// snapshots, non-seat patch and error frames, unsequenced updates parked
-    /// in the ring (`voice_audio` like any other), the repair answer's
+    /// hands back are what the park kept back: stream-only frames (a released
+    /// seat, a dock's ending, a dictation's close), non-seat snapshots, patch
+    /// and error frames (all of them, a seat's included), unsequenced updates
+    /// parked in the ring (`voice_audio` like any other), the repair answer's
     /// unfolded frames as unnumbered updates, and non-chat numbered updates
     /// parked with their envelope `seq` stripped - see [`Self::flush_parked`].
     /// A reconcile without them would be the drop rule 25 forbids. On a
