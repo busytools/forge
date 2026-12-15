@@ -92,10 +92,12 @@ interface StreamState {
    */
   seenThrough: number;
   /**
-   * The next number a live anchor named for this epoch, or `null`.
+   * The next number a live anchor or fresh answer named for this epoch, or
+   * `null`.
    *
    * **A snapshot answer behind the floor predates the anchor** and must not
-   * rewind the anchored expectation when no ask mark judges it.
+   * rewind the anchored expectation when no ask mark judges it. It is on the
+   * same next-owed `header.seq` scale as the anchor's `seq`.
    */
   floor: number | null;
   /**

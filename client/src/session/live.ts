@@ -213,14 +213,19 @@ interface Seat {
    */
   lastSeq: number;
   /**
-   * The lowest next-owed number (`header.seq` scale) an answer may name for
-   * this epoch, or `null` when no anchor or fresh answer established one.
+   * The lowest next-owed number (`header.seq` scale) the last anchor or
+   * fresh answer established for this epoch, or `null` when no floor is
+   * held. It is on the same next-owed scale as the ordering gate's own
+   * `floor`.
    *
    * **A snapshot whose next-owed `seq` is below this predates the anchor**
    * and is dropped rather than rewinding `lastSeq` or owing a range for
    * numbers the anchor already accounts for. An anchor sets it to
-   * `anchor.seq`, the same next-owed scale the ordering gate's own `floor`
-   * holds.
+   * `anchor.seq`; a fresh answer sets it to its own `seq` (or `null` when
+   * the answer carries none); and a stale-wire catch-up record replaces it
+   * with the record's `seq` when that number is at or above the floor (or
+   * no floor is held). A numbered seal, an occupant-changing snapshot or a
+   * `seat_range` refusal clears it to null.
    */
   floor: number | null;
   /**
