@@ -2432,27 +2432,58 @@ pub async fn encode_seat_patch(state: &TransportState, slot: &SessionSlot) -> Re
     let base_error = diff_base_error(None, held.base_error.as_deref());
     let diff = scan_content(&held.cwd, &held.diff, base, None, base_error).await;
     let branch = work_from_scan(&held.diff, &held.cwd).branch.unwrap_or_default();
-    let views = surface.reviews(slot.project(), &branch);
+    let reviews = seat_reviews_wire(surface, slot, &held, &diff, &branch, None).await;
+    let tree_reviews = seat_tree_reviews_wire(state, slot).await;
+    let resume_sessions = seat_resume_sessions_wire(surface, slot).await;
+    let composer = seat_composer_wire(state, surface, slot);
+    Ok(serde_json::json!({
+        "composer": composer,
+        "reviews": reviews,
+        "tree_reviews": tree_reviews,
+        "resume_sessions": resume_sessions,
+        "diff": diff,
+    }))
+}
+
+/// The seat's branch reviews, with each thread placed against the content
+/// read and the whole files its anchors needed.
+async fn seat_reviews_wire(
+    surface: &ViewSurface,
+    slot: &SessionSlot,
+    held: &forge_workspace::work::WorkSnapshot,
+    diff: &DiffContent,
+    branch: &str,
+    base_ref: Option<&str>,
+) -> ReviewsWire {
+    let views = surface.reviews(slot.project(), branch);
     let whole = match &views.threads {
         Ok(threads) => {
             whole_files_for(
                 &held.cwd,
                 surface.document_max_bytes(),
                 threads,
-                &diff,
+                diff,
                 held.diff.default_branch.as_deref(),
-                None,
+                base_ref,
             )
             .await
         }
         Err(_) => WholeFiles::new(),
     };
-    let reviews = ReviewsWire {
+    ReviewsWire {
         threads: ReadWire::from(views.threads.map(|threads| {
-            reviewed_threads(threads, &diff, held.diff.default_branch.as_deref(), &whole)
+            reviewed_threads(threads, diff, held.diff.default_branch.as_deref(), &whole)
         })),
         reviews: ReadWire::from(views.reviews),
-    };
+    }
+}
+
+/// The seat's tree-scope reviews, read off the reactor like the file walks.
+///
+/// Zero tree threads means zero reads. A panicked read answers `Err`, so the
+/// record and the patch draw the failure as itself rather than as an empty
+/// review.
+async fn seat_tree_reviews_wire(state: &TransportState, slot: &SessionSlot) -> ReviewsWire {
     let tree_reviews = {
         let surface = std::sync::Arc::clone(&state.surface);
         let seat = slot.clone();
@@ -2462,7 +2493,7 @@ pub async fn encode_seat_patch(state: &TransportState, slot: &SessionSlot) -> Re
                     event_name = "tree_reviews_read_failed",
                     %error,
                     slot = %slot.display(),
-                    "the seat-tree review read did not finish; the patch carries the failure",
+                    "the seat-tree review read did not finish; the tree reviews answer the failure",
                 );
                 let why = "the seat tree's reviews could not be read".to_owned();
                 crate::surface::reviews::TreeReviewsView {
@@ -2473,7 +2504,7 @@ pub async fn encode_seat_patch(state: &TransportState, slot: &SessionSlot) -> Re
             },
         )
     };
-    let tree_reviews = ReviewsWire {
+    ReviewsWire {
         threads: ReadWire::from(tree_reviews.threads.map(|threads| {
             threads
                 .into_iter()
@@ -2484,42 +2515,48 @@ pub async fn encode_seat_patch(state: &TransportState, slot: &SessionSlot) -> Re
                 .collect()
         })),
         reviews: ReadWire::from(tree_reviews.reviews),
-    };
-    let resume_sessions: Vec<ResumableSessionWire> = surface
+    }
+}
+
+/// `/resume`'s list, on the record with the composer's other sources.
+async fn seat_resume_sessions_wire(
+    surface: &ViewSurface,
+    slot: &SessionSlot,
+) -> Vec<ResumableSessionWire> {
+    surface
         .resumable_sessions(slot)
         .await
         .into_iter()
         .map(|info| ResumableSessionWire { session_id: info.session_id, summary: info.summary })
-        .collect();
-    let composer = {
-        let live = crate::live::Live::lock(&state.live).snapshot();
-        let composer = &live.composer;
-        ComposerWire {
-            machine: crate::surface::machine_turn(
-                surface.handoff_in_flight(slot),
-                composer.compacting(slot),
-            ),
-            bind: surface.dictate_bind().label().to_owned(),
-            mode: surface.dictate_mode().label().to_owned(),
-            notice: composer.landed(slot).map(|landed| {
-                serde_json::json!({
-                    "kind": "landed",
-                    "text": landed.text,
-                    "truncated": landed.truncated,
-                    "generation": landed.generation,
-                    "carried": true,
-                    "surface": landed.surface,
-                })
-            }),
-        }
-    };
-    Ok(serde_json::json!({
-        "composer": composer,
-        "reviews": reviews,
-        "tree_reviews": tree_reviews,
-        "resume_sessions": resume_sessions,
-        "diff": diff,
-    }))
+        .collect()
+}
+
+/// The composer's resolved facts and the landed dictation it re-hands.
+fn seat_composer_wire(
+    state: &TransportState,
+    surface: &ViewSurface,
+    slot: &SessionSlot,
+) -> ComposerWire {
+    let live = crate::live::Live::lock(&state.live).snapshot();
+    let composer = &live.composer;
+    ComposerWire {
+        machine: crate::surface::machine_turn(
+            surface.handoff_in_flight(slot),
+            composer.compacting(slot),
+        ),
+        bind: surface.dictate_bind().label().to_owned(),
+        mode: surface.dictate_mode().label().to_owned(),
+        notice: composer.landed(slot).map(|landed| {
+            serde_json::json!({
+                "kind": "landed",
+                "text": landed.text,
+                "truncated": landed.truncated,
+                "generation": landed.generation,
+                "carried": true,
+                "surface": landed.surface,
+            })
+        }),
+    }
 }
 
 /// [`encode_subject`], carrying the session's own open timings.
@@ -3401,52 +3438,17 @@ async fn session(
     let git = git_work_view(&held.diff, row_base, row_base_error);
     let branch = work.branch.clone().unwrap_or_default();
     let at = std::time::Instant::now();
-    let reviews = surface.reviews(slot.project(), &branch);
     // The whole files for anchors the bounded content cannot place: read
     // only for a comment this record's own diff carries the file of, and
-    // zero reads when every anchor sits inside its hunks.
-    let whole = match &reviews.threads {
-        Ok(threads) => {
-            whole_files_for(
-                &held.cwd,
-                surface.document_max_bytes(),
-                threads,
-                &diff,
-                held.diff.default_branch.as_deref(),
-                // The sha this diff was pinned to, when the read refreshed and
-                // pinned one; the name stands in when it did not.
-                base_ref,
-            )
-            .await
-        }
-        Err(_) => WholeFiles::new(),
-    };
+    // zero reads when every anchor sits inside its hunks. The sha this diff
+    // was pinned to stands in when the read refreshed and pinned one; the
+    // name stands in when it did not.
+    let reviews = seat_reviews_wire(surface, slot, &held, &diff, &branch, base_ref).await;
     timings.reviews_ms = slice_ms(at);
     // The seat's tree half, placed against the working files: the reads
     // are files off disk, so they run off the reactor like the walk below.
-    // Zero tree threads means zero reads. A panicked read answers Err, so
-    // the page draws the failure as itself rather than as an empty review.
     let at = std::time::Instant::now();
-    let tree_reviews = {
-        let surface = std::sync::Arc::clone(&state.surface);
-        let seat = slot.clone();
-        tokio::task::spawn_blocking(move || surface.tree_reviews(&seat)).await.unwrap_or_else(
-            |error| {
-                tracing::warn!(
-                    event_name = "tree_reviews_read_failed",
-                    %error,
-                    slot = %slot.display(),
-                    "the seat-tree review read did not finish; the record answers the failure",
-                );
-                let why = "the seat tree's reviews could not be read".to_owned();
-                crate::surface::reviews::TreeReviewsView {
-                    scope: forge_primitives::review::tree_scope_ref(slot),
-                    threads: Err(why.clone()),
-                    reviews: Err(why),
-                }
-            },
-        )
-    };
+    let tree_reviews = seat_tree_reviews_wire(state, slot).await;
     timings.tree_reviews_ms = slice_ms(at);
     let at = std::time::Instant::now();
     let state_at = surface.session(slot, cwd);
@@ -3478,12 +3480,7 @@ async fn session(
     // filesystem work both ways, so it is timed like the other reads and kept
     // out of the tail slice.
     let resume_at = std::time::Instant::now();
-    let resume_sessions = surface
-        .resumable_sessions(slot)
-        .await
-        .into_iter()
-        .map(|info| ResumableSessionWire { session_id: info.session_id, summary: info.summary })
-        .collect();
+    let resume_sessions = seat_resume_sessions_wire(surface, slot).await;
     timings.resume_ms = slice_ms(resume_at);
 
     let wire = SessionWire {
@@ -3519,24 +3516,8 @@ async fn session(
             engine: header.engine,
             turn_in_flight: header.turn_in_flight,
         },
-        reviews: ReviewsWire {
-            threads: ReadWire::from(reviews.threads.map(|threads| {
-                reviewed_threads(threads, &diff, held.diff.default_branch.as_deref(), &whole)
-            })),
-            reviews: ReadWire::from(reviews.reviews),
-        },
-        tree_reviews: ReviewsWire {
-            threads: ReadWire::from(tree_reviews.threads.map(|threads| {
-                threads
-                    .into_iter()
-                    .map(|held| ReviewedThreadWire {
-                        thread: held.thread,
-                        resolution: held.placement.map(placement_wire),
-                    })
-                    .collect()
-            })),
-            reviews: ReadWire::from(tree_reviews.reviews),
-        },
+        reviews,
+        tree_reviews,
         state: SessionStateWire {
             slot: state_at.slot,
             scan_cwd: state_at.scan_cwd,
@@ -3544,28 +3525,7 @@ async fn session(
             queue_ended: state_at.queue_ended,
             voice_listeners: state_at.voice_listeners,
         },
-        composer: {
-            let live = crate::live::Live::lock(&state.live).snapshot();
-            let composer = &live.composer;
-            ComposerWire {
-                machine: crate::surface::machine_turn(
-                    surface.handoff_in_flight(slot),
-                    composer.compacting(slot),
-                ),
-                bind: surface.dictate_bind().label().to_owned(),
-                mode: surface.dictate_mode().label().to_owned(),
-                notice: composer.landed(slot).map(|landed| {
-                    serde_json::json!({
-                        "kind": "landed",
-                        "text": landed.text,
-                        "truncated": landed.truncated,
-                        "generation": landed.generation,
-                        "carried": true,
-                        "surface": landed.surface,
-                    })
-                }),
-            }
-        },
+        composer: seat_composer_wire(state, surface, slot),
         work,
         git,
         pr: held.diff.pr,
@@ -6467,6 +6427,84 @@ mod tests {
         state
     }
 
+    /// [`fixture_state`] with every field a seat patch carries populated: a
+    /// branch review thread, a tree-scope review thread, a resumable session
+    /// and a landed composer notice, so the lockstep test pins real values in
+    /// all five fields rather than an empty shape.
+    async fn fixture_state_patch_seeded(root: &Path) -> TransportState {
+        let state = fixture_state_seeded(root, |fleet| {
+            let thread = |id: &str, path: &str, text: &str| {
+                forge_primitives::review::ReviewThread {
+                    id: id.to_owned(),
+                    anchor: forge_primitives::review::ReviewAnchor {
+                        path: path.to_owned(),
+                        side: forge_primitives::review::ReviewSide::New,
+                        line: 1,
+                        content_hash: forge_workspace::env::git_diff::resolver::anchor_hash(text),
+                        context: Vec::new(),
+                        base_ref: "main".to_owned(),
+                    },
+                    comments: vec![forge_primitives::review::ReviewComment {
+                        author: forge_primitives::review::ReviewAuthor::User,
+                        text: "c".to_owned(),
+                        at: "2026-01-01T00:00:00Z".to_owned(),
+                        review_id: None,
+                    }],
+                    status: forge_primitives::review::ReviewStatus::Open,
+                    created_at: "2026-01-01T00:00:00Z".to_owned(),
+                    updated_at: "2026-01-01T00:00:00Z".to_owned(),
+                    commit: None,
+                }
+            };
+            assert!(
+                fleet.workspace().upsert_review_thread(
+                    "proj",
+                    "worktree-pr",
+                    thread("branch-thread", "branch.txt", "committed on the branch"),
+                ),
+                "the branch review thread stores",
+            );
+            assert!(
+                fleet.workspace().upsert_review_thread(
+                    "proj",
+                    &forge_primitives::review::tree_scope_ref(&fixture_seat()),
+                    thread("tree-thread", "kept.txt", "one"),
+                ),
+                "the tree review thread stores",
+            );
+        })
+        .await;
+        // A session the seat can resume, written where the CLI leaves the
+        // transcripts and under an id other than the live occupant's.
+        let cwd = state
+            .surface
+            .roster()
+            .cwd_for(&fixture_seat())
+            .expect("the fixture seat has a directory");
+        let cwd = cwd.to_str().expect("a utf-8 fixture path");
+        let key = forge_workspace::userdata::catalog::scan::project_key_for_directory(Some(cwd));
+        let project_dir = root.join("projects").join(key);
+        std::fs::create_dir_all(&project_dir).expect("the project's transcripts");
+        std::fs::write(
+            project_dir.join("aaaa-0000.jsonl"),
+            format!(
+                "{{\"type\":\"user\",\"cwd\":\"{cwd}\",\"message\":{{\"content\":\"a session before\"}}}}\n"
+            ),
+        )
+        .expect("write the resumable transcript");
+        crate::live::Live::lock(&state.live).landed(&crate::SessionUpdate::DictateEnded {
+            key: fixture_seat(),
+            outcome: crate::surface::DictateOutcome::Landed {
+                text: "the seeded landing".to_owned(),
+                truncated: false,
+            },
+            generation: 3,
+            surface: Some("composer".to_owned()),
+            initiator: Some(u64::MAX),
+        });
+        state
+    }
+
     /// **A seat patch encodes the five projected fields and nothing of the
     /// record**, and it is in lockstep with the full encode's projection.
     ///
@@ -6476,7 +6514,7 @@ mod tests {
     #[tokio::test]
     async fn a_seat_patch_matches_the_record_projection_without_seeding_the_conversation() {
         let dir = fixture_dir();
-        let mut state = fixture_state(dir.path()).await;
+        let mut state = fixture_state_patch_seeded(dir.path()).await;
         state.conversations = Arc::new(crate::transport::conversation::Conversations::new());
         assert!(
             state.conversations.get(&fixture_seat()).is_none(),
@@ -6487,6 +6525,29 @@ mod tests {
         assert!(
             state.conversations.get(&fixture_seat()).is_none(),
             "the patch encode seeded a conversation copy from the transcript",
+        );
+        let array = |field: &str, path: &[&str]| -> usize {
+            let mut held = &patch[field];
+            for step in path {
+                held = &held[*step];
+            }
+            held.as_array().expect("an array").len()
+        };
+        assert!(
+            array("reviews", &["threads", "value"]) > 0,
+            "precondition: the fixture seeds a branch review thread: {patch}",
+        );
+        assert!(
+            array("tree_reviews", &["threads", "value"]) > 0,
+            "precondition: the fixture seeds a tree review thread: {patch}",
+        );
+        assert!(
+            array("resume_sessions", &[]) > 0,
+            "precondition: the fixture seeds a resumable session: {patch}",
+        );
+        assert!(
+            patch["composer"]["notice"].is_object(),
+            "precondition: the fixture seeds a landed composer notice: {patch}",
         );
 
         let full = encode_subject(&state, &Subject::Session(fixture_seat())).await.expect("encode");
