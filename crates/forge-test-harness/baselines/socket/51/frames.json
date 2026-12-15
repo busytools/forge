@@ -17,7 +17,6 @@
     "Reply": "reply",
     "SeatFrames": "seat_frames",
     "Settings": "settings",
-    "SettledTurns": "settled_turns",
     "Snapshot": "snapshot",
     "TerminalControl": "terminal_control",
     "TerminalView": "terminal_view",
@@ -1091,20 +1090,6 @@
         "project"
       ]
     },
-    "SettledTurns": {
-      "": [
-        "kind",
-        "reread",
-        "seq",
-        "slot",
-        "turns"
-      ],
-      "/slot": [
-        "label",
-        "org",
-        "project"
-      ]
-    },
     "SlackDraftResolved": {
       "": [
         "kind",
@@ -1534,6 +1519,102 @@
       "/data/voice": [
         "enabled",
         "models_dir"
+      ]
+    },
+    "TerminalChanged": {
+      "": [
+        "kind",
+        "seq",
+        "span",
+        "update"
+      ],
+      "/update": [
+        "terminal_changed"
+      ],
+      "/update/terminal_changed": [
+        "key",
+        "terminal"
+      ],
+      "/update/terminal_changed/key": [
+        "label",
+        "org",
+        "project"
+      ],
+      "/update/terminal_changed/terminal": [
+        "alive",
+        "cols",
+        "cwd",
+        "held",
+        "id",
+        "rows",
+        "seat",
+        "shell",
+        "state",
+        "title"
+      ],
+      "/update/terminal_changed/terminal/seat": [
+        "label",
+        "org",
+        "project"
+      ],
+      "/update/terminal_changed/terminal/state": [
+        "exit",
+        "running",
+        "source"
+      ]
+    },
+    "TerminalHandOffPending": {
+      "": [
+        "kind",
+        "seq",
+        "span",
+        "update"
+      ],
+      "/update": [
+        "terminal_hand_off_pending"
+      ],
+      "/update/terminal_hand_off_pending": [
+        "handoff",
+        "key"
+      ],
+      "/update/terminal_hand_off_pending/handoff": [
+        "id",
+        "reason",
+        "terminal"
+      ],
+      "/update/terminal_hand_off_pending/key": [
+        "label",
+        "org",
+        "project"
+      ]
+    },
+    "TerminalHandOffResolved": {
+      "": [
+        "kind",
+        "seq",
+        "span",
+        "update"
+      ],
+      "/update": [
+        "terminal_hand_off_resolved"
+      ],
+      "/update/terminal_hand_off_resolved": [
+        "answer",
+        "id",
+        "key"
+      ],
+      "/update/terminal_hand_off_resolved/answer": [
+        "client",
+        "ending",
+        "source"
+      ],
+      "/update/terminal_hand_off_resolved/answer/ending": [
+        "type"
+      ],
+      "/update/terminal_hand_off_resolved/key": [
+        "label",
+        "org",
+        "project"
       ]
     },
     "VaultAskPending": {

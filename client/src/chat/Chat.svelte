@@ -29,7 +29,9 @@
     type Turn as HeldTurn,
   } from './conversation';
   import { conversationsFor, places, type Place } from './conversations';
+  import { readCallOutput } from './call-read';
   import { glideTo as glideToward, wantsMotion } from './glide';
+  import { outputs } from './outputs.svelte';
   import { pinnedRow } from './pinnedRow.svelte';
   import {
     chatRows,
@@ -691,14 +693,16 @@
    * command's output to is named by the task's own frames, which the core
    * holds - and the answer comes back as a `call_output` update this
    * conversation folds into the store the row reads.
+   *
+   * The ask goes out only when `outputs.ask` grants it. The outstanding grant
+   * is retired by `outputs.post` when the answer lands, removed by
+   * `outputs.release` when the send fails or throws, and an ask at or past
+   * `ASK_STALE_MS` is treated as stale and replaced by the next ask. The
+   * settle ask passes `final = true` and supersedes a fresh non-final tick
+   * ask (never a fresh final one).
    */
-  function readOutput(callId: string): void {
-    try {
-      void connection.dispatch({ read_call_output: { key: slot, call_id: callId } }, slot);
-    } catch {
-      // A closed socket throws rather than answering: the row keeps the ack
-      // it has, and the next open asks again.
-    }
+  function readOutput(callId: string, final = false): void {
+    readCallOutput(outputs, connection, slot, callId, final);
   }
   /**
    * Every seat's conversation, kept for the life of the connection.

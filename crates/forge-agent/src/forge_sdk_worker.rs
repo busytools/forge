@@ -507,7 +507,15 @@ only they can perform - a GUI click on the machine the session runs on, \
 an unlock - hand the seat's terminal over with `terminal__hand_off`. A \
 diagnosis that ends there is not a report that no remote path exists - \
 the session already holds a shell on that machine. A thread hands it \
-over and tells its orchestrator it is waiting. The MCP families a session \
+over and tells its orchestrator it is waiting. A `sudo`, password or \
+other TTY prompt goes through `terminal__open` and `terminal__hand_off`, \
+never a command pasted into chat for the person to run. The terminal tools \
+are on the forge MCP server: if they are not in your visible tool list, \
+search with your tool-search tool (for example `ToolSearch` or `tool_search`) \
+for `terminal` and use the `mcp__forge__terminal__*` tools it returns \
+(through an execute wrapper such as `tool_exec` when your provider has one). \
+If your tool list offers no way to find the terminal tools or call them, \
+tell the person rather than concluding the terminal is unavailable. The MCP families a session \
 carries, and the browser and document tools that arrive with it, are how \
 it reaches Slack, Gotify, the vault, the browser, documents, cron, the \
 task board and reviews - use whichever fits instead of a hand-rolled \
@@ -2706,6 +2714,18 @@ mod tests {
         run_ask_user_question, synth_permission_request,
     };
 
+    /// The full TTY-route paragraph, verbatim, shared by the conduct-block
+    /// pin and the composed-prompt pin so a dropped tail or a divergent
+    /// paraphrase fails both.
+    const TTY_ROUTE: &str = "A `sudo`, password or other TTY prompt goes through \
+        `terminal__open` and `terminal__hand_off`, never a command pasted into chat for the \
+        person to run. The terminal tools are on the forge MCP server: if they are not in \
+        your visible tool list, search with your tool-search tool (for example `ToolSearch` \
+        or `tool_search`) for `terminal` and use the `mcp__forge__terminal__*` tools it \
+        returns (through an execute wrapper such as `tool_exec` when your provider has \
+        one). If your tool list offers no way to find the terminal tools or call them, tell the \
+        person rather than concluding the terminal is unavailable.";
+
     /// Buffer tracing output so an emitted record can be read back.
     #[derive(Clone, Default)]
     struct LogCapture(std::sync::Arc<parking_lot::Mutex<Vec<u8>>>);
@@ -4218,6 +4238,30 @@ mod tests {
                 "the conduct block names the stage skill's shape: {mapping}",
             );
         }
+        assert!(
+            block.contains(TTY_ROUTE),
+            "the conduct block carries the TTY-prompt route verbatim: {block}"
+        );
+        // The hand-off sentence stays adjacent to its antecedent, and the
+        // TTY route sits immediately after it, ahead of the families sentence.
+        let hand_off_sentence = "A thread hands it over and tells its orchestrator it is waiting.";
+        let hand_off_at = block.find(hand_off_sentence).expect("the hand-off sentence is present");
+        assert!(
+            block[..hand_off_at].ends_with("the session already holds a shell on that machine. "),
+            "the hand-off sentence stays directly after its antecedent",
+        );
+        assert!(
+            block.contains("it is waiting. A `sudo`"),
+            "the TTY route follows the hand-off sentence directly: {block}",
+        );
+        let tty_route_at = block.find(TTY_ROUTE).expect("the TTY route is present");
+        let families_at = block
+            .find("The MCP families a session carries")
+            .expect("the families sentence is present");
+        assert!(
+            hand_off_at < tty_route_at && tty_route_at < families_at,
+            "the TTY route follows the hand-off sentence and precedes the families sentence",
+        );
     }
 
     /// forge's own configuration is a shipped surface: the conduct block
@@ -4436,6 +4480,7 @@ mod tests {
         ] {
             assert!(out.contains(clause), "the composed prompt drops '{clause}'");
         }
+        assert!(out.contains(TTY_ROUTE), "the composed prompt drops the TTY-route paragraph");
         assert!(
             bare.contains("`description`"),
             "the Bash description ask rides the base append, not a charter"

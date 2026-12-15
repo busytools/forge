@@ -1081,17 +1081,27 @@ command that is _not_ one of the ten refuses as an `error` like anything
 else the core declines, whether or not a reply was asked for.
 
 **`read_call_output` answers a call's own output**: the newest lines of
-the file the CLI streamed the task's output to, or a named reason there is
-none. **It answers while the task still runs as well as after it ends.**
-Until the ending frame arrives the path is composed from the task id the
-launch frame carries - `<base>/claude-<uid>/<slug>/<session-id>/tasks/<task-id>.output`,
-where `base` is the same `CLAUDE_CODE_TMPDIR` the child runs with and the
-slug is a wildcard. The file itself is there from launch, so a read taken
-between the launch and the command's first line comes back as an empty
-tail rather than as a path the read could not find; a path that resolves
-to nothing at all answers no-path. Once the task ends, the path its
-`task_notification` names is the one the read uses. Nothing is parsed out
-of prose on either side.
+the file the CLI streamed the task's output to, or a named reason there
+is none. **It answers while the task still runs as well as after it
+ends.** Until the ending frame arrives the path is composed at
+`<base>/claude-<uid>/<slug>/<session-id>/tasks/<task-id>.output`: `base`
+is the realpath of the `CLAUDE_CODE_TMPDIR` the CLI child runs with, else
+`/tmp`; `<uid>` is the server process's own user id; `<session-id>` and
+`<task-id>` come from the `task_started` frame for the call (its
+`session_id` and `task_id` fields; the call is matched by `tool_use_id`);
+and `<slug>` is the sessions catalog's slug for the working directory the
+seat's CLI child runs in (the project root, or a thread's worktree) - the
+realpath of that directory, or the path as written when it cannot be
+resolved, NFC-normalized, with every character that is not an ASCII
+letter or digit replaced by `-`, and a sanitized form over 200 characters
+truncated to 200 characters and suffixed `-<hash>`. That is the same slug
+the sessions catalog uses under `<config_dir>/projects/`. The file is
+there from launch, so a read taken between the launch and the command's
+first line comes back as an empty tail rather than as a path the read
+could not find. A composed path with no file there answers no-path; once
+the task ends, the path its `task_notification` ending frame carries in
+`output_file` is the one the read uses, and a file that has gone since
+answers file-gone. Nothing is parsed out of prose on either side.
 
 ## What a client receives
 
@@ -1283,9 +1293,14 @@ content_hash, threads, reviews}`** - in answer to `document_read`: the
   or closed, as an `update` frame and not a message of its own: the summary
   carries the id, the shell, the cwd, the size, whether the shell is alive,
   the state (with its `source`), the title and whether a hand-off holds it.
-  `terminal` is `null` when the terminal is gone. **It is pushed on every
-  real state change** - a command starts, a password is wanted, the shell
-  exits - so the strip's words never wait for a whole record.
+  `terminal` is `null` when the terminal is gone. **It is pushed when a
+  marked shell's state changes** - a command starts, a command finishes, the
+  shell exits - and on an open, a close and a hand-off park or resolve. **A
+  markless shell publishes no running-to-idle transition**: its state is
+  pushed only right after PTY output, when the quiet window cannot have
+  elapsed, and at shell exit, so a markless command's finish stays unshown
+  until a park or resolve announce, the shell's exit, or a whole-record
+  read.
 - **`browser_file_dialog {id, tab, multiple}`** - a page asked for a file.
   The shell opens this machine's picker and answers `browser_file_answer`
   under the same id; `multiple` is whether the page accepts more than one
@@ -1391,7 +1406,7 @@ conversation, and what the composer is doing.
 | `processes`                   | The last walk of the session's process tree, or `null` for a seat nothing has walked - a seat a client holds is walked once a second and its movement is pushed as a `processes_changed` update, a seat nobody holds is not walked at all, and a session ending clears it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `background_tasks`            | The seat's live tasks: the CLI's background registry plus the long foreground calls it announces on `task_started` and ends with a `task_notification`, a terminal `task_updated`, or the turn the call ran in, each entry saying whether the CLI backgrounded it (`is_backgrounded`), with the line the row leads with, the command its own call carried and the call that began it. The processes feed leads its rows with these, because a backgrounded bash is detached from claude's tree and the OS walk cannot see it for itself.                                                                                                                                                                                                                                                                                                                                                                                      |
 | `monitors`                    | The watches the session has running.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `terminal`                    | The seat's terminal as the strip draws it, `null` until one is opened: the id, shell, cwd, size, whether the shell is alive, the state (with its `source`), the title and whether a hand-off holds it. Pushed as `terminal_changed` on every real state change, so the strip's words never wait for a whole record.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `terminal`                    | The seat's terminal as the strip draws it, `null` until one is opened: the id, shell, cwd, size, whether the shell is alive, the state (with its `source`), the title and whether a hand-off holds it. Pushed as `terminal_changed` when a marked shell's state changes and on an open, a close and a hand-off park or resolve. **A markless shell publishes no running-to-idle transition**: its state is pushed only right after PTY output, when the quiet window cannot have elapsed, and at shell exit, so a markless command's finish stays unshown until a park or resolve announce, the shell's exit, or a whole-record read.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `pending_asks`                | Every prompt the seat is holding, oldest first within each kind that keeps arrival order, the held kinds leading (a Slack draft, a browser hand-off, a document hand-off, a terminal hand-off, a held vault call, a held configuration write); the vault registry keeps no arrival order, so its own cards have none to offer. Two questions of one batch or two calls that ran in parallel park several at once, so this is what a client that attached mid-batch reads.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `pending_ask`                 | The front of `pending_asks` - the prompt a client that draws a single ask waits on, `null` when there is none. Kept beside the list so a client reading only this one still draws the oldest ask.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `reviews`                     | The review threads and the submitted reviews, each read separately so an unreadable one is not reported as empty.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |

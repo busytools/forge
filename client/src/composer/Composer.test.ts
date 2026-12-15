@@ -11140,6 +11140,19 @@ describe('the dock', () => {
     expect(drawn(), "the reader's own click is not another view's").not.toContain('another view');
   });
 
+  /** **The dock's terminal hand-off card draws the session's reason and not
+   *  the removed secret hint.** The card used to draw "typing is hidden: the
+   *  program is reading a secret" when the ask carried a secret flag; the flag
+   *  is gone, and the reason is the card's only statement of the ask. */
+  it('draws the terminal hand-off reason without the removed secret hint', () => {
+    open({ record: record({ pending_asks: [terminalHandOffAsk()] }) });
+    const text = drawn();
+    expect(text, 'the reason is drawn verbatim').toContain(
+      'sudo needs the account password before the reinstall can run.',
+    );
+    expect(text, 'the removed secret hint is absent').not.toContain('typing is hidden');
+  });
+
   /** **A take's refusal is cleared when the terminal hand-off ends.** The ask
    *  can leave the record without this client pressing anything - another view
    *  answers it, or the core ends it - and a bar left carrying a refusal would

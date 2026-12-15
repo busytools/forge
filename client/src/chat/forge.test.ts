@@ -485,6 +485,58 @@ describe('the terminal card', () => {
     }
   });
 
+  it('chips running and the exit code, and no inferred input state', () => {
+    const running = result(
+      JSON.stringify({
+        matched: true,
+        text: 'done',
+        cursor: 3,
+        state: { running: true, input_expected: { kind: 'password' }, exit: null },
+      }),
+    );
+    const live = forgeCardOf('mcp__forge__terminal__wait', { id: 2, until: 'exit' }, running);
+    expect(live?.chips).toEqual([
+      { text: 'running', tone: 'info' },
+      { text: 'matched', tone: 'ok' },
+    ]);
+
+    const exited = result(
+      JSON.stringify({
+        matched: true,
+        text: 'done',
+        cursor: 3,
+        state: {
+          running: false,
+          input_expected: { kind: 'confirm' },
+          exit: { code: 2, signal: null },
+        },
+      }),
+    );
+    const ended = forgeCardOf('mcp__forge__terminal__wait', { id: 2, until: 'exit' }, exited);
+    expect(ended?.chips).toEqual([
+      { text: 'exit 2', tone: 'bad' },
+      { text: 'matched', tone: 'ok' },
+    ]);
+
+    const clean = result(
+      JSON.stringify({
+        matched: true,
+        text: 'done',
+        cursor: 3,
+        state: {
+          running: false,
+          input_expected: { kind: 'confirm' },
+          exit: { code: 0, signal: null },
+        },
+      }),
+    );
+    const ok = forgeCardOf('mcp__forge__terminal__wait', { id: 2, until: 'exit' }, clean);
+    expect(ok?.chips).toEqual([
+      { text: 'exit 0', tone: 'plain' },
+      { text: 'matched', tone: 'ok' },
+    ]);
+  });
+
   it('shows what a write typed, its newline visible, and the keys it pressed', () => {
     const answered = result(JSON.stringify({ ok: true, state: {} }));
     const typed = forgeCardOf(

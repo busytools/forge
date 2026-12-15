@@ -26,7 +26,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use forge_primitives::SessionSlot;
-use forge_workspace::{Command, DispatchError, Workspace};
+use forge_workspace::{Command, DispatchError, SeatFillWindow, SeatWindowFront, Workspace};
 
 pub use agents::{AgentRow, Agents, PendingKind};
 pub use dictate::DictateView;
@@ -110,17 +110,25 @@ impl ViewSurface {
     /// a viewer. **An attach naming a terminal the seat no longer has is
     /// refused**; an attach naming none opens the seat's terminal, which is
     /// the person's door on a seat no agent has touched.
-    pub fn terminal_attach_or_open(
+    ///
+    /// **The lookup and the open run on a blocking task**: opening a seat's
+    /// terminal creates its sudo-clear FIFOs and PTY, which waits on the
+    /// filesystem, so no runtime worker runs the spawn.
+    pub async fn terminal_attach_or_open(
         &self,
         seat: &SessionSlot,
         id: Option<u16>,
     ) -> Result<Arc<forge_workspace::terminal::TerminalEntry>, String> {
-        let entry = match id {
-            Some(id) => self.workspace.terminal_by_id(seat, id)?,
+        let workspace = Arc::clone(&self.workspace);
+        let seat = seat.clone();
+        let entry = tokio::task::spawn_blocking(move || match id {
+            Some(id) => workspace.terminal_by_id(&seat, id),
             // **The person's door on an untouched seat.** An attach that
             // names no terminal opens the seat's, creating it on first use.
-            None => self.workspace.open_terminal(seat)?,
-        };
+            None => workspace.open_terminal(&seat),
+        })
+        .await
+        .map_err(|error| format!("the terminal could not be opened: {error}"))??;
         entry.attached.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(entry)
     }
@@ -331,6 +339,22 @@ impl ViewSurface {
     /// out of what it must account for.
     pub fn seat_unringed_between(&self, slot: &SessionSlot, from: u64, to: u64) -> u64 {
         self.workspace.seat_unringed_between(slot, from, to)
+    }
+
+    /// The fill window for `slot` ending at `want`, measured in one snapshot
+    /// of the seat's retained frames.
+    ///
+    /// `None` is returned only when [`SeatWindowFront::First`] finds no usable
+    /// front; every other choice answers a window, and callers compare
+    /// `frames.len()` against `needed` to refuse a short range.
+    pub fn seat_fill_window(
+        &self,
+        slot: &SessionSlot,
+        want: u64,
+        base_from: u64,
+        front: SeatWindowFront,
+    ) -> Option<SeatFillWindow> {
+        self.workspace.seat_fill_window(slot, want, base_from, front)
     }
 
     /// How many times `slot`'s stream had compacted before frame `seq`: the

@@ -37,7 +37,7 @@
     /** The page's turns, handed down for a dispatch row's own timeline. */
     turns?: readonly { messages: readonly unknown[] }[] | null;
     /** Passed straight through: a call row's ask for its own output. */
-    onreadoutput?: ((callId: string) => void) | null;
+    onreadoutput?: ((callId: string, final?: boolean) => void) | null;
   } = $props();
 
   /** The rows with the name the list keys each by, which no two share. */

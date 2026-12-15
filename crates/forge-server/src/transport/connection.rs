@@ -3781,7 +3781,7 @@ where
 ///
 /// **The answer is the screen as a VT stream**, so a page that opens a
 /// terminal nobody has drawn yet has content immediately; frames follow.
-fn attach_terminal<S>(
+async fn attach_terminal<S>(
     socket: &mut ClientSocket<S>,
     state: &Arc<TransportState>,
     terminal: &mut TerminalViewingState,
@@ -3800,7 +3800,7 @@ where
     // connection's own (`TerminalViewingState::role`), so a repaint never
     // hands back a keyboard the person is holding.
     terminal.viewing = None;
-    match state.surface.terminal_attach_or_open(&seat, id) {
+    match state.surface.terminal_attach_or_open(&seat, id).await {
         Ok(entry) => {
             // **The grid the client will draw on**, set before the repaint is
             // taken: a repaint laid out for another grid is one the client
@@ -4313,7 +4313,7 @@ where
             attach_view(socket, state, viewing, me, seat, reply_to, None, Some(target)).await
         }
         ClientMessage::TerminalView { seat, id, cols, rows, reply_to } => {
-            attach_terminal(socket, state, terminal, me, seat, id, cols, rows, reply_to)
+            attach_terminal(socket, state, terminal, me, seat, id, cols, rows, reply_to).await
         }
         ClientMessage::TerminalDetach => {
             // **A lower is an implicit release.** Going back to chat gives the
@@ -8171,8 +8171,11 @@ async fn more_page(
 /// applied, so the held conversation is where the read resolves it; a seat
 /// this transport holds nothing for has no conversation to name one.
 ///
-/// Both the copy's lock and the file read block, so they run off the
-/// connection's loop the way every other conversation read here does.
+/// **The copy's lock is taken only to read the call's target**, then dropped
+/// before the path is composed and the file read: a poll must never hold the
+/// seat's lock across filesystem I/O, where the single stream fold would wait
+/// behind it (row d9f20f1d). The blocking work runs off the connection's loop
+/// the way every other conversation read here does.
 async fn call_output(
     state: &TransportState,
     key: &SessionSlot,
@@ -8180,19 +8183,37 @@ async fn call_output(
 ) -> forge_primitives::CallOutput {
     use forge_primitives::CallOutput;
     let conversations = Arc::clone(&state.conversations);
+    let surface = Arc::clone(&state.surface);
     let key = key.clone();
     let logged = key.clone();
     let logged_call = call_id.to_owned();
     let call_id = call_id.to_owned();
     let read = tokio::task::spawn_blocking(move || {
-        let Some(held) = conversations.get(&key) else {
+        // **The held conversation's lock covers only reading its messages
+        // for the target.** The target is taken out under it and the guard
+        // dropped before any filesystem I/O, so a poll cannot park the
+        // single stream fold on this seat (row d9f20f1d).
+        let target = {
+            let Some(held) = conversations.get(&key) else {
+                return CallOutput::NoPath;
+            };
+            let conversation = held.lock();
+            forge_workspace::output_tail::call_output_target(conversation.messages(), &call_id)
+        };
+        let Some(target) = target else {
             return CallOutput::NoPath;
         };
-        let conversation = held.lock();
-        let Some(path) = forge_workspace::output_tail::resolve_call_output_path(
-            conversation.messages(),
-            &call_id,
-        ) else {
+        #[cfg(test)]
+        call_output_hold::park_after_target(&key, &call_id);
+        let cwd = match &target {
+            forge_workspace::output_tail::CallOutputTarget::Task { .. } => {
+                surface.cwd_for_session(&key)
+            }
+            forge_workspace::output_tail::CallOutputTarget::Named(_) => None,
+        };
+        let Some(path) =
+            forge_workspace::output_tail::resolve_call_output_path(&target, cwd.as_deref())
+        else {
             return CallOutput::NoPath;
         };
         match forge_workspace::output_tail::read_output_file_tail(
@@ -8218,6 +8239,101 @@ async fn call_output(
                 "the call-output read did not finish; the request is answered as no-path",
             );
             CallOutput::NoPath
+        }
+    }
+}
+
+/// A test-only gate that parks the call-output read after it has read the
+/// target from the held conversation and before it composes the path, checks
+/// existence, or reads the file, so a test can prove the seat's conversation
+/// lock is not held across that work (row d9f20f1d).
+#[cfg(test)]
+mod call_output_hold {
+    use std::sync::{Arc, Mutex, PoisonError};
+    use std::time::Duration;
+
+    use forge_primitives::SessionSlot;
+
+    /// How long a parked reader waits for release before proceeding anyway,
+    /// so a lost token cannot leave the blocking pool parked forever.
+    const PARK_TIMEOUT: Duration = Duration::from_secs(20);
+
+    pub struct Hold {
+        entered: tokio::sync::Notify,
+        sender: std::sync::mpsc::Sender<()>,
+        release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+        seat: String,
+        call_id: String,
+    }
+
+    impl Hold {
+        pub fn release(&self) {
+            let _ = self.sender.send(());
+        }
+
+        fn park(&self) {
+            self.entered.notify_one();
+            let rx = self.release.lock().unwrap_or_else(PoisonError::into_inner).take();
+            if let Some(rx) = rx {
+                let _ = rx.recv_timeout(PARK_TIMEOUT);
+            }
+        }
+
+        fn matches(&self, seat: &SessionSlot, call_id: &str) -> bool {
+            self.seat == seat.display() && self.call_id == call_id
+        }
+    }
+
+    static HOLD: Mutex<Option<Arc<Hold>>> = Mutex::new(None);
+
+    /// An armed hold, released and disarmed when dropped so an early
+    /// assertion panic unwinds cleanly and the runtime drop cannot hang.
+    pub struct HoldGuard {
+        hold: Arc<Hold>,
+    }
+
+    impl HoldGuard {
+        pub fn entered(&self) -> &tokio::sync::Notify {
+            &self.hold.entered
+        }
+
+        pub fn release(&self) {
+            self.hold.release();
+        }
+    }
+
+    impl Drop for HoldGuard {
+        fn drop(&mut self) {
+            self.hold.release();
+            let mut slot = HOLD.lock().unwrap_or_else(PoisonError::into_inner);
+            if slot.as_ref().is_some_and(|armed| Arc::ptr_eq(armed, &self.hold)) {
+                *slot = None;
+            }
+        }
+    }
+
+    pub fn arm(seat: &SessionSlot, call_id: &str) -> HoldGuard {
+        let (sender, rx) = std::sync::mpsc::channel();
+        let hold = Arc::new(Hold {
+            entered: tokio::sync::Notify::new(),
+            sender,
+            release: Mutex::new(Some(rx)),
+            seat: seat.display(),
+            call_id: call_id.to_owned(),
+        });
+        *HOLD.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&hold));
+        HoldGuard { hold }
+    }
+
+    pub fn park_after_target(seat: &SessionSlot, call_id: &str) {
+        let hold = HOLD
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .filter(|hold| hold.matches(seat, call_id))
+            .cloned();
+        if let Some(hold) = hold {
+            hold.park();
         }
     }
 }
@@ -8803,6 +8919,230 @@ mod tests {
             call_output(&state, &seat, "tu-1").await,
             forge_primitives::CallOutput::FileGone,
             "a named file that has gone is its own reason, not an empty tail",
+        );
+    }
+
+    /// **The conversation lock covers only reading the call's target.** A
+    /// call-output poll runs off the loop on the blocking pool, and resolving
+    /// or reading the file must not hold the seat's lock while it runs: the
+    /// fold of the seat's stream takes that lock to apply every frame, so a
+    /// parked read would stop every seat behind it (row d9f20f1d). The
+    /// target here is a `task_notification`'s `output_file` (a named path),
+    /// so the parked read proves the lock is free across path resolution and
+    /// the file read (it times out if the guard were still held).
+    /// `a_running_call_output_hold_keeps_the_lock_free_across_composition`
+    /// proves the same for a still-running call whose path is composed from
+    /// the seat's cwd and the sessions catalog's slug, across composition,
+    /// the existence check and the file read.
+    #[tokio::test]
+    async fn a_call_output_read_holds_the_conversation_lock_only_for_its_target() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
+            .expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+
+        let path = dir.path().join("call-output.log");
+        std::fs::write(&path, "one\n").expect("write the output file");
+        let msg: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_notification",
+            "task_id": "t-1",
+            "tool_use_id": "tu-1",
+            "status": "completed",
+            "output_file": path.display().to_string(),
+            "summary": "done",
+            "session_id": "sess-1",
+            "uuid": "u-1",
+        }))
+        .expect("a task notification frame");
+        state
+            .conversations
+            .apply(&SessionUpdate::ChatAppended { key: seat.clone(), msg, source: None }, Some(1));
+
+        let hold = super::call_output_hold::arm(&seat, "tu-1");
+        let reader = {
+            let state = Arc::clone(&state);
+            let seat = seat.clone();
+            tokio::spawn(async move { super::call_output(&state, &seat, "tu-1").await })
+        };
+        tokio::time::timeout(Duration::from_secs(10), hold.entered().notified())
+            .await
+            .expect("the read parked after reading the target and before path composition");
+
+        let copy = state.conversations.get(&seat).expect("the seat is held");
+        let locked = tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::task::spawn_blocking(move || {
+                let conversation = copy.lock();
+                conversation.messages().len()
+            }),
+        )
+        .await
+        .expect("the conversation lock is free while the read is parked")
+        .expect("the lock probe ran");
+        assert_eq!(locked, 1, "the free lock still sees the copy's one message");
+
+        hold.release();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(10), reader)
+                .await
+                .expect("the read finishes once released")
+                .expect("the read task did not panic"),
+            forge_primitives::CallOutput::Lines(vec!["one".to_owned()]),
+            "the parked read still answers the file's tail",
+        );
+        std::fs::remove_file(&path).expect("remove the output file");
+    }
+
+    /// Restores the task-output base when the test that set it unwinds, so an
+    /// assertion panic does not leak the override into later tests.
+    struct TaskOutputBaseReset;
+    impl Drop for TaskOutputBaseReset {
+        fn drop(&mut self) {
+            forge_workspace::output_tail::set_task_output_base(None);
+        }
+    }
+
+    /// **A still-running call's output is found under the seat's own cwd.**
+    /// The launch frame carries no output path; the path is composed from its
+    /// `session_id` and `task_id`, the seat's cwd the server supplies, and
+    /// the sessions catalog's slug rule, against a base the test plants its
+    /// own tree under.
+    #[tokio::test]
+    async fn a_running_call_output_is_found_under_the_seats_cwd() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
+            .expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+
+        let base = tempfile::tempdir().expect("the task output base");
+        forge_workspace::output_tail::set_task_output_base(Some(base.path().to_path_buf()));
+        let _base_reset = TaskOutputBaseReset;
+        let cwd = state.surface.cwd_for_session(&seat).expect("the seat's cwd resolves");
+        let slug = forge_workspace::userdata::catalog::scan::project_key_for_directory(Some(
+            &cwd.to_string_lossy(),
+        ));
+        let uid = std::fs::metadata(base.path()).expect("the base metadata").uid();
+        let tasks =
+            base.path().join(format!("claude-{uid}")).join(slug).join("sess-run").join("tasks");
+        std::fs::create_dir_all(&tasks).expect("create the planted tasks tree");
+        std::fs::write(tasks.join("t-run.output"), "planted\n").expect("plant the output file");
+
+        let msg: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": "t-run",
+            "description": "watch",
+            "uuid": "u-run",
+            "session_id": "sess-run",
+            "tool_use_id": "tu-run",
+        }))
+        .expect("a task_started frame");
+        state
+            .conversations
+            .apply(&SessionUpdate::ChatAppended { key: seat.clone(), msg, source: None }, Some(1));
+
+        assert_eq!(
+            call_output(&state, &seat, "tu-run").await,
+            forge_primitives::CallOutput::Lines(vec!["planted".to_owned()]),
+            "the running call's output is composed under the seat's cwd's slug",
+        );
+        assert_eq!(
+            call_output(&state, &seat, "tu-unknown").await,
+            forge_primitives::CallOutput::NoPath,
+            "a call with no frame is no-path",
+        );
+    }
+
+    /// **A running call's output read keeps the conversation lock free across
+    /// path composition and the existence check.** The sibling test above
+    /// proves the lock is released before the named-path read; this proves
+    /// it for a still-running call, whose path is composed from the seat's
+    /// cwd and the sessions catalog's slug before the file's existence is
+    /// checked. The read parks after taking the target out of the held copy
+    /// and before composing the path; a thread taking the seat's lock while
+    /// it is parked must succeed promptly and see the copy's message.
+    #[tokio::test]
+    async fn a_running_call_output_hold_keeps_the_lock_free_across_composition() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
+            .expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+
+        let base = tempfile::tempdir().expect("the task output base");
+        forge_workspace::output_tail::set_task_output_base(Some(base.path().to_path_buf()));
+        let _base_reset = TaskOutputBaseReset;
+        let cwd = state.surface.cwd_for_session(&seat).expect("the seat's cwd resolves");
+        let slug = forge_workspace::userdata::catalog::scan::project_key_for_directory(Some(
+            &cwd.to_string_lossy(),
+        ));
+        let uid = std::fs::metadata(base.path()).expect("the base metadata").uid();
+        let tasks =
+            base.path().join(format!("claude-{uid}")).join(slug).join("sess-1").join("tasks");
+        std::fs::create_dir_all(&tasks).expect("create the planted tasks tree");
+        std::fs::write(tasks.join("t-1.output"), "one\n").expect("plant the output file");
+
+        let msg: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": "t-1",
+            "description": "watch",
+            "uuid": "u-1",
+            "session_id": "sess-1",
+            "tool_use_id": "tu-1",
+        }))
+        .expect("a task_started frame");
+        state
+            .conversations
+            .apply(&SessionUpdate::ChatAppended { key: seat.clone(), msg, source: None }, Some(1));
+
+        let hold = super::call_output_hold::arm(&seat, "tu-1");
+        let reader = {
+            let state = Arc::clone(&state);
+            let seat = seat.clone();
+            tokio::spawn(async move { super::call_output(&state, &seat, "tu-1").await })
+        };
+        tokio::time::timeout(Duration::from_secs(10), hold.entered().notified())
+            .await
+            .expect("the read parked after reading the target and before composing the path");
+
+        let copy = state.conversations.get(&seat).expect("the seat is held");
+        let locked = tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::task::spawn_blocking(move || {
+                let conversation = copy.lock();
+                conversation.messages().len()
+            }),
+        )
+        .await
+        .expect("the conversation lock is free while composition and the existence check run")
+        .expect("the lock probe ran");
+        assert_eq!(locked, 1, "the free lock still sees the copy's one message");
+
+        hold.release();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(10), reader)
+                .await
+                .expect("the read finishes once released")
+                .expect("the read task did not panic"),
+            forge_primitives::CallOutput::Lines(vec!["one".to_owned()]),
+            "the parked read still composes the path and answers the file's tail",
         );
     }
 
@@ -16915,10 +17255,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
 
         fleet.emit(a_chat_update(&seat, turn_row(1)));
@@ -16971,7 +17312,7 @@ mod tests {
         }
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **A `TurnCancelled` update carries its settled rows the same way.**
@@ -16984,10 +17325,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
 
         fleet.emit(a_chat_update(&seat, turn_row(1)));
@@ -17043,7 +17385,7 @@ mod tests {
         }
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **A connection subscribed only to Home receives no settled delta**:
@@ -17057,10 +17399,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let Driven { to_server, written, driven, .. } = connection(&state);
         subscribed_home(&to_server, &written).await;
 
@@ -17089,7 +17432,7 @@ mod tests {
         assert_eq!(settled_turns_in(&written), 0, "a home subscriber receives no settled delta");
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **A turn end that settled no new rows sends no delta.**
@@ -17107,10 +17450,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
         let hold = Arc::new(crate::transport::conversation::PageHold::default());
         state.conversations.hold_the_settled_delta(Arc::clone(&hold));
@@ -17143,7 +17487,7 @@ mod tests {
         assert_eq!(settled_rereads_in(&written), 0, "nor a reread cue");
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **The delta's rows are the newest turn the same seat's `more` page
@@ -17157,10 +17501,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
 
         fleet.emit(a_chat_update(&seat, turn_row(1)));
@@ -17194,7 +17539,7 @@ mod tests {
         );
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **A held copy behind the turn-end frame is caught up before the delta
@@ -17208,10 +17553,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
 
         // Hold the fold loop: the connection's catch-up must fill the copy
@@ -17244,7 +17590,7 @@ mod tests {
         state.conversations.hold_the_fold(false);
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// Whether a seat's own subscribe snapshot crossed the frame log.
@@ -17388,10 +17734,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
         let hold = Arc::new(crate::transport::conversation::PageHold::default());
         state.conversations.hold_the_settled_delta(Arc::clone(&hold));
@@ -17423,7 +17770,7 @@ mod tests {
             .await;
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **A delta in flight holds later updates for its own seat behind it
@@ -17442,10 +17789,11 @@ mod tests {
                 crate::transport::conversation::Conversation::new(live_frames(1), 0, 0),
             );
         }
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, written, driven) = subscribe_two_seats(&state, &seat_a, &seat_b).await;
         let hold = Arc::new(crate::transport::conversation::PageHold::default());
         state.conversations.hold_the_settled_delta(Arc::clone(&hold));
@@ -17512,7 +17860,7 @@ mod tests {
         }
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **A second turn end inside the pending queue gets its own delta in
@@ -17531,10 +17879,11 @@ mod tests {
                 crate::transport::conversation::Conversation::new(live_frames(1), 0, 0),
             );
         }
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, written, driven) = subscribe_two_seats(&state, &seat_a, &seat_b).await;
         let hold = Arc::new(crate::transport::conversation::PageHold::default());
         state.conversations.hold_the_settled_delta(Arc::clone(&hold));
@@ -17618,7 +17967,7 @@ mod tests {
         }
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **A turn end during a fresh subscribe read crosses after the
@@ -17633,10 +17982,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let hold = Arc::new(crate::transport::conversation::PageHold::default());
         state.conversations.hold_the_page(&seat, Arc::clone(&hold));
         let Driven { to_server, written, driven, .. } = connection(&state);
@@ -17696,7 +18046,7 @@ mod tests {
         }
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **A turn end during a re-subscribe read does not cross ahead of the
@@ -17710,10 +18060,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
         let hold = Arc::new(crate::transport::conversation::PageHold::default());
         state.conversations.hold_the_page(&seat, Arc::clone(&hold));
@@ -17767,7 +18118,7 @@ mod tests {
         }
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **A previous epoch's queued turn end never reads the new occupant's
@@ -17788,10 +18139,11 @@ mod tests {
                 crate::transport::conversation::Conversation::new(live_frames(1), 0, 0),
             );
         }
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, written, driven) = subscribe_two_seats(&state, &seat, &other).await;
         let hold = Arc::new(crate::transport::conversation::PageHold::default());
         state.conversations.hold_the_settled_delta(Arc::clone(&hold));
@@ -17892,7 +18244,7 @@ mod tests {
         );
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **A subscriber to another seat receives no settled delta for seat A's
@@ -17910,10 +18262,11 @@ mod tests {
                 crate::transport::conversation::Conversation::new(live_frames(1), 0, 0),
             );
         }
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_a, written_a, driven_a) = subscribe_session_seat(&state, &seat_a).await;
         let (to_b, written_b, driven_b) = subscribe_session_seat(&state, &seat_b).await;
 
@@ -17943,7 +18296,7 @@ mod tests {
         drop(to_b);
         let _ = driven_a.await;
         let _ = driven_b.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **The settled delta is bounded by the configured `more_page_cap_kb`
@@ -17963,10 +18316,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
 
         fleet.emit(a_chat_update(&seat, turn_row(1)));
@@ -18019,7 +18373,7 @@ mod tests {
         );
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **Two subscribers to the same seat receive the same settled delta**,
@@ -18034,10 +18388,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_a, written_a, driven_a) = subscribe_session_seat(&state, &seat).await;
         let (to_b, written_b, driven_b) = subscribe_session_seat(&state, &seat).await;
         let hold = Arc::new(crate::transport::conversation::PageHold::default());
@@ -18097,7 +18452,7 @@ mod tests {
         drop(to_b);
         let _ = driven_a.await;
         let _ = driven_b.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **A completed delta is served from the cache without rebuilding**, for
@@ -18112,10 +18467,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         fleet.emit(a_chat_update(&seat, turn_row(1)));
         fleet.emit(a_chat_update(&seat, a_said_row("a-1", "reply 1")));
         fleet.emit(a_chat_update(&seat, result_frame(1)));
@@ -18179,7 +18535,7 @@ mod tests {
             matches!(state.conversations.cached_settled_delta(&key), SettledDeltaLookup::Nothing),
             "the empty span is cached as Nothing",
         );
-        fold.abort();
+        drop(fold);
     }
 
     /// **A turn end whose copy lost its span logs the loss and sends the
@@ -18253,10 +18609,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
         let hold = Arc::new(crate::transport::conversation::PageHold::default());
         state.conversations.hold_the_settled_write(Arc::clone(&hold));
@@ -18353,7 +18710,7 @@ mod tests {
         );
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **A build whose copy generation moved before its cache write is
@@ -18369,10 +18726,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
         let hold = Arc::new(crate::transport::conversation::PageHold::default());
         state.conversations.hold_the_settled_write(Arc::clone(&hold));
@@ -18427,7 +18785,7 @@ mod tests {
         );
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **An old-epoch build running while the fold reseeds, before the
@@ -18444,10 +18802,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
         let hold = Arc::new(crate::transport::conversation::PageHold::default());
         state.conversations.hold_the_settled_delta(Arc::clone(&hold));
@@ -18569,7 +18928,7 @@ mod tests {
         }
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **A reseed race that leaves the span missing is classified as stale at
@@ -18624,10 +18983,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
 
         fleet.emit(a_chat_update(&seat, turn_row(1)));
@@ -18672,7 +19032,7 @@ mod tests {
         }
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **A panicking build still releases the seat**: its guard sends a
@@ -18688,10 +19048,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
         let hold = Arc::new(crate::transport::conversation::PageHold::default());
         state.conversations.hold_the_settled_delta(Arc::clone(&hold));
@@ -18733,7 +19094,7 @@ mod tests {
         assert_eq!(state.conversations.settled_flights(), 0, "the build claim was cleaned up");
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **The pending queue behind an in-flight delta is bounded**: the oldest
@@ -18753,10 +19114,11 @@ mod tests {
                 crate::transport::conversation::Conversation::new(live_frames(1), 0, 0),
             );
         }
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, written, driven) = subscribe_two_seats(&state, &seat_a, &seat_b).await;
         let hold = Arc::new(crate::transport::conversation::PageHold::default());
         state.conversations.hold_the_settled_delta(Arc::clone(&hold));
@@ -18816,7 +19178,7 @@ mod tests {
         }
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **Unsubscribing a completed seat clears the updates buffered behind
@@ -18837,10 +19199,11 @@ mod tests {
                 crate::transport::conversation::Conversation::new(live_frames(1), 0, 0),
             );
         }
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, written, driven) = subscribe_two_seats(&state, &seat_a, &seat_b).await;
         let hold = Arc::new(crate::transport::conversation::PageHold::default());
         state.conversations.hold_the_settled_delta(Arc::clone(&hold));
@@ -18904,7 +19267,7 @@ mod tests {
         .await;
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **Releasing an in-flight session read still forwards the frames it
@@ -18920,10 +19283,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let Driven { to_server, written, driven, .. } = connection(&state);
         subscribed_home(&to_server, &written).await;
         let page_hold = Arc::new(crate::transport::conversation::PageHold::default());
@@ -18976,7 +19340,7 @@ mod tests {
         .await;
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **A delta finished during a re-subscribe read waits for the snapshot**:
@@ -18992,10 +19356,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
         let settle_hold = Arc::new(crate::transport::conversation::PageHold::default());
         state.conversations.hold_the_settled_delta(Arc::clone(&settle_hold));
@@ -19032,7 +19397,7 @@ mod tests {
         }
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **A delta pending behind a fresh subscribe read (after the old
@@ -19047,10 +19412,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
         let settle_hold = Arc::new(crate::transport::conversation::PageHold::default());
         state.conversations.hold_the_settled_delta(Arc::clone(&settle_hold));
@@ -19103,7 +19469,7 @@ mod tests {
         }
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **Releasing an in-flight read while a deferred delta is pending clears
@@ -19119,10 +19485,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
         let settle_hold = Arc::new(crate::transport::conversation::PageHold::default());
         state.conversations.hold_the_settled_delta(Arc::clone(&settle_hold));
@@ -19192,7 +19559,7 @@ mod tests {
         .await;
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **A refused re-subscribe while a deferred delta is pending still
@@ -19208,10 +19575,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let ((to_server, fed, driven), replies) = a_driven_connection_with_answers(&state);
         let parsed = |fed: &Arc<Mutex<Vec<Message>>>| -> Vec<ServerMessage> {
             fed.lock()
@@ -19332,7 +19700,7 @@ mod tests {
         .await;
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **A turn end whose span mark was evicted sends the explicit reread
@@ -19349,10 +19717,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
 
         fleet.emit(a_chat_update(&seat, turn_row(1)));
@@ -19414,7 +19783,7 @@ mod tests {
         state.conversations.hold_the_fold(false);
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **A reread cue finished while a subscribe read is in flight is deferred
@@ -19429,10 +19798,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
 
         fleet.emit(a_chat_update(&seat, turn_row(1)));
@@ -19489,7 +19859,7 @@ mod tests {
         state.conversations.hold_the_fold(false);
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **A new-epoch turn end received while the fold lags across the seal
@@ -19506,10 +19876,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
 
         // The fold is held while the seat opens a new epoch: the connection
@@ -19558,7 +19929,7 @@ mod tests {
         assert_eq!(settled_rereads_in(&written), 0, "no reread cue was sent");
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **A seal buffered behind an in-flight delta survives the pending queue's
@@ -19577,10 +19948,11 @@ mod tests {
                 crate::transport::conversation::Conversation::new(live_frames(1), 0, 0),
             );
         }
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, written, driven) = subscribe_two_seats(&state, &seat_a, &seat_b).await;
         let hold = Arc::new(crate::transport::conversation::PageHold::default());
         state.conversations.hold_the_settled_delta(Arc::clone(&hold));
@@ -19644,7 +20016,7 @@ mod tests {
         assert_eq!(capped[0]["variant"], "ChatAppended");
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **A seal held in a held subscribe read's frame buffer survives the
@@ -19660,10 +20032,11 @@ mod tests {
         state
             .conversations
             .insert(&seat_a, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let Driven { to_server, written, driven, .. } = connection(&state);
         subscribed(&to_server, &seat_b);
         until(|| seat_snapshot_in(&written, &seat_b), "the other seat's snapshot crossed").await;
@@ -19732,7 +20105,7 @@ mod tests {
         }
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **The pending queue's byte cap drops the oldest ringed update** and
@@ -19894,10 +20267,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, inbound) = mpsc::unbounded_channel();
         let fed = Arc::new(Mutex::new(Vec::new()));
         let mut socket = ClientSocket::new(
@@ -19996,7 +20370,7 @@ mod tests {
         assert!(!reread, "a delta carries reread false");
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **A panic inside the blocking fold logs an error and sends the reread
@@ -20011,10 +20385,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
         state.conversations.panic_the_next_settled_fold();
 
@@ -20046,7 +20421,7 @@ mod tests {
         assert_eq!(state.conversations.settled_flights(), 0, "the build claim was cleaned up");
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **An encode failure answers the reread cue, logs the failure and
@@ -20061,10 +20436,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         fleet.emit(a_chat_update(&seat, turn_row(1)));
         fleet.emit(a_chat_update(&seat, a_said_row("e-1", "reply")));
         fleet.emit(a_chat_update(&seat, result_frame(1)));
@@ -20110,7 +20486,7 @@ mod tests {
             matches!(state.conversations.cached_settled_delta(&key), SettledDeltaLookup::Miss),
             "an encode failure caches nothing",
         );
-        fold.abort();
+        drop(fold);
     }
 
     /// **An occupant mismatch during the build answers the reread cue** and is
@@ -20209,10 +20585,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
         let hold = Arc::new(crate::transport::conversation::PageHold::default());
         state.conversations.hold_the_settled_delta(Arc::clone(&hold));
@@ -20265,7 +20642,7 @@ mod tests {
         hold.release.add_permits(1);
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **A panic in the blocking compression falls back to the plain text
@@ -20280,10 +20657,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, inbound) = mpsc::unbounded_channel();
         let fed = Arc::new(Mutex::new(Vec::new()));
         let mut socket = ClientSocket::new(
@@ -20386,7 +20764,7 @@ mod tests {
         assert_eq!(panicked[0]["seq"], 83);
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **Releasing an in-flight session read drops the seat's buffered updates
@@ -20402,10 +20780,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let Driven { to_server, written, driven, .. } = connection(&state);
         subscribed_home(&to_server, &written).await;
         subscribed(&to_server, &seat);
@@ -20490,7 +20869,7 @@ mod tests {
         hold.release.add_permits(1);
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **A turn end that arrives with no seat sequence starts no settled delta
@@ -20554,10 +20933,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
         let hold = Arc::new(crate::transport::conversation::PageHold::default());
         state.conversations.hold_the_settled_delta(Arc::clone(&hold));
@@ -20619,7 +20999,7 @@ mod tests {
         assert!(owner_outcome.frame.is_some(), "the owner's build completes after release");
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **A waiter whose owner's blocking fold panics claims the flight and
@@ -20635,10 +21015,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_a, written_a, driven_a) = subscribe_session_seat(&state, &seat).await;
         let (to_b, written_b, driven_b) = subscribe_session_seat(&state, &seat).await;
         state.conversations.panic_the_next_settled_fold();
@@ -20683,7 +21064,7 @@ mod tests {
         drop(to_b);
         let _ = driven_a.await;
         let _ = driven_b.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **A reseed that lands after the copy was checked and before its span is
@@ -20698,10 +21079,11 @@ mod tests {
         state
             .conversations
             .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         fleet.emit(a_chat_update(&seat, turn_row(1)));
         fleet.emit(a_chat_update(&seat, a_said_row("a-1", "reply 1")));
         fleet.emit(a_chat_update(&seat, result_frame(1)));
@@ -20758,7 +21140,7 @@ mod tests {
             "and not as a copy-behind failure",
         );
         assert_eq!(state.conversations.settled_flights(), 0, "the build claim was cleaned up");
-        fold.abort();
+        drop(fold);
     }
 
     /// **A pending update whose subject was released while the delta was in
@@ -20778,10 +21160,11 @@ mod tests {
             &other,
             crate::transport::conversation::Conversation::new(live_frames(1), 0, 0),
         );
-        let fold = tokio::spawn(crate::transport::fold_the_stream(
+        let fold = crate::transport::spawn_fold_thread(
             Arc::clone(&state),
             state.surface.subscribe_mirror(),
-        ));
+        )
+        .expect("the fold thread starts");
         let (to_server, inbound) = mpsc::unbounded_channel();
         let fed = Arc::new(Mutex::new(Vec::new()));
         let mut socket = ClientSocket::new(
@@ -20932,7 +21315,7 @@ mod tests {
         );
         drop(to_server);
         let _ = driven.await;
-        fold.abort();
+        drop(fold);
     }
 
     /// **A turn-end build whose copy lags the scheduled epoch answers a reread

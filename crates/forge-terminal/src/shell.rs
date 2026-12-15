@@ -94,6 +94,100 @@ pub struct ShellPlan {
     pub shim: Option<PathBuf>,
 }
 
+/// Whether `path` is an existing regular file with an execute bit.
+pub(crate) fn executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    match std::fs::metadata(path) {
+        Ok(metadata) => metadata.is_file() && metadata.permissions().mode() & 0o111 != 0,
+        Err(_) => false,
+    }
+}
+
+/// Whether `/bin/sh` is available to start the sudo-clear wrapper.
+pub(crate) fn sh_available() -> bool {
+    executable_file(Path::new("/bin/sh"))
+}
+
+/// The line the sudo-clear helper writes on the answer FIFO once it has
+/// opened both FIFOs, before it starts reading requests.
+pub(crate) const SUDO_CLEAR_READY: &str = "--forge-clear-ready--";
+
+/// The `/bin/sh -c` wrapper that starts the real shell under a background
+/// sudo-clear helper.
+///
+/// **Why a wrapper.** macOS sudo keys its tty timestamp on the tty device,
+/// the calling session id and the session leader's start time, so a
+/// `sudo -k` from the server's own session cannot clear the seat's cached
+/// approval. `/bin/sh` is the session leader that alacritty's forked child
+/// starts (it already called `setsid` and took the controlling terminal),
+/// forks a helper in that same session, and `exec`s the real shell with the
+/// same pid, arguments and environment. The wrapper saves the terminal's
+/// own stdin (the PTY slave) on fd 9 before the fork (`exec 9<&0` before the
+/// subshell and `exec 9<&-` in the parent after it), so the helper inherits
+/// fd 9; the helper opens the request FIFO for reading and the answer FIFO
+/// for writing, announces readiness on the answer FIFO
+/// ([`SUDO_CLEAR_READY`]), and runs each requested `sudo -k` reading stdin
+/// from that saved descriptor (`<&9`) with stdout discarded, sending back the
+/// nonce, the exit status, its stderr and a sentinel bound to the request's
+/// nonce.
+///
+/// `$1` is the request FIFO, `$2` the answer FIFO, and the rest is the real
+/// shell's argv. The environment passes through unchanged and the wrapper
+/// adds no variable: the helper reads `$1` and `$2` positionally into
+/// `_forge_`-prefixed variables, while the parent assigns none of the seat's
+/// own names (for example `req`, `ack` or `orig_shlvl`, ordinary names the
+/// seat env may carry), then shifts the positional parameters and `exec`s
+/// the real shell.
+///
+/// The wrapper keeps a duplicate of the terminal's own stdin on fd 9 rather
+/// than opening `/dev/tty`: on macOS an fd opened through `/dev/tty` reports
+/// `/dev/tty` as its tty name and the clone device as its rdev, so sudo's
+/// tty-keyed record would not match the seat terminal's. The saved fd names
+/// the same slave device the shell itself runs on.
+pub(crate) const SUDO_CLEAR_WRAPPER: &str = r#"
+exec 9<&0
+(
+  trap '' INT QUIT TSTP PIPE
+  exec </dev/null >/dev/null 2>/dev/null
+  _forge_req=$1
+  _forge_ack=$2
+  exec 3<"$_forge_req" 4>"$_forge_ack"
+  printf '%s\n' '--forge-clear-ready--' >&4
+  while IFS= read -r _forge_line <&3; do
+    _forge_nonce=${_forge_line%% *}
+    _forge_program=${_forge_line#* }
+    _forge_err=$("$_forge_program" -k <&9 2>&1 >/dev/null)
+    _forge_status=$?
+    printf '%s\n' "$_forge_nonce" >&4
+    printf '%s\n' "$_forge_status" >&4
+    if [ -n "$_forge_err" ]; then printf '%s\n' "$_forge_err" >&4; fi
+    printf '%s\n' "--forge-clear-end--$_forge_nonce" >&4
+  done
+) &
+exec 9<&-
+shift 2
+exec "$@"
+"#;
+
+/// The `/bin/sh -c` program and argv that starts `plan` under the
+/// [`SUDO_CLEAR_WRAPPER`] with `req` and `ack` as the helper's FIFOs.
+pub(crate) fn wrapped_sudo_clear(
+    plan: &ShellPlan,
+    req: &Path,
+    ack: &Path,
+) -> (String, Vec<String>) {
+    let mut args = vec![
+        "-c".to_owned(),
+        SUDO_CLEAR_WRAPPER.to_owned(),
+        "forge-shell".to_owned(),
+        req.display().to_string(),
+        ack.display().to_string(),
+        plan.program.clone(),
+    ];
+    args.extend(plan.args.iter().cloned());
+    ("/bin/sh".to_owned(), args)
+}
+
 impl ShellPlan {
     /// Remove the shim directory, if one was made.
     pub fn cleanup(&self) {
@@ -340,5 +434,107 @@ mod tests {
         let plan = plan("/bin/sh", &env());
         assert!(plan.shim.is_none());
         assert_eq!(plan.args, ["-l"]);
+    }
+
+    /// The wrapper announces the helper's readiness on the answer FIFO
+    /// after opening both FIFOs and before its request loop, so a request
+    /// made right after spawn waits for the helper instead of reading an
+    /// empty FIFO as a closed helper.
+    #[test]
+    fn the_wrapper_announces_helper_readiness_on_the_answer_fifo() {
+        let ready_line = format!("printf '%s\\n' '{SUDO_CLEAR_READY}' >&4");
+        let ack_open = SUDO_CLEAR_WRAPPER.find("4>\"$_forge_ack\"").expect("ack opened");
+        let ready = SUDO_CLEAR_WRAPPER.find(&ready_line).expect("ready line printed");
+        let loop_start = SUDO_CLEAR_WRAPPER.find("while IFS= read -r").expect("request loop");
+        assert!(ack_open < ready, "the answer FIFO is open before the ready line");
+        assert!(ready < loop_start, "the ready line precedes the request loop");
+    }
+
+    /// **The wrapper's helper detaches fds 0-2 and the parent closes its
+    /// fd 9 copy after the fork**, pinned as exact lines. The helper
+    /// deliberately keeps its inherited fd 9, a duplicate of the PTY slave
+    /// inherited from stdin (the slave is opened read-write, so fd 9 is too),
+    /// so `sudo -k <&9` runs on the terminal's own tty as its stdin; the
+    /// helper can still hold the terminal's slave side while it lives.
+    #[test]
+    fn the_wrapper_pins_the_helper_stdio_detachment() {
+        let lines: Vec<&str> = SUDO_CLEAR_WRAPPER.lines().map(str::trim).collect();
+        let position = |wanted: &str| {
+            lines
+                .iter()
+                .position(|line| *line == wanted)
+                .unwrap_or_else(|| panic!("the wrapper carries the line {wanted:?}"))
+        };
+        let save_stdin = position("exec 9<&0");
+        let subshell = position("(");
+        let trap = position("trap '' INT QUIT TSTP PIPE");
+        let detach = position("exec </dev/null >/dev/null 2>/dev/null");
+        let open_fifos = position("exec 3<\"$_forge_req\" 4>\"$_forge_ack\"");
+        let close_subshell = position(") &");
+        let close_stdin = position("exec 9<&-");
+        assert!(save_stdin < subshell, "fd 9 is saved before the helper forks");
+        assert!(subshell < trap && trap < detach, "the helper traps before detaching");
+        assert!(detach < open_fifos, "stdio is detached before the FIFOs open");
+        assert!(open_fifos < close_subshell, "the FIFOs open inside the helper subshell");
+        assert!(close_subshell < close_stdin, "the parent closes fd 9 after the fork");
+    }
+
+    /// **An unopenable request FIFO leaves the wrapper's stderr empty**: the
+    /// helper's redirect failure is swallowed by its own stdio detachment
+    /// rather than leaking to the terminal or a parent's captured stderr.
+    #[test]
+    fn the_wrapper_keeps_an_unopenable_request_error_off_stderr() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing_req = dir.path().join("missing-req");
+        let ack = dir.path().join("ack");
+        let output = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(SUDO_CLEAR_WRAPPER)
+            .arg("forge-shell")
+            .arg(missing_req.display().to_string())
+            .arg(ack.display().to_string())
+            .arg("/bin/sh")
+            .arg("-c")
+            .arg("exit 0")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run the wrapper");
+        assert!(output.status.success(), "the wrapper and real shell exited cleanly");
+        assert!(
+            output.stderr.is_empty(),
+            "the helper's error stayed off stderr: {:?}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            output.stdout.is_empty(),
+            "the helper wrote nothing to stdout: {:?}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
+
+    /// The `/bin/sh` probe needs an executable regular file: missing paths,
+    /// plain files, and directories with execute bits are all refused.
+    #[test]
+    fn the_sh_probe_requires_an_executable_regular_file() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("missing");
+        assert!(!executable_file(&missing));
+        let plain = dir.path().join("plain");
+        std::fs::write(&plain, "#!/bin/sh\n").expect("write");
+        let mut perms = std::fs::metadata(&plain).expect("metadata").permissions();
+        perms.set_mode(0o644);
+        std::fs::set_permissions(&plain, perms.clone()).expect("chmod");
+        assert!(!executable_file(&plain));
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&plain, perms).expect("chmod");
+        assert!(executable_file(&plain));
+        let directory = dir.path().join("directory");
+        std::fs::create_dir_all(&directory).expect("mkdir");
+        let mut perms = std::fs::metadata(&directory).expect("metadata").permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&directory, perms).expect("chmod");
+        assert!(!executable_file(&directory));
+        assert!(sh_available(), "the test host has /bin/sh");
     }
 }

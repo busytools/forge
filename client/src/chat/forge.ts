@@ -1155,11 +1155,6 @@ function terminalChips(state: unknown): ForgeChip[] {
   const held = obj(state);
   const chips: ForgeChip[] = [];
   if (held['running'] === true) chips.push({ text: 'running', tone: 'info' });
-  const expected = obj(held['input_expected']);
-  const kind = str(expected, 'kind');
-  if (kind === 'password' || kind === 'confirm') {
-    chips.push({ text: 'waiting for input', tone: 'warn' });
-  }
   const exit = obj(held['exit']);
   const code = exit['code'];
   if (typeof code === 'number') {

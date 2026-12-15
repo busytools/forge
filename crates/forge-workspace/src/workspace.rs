@@ -321,7 +321,9 @@ use crate::protocol::{Command, DispatchError, NoticeSeverity, PromptSource, Sess
 use crate::session_task::SessionTask;
 use crate::spawn;
 use crate::target::{ProjectKey, SessionSlot, SessionTarget};
-use crate::update_fanout::{SeatUpdate, SubscriberRole, UpdateFanout};
+use crate::update_fanout::{
+    SeatFillWindow, SeatUpdate, SeatWindowFront, SubscriberRole, UpdateFanout,
+};
 use crate::views::{AccountLoadingRow, ProjectView, SessionView};
 
 #[cfg(test)]
@@ -1136,11 +1138,35 @@ pub struct Workspace {
     /// and its scrollback untouched; a release ends the seat and its
     /// terminal.
     pub(crate) terminals: Mutex<HashMap<SessionSlot, Arc<crate::terminal::TerminalEntry>>>,
-    /// Terminal hand-offs parked for the person at a client, keyed by their
-    /// id and carrying the session that asked. The blocked `terminal__hand_off`
-    /// handler awaits the sender, with no timeout, for as long as the person
-    /// takes.
-    pub(crate) terminal_handoffs: Arc<Mutex<HashMap<uuid::Uuid, ParkedTerminalHandOff>>>,
+    /// Per-seat close epochs and in-flight spawn counts. A spawn records
+    /// itself under the `terminals` lock together with the epoch it captured
+    /// and refuses its insert if a close bumped the epoch while it ran. The
+    /// entry exists only while a spawn is in flight: the spawn's ticket
+    /// removes it when the last spawn leaves, and a close never inserts one.
+    pub(crate) terminal_close_epochs:
+        Mutex<HashMap<SessionSlot, crate::terminal::TerminalCloseEpoch>>,
+    /// Per-seat async action gates: a terminal tool action holds its seat's
+    /// gate across its held-check and the screen or PTY work that follows,
+    /// so a park cannot land between an action's check and its act. Exit and
+    /// Quiet poll loops run ungated; the Pattern poll loop and `wait_pattern`
+    /// hold it around the refusal check paired with each screen read, never
+    /// across the poll await; the deadline-expiry refusal checks run without
+    /// the gate and return no screen read, and a deadline reached before or
+    /// while the gate is held returns `false` or the held error rather than a
+    /// late match. `wait`'s final check-and-read is gated (the timeout answer
+    /// returns no screen text and cursor 0 if its gate wait expires) and gate
+    /// waits are bounded by the wait deadline; `hand_off` holds it across
+    /// registration only. The entry is kept while any holder or waiter owns
+    /// the gate's Arc and pruned when the last owner's guard drops, or by
+    /// `close_terminal` once no terminal remains and only the map holds it.
+    pub(crate) terminal_gates: Arc<Mutex<HashMap<SessionSlot, Arc<tokio::sync::Mutex<()>>>>>,
+    /// Terminal hand-offs: the parked asks for the person at a client, keyed
+    /// by their id and carrying the session that asked (the blocked
+    /// `terminal__hand_off` handler awaits the sender with no timeout for as
+    /// long as the person takes), plus the per-session clearing marks that
+    /// keep a seat held between a park leaving and its clear and wake
+    /// finishing.
+    pub(crate) terminal_handoffs: Arc<Mutex<crate::terminal::TerminalHandOffs>>,
     /// The id the next terminal takes. **One per seat today**, but the wire
     /// carries an id so a second terminal per seat is additive rather than a
     /// protocol change.
@@ -2042,6 +2068,10 @@ impl crate::ConversationEvictor for WorkspaceRingEvictor {
     fn ring_bytes(&self, slot: &forge_primitives::SessionSlot) -> usize {
         self.update_tx.ring_bytes(slot)
     }
+
+    fn epoch_opened_with_rows(&self, slot: &forge_primitives::SessionSlot) -> bool {
+        self.update_tx.epoch_opened_with_rows(slot)
+    }
 }
 
 /// One boot line when the built-in engine's binary is nowhere on the
@@ -2685,7 +2715,7 @@ impl Workspace {
         let vault_asks =
             Arc::new(forge_tools::vault::VaultAsks::new(Arc::clone(&vault), emit, sink));
         let browser_handoffs = Arc::new(Mutex::new(HashMap::new()));
-        let terminal_handoffs = Arc::new(Mutex::new(HashMap::new()));
+        let terminal_handoffs = Arc::new(Mutex::new(crate::terminal::TerminalHandOffs::default()));
         let document_handoffs = Arc::new(parking_lot::Mutex::new(HashMap::new()));
         let settings_writes = Arc::new(Mutex::new(HashMap::new()));
 
@@ -2924,6 +2954,8 @@ impl Workspace {
             slack_ports,
             browser_handoffs,
             terminals: Mutex::new(HashMap::new()),
+            terminal_close_epochs: Mutex::new(HashMap::new()),
+            terminal_gates: Arc::new(Mutex::new(HashMap::new())),
             terminal_handoffs,
             next_terminal_id: std::sync::atomic::AtomicU16::new(1),
             settings_writes,
@@ -6312,6 +6344,22 @@ impl Workspace {
     /// out of what it must account for.
     pub fn seat_unringed_between(&self, key: &SessionSlot, from: u64, to: u64) -> u64 {
         self.update_tx.unringed_between(key, from, to)
+    }
+
+    /// The fill window for `key` ending at `want`, measured in one snapshot
+    /// of the seat's retained frames.
+    ///
+    /// `None` is returned only when `First` finds no usable front; every other
+    /// `front` answers a window, and callers must compare `frames.len()`
+    /// against `needed` to refuse a short range.
+    pub fn seat_fill_window(
+        &self,
+        key: &SessionSlot,
+        want: u64,
+        base_from: u64,
+        front: SeatWindowFront,
+    ) -> Option<SeatFillWindow> {
+        self.update_tx.fill_window(key, want, base_from, front)
     }
 
     /// Whether `key`'s latest epoch-opening seal carried rows, which no ring

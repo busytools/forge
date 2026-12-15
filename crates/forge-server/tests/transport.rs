@@ -1188,13 +1188,17 @@ async fn a_takes_start_overtakes_seat_bulk_queued_ahead_of_it() {
     for update in heavy {
         fleet.emit(update);
     }
+    // The batch's own window is 16 ms with a 100 ms ceiling. Let the heavy
+    // batch reach the writer's flush, which blocks on the unread socket,
+    // before emitting the marker: the marker's frame then queues behind the
+    // blocked flush rather than sharing its sink buffer, which is what puts
+    // the marker in the writer's bulk queue ahead of the take.
+    tokio::time::sleep(Duration::from_millis(50)).await;
     fleet.emit(SessionUpdate::ChatAppended {
         key: orchestrator_seat(),
         source: None,
         msg: a_said_frame("the marker"),
     });
-    // The batch's own window is 16 ms with a 100 ms ceiling; the marker is
-    // queued on the seat's FIFO well before the take is pressed.
     tokio::time::sleep(Duration::from_millis(50)).await;
 
     send(
@@ -3594,12 +3598,31 @@ async fn a_compaction_settling_inside_the_interval_still_asks() {
 /// as long as a test means to catch them.
 ///
 /// **A guard rather than the crate's `test_support::logged`, which runs a
-/// closure to completion on the caller's thread.** The record this exists for is
-/// emitted from the fold task `serve` spawns, and every test here is a
-/// current-thread `#[tokio::test]` - so that task is polled on this test's own
-/// thread, and the thread-local subscriber applies for as long as the guard is
-/// alive across the awaits.
+/// closure to completion on the caller's thread.** The tests that use this
+/// guard are current-thread `#[tokio::test]`s, so the server's connection tasks
+/// are polled on the test's own thread and the thread-local subscriber applies
+/// for as long as the guard is alive across the awaits. A record emitted from
+/// the fold's own OS thread is not on this thread; tests that catch those use
+/// [`catch_records_global`].
 fn catch_records() -> (Arc<Mutex<Vec<u8>>>, tracing::subscriber::DefaultGuard) {
+    let (written, subscriber) = record_sink();
+    (written, tracing::subscriber::set_default(subscriber))
+}
+
+/// [`catch_records`] for a record emitted on the fold's own OS thread: the
+/// subscriber is installed for the whole process instead of the test thread.
+///
+/// Only one test in a process may install a global subscriber; nextest runs one
+/// test per process, and under a same-process runner the other tests'
+/// thread-local `catch_records` guards still take precedence on their own
+/// threads.
+fn catch_records_global() -> Arc<Mutex<Vec<u8>>> {
+    let (written, subscriber) = record_sink();
+    tracing::subscriber::set_global_default(subscriber).expect("no other global subscriber");
+    written
+}
+
+fn record_sink() -> (Arc<Mutex<Vec<u8>>>, impl tracing::Subscriber + Send + Sync + 'static) {
     struct Sink(Arc<Mutex<Vec<u8>>>);
     impl std::io::Write for Sink {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -3618,7 +3641,7 @@ fn catch_records() -> (Arc<Mutex<Vec<u8>>>, tracing::subscriber::DefaultGuard) {
         .with_writer(move || Sink(Arc::clone(&sink)))
         .with_ansi(false)
         .finish();
-    (written, tracing::subscriber::set_default(subscriber))
+    (written, subscriber)
 }
 
 /// Everything caught so far, one JSON record per line.
@@ -3633,8 +3656,8 @@ fn caught(written: &Arc<Mutex<Vec<u8>>>) -> String {
 ///
 /// The record is the only product of that refusal - the fold holds no
 /// connection, so nothing can be drawn for it - and it is emitted from the fold
-/// task rather than from anything the test drives. That is why the capture is
-/// installed across the awaits rather than around a call.
+/// thread rather than from anything the test drives. That is why the capture is
+/// installed process-wide across the awaits rather than around a call.
 #[tokio::test]
 async fn a_seat_with_no_agent_has_the_refused_ask_recorded() {
     let (url, fleet) = a_server().await;
@@ -3644,7 +3667,7 @@ async fn a_seat_with_no_agent_has_the_refused_ask_recorded() {
         &orchestrator_seat(),
         ViewFacts { context: Some(a_small_reading()), ..ViewFacts::default() },
     );
-    let (written, _guard) = catch_records();
+    let written = catch_records_global();
     let _socket = a_page_on(&url, Subject::Session(orchestrator_seat())).await;
 
     fleet.emit(SessionUpdate::ChatAppended {
@@ -15258,8 +15281,7 @@ async fn a_terminal_opens_types_and_closes_over_the_socket() {
     // A fleet whose project directory exists, because the terminal spawns in
     // that cwd and refuses one a PTY cannot enter.
     let dir = tempfile::tempdir().expect("a config dir");
-    std::fs::create_dir_all(dir.path().join("proj")).expect("the project's directory");
-    let fleet = Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("the fleet builds");
+    let fleet = fleet_without_sudo(dir.path());
     // A live session, because a seat with none holds no terminal.
     fleet.install_agent("TestOrg", "proj", "orchestrator");
     let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
@@ -15440,6 +15462,22 @@ async fn attach_answering(url: &str, seat: &SessionSlot, id: Option<u16>) -> (Cl
     (socket, id, viewer)
 }
 
+/// A fleet whose project PATH cannot resolve a real `sudo`, so a terminal
+/// hand-off ending fails open without running the host's sudo.
+fn fleet_without_sudo(dir: &std::path::Path) -> Fleet {
+    std::fs::create_dir_all(dir.join("proj")).expect("the project's directory");
+    let no_sudo = dir.join("no-sudo-bin");
+    std::fs::create_dir_all(&no_sudo).expect("the terminal PATH directory");
+    let no_sudo = no_sudo.display().to_string();
+    Fleet::in_dir_with_server_and_env(
+        dir,
+        &[("TestOrg", &["proj"])],
+        "",
+        &[("PATH", no_sudo.as_str())],
+    )
+    .expect("the fleet builds")
+}
+
 /// **A parked hand-off takes an explicit take, and that is the keyboard's
 /// only door.** Two answering clients watch the same terminal: the client that
 /// takes control types, the other is a viewer and is told who holds it, and
@@ -15448,8 +15486,7 @@ async fn attach_answering(url: &str, seat: &SessionSlot, id: Option<u16>) -> (Cl
 #[tokio::test]
 async fn a_parked_handoff_takes_an_explicit_take() {
     let dir = tempfile::tempdir().expect("a config dir");
-    std::fs::create_dir_all(dir.path().join("proj")).expect("the project's directory");
-    let fleet = Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("the fleet builds");
+    let fleet = fleet_without_sudo(dir.path());
     fleet.install_agent("TestOrg", "proj", "orchestrator");
     let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
     let seat = orchestrator_seat();
@@ -15892,4 +15929,45 @@ async fn a_commit_diff_is_answered_over_the_socket() {
         }
         other => panic!("a commit diff must answer as its own variant, not {other:?}"),
     }
+}
+
+/// **A fold panic logs the failed frame's own fields.** The recovery site
+/// names the event, the seat, the frame's number and wire tag, the panic
+/// payload and its ERROR level, so the artefacts say which frame the fold
+/// could not apply without formatting the frame's payload.
+#[tokio::test]
+async fn a_fold_panic_logs_the_failed_frames_own_fields() {
+    install_capture();
+    let (_url, fleet) = a_server().await;
+    let seat = orchestrator_seat();
+    forge_server::transport::arm_fold_panic(seat.clone(), 1);
+    fleet.emit(SessionUpdate::ChatAppended {
+        key: seat.clone(),
+        msg: an_assistant_chunk(),
+        source: None,
+    });
+    let mut line = None;
+    for _ in 0..200 {
+        let caught = captured();
+        if let Some(found) = caught.lines().find(|line| {
+            line.contains("\"fold_frame_failed\"")
+                && line.contains("\"slot\":\"TestOrg/proj/orchestrator\"")
+        }) {
+            line = Some(found.to_owned());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let line =
+        line.unwrap_or_else(|| panic!("the fold panic logged a record; captured: {}", captured()));
+    let parsed: serde_json::Value = serde_json::from_str(&line).expect("the line is JSON");
+    assert_eq!(parsed["event_name"], "fold_frame_failed");
+    assert_eq!(parsed["slot"], "TestOrg/proj/orchestrator");
+    assert_eq!(parsed["seq"], 1);
+    assert_eq!(parsed["frame"], "chat_appended");
+    assert!(
+        parsed["payload"].as_str().is_some_and(|payload| payload.contains("injected fold panic")),
+        "the record carries the panic's message: {parsed}",
+    );
+    assert_eq!(parsed["level"], "ERROR");
 }
