@@ -4247,14 +4247,12 @@ describe('the read, and the answer a frame has outrun', () => {
   });
 
   /**
-   * **A swap's outrun answer is taken, and the frames above it fetched**
-   * (#2276, #2563). A wipe starts the count again without clearing the
-   * record, so the new epoch's frames merge onto the PREVIOUS occupant's
-   * conversation - and dropping the answer there leaves those rows standing.
-   * Taking it is the replace the wipe waited for; the new occupant's frames
-   * the record had merged on come back by number, not by a whole record.
+   * **A swap's frame waits for the swap answer, and the answer replaces the
+   * old record.** A numbered seal marks the previous occupant's record stale,
+   * so the new epoch's first frame neither merges onto it nor opens an ask;
+   * the answer lands, and the frame is delivered onto the new record once.
    */
-  it('takes a swap answer the frames outran, and fetches the frames above it', () => {
+  it('holds a swap frame out of the old record until the swap answer lands', () => {
     const connection = drivable();
     const page = watch(connection);
     page.land(
@@ -4285,9 +4283,7 @@ describe('the read, and the answer a frame has outrun', () => {
       'the swap answer was dropped, so the previous record stood',
     ).toBe('new');
     expect(page.reads(), 'the swap answer bought a whole re-read').toBe(asked);
-    expect(connection.ranges, 'the new epoch frames the answer outran were not fetched').toEqual([
-      { slot: ORCHESTRATOR, epoch: 'new', from: 1, to: 1 },
-    ]);
+    expect(connection.ranges, 'the frozen swap frame opened a range ask').toEqual([]);
 
     page.land({
       kind: 'seat_frames',
@@ -4301,7 +4297,7 @@ describe('the read, and the answer a frame has outrun', () => {
       ],
     });
     paint();
-    expect(spoken(page), 'the repaired new epoch row was drawn twice or not at all').toEqual([
+    expect(spoken(page), 'the new epoch row was drawn twice or not at all').toEqual([
       'the new row',
     ]);
     page.stop();
@@ -4560,13 +4556,12 @@ describe('the read, and the answer a frame has outrun', () => {
   });
 
   /**
-   * **A swap answer from before a settle is adopted, and the settle fetched
-   * again by number.** The record it replaces is the PREVIOUS occupant's, so
-   * refusing the answer leaves those rows standing (#2276); the frame that
-   * settled the turn sits in the stretch above the answer's encode point, and
-   * one range ask puts it back (#2563) - never a whole re-read.
+   * **A frame that settles a swap waits for the swap record.** The numbered
+   * seal makes the previous occupant's record stale, so the new epoch's
+   * settle frame does not draw onto it and opens no range ask; the answer
+   * lands, and a later delivery of the frame applies to the new record.
    */
-  it('fetches the settle back after adopting a swap answer older than the frame', () => {
+  it('applies a swap settle to the new record once the swap answer lands', () => {
     const connection = drivable();
     const page = watch(connection);
     // The seat's record says a turn is running.
@@ -4587,12 +4582,11 @@ describe('the read, and the answer a frame has outrun', () => {
       snapshotOf(ORCHESTRATOR, { header: { turn_in_flight: true } }, { seq: 1, epoch: 'new' }),
     );
 
-    expect(connection.ranges, 'the settle frame was not fetched by number').toEqual([
-      { slot: ORCHESTRATOR, epoch: 'new', from: 1, to: 1 },
-    ]);
+    expect(page.read().wire?.header.session_id, 'the swap answer did not land').toBe('new');
+    expect(connection.ranges, 'the frozen settle frame opened a range ask').toEqual([]);
     expect(page.reads(), 'the swap answer bought a whole re-read').toBe(asked);
 
-    // The repair lands, and the settle is applied to the new record.
+    // The settle arrives once the record is fresh, and applies to it.
     page.land({
       kind: 'seat_frames',
       slot: ORCHESTRATOR,
@@ -4600,10 +4594,7 @@ describe('the read, and the answer a frame has outrun', () => {
       frames: [{ seq: 1, update: { turn_complete: { key: ORCHESTRATOR } } }],
     });
     paint();
-    expect(
-      page.read().wire?.header.turn_in_flight,
-      'the settle was lost with the outrun answer',
-    ).toBe(false);
+    expect(page.read().wire?.header.turn_in_flight, 'the settle was lost').toBe(false);
     page.stop();
 
     // The control: the same answer with nothing outrunning it is adopted
@@ -5485,6 +5476,8 @@ describe('the seat sequence', () => {
       kind: 'seat_anchors',
       seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 3 }],
     });
+    // The catch-up record for the new epoch lands in place of the stale one.
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'B', seq: 3 }));
     page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
 
     expect(connection.ranges, 'the hole above the new anchor was not asked for').toEqual([
@@ -5645,6 +5638,8 @@ describe('the seat sequence', () => {
       kind: 'seat_anchors',
       seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 3 }],
     });
+    // The catch-up record for the new epoch lands in place of the stale one.
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'B', seq: 3 }));
     page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
     expect(connection.ranges, 'the hole above the anchored floor was not asked exactly').toEqual([
       { slot: ORCHESTRATOR, epoch: 'B', from: 3, to: 5 },
@@ -5970,6 +5965,104 @@ describe('the seat sequence', () => {
       'the held take was not applied to the fresh record',
     ).toMatchObject({ phase: 'recording' });
     expect(spoken(page), 'the fresh record did not replace the old one').toEqual(['new row']);
+    page.stop();
+  });
+
+  /**
+   * **The sequence is frozen while the record is stale.** A new-epoch frame
+   * arriving before the catch-up record opens no hole and advances nothing;
+   * the record lands and the next frame draws on it.
+   */
+  it('freezes the sequence while the record is stale', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'old' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }] });
+
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('folded row', 'u6') } }, 6));
+    paint();
+    expect(connection.ranges, 'a stale frame opened a range ask').toEqual([]);
+    expect(spoken(page), 'a stale frame drew onto the old record').toEqual([]);
+    expect(page.read().wire?.work.branch, 'the old record was replaced early').toBe('old');
+
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        {
+          conversation: {
+            turns: [{ key: 'b', messages: [spoke('folded row', 'u6')] }],
+            compaction_count: 0,
+          },
+          work: { branch: 'new' },
+        },
+        { epoch: 'B', seq: 7 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.header.session_id, 'the catch-up record did not land').toBe('B');
+    expect(page.read().wire?.work.branch).toBe('new');
+    expect(spoken(page)).toEqual(['folded row']);
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('next row', 'u7') } }, 7));
+    paint();
+    expect(spoken(page), 'the next frame after the catch-up did not draw').toEqual([
+      'folded row',
+      'next row',
+    ]);
+    expect(connection.ranges, 'the catch-up record opened a range ask').toEqual([]);
+    page.stop();
+  });
+
+  /**
+   * **A same-epoch catch-up record lands even at the drawn count.** With the
+   * sequence frozen while stale, a record at the anchored number is the
+   * shell's copy of the new epoch, not an answer the frames outran; landing
+   * it replaces the old record and lets the successor draw.
+   */
+  it('takes a same-epoch catch-up record at the anchored number', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'old' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }] });
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('five', 'u5') } }, 5));
+    paint();
+    expect(spoken(page), 'the stale record drew the new epoch frame').toEqual([]);
+
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        {
+          conversation: {
+            turns: [{ key: 'b', messages: [spoke('catch-up', 'u5')] }],
+            compaction_count: 0,
+          },
+          work: { branch: 'new' },
+        },
+        { epoch: 'B', seq: 5 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.header.session_id, 'the catch-up record was dropped').toBe('B');
+    expect(page.read().wire?.work.branch).toBe('new');
+    expect(spoken(page)).toEqual(['catch-up']);
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('successor', 'u5b') } }, 5));
+    paint();
+    expect(spoken(page), 'the successor frame did not draw on the catch-up record').toEqual([
+      'catch-up',
+      'successor',
+    ]);
+    expect(connection.ranges, 'the catch-up record opened a range ask').toEqual([]);
     page.stop();
   });
 });

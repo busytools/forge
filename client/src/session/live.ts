@@ -1440,6 +1440,14 @@ function createSeat(
       return;
     }
 
+    // **Frames wait for the fresh record while the wire is stale.** A new
+    // epoch's frames cannot draw onto the previous occupant's record, and
+    // advancing the sequence onto it would make the catch-up record look
+    // stale when it lands. The shell's folded record carries them and the
+    // catch-up or fresh record replaces the stale wire; a seat nobody is
+    // showing gets its record at showing's catch-up snapshot.
+    if (seat.wireStale) return;
+
     // **A machine turn's ending and a review's write are the record's to
     // state, and the server patches both.** The core's abort says only "not a
     // handoff": a CLI compaction running under the handoff is still running,
@@ -1714,6 +1722,24 @@ function createSeat(
           }
           serveWanted();
           return;
+        }
+        // **The first same-epoch record after an anchor lands in place of the
+        // stale wire**, whatever its number: frames were frozen above, so the
+        // record is the shell's catch-up copy rather than an answer the
+        // frames outran. A snapshot behind the anchor floor still predates it
+        // and is dropped below.
+        if (seat.wireStale && reach.epoch === seat.epoch) {
+          if (reach.seq === null || seat.floor === null || reach.seq >= seat.floor) {
+            if (reach.seq !== null) {
+              seat.lastSeq = reach.seq - 1;
+              seat.seen = seat.lastSeq;
+              seat.floor = reach.seq;
+            }
+            seat.owed.length = 0;
+            seat.repairHeld.length = 0;
+            answeredRead();
+            return;
+          }
         }
         // **An occupant change is a wipe, not a merge.** A `/new` or a
         // `/resume` starts the seat's count again at 1, so a frame this record
