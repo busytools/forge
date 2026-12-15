@@ -427,6 +427,28 @@ describe('the stream gate', () => {
     ]);
   });
 
+  it('askLost drops the oldest pending mark so a current-generation answer adopts', () => {
+    // Two marks at different framesSeen: the first at 2, the second at 3. The
+    // lost ask is the OLDEST, so dropping it leaves the current-generation
+    // mark at the current framesSeen to judge the restarted answer; dropping
+    // the newest instead would leave the older mark to refuse it.
+    const { gate, asked } = aGate();
+    gate.inbound(anchors('occ', 6));
+    gate.inbound(update(6));
+    gate.inbound(update(7));
+    gate.askSent(ORCHESTRATOR);
+    gate.inbound(update(8));
+    gate.askSent(ORCHESTRATOR);
+    gate.askLost(ORCHESTRATOR);
+    expect(
+      gate.inbound(snap('occ', 1, { restarted: true })),
+      'the restarted answer passes through',
+    ).toHaveLength(1);
+    expect(gate.inbound(update(1)), 'the restarted run counts from one').toHaveLength(1);
+    expect(gate.inbound(update(3)), 'a frame above the restarted count is held').toHaveLength(0);
+    expect(asked, 'the hole in the restarted run is asked for').toEqual([{ from: 2, to: 2 }]);
+  });
+
   it('an answer to a quiet ask still restarts the count', () => {
     const { gate, asked } = aGate();
     gate.inbound(snap('occ', 1));

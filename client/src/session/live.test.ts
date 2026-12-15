@@ -6699,6 +6699,75 @@ describe('the seat sequence', () => {
   });
 
   /**
+   * **A dropped pre-reset answer still hands over its read-only slices and
+   * serves a wanted read.** The record stays on the anchor's count, while the
+   * answer's `diff` and `reviews` slices are absorbed and a read latched
+   * while the ask was in flight goes out once the answer is dropped.
+   */
+  it('absorbs read-only slices and serves a wanted read when a pre-reset answer is dropped', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'before' } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+    paint();
+    // A read goes out, then a continuing same-epoch anchor at 6 resets the
+    // run under it: the in-flight ask predates the anchor.
+    rereadSeat(connection, ORCHESTRATOR);
+    const sent = connection.refreshes.length;
+    page.land({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
+    });
+    // A read wanted while the ask is still in flight latches, not launches.
+    rereadSeat(connection, ORCHESTRATOR);
+    expect(connection.refreshes, 'precondition: the wanted read latched').toHaveLength(sent);
+    // The pre-reset restarted answer carries read-only slices and a later seq.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        {
+          conversation: { turns: [], compaction_count: 0 },
+          work: { branch: 'restarted' },
+          diff: { truncated: true },
+          reviews: { threads: { outcome: 'read', value: [] } },
+          tree_reviews: { threads: { outcome: 'read', value: [] } },
+          resume_sessions: ['a-session'],
+        },
+        { epoch: 'occ', seq: 10 },
+        { restarted: true },
+      ),
+    );
+    paint();
+    const held = page.read().wire;
+    expect(held?.work.branch, 'the pre-reset answer was adopted').toBe('before');
+    expect(held?.diff.truncated, 'the diff slice was not absorbed').toBe(true);
+    expect(held?.reviews.threads.outcome, 'the reviews slice was not absorbed').toBe('read');
+    expect(held?.tree_reviews.threads.outcome, 'the tree reviews slice was not absorbed').toBe(
+      'read',
+    );
+    expect(held?.resume_sessions, 'the resume list was not absorbed').toEqual(['a-session']);
+    expect(connection.refreshes, 'the wanted read was not served after the drop').toHaveLength(
+      sent + 1,
+    );
+    expect(connection.refreshes.at(-1), 'the wanted read was not sent').toEqual({
+      review: false,
+      ask: 'reread',
+    });
+    // The anchor's count did not move to the dropped answer's: the successor
+    // at the anchor floor applies.
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
+    paint();
+    expect(spoken(page), 'the dropped answer moved the count').toContain('six');
+    page.stop();
+  });
+
+  /**
    * **A pre-reset restarted answer after a numbered seal is not adopted.**
    * The seal restarts the run at 1 with no floor; a same-epoch restarted
    * answer carrying a higher number than the old run must not skip the new
@@ -8000,6 +8069,55 @@ describe('the seat sequence', () => {
   });
 
   /**
+   * **An ordinary numbered chat row with a span records no noted span.**
+   * Only repository events join `notedRepoEvents`, so an ordinary row
+   * spanning 5..6 must not suppress a repository event at seq 6 delivered
+   * after it.
+   */
+  it('an ordinary numbered chat row with a span does not suppress a repository event', () => {
+    const connection = drivable();
+    git.show(ORCHESTRATOR);
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'old' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }] });
+    const note = vi.spyOn(git, 'note');
+    // An ordinary numbered chat row spanning 5..6 notes nothing.
+    page.land(
+      frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('ordinary', 'u5') } }, 5, 2),
+    );
+    expect(note, 'an ordinary spanned chat row noted the strip').not.toHaveBeenCalled();
+    // A repository event at seq 6 inside that span still reaches the strip.
+    const commit: SessionUpdate = {
+      chat_appended: {
+        key: ORCHESTRATOR,
+        msg: {
+          type: 'system',
+          subtype: 'vcs_state_changed',
+          kind: 'commit',
+          branch: 'main',
+          uuid: 'v1',
+        },
+      },
+    };
+    page.land(frameOf(commit, 6));
+    expect(
+      note,
+      'the repository event inside an ordinary span was suppressed',
+    ).toHaveBeenCalledTimes(1);
+    expect(git.noteNow()?.line, 'the repository event did not reach the strip').toBe(
+      'committed on main',
+    );
+    note.mockRestore();
+    page.stop();
+  });
+
+  /**
    * **A lower-numbered repository event notes after higher frames drew.** A
    * hold-cap release draws frames past their numbers unordered; the later
    * repair for the hole is not suppressed by the higher numbers already
@@ -8233,6 +8351,134 @@ describe('the seat sequence', () => {
     page.land(frameOf(push, 5));
     expect(note, 'the new run event at the same number was suppressed').toHaveBeenCalledTimes(2);
     expect(git.noteNow()?.line, 'the new run event did not reach the strip').toBe('pushed main');
+    note.mockRestore();
+    page.stop();
+  });
+
+  /**
+   * **Every run restart clears the noted repository events.** A repository
+   * event in the new run at a number the old run already noted reaches the
+   * strip again after a numbered seal, an epoch-changing or lowering anchor,
+   * an epoch wipe, or a fresh restarted snapshot clears the list.
+   */
+  it('resets noted repository events on every run restart', () => {
+    const event = (kind: string, uuid: string): SessionUpdate => ({
+      chat_appended: {
+        key: ORCHESTRATOR,
+        msg: { type: 'system', subtype: 'vcs_state_changed', kind, branch: 'main', uuid },
+      },
+    });
+    const steps = [
+      'numbered seal',
+      'epoch-changing anchor',
+      'lowering anchor',
+      'epoch wipe',
+      'fresh restarted snapshot',
+    ] as const;
+    for (const step of steps) {
+      const connection = drivable();
+      git.show(ORCHESTRATOR);
+      const page = watch(connection);
+      const note = vi.spyOn(git, 'note');
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'old' } },
+          { epoch: 'A', seq: 1 },
+        ),
+      );
+      // The old run notes a repository event at seq 1.
+      page.land(frameOf(event('commit', 'v1'), 1));
+      expect(note, `${step}: precondition: the old run event noted`).toHaveBeenCalledTimes(1);
+      if (step === 'numbered seal') {
+        page.land(frameOf(occupant('A'), 2));
+      } else if (step === 'epoch-changing anchor') {
+        page.land({
+          kind: 'seat_anchors',
+          seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 1 }],
+        });
+      } else if (step === 'lowering anchor') {
+        page.land({
+          kind: 'seat_anchors',
+          seats: [{ slot: ORCHESTRATOR, session_id: 'A', seq: 1 }],
+        });
+      } else if (step === 'epoch wipe') {
+        page.land(
+          snapshotOf(
+            ORCHESTRATOR,
+            { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'new' } },
+            { epoch: 'B', seq: 1 },
+          ),
+        );
+      } else {
+        // A read goes out so the restarted snapshot is fresh at the unchanged
+        // frames count.
+        rereadSeat(connection, ORCHESTRATOR);
+        page.land(
+          snapshotOf(
+            ORCHESTRATOR,
+            { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'new' } },
+            { epoch: 'A', seq: 1 },
+            { restarted: true },
+          ),
+        );
+      }
+      paint();
+      // The new run notes a repository event at the same seq 1 again.
+      page.land(frameOf(event('push', 'v2'), 1));
+      expect(note, `${step}: the new run event was suppressed`).toHaveBeenCalledTimes(2);
+      expect(git.noteNow()?.line, `${step}: the new run event missed the strip`).toBe(
+        'pushed main',
+      );
+      note.mockRestore();
+      page.stop();
+    }
+  });
+
+  /**
+   * **The noted repository-event list is bounded to the newest spans.** Past
+   * the cap the oldest span drops, so an ancient duplicate notes once more
+   * while a recent duplicate is still skipped.
+   */
+  it('drops the oldest noted repository-event span past the cap', () => {
+    const connection = drivable();
+    git.show(ORCHESTRATOR);
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'old' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }] });
+    const note = vi.spyOn(git, 'note');
+    const commit = (uuid: string): SessionUpdate => ({
+      chat_appended: {
+        key: ORCHESTRATOR,
+        msg: {
+          type: 'system',
+          subtype: 'vcs_state_changed',
+          kind: 'commit',
+          branch: 'main',
+          uuid,
+        },
+      },
+    });
+    // 260 distinct events at odd numbers: each span is separated by one
+    // number, so coverRanges keeps 260 separate entries and the list drops
+    // its oldest past the 256 cap.
+    const events = 260;
+    for (let at = 0; at < events; at += 1) {
+      page.land(frameOf(commit(`v${at}`), at * 2 + 1));
+    }
+    expect(note, 'precondition: every distinct event was noted').toHaveBeenCalledTimes(events);
+    // The oldest span (seq 1) dropped past the cap, so its event notes again.
+    page.land(frameOf(commit('old-duplicate'), 1));
+    expect(note, 'the dropped oldest span did not note again').toHaveBeenCalledTimes(events + 1);
+    // The newest span (seq 519) is still held, so its duplicate is skipped.
+    page.land(frameOf(commit('recent-duplicate'), events * 2 - 1));
+    expect(note, 'the recent duplicate was noted again').toHaveBeenCalledTimes(events + 1);
     note.mockRestore();
     page.stop();
   });
