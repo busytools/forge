@@ -2127,9 +2127,19 @@ function createSeat(
         // the one the server answers with is a different object saying the same
         // thing, so `===` never matches it.
         if (subjectKey(message.subject) !== key) return;
-        seat.asking = false;
-        const predates = seat.answerSpansReset;
-        seat.answerSpansReset = false;
+        // **A reconciled catch-up consumes no ask mark**: it is the shell's
+        // own assembled record, not the answer to a read this seat asked
+        // for. When a read is in flight it stays awaited, and the reset the
+        // catch-up establishes makes that ask one that predates it - so a
+        // later same-epoch `restarted` answer to it is not adopted fresh.
+        const awaitingAsk = message.reconciled === true && seat.asking;
+        const predates = awaitingAsk || seat.answerSpansReset;
+        if (awaitingAsk) {
+          seat.answerSpansReset = true;
+        } else {
+          seat.asking = false;
+          seat.answerSpansReset = false;
+        }
         // Any answer clears the refusal mark, even a stale one dropped below:
         // the refusal burst's read has been answered for the epoch.
         seat.refusedEpoch = false;

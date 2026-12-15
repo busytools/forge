@@ -7138,6 +7138,53 @@ describe('the seat sequence', () => {
   });
 
   /**
+   * **A reconciled catch-up consumes no ask.** It is the shell's own record,
+   * not the answer to a read in flight, so the pending ask stays awaited -
+   * and the reset the catch-up established makes that ask one that predates
+   * it: the later same-epoch `restarted` answer is not adopted fresh and
+   * does not rewind the seat.
+   */
+  it('a reconciled catch-up leaves a pending ask awaited and its answer pre-reset', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    // The subscribe ask is in flight when the shell's catch-up lands.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'catch-up' } },
+        { epoch: 'occ', seq: 5 },
+        { reconciled: true },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the reconciled catch-up was not adopted').toBe(
+      'catch-up',
+    );
+    // The pending ask's real answer carries a restarted run's lower count.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
+        { epoch: 'occ', seq: 1 },
+        { restarted: true },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the pre-reset restarted answer rewound the seat').toBe(
+      'catch-up',
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('five', 'u5') } }, 5));
+    paint();
+    expect(spoken(page), 'the catch-up successor did not apply after the dropped answer').toEqual([
+      'five',
+    ]);
+    expect(connection.ranges, 'the dropped answer rewound the count into a phantom ask').toEqual(
+      [],
+    );
+    page.stop();
+  });
+
+  /**
    * **A stale wire freezes record-backed updates by variant, not by number.**
    * The fresh record rebuilds `connection_failed`'s ending and every other
    * record-backed variant whatever envelope number it carried, while
