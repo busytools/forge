@@ -1802,8 +1802,10 @@ function createSeat(
         seat.seen = 0;
         seat.askedAt = 0;
         seat.restartSeen = false;
-        // A read in flight when the seal lands answers for the run it ended.
-        if (seat.asking) seat.answerSpansReset = true;
+        // A read in flight when the seal lands answers for the run it ended,
+        // unless the desktop shell answers the replacement itself: its own
+        // answer is the post-reset run's, not this page ask's pre-reset one.
+        if (seat.asking && connection.answersReplacements !== true) seat.answerSpansReset = true;
         seat.notedRepoEvents.length = 0;
         seat.floor = null;
         seat.rangeAskBaseline = baseRangeAsks();

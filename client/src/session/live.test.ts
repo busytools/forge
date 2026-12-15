@@ -6766,6 +6766,52 @@ describe('the seat sequence', () => {
   });
 
   /**
+   * **A desktop shell's replacement answer is not pre-reset.** The shell
+   * answers a replacement itself and forwards its answer marked `restarted`;
+   * a page read ask in flight when the numbered seal landed does not make
+   * that answer the page ask's pre-reset answer, so the replacement snapshot
+   * is adopted fresh instead of leaving the seat stale on its old occupant.
+   */
+  it('adopts a desktop shell replacement snapshot after a numbered seal with a read ask in flight', () => {
+    const connection = drivable(false, false, true);
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'before' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    paint();
+    // A page read ask is in flight when the numbered seal lands.
+    rereadSeat(connection, ORCHESTRATOR);
+    const sent = connection.refreshes.length;
+    page.land(frameOf(occupant('B'), 2));
+    // The shell answers the replacement itself: no second page read goes out.
+    expect(connection.refreshes, 'the shell path sent its own replacement read').toHaveLength(sent);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'after' } },
+        { epoch: 'B', seq: 3 },
+        { restarted: true },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.header.session_id, 'the replacement record did not land').toBe('B');
+    expect(page.read().wire?.work.branch, 'the shell replacement was dropped as pre-reset').toBe(
+      'after',
+    );
+    // The snapshot's count and floor moved: the successor at 3 applies with
+    // no phantom hole.
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    paint();
+    expect(spoken(page), 'the replacement snapshot count did not move').toEqual(['three']);
+    expect(connection.ranges, 'the dropped replacement opened a phantom ask').toEqual([]);
+    page.stop();
+  });
+
+  /**
    * **An ask-ending refusal clears a stale pre-reset flag.** The anchor
    * marked the subscribe ask as pre-reset; the refusal ended that ask, so a
    * later same-epoch `restarted` answer is judged normally and admitted
