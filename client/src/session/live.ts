@@ -1571,17 +1571,23 @@ function createSeat(
           // **Any anchor resets `seen` to `lastSeq`.** A lowering anchor for
           // the same epoch is a restart, not a high-water mark: keeping the
           // old maximum makes a jump above the lowered anchor read as already
-          // seen, so the hole between was never asked for. Only `owed` and
-          // `repairHeld` are cleared here: `asking` and `wanted` stay, since a
-          // read in flight is answered by the catch-up snapshot.
+          // seen, so the hole between was never asked for.
+          //
+          // **What an anchor clears and keeps.** `owed` and `repairHeld` are
+          // cleared; `asking` and `wanted` stay, since a read in flight is
+          // answered by the catch-up snapshot. An epoch change also clears
+          // `refusedEpoch`, and a record whose header occupant differs from
+          // the anchor's - a `null` anchor occupant included, and a previous
+          // occupant's record after an epoch change - is marked stale
+          // (`wireStale`) so new-epoch frames wait for the fresh record. A
+          // numbered seal resets the run separately in `applyFrame`.
           const changed = anchor.session_id !== seat.epoch;
           if (changed) {
             // A new epoch's refusals buy their own read.
             seat.refusedEpoch = false;
           }
-          // **A record whose header occupant differs is stale** - a `null`
-          // anchor occupant included - and new-epoch frames wait for the
-          // fresh record rather than drawing onto the previous occupant's.
+          // A record of another occupant - `null` included - is stale until
+          // the fresh record lands.
           if (seat.wire !== null && seat.wire.header.session_id !== anchor.session_id) {
             seat.wireStale = true;
           }
