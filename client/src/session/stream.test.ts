@@ -526,6 +526,18 @@ describe('the stream gate', () => {
     expect(asked, 'the stale answer rewound the count').toEqual([]);
   });
 
+  it('a snapshot answer behind an anchor floor is not adopted without an ask mark', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    gate.inbound(anchors('occ', 10));
+    // An answer encoded before the anchor carries no ask mark from this gate:
+    // the shell sent the ask, not this gate.
+    gate.inbound(snap('occ', 3));
+    expect(gate.inbound(update(10)), 'the anchored number still passes').toHaveLength(1);
+    expect(asked, 'the stale answer rewound the count').toEqual([]);
+  });
+
   it('an anchor for an unfollowed seat leaves it unsequenced', () => {
     const asked: { from: number; to: number }[] = [];
     const gate = new StreamGate({

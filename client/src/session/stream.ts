@@ -91,6 +91,13 @@ interface StreamState {
    * seen and a frame that jumps ahead is.
    */
   seenThrough: number;
+  /**
+   * The next number a live anchor named for this epoch, or `null`.
+   *
+   * **A snapshot answer behind the floor predates the anchor** and must not
+   * rewind the anchored expectation when no ask mark judges it.
+   */
+  floor: number | null;
   /** Ranges seen as holes and not yet filled, sorted and merged. */
   missing: Range[];
   /** The ranges an ask has already gone out for. */
@@ -152,6 +159,7 @@ function stateOf(streams: Map<string, StreamState>, key: string): StreamState {
       anchored: false,
       expecting: 1,
       seenThrough: 0,
+      floor: null,
       missing: [],
       asked: [],
       askedAt: [],
@@ -280,10 +288,11 @@ export class StreamGate {
           // **An answer with no ask behind it is the first anchor**, and the
           // one case that adopts unjudged: nothing here has drawn a number
           // for it to contradict.
-          if (
-            mark === undefined ||
-            (mark.generation === askedIn && mark.frames === state.framesSeen)
-          ) {
+          const judged =
+            mark === undefined || (mark.generation === askedIn && mark.frames === state.framesSeen);
+          const behindAnchor =
+            mark === undefined && state.floor !== null && header.seq < state.floor;
+          if (judged && !behindAnchor) {
             state.expecting = header.seq;
             state.seenThrough = header.seq - 1;
           }
@@ -405,6 +414,7 @@ export class StreamGate {
           state.epoch = anchor.session_id;
           state.expecting = anchor.seq;
           state.seenThrough = anchor.seq - 1;
+          state.floor = anchor.seq;
         }
         return [message];
       }
@@ -611,6 +621,7 @@ export class StreamGate {
     state.deadline = null;
     state.missing.length = 0;
     state.asked.length = 0;
+    state.floor = null;
     // **The marks stay, and the generation moves past them.** An answer to
     // an ask sent before the reset is still on the wire, and it must be
     // refused rather than taken for the first anchor.
