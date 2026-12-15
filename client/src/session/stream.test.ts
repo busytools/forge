@@ -944,6 +944,56 @@ describe('the stream gate', () => {
     expect(asked, 'the hole above the anchor was not asked exactly').toEqual([{ from: 7, to: 7 }]);
   });
 
+  it('a first-snapshot anchor captures the shared range-ask baseline', () => {
+    let count = 0;
+    const asked: { from: number; to: number }[] = [];
+    const gate = new StreamGate({
+      ask: (_slot, _epoch, from, to) => {
+        asked.push({ from, to });
+        return true;
+      },
+      emit: () => {},
+      follows: () => true,
+      rangeAsks: () => count,
+    });
+    gate.inbound(snap('occ', 1));
+    // The seat store asked on the same connection after the snapshot anchored.
+    count += 1;
+    const refusal = {
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed",
+      seat: ORCHESTRATOR,
+    } as unknown as ServerMessage;
+    gate.inbound(refusal);
+    expect(gate.inbound(update(5)), 'the refusal unanchored the seat').toHaveLength(1);
+    expect(asked, 'the cleared seat opened no ask').toEqual([]);
+  });
+
+  it('a refusal after a first-snapshot anchor with an unchanged shared count is spent', () => {
+    const asked: { from: number; to: number }[] = [];
+    const gate = new StreamGate({
+      ask: (_slot, _epoch, from, to) => {
+        asked.push({ from, to });
+        return true;
+      },
+      emit: () => {},
+      follows: () => true,
+      rangeAsks: () => 0,
+    });
+    gate.inbound(snap('occ', 1));
+    const refusal = {
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed",
+      seat: ORCHESTRATOR,
+    } as unknown as ServerMessage;
+    gate.inbound(refusal);
+    expect(gate.inbound(update(1)), 'the anchor kept its count').toHaveLength(1);
+    expect(gate.inbound(update(3)), 'a hole above it is held').toHaveLength(0);
+    expect(asked, 'only the hole above the anchor was asked').toEqual([{ from: 2, to: 2 }]);
+  });
+
   it('a refusal after a post-anchor range ask still unanchors the seat', () => {
     const { gate, asked } = aGate();
     gate.inbound(snap('occ', 1));

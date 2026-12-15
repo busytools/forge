@@ -119,18 +119,22 @@ interface StreamState {
    * **A refusal arriving before any post-anchor ask answers an ask from
    * before the anchor** and is spent: it must not clear the floor or unanchor
    * the seat. `clear` resets it, so an anchor, seal or refusal starts false.
-   * A raised floor keeps it. This is the fallback when the connection shares
-   * no range-ask counter.
+   * A raised floor keeps it. This is the fallback only for a gate with no
+   * shared `rangeAsks` counter; with one, refusals are judged against
+   * `rangeAskBaseline`.
    */
   askedSinceAnchor: boolean;
   /**
-   * The shared range-ask count at the anchor that set `floor`, or `null`.
+   * The shared range-ask count at the anchor, fresh answer, adoption or
+   * numbered seal that set the run, or `null` when the connection shares no
+   * counter.
    *
    * **Both ordering layers ask on the same connection**, so a refusal that
    * answers an ask from either of them is told from a pre-anchor one by the
-   * one count (`session/rangeAsk`). Captured when the anchor, fresh answer or
-   * numbered seal sets the run, and reset by `clear`. A raised floor keeps
-   * the baseline; clearing or re-establishing the floor captures it anew.
+   * one count (`session/rangeAsk`). Captured when the fresh answer, numbered
+   * seal, seat anchor or an adopting/anchoring snapshot sets the run, and
+   * reset by `clear`. A raised floor keeps the baseline; clearing or
+   * re-establishing the floor captures it anew.
    */
   rangeAskBaseline: number | null;
   /** Ranges seen as holes and not yet filled, sorted and merged. */
@@ -199,9 +203,9 @@ export interface GateDeps {
   /**
    * The shared count of range asks sent on this connection for a seat.
    *
-   * When given, a `seat_range` refusal is judged against the count at the
-   * anchor rather than this gate's own ask flag, so an ask the seat store
-   * sent counts too (`session/rangeAsk`).
+   * When given, a `seat_range` refusal is judged against the count captured
+   * when the run was set rather than this gate's own ask flag, so an ask the
+   * seat store sent counts too (`session/rangeAsk`).
    */
   rangeAsks?: (slot: SessionSlot) => number;
 }
@@ -371,6 +375,7 @@ export class StreamGate {
           state.epoch = occupant;
           state.expecting = 1;
           state.seenThrough = 0;
+          state.rangeAskBaseline = this.baselineOf(subject.session);
         }
         if (seq !== null && this.settled(state)) {
           // **The answer is the authority on where the stream stands**, the
@@ -402,13 +407,17 @@ export class StreamGate {
             state.seenThrough = seq - 1;
             if (state.floor !== null && seq > state.floor) state.floor = seq;
             state.framesAtBaseline = state.framesSeen;
+            state.rangeAskBaseline = this.baselineOf(subject.session);
           }
         }
         // **The snapshot is the anchor**, set only after the adoption or
         // wipe decision above: an answer refused by its ask mark must not
         // leave the seat anchored at expecting 1, which would open a phantom
         // 1..seq-1 ask on the next frame.
-        if (!wasAnchored) state.framesAtBaseline = state.framesSeen;
+        if (!wasAnchored) {
+          state.framesAtBaseline = state.framesSeen;
+          state.rangeAskBaseline = this.baselineOf(subject.session);
+        }
         state.anchored = true;
         return [message];
       }
@@ -555,8 +564,10 @@ export class StreamGate {
           const key = subjectKey({ session: message.seat });
           const state = this.streams.get(key);
           // **A refusal that answers an ask from before the anchor is spent.**
-          // No range ask has gone out since the anchor, so the refusal cannot
-          // be about this run: ignore it and keep the anchor and its floor.
+          // No range ask has gone out since the anchor (the shared count is
+          // unchanged, or no post-anchor ask flag is set), so the refusal
+          // cannot be about this run: ignore it and keep the anchor and its
+          // floor.
           if (state !== undefined && !this.refusalIsSpent(state, message.seat)) {
             // The numbers came from an epoch that moved on; the readers
             // re-read the seat. **Stop sequencing until a snapshot anchors
@@ -634,14 +645,16 @@ export class StreamGate {
   /**
    * Whether a `seat_range` refusal answers an ask from before the anchor.
    *
-   * The shared count catches an ask from either ordering layer when the
-   * connection provides it; a gate with no counter falls back to its own
-   * post-anchor ask flag.
+   * With a shared counter (`rangeAsks`) the refusal is spent only when the
+   * count is unchanged since the baseline captured when the run was set; a
+   * gate with no shared counter falls back to its own post-anchor ask flag.
    */
   private refusalIsSpent(state: StreamState, slot: SessionSlot): boolean {
     if (!state.anchored) return false;
-    if (state.rangeAskBaseline !== null && this.deps.rangeAsks !== undefined) {
-      return this.deps.rangeAsks(slot) === state.rangeAskBaseline;
+    if (this.deps.rangeAsks !== undefined) {
+      return (
+        state.rangeAskBaseline !== null && this.deps.rangeAsks(slot) === state.rangeAskBaseline
+      );
     }
     return !state.askedSinceAnchor;
   }
