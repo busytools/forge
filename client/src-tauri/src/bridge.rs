@@ -5963,6 +5963,99 @@ mod tests {
         }
     }
 
+    /// **A numbered seal behind a parked page crosses unnumbered.** The
+    /// seal's page effect is a replacer branch, so it is not withheld; its
+    /// envelope number is stripped, the record stays readable until the
+    /// replacement read answers, and the return emits the anchors before the
+    /// flushed seal.
+    #[tokio::test]
+    async fn a_parked_numbered_seal_crosses_unnumbered_behind_the_anchors() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ-a", "seq": 1, "context": { "percent": 0.1 } },
+                "conversation": { "turns": [] },
+            })),
+        );
+        drain(&mut rx);
+
+        park(&bridge);
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 2,
+                "span": 1,
+                "update": {
+                    "session_replaced": {
+                        "key": seat()["session"],
+                        "session_id": "occ-b",
+                    },
+                },
+            }),
+        );
+        let key = records::subject_key(&seat());
+        {
+            let state = bridge.lock();
+            assert_eq!(state.parked.len(), 1, "the seal parks: {:?}", state.parked);
+            assert_eq!(state.parked[0]["kind"], json!("update"));
+            assert!(
+                state.parked[0].get("seq").is_none(),
+                "the parked seal carries no envelope seq: {:?}",
+                state.parked[0],
+            );
+            assert_eq!(
+                state.parked[0]["update"]["session_replaced"]["session_id"],
+                json!("occ-b"),
+                "the seal's payload rides intact: {:?}",
+                state.parked[0],
+            );
+            assert!(state.stream_gap, "the numbered seal owes resume anchors");
+            assert!(state.refreshing.contains(&key), "the seal asked for the replacement read");
+            let record = state.records.read(&key).expect("held").expect("seeded");
+            assert_eq!(
+                record["header"]["session_id"],
+                json!("occ-a"),
+                "the previous occupant's record stands until the read answers: {record}",
+            );
+            assert_eq!(
+                record["header"]["seq"],
+                json!(1),
+                "the seal recorded no number: {record}",
+            );
+        }
+        assert!(inbound_frames(&mut rx).is_empty(), "nothing reaches a parked page live");
+
+        bridge.heartbeat(Some(true));
+        let inbound = inbound_frames(&mut rx);
+        let kinds: Vec<Value> = inbound.iter().map(|frame| frame["kind"].clone()).collect();
+        assert_eq!(
+            kinds,
+            vec![json!("seat_anchors"), json!("update"), json!("snapshot")],
+            "anchors, the stripped seal, then the catch-up: {inbound:?}",
+        );
+        let seats = inbound[0]["seats"].as_array().expect("the anchors carry seats");
+        assert_eq!(seats.len(), 1);
+        assert_eq!(seats[0]["slot"], slot());
+        assert_eq!(seats[0]["session_id"], json!("occ-a"));
+        assert_eq!(seats[0]["seq"], json!(1));
+        assert!(
+            inbound[1].get("seq").is_none(),
+            "the flushed seal is unnumbered: {:?}",
+            inbound[1],
+        );
+        assert_eq!(
+            inbound[1]["update"]["session_replaced"]["session_id"],
+            json!("occ-b"),
+            "the flushed seal is the seal itself",
+        );
+        assert_eq!(inbound[2]["reconciled"], json!(true));
+    }
+
     /// **An unnumbered update is parked as it is.** A voice clip and a take
     /// frame carry no seat number to strip, so the hidden beat flushes them
     /// with their payloads intact and the park owes no anchors.
