@@ -5753,6 +5753,28 @@ describe('the seat sequence', () => {
     page.stop();
   });
 
+  /**
+   * **The transport is the single owner of the ask epoch.** One seat-store
+   * range ask advances the shared epoch by exactly one; noting it twice above
+   * the transport would still compare equal against a captured baseline.
+   */
+  it('one seat-store range ask advances the shared ask epoch by exactly one', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 1 }));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+    const before = rangeAsks(connection, ORCHESTRATOR);
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    expect(connection.ranges, 'the hole did not open a seat-store range ask').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'occ', from: 2, to: 2 },
+    ]);
+    expect(
+      rangeAsks(connection, ORCHESTRATOR) - before,
+      'one seat-store range ask did not advance the shared epoch by one',
+    ).toBe(1);
+    page.stop();
+  });
+
   it('a refusal with no ask on either layer since the anchor stays spent', () => {
     const connection = drivable();
     const { gate, inbound } = gated(connection);
@@ -7274,6 +7296,60 @@ describe('the seat sequence', () => {
     page.stop();
   });
 
+  /**
+   * **A frozen `connection_failed` never clears the fresh record's queue.**
+   * The shell's catch-up record rebuilds the ending itself; replaying the
+   * frame onto a fresh record with a non-empty queue would wipe its rows and
+   * invent an ending from them.
+   */
+  it('keeps the fresh record queue when connection_failed arrives while stale', () => {
+    for (const numbered of [true, false]) {
+      const connection = drivable();
+      const page = watch(connection);
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'old' } },
+          { epoch: 'A', seq: 1 },
+        ),
+      );
+      page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }] });
+      const update: SessionUpdate = {
+        connection_failed: { key: ORCHESTRATOR, message: 'the process exited' },
+      };
+      page.land(numbered ? frameOf(update, 5) : updateOf(update));
+      const queued = [
+        { uuid: 'q1', source: 'you', text: 'queued one' },
+        { uuid: 'q2', source: 'cron', text: 'queued two' },
+      ];
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          {
+            state: { scan_cwd: '/tmp', queue: queued, queue_ended: null },
+            conversation: { turns: [], compaction_count: 0 },
+            work: { branch: 'new' },
+          },
+          { epoch: 'B', seq: 5 },
+        ),
+      );
+      paint();
+      expect(
+        page.read().wire?.header.session_id,
+        `${numbered ? 'numbered' : 'unnumbered'} fresh record did not land`,
+      ).toBe('B');
+      expect(
+        page.read().wire?.queue,
+        `${numbered ? 'numbered' : 'unnumbered'} connection_failed wiped the fresh queue`,
+      ).toEqual(queued);
+      expect(
+        page.read().wire?.queue_ended,
+        `${numbered ? 'numbered' : 'unnumbered'} connection_failed invented an ending`,
+      ).toBeNull();
+      page.stop();
+    }
+  });
+
   it('freezes seq-less record-backed frames instead of replaying them', () => {
     const connection = drivable();
     const page = watch(connection);
@@ -7687,6 +7763,46 @@ describe('the seat sequence', () => {
       operation: 'mcp_status',
       message: 'same-epoch moment',
     });
+    page.stop();
+  });
+
+  /**
+   * **A same-epoch `restarted` snapshot clears held moments.** The restarted
+   * run does not inherit moments tagged with the epoch it restarted.
+   */
+  it('clears held moments when a same-epoch restarted snapshot is fresh', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'A' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }] });
+    page.land(
+      updateOf({
+        mcp_operation_error: {
+          key: ORCHESTRATOR,
+          error: { server_name: 'github', operation: 'mcp_status', message: 'pre-restart moment' },
+        },
+      }),
+    );
+    // No frames moved since the anchor, so the same-epoch restarted snapshot
+    // is fresh and clears what was held under the epoch it restarts.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
+        { epoch: 'B', seq: 5 },
+        { restarted: true },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.header.session_id, 'the restarted record did not land').toBe('B');
+    expect(page.read().wire?.work.branch).toBe('restarted');
+    expect(page.read().wire?.mcp_operation_error, 'a pre-restart moment replayed').toBeNull();
     page.stop();
   });
 
