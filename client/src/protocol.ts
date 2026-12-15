@@ -597,12 +597,14 @@ export type ServerMessage =
    * as fresh authority. A snapshot merely behind frames already folded is
    * not marked `restarted`. The ordering gate and the seat store treat a
    * snapshot as fresh when it is `reconciled`; or when it is `restarted` and
-   * either its epoch changed, or its ask mark is current and it is either
-   * not outrun (no frame moved since the baseline and the anchored count is
-   * not past its `seq`) or a seq-less parked-seal witness was seen. A
-   * same-epoch `restarted` snapshot the frames outran behind the anchor
-   * floor yields to the stale-answer judgement: it must not rewind the count
-   * or open an ask. The web build never sees it.
+   * either its epoch changed, a seq-less parked-seal witness was seen, or no
+   * frame moved since the latest baseline or ask (the ordering gate compares
+   * `framesSeen` against `framesAtBaseline`, or against the latest ask mark
+   * of the current generation taken at that same `framesSeen`; the seat
+   * store compares `seen` against `askedAt`). A same-epoch `restarted`
+   * snapshot with frames moved since the latest baseline or ask, and no
+   * witness, yields to the stale-answer judgement: it must not rewind the
+   * count or open an ask. The web build never sees it.
    */
   | {
       kind: 'snapshot';

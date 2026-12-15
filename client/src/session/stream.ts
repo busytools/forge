@@ -168,14 +168,20 @@ interface StreamState {
   /**
    * `framesSeen` at the last (re)baseline of the run, or `0` before any.
    *
-   * **What says whether frames moved since the anchor or ask.** A
-   * same-epoch `restarted` answer is fresh through this field only while no
-   * frame has been delivered since the baseline (with a current ask mark)
-   * and the anchored expectation has not passed its `seq`. Set by `clear`
-   * (fresh admission, numbered seal, seat anchor, occupant wipe, refusal,
-   * release), when a settled snapshot is adopted, and when a snapshot
-   * anchors a previously unanchored seat; a snapshot dropped as stale or
-   * behind the floor leaves it alone.
+   * **What says whether frames moved since the anchor or an ask.** Together
+   * with the latest ask mark it decides a same-epoch `restarted` snapshot:
+   * fresh when `reconciled`; or when `restarted` and either the epoch
+   * changed, a seq-less parked-seal witness was seen, or no frame moved
+   * since the latest baseline or ask (here `framesSeen === framesAtBaseline`,
+   * or the latest `askedAt` mark from the current generation at the same
+   * `framesSeen`; the seat store's rule is `seen === askedAt`). A same-epoch
+   * `restarted` snapshot with frames moved since the latest baseline or ask,
+   * and no witness, yields to the stale-answer judgement: no rewind, no ask.
+   *
+   * Set by `clear` (fresh admission, numbered seal, seat anchor, occupant
+   * wipe, refusal, release), when a settled snapshot is adopted, and when a
+   * snapshot anchors a previously unanchored seat; a snapshot dropped as
+   * stale or behind the floor leaves it alone.
    */
   framesAtBaseline: number;
   /** Update frames seen but not yet deliverable, in arrival order. */
@@ -324,6 +330,9 @@ export class StreamGate {
         // snapshot announcing a new occupant is still the answer to the ask
         // that produced it, while a mark from before an earlier seal is not.
         const askedIn = state.generation;
+        // The newest pending ask mark, read before the shift below consumes
+        // one: a restarted answer is fresh when no frame arrived since it.
+        const latest = state.askedAt[state.askedAt.length - 1];
         // **A reconciled catch-up consumes no ask mark**: it is the shell's
         // own assembled record, not the answer to a connection ask, so a mark
         // still pending for a real answer stays to judge that answer. Every
@@ -333,21 +342,35 @@ export class StreamGate {
         const mark = reconciled ? undefined : state.askedAt.shift();
         const markCurrent =
           mark === undefined || (mark.generation === askedIn && mark.frames === state.framesSeen);
-        // **A same-epoch restarted answer is fresh only while frames have
-        // not moved since the baseline and outrun it.** The shell marks a
-        // snapshot restarted after an explicit run reset in the folded
-        // record, but a stale answer can carry the mark too; adopting one
-        // the frames outran rewinds the count onto numbers the readers hold.
-        // A seq-less parked seal announced the reset the anchored run missed.
-        // **Frames since the baseline, not the anchor floor alone**, say the
-        // frames moved: an anchor's floor already sits past a lower restarted
-        // answer even when nothing arrived after the anchor.
+        // **A same-epoch restarted answer is fresh only while no frame moved
+        // since the latest baseline or ask.** The shell marks a snapshot
+        // restarted after an explicit run reset in the folded record, but a
+        // stale answer can carry the mark too; adopting one the frames
+        // outran rewinds the count onto numbers the readers hold. A seq-less
+        // parked seal announced the reset the anchored run missed.
+        //
+        // The rule mirrors the seat store's: fresh when `reconciled`; or when
+        // `restarted` and either the epoch changed, a seq-less parked-seal
+        // witness was seen, or no frame moved since the latest baseline or
+        // ask. Here that is `framesSeen === framesAtBaseline`, or the latest
+        // pending ask mark from the current generation at the same
+        // `framesSeen` (the store compares `seen === askedAt`, which it
+        // re-baselines at every ask, anchor, seal and adoption). A same-epoch
+        // `restarted` snapshot with frames moved since the latest baseline or
+        // ask, and no witness, yields to the stale-answer judgement below: no
+        // rewind, no ask.
+        const sinceBaseline = state.framesSeen === state.framesAtBaseline;
+        const sinceAsk =
+          latest !== undefined &&
+          latest.generation === askedIn &&
+          latest.frames === state.framesSeen;
+        // **The outrun test stays for the settled-adoption guard only.**
         const outrun =
           state.framesSeen > state.framesAtBaseline && seq !== null && state.expecting > seq;
         const fresh =
           reconciled ||
           (restarted &&
-            (occupant !== state.epoch || (markCurrent && (!outrun || state.restartSeen))));
+            (occupant !== state.epoch || state.restartSeen || sinceBaseline || sinceAsk));
         if (fresh) {
           // **A fresh answer is authority for its whole epoch and count.**
           // The desktop shell marks its catch-up snapshot `reconciled`, and

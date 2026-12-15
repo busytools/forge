@@ -783,6 +783,49 @@ describe('the stream gate', () => {
     expect(asked, 'the stale-marked restarted answer opened a phantom ask').toEqual([]);
   });
 
+  it('a pending ask mark and a parked seal let a restarted snapshot adopt after frames moved', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(anchors('occ', 6));
+    gate.inbound(seqlessSeal('connected', 'occ'));
+    gate.askSent(ORCHESTRATOR);
+    gate.inbound(update(6));
+    gate.inbound(update(7));
+    expect(
+      gate.inbound(snap('occ', 1, { restarted: true })),
+      'the restarted answer passes through',
+    ).toHaveLength(1);
+    expect(gate.inbound(update(1)), 'the restarted run counts from one').toHaveLength(1);
+    expect(gate.inbound(update(3)), 'a hole in the restarted run is held').toHaveLength(0);
+    expect(asked, 'the hole is asked over the restarted count').toEqual([{ from: 2, to: 2 }]);
+  });
+
+  it('a pre-anchor pending ask mark lets a restarted snapshot below the floor adopt with no frames since', () => {
+    const { gate, asked } = aGate();
+    gate.askSent(ORCHESTRATOR);
+    gate.inbound(anchors('occ', 6));
+    expect(
+      gate.inbound(snap('occ', 1, { restarted: true })),
+      'the restarted answer passes through',
+    ).toHaveLength(1);
+    expect(gate.inbound(update(1)), 'the restarted run counts from one').toHaveLength(1);
+    expect(gate.inbound(update(3)), 'a hole in the restarted run is held').toHaveLength(0);
+    expect(asked, 'the hole is asked over the restarted count').toEqual([{ from: 2, to: 2 }]);
+  });
+
+  it('an ask with no frames since lets a same-epoch restarted snapshot adopt after earlier frames moved', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(anchors('occ', 6));
+    gate.inbound(update(6));
+    gate.inbound(update(7));
+    gate.askSent(ORCHESTRATOR);
+    expect(
+      gate.inbound(snap('occ', 6, { restarted: true })),
+      'the restarted answer passes through',
+    ).toHaveLength(1);
+    expect(gate.inbound(update(8)), 'a frame above the restarted count is held').toHaveLength(0);
+    expect(asked, 'the hole below the restarted frame is asked').toEqual([{ from: 6, to: 7 }]);
+  });
+
   it('a numbered seal then a restarted snapshot adopts the restarted count', () => {
     const { gate, asked } = aGate();
     gate.inbound(snap('occ', 1));
