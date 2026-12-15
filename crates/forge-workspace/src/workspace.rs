@@ -321,7 +321,9 @@ use crate::protocol::{Command, DispatchError, NoticeSeverity, PromptSource, Sess
 use crate::session_task::SessionTask;
 use crate::spawn;
 use crate::target::{ProjectKey, SessionSlot, SessionTarget};
-use crate::update_fanout::{SeatUpdate, SubscriberRole, UpdateFanout};
+use crate::update_fanout::{
+    SeatFillWindow, SeatUpdate, SeatWindowFront, SubscriberRole, UpdateFanout,
+};
 use crate::views::{AccountLoadingRow, ProjectView, SessionView};
 
 #[cfg(test)]
@@ -2041,6 +2043,10 @@ impl crate::ConversationEvictor for WorkspaceRingEvictor {
 
     fn ring_bytes(&self, slot: &forge_primitives::SessionSlot) -> usize {
         self.update_tx.ring_bytes(slot)
+    }
+
+    fn epoch_opened_with_rows(&self, slot: &forge_primitives::SessionSlot) -> bool {
+        self.update_tx.epoch_opened_with_rows(slot)
     }
 }
 
@@ -6312,6 +6318,22 @@ impl Workspace {
     /// out of what it must account for.
     pub fn seat_unringed_between(&self, key: &SessionSlot, from: u64, to: u64) -> u64 {
         self.update_tx.unringed_between(key, from, to)
+    }
+
+    /// The fill window for `key` ending at `want`, measured in one snapshot
+    /// of the seat's retained frames.
+    ///
+    /// `None` is returned only when `First` finds no usable front; every other
+    /// `front` answers a window, and callers must compare `frames.len()`
+    /// against `needed` to refuse a short range.
+    pub fn seat_fill_window(
+        &self,
+        key: &SessionSlot,
+        want: u64,
+        base_from: u64,
+        front: SeatWindowFront,
+    ) -> Option<SeatFillWindow> {
+        self.update_tx.fill_window(key, want, base_from, front)
     }
 
     /// Whether `key`'s latest epoch-opening seal carried rows, which no ring

@@ -516,8 +516,9 @@ pub(crate) mod lock_probe {
     struct Probe {
         armed: bool,
         generation: u64,
-        /// Window, the seat it locked, and the thread that took the lock.
-        records: Vec<(u64, usize, std::thread::ThreadId)>,
+        /// Window, the seat it locked, the thread that took the lock, and that
+        /// thread's name at the time.
+        records: Vec<(u64, usize, std::thread::ThreadId, Option<String>)>,
     }
 
     static WINDOW: Mutex<()> = Mutex::new(());
@@ -551,14 +552,19 @@ pub(crate) mod lock_probe {
     /// drop that window's records. The window itself closes when the arm
     /// leaves scope.
     pub(crate) fn take(arm: &Arm) -> Vec<(usize, std::thread::ThreadId)> {
+        take_named(arm).into_iter().map(|(seat, thread, _)| (seat, thread)).collect()
+    }
+
+    /// [`take`], with the thread name recorded when the lock was taken.
+    pub(crate) fn take_named(arm: &Arm) -> Vec<(usize, std::thread::ThreadId, Option<String>)> {
         let mut probe = PROBE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let records = probe
             .records
             .iter()
-            .filter(|(generation, _, _)| *generation == arm.generation)
-            .map(|(_, seat, thread)| (*seat, *thread))
+            .filter(|(generation, _, _, _)| *generation == arm.generation)
+            .map(|(_, seat, thread, name)| (*seat, *thread, name.clone()))
             .collect();
-        probe.records.retain(|(generation, _, _)| *generation != arm.generation);
+        probe.records.retain(|(generation, _, _, _)| *generation != arm.generation);
         records
     }
 
@@ -566,7 +572,7 @@ pub(crate) mod lock_probe {
         fn drop(&mut self) {
             let mut probe = PROBE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             probe.armed = false;
-            probe.records.retain(|(generation, _, _)| *generation != self.generation);
+            probe.records.retain(|(generation, _, _, _)| *generation != self.generation);
         }
     }
 
@@ -575,7 +581,12 @@ pub(crate) mod lock_probe {
         let mut probe = PROBE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if probe.armed {
             let generation = probe.generation;
-            probe.records.push((generation, seat, std::thread::current().id()));
+            probe.records.push((
+                generation,
+                seat,
+                std::thread::current().id(),
+                std::thread::current().name().map(str::to_owned),
+            ));
         }
     }
 }
@@ -677,6 +688,22 @@ impl Held {
         match (held.as_ref(), occupant) {
             (Some(held), Some(current)) => held == current,
             _ => true,
+        }
+    }
+
+    /// Whether this copy is proven to belong to the seat's current occupant.
+    ///
+    /// **Stricter than [`Self::holds_occupant`]: both sides must name an
+    /// occupant and they must agree.** A copy with no recorded occupant
+    /// cannot prove its epoch's seal landed, so a pending seal-with-rows
+    /// still refuses rather than rebuilding a tail over history it cannot
+    /// carry.
+    pub fn sealed_for(&self, occupant: Option<&forge_primitives::SessionId>) -> bool {
+        // **Never the fold lock**, for the same reason as `holds_occupant`.
+        let held = self.occupant.read().unwrap_or_else(PoisonError::into_inner);
+        match (held.as_ref(), occupant) {
+            (Some(held), Some(current)) => held == current,
+            _ => false,
         }
     }
 
@@ -865,7 +892,10 @@ pub struct Conversations {
     /// order for the LRU.
     touch_seq: std::sync::atomic::AtomicU64,
     /// Drops a seat's ring when its held copy is evicted, so the two go
-    /// together. `None` in tests and wherever the ring lives elsewhere.
+    /// together, and the handle a fold-panic recovery asks whether the ring
+    /// can carry the epoch's rows. **The ring handle, not the budget switch**:
+    /// a zero budget disables over-budget eviction and still attaches the
+    /// handle. `None` in tests and wherever the ring lives elsewhere.
     ring_evictor: Option<Arc<dyn forge_workspace::ConversationEvictor>>,
     /// Fires when a seat's copy is first held or reseeded, so a read waiting
     /// for it to become current knows it moved.
@@ -998,6 +1028,141 @@ impl Drop for ReadGuard<'_> {
     }
 }
 
+/// A test's armed panic for the next apply matching `(slot, seq)`: one-shot,
+/// taken when it matches. Drives the fill's replay-panic recovery without a
+/// production fault.
+#[cfg(any(test, feature = "testing"))]
+static PANIC_APPLY: std::sync::Mutex<Option<(SessionSlot, Option<u64>)>> =
+    std::sync::Mutex::new(None);
+
+/// Arm `PANIC_APPLY` for the next apply of `(slot, Some(seq))`. Test-only.
+#[cfg(any(test, feature = "testing"))]
+pub fn arm_panic_apply(slot: &SessionSlot, seq: u64) {
+    *PANIC_APPLY.lock().unwrap_or_else(PoisonError::into_inner) = Some((slot.clone(), Some(seq)));
+}
+
+/// Panic on an apply when a test armed [`PANIC_APPLY`] for it. Test-only.
+// The injected unwind is the recovery path under test, so the production ban
+// on `panic!` does not apply here.
+#[cfg(any(test, feature = "testing"))]
+#[allow(clippy::panic)]
+fn panic_apply_if_armed(slot: &SessionSlot, seq: Option<u64>) {
+    let mut armed = PANIC_APPLY.lock().unwrap_or_else(PoisonError::into_inner);
+    let inject = armed
+        .as_ref()
+        .is_some_and(|(armed_slot, armed_seq)| armed_slot == slot && *armed_seq == seq);
+    if inject {
+        *armed = None;
+        drop(armed);
+        panic!("injected apply panic");
+    }
+}
+
+/// The delivery-failure row a slotted update forges for `slot`, if it forges
+/// one. `Notice` and `ChatAppended` carry their own rows and forge nothing.
+///
+/// Computed before the seat's lock is taken, so the parse and its failure log
+/// never run inside the fold lock.
+fn forged_row(update: &SessionUpdate, slot: &SessionSlot) -> Option<Message> {
+    match update {
+        SessionUpdate::Notice { .. } | SessionUpdate::ChatAppended { .. } => None,
+        _ => crate::delivery::delivery_turn(update, slot).map(|(msg, _)| msg),
+    }
+}
+
+/// Fold one frame that does not open an epoch into `conversation`, marking
+/// the number it was minted under when it carries one.
+///
+/// **A copy rebuilt from a window is built here before it is installed**, so
+/// a reader never sees an empty or partial replacement. Ring frames are never
+/// epoch frames: `Connected` and `SessionReplaced` are kept out of the ring
+/// and stay in [`Conversations::apply`].
+pub(crate) fn apply_frame_to(
+    conversation: &mut Conversation,
+    update: &SessionUpdate,
+    seq: Option<u64>,
+    slot: &SessionSlot,
+) {
+    let forged = forged_row(update, slot);
+    apply_frame_with(conversation, update, seq, slot, forged);
+}
+
+/// Fold one frame into `conversation` with the delivery row `forged` computed
+/// by the caller, marking the number it was minted under.
+fn apply_frame_with(
+    conversation: &mut Conversation,
+    update: &SessionUpdate,
+    seq: Option<u64>,
+    slot: &SessionSlot,
+    forged: Option<Message>,
+) {
+    #[cfg(any(test, feature = "testing"))]
+    panic_apply_if_armed(slot, seq);
+    // The slot is only read by the test-only panic hook; name it so a
+    // production build carries no unused-parameter warning.
+    #[cfg(not(any(test, feature = "testing")))]
+    let _ = slot;
+    match update {
+        // **A notice becomes a message of the conversation it is about.**
+        // It is still a statement about the moment a command ran - a new
+        // occupant seeds a new conversation and does not inherit it - but
+        // a page attaching after the frame now reads the line instead of
+        // drawing an answer to nothing. The id travels in the row so the
+        // live frame and this held copy are one item.
+        SessionUpdate::Notice { id, severity, text, .. } => {
+            conversation.append_forged(Message::System {
+                subtype: "forge_notice".to_owned(),
+                session_id: None,
+                data: serde_json::json!({
+                    "severity": severity,
+                    "text": text,
+                    "uuid": id,
+                }),
+            });
+            if let Some(seq) = seq {
+                conversation.set_watermark(seq);
+            }
+        }
+        SessionUpdate::ChatAppended { msg, .. } => {
+            // **A compaction boundary is a frame like any other.** It
+            // once dropped the seat so the next ask would reseed it, and
+            // that is the door this change closed everywhere else:
+            // replacing a copy the task did not produce is how a frame it
+            // never sees gets lost. The boundary is appended, the task
+            // counts it, and a reader keeps the history a compaction did
+            // not take away.
+            conversation.append(msg.clone());
+            if let Some(seq) = seq {
+                conversation.set_watermark(seq);
+            }
+        }
+        // The delivery-failure notice is a row a CONNECTION forges per
+        // client at send time, so it never arrives here as a
+        // `ChatAppended` - and a held copy that ignored it would lose the
+        // row while its ANSWER stayed, which is a reply to nothing.
+        // Forged once here, where the update arrives, rather than in each
+        // connection that sends it. Every other delivery's row is the
+        // session task's, drawn at the CLI's `started` and applied as the
+        // `ChatAppended` it is.
+        //
+        // **Every slotted update also moves the copy's watermark**, not
+        // only the ones that forge a row: a frame that draws nothing still
+        // covers its number, and an answer that left it out would
+        // under-claim.
+        _ => {
+            if let Some(msg) = forged {
+                // Forged for display, and in no transcript: the seat has
+                // to know, so a walk below the floor never names one to
+                // the file as the row it stopped at.
+                conversation.append_forged(msg);
+            }
+            if let Some(seq) = seq {
+                conversation.set_watermark(seq);
+            }
+        }
+    }
+}
+
 impl Conversations {
     pub fn new() -> Self {
         Self::default()
@@ -1006,7 +1171,9 @@ impl Conversations {
     /// A set of conversations bounded by a total byte budget, whose evicted
     /// seats also drop their ring through `evictor`.
     ///
-    /// **`0` means no total budget**, the same as the shipped key's opt-out.
+    /// **`0` means no total budget**, the same as the shipped key's opt-out;
+    /// the evictor is the ring handle (also used by fold-panic recovery), not
+    /// the budget switch.
     pub fn with_budget(
         budget_bytes: usize,
         evictor: Option<Arc<dyn forge_workspace::ConversationEvictor>>,
@@ -1161,7 +1328,10 @@ impl Conversations {
     ///
     /// **Try-lock, never block.** The fold loop holds a seat's fill lock while
     /// it applies that seat's frame, and the eviction runs from inside that
-    /// apply. Blocking here would deadlock the folder against itself.
+    /// apply. Blocking here would deadlock the folder against itself. A
+    /// poisoned lock still evicts: the seat is not busy, only its previous
+    /// holder panicked, and treating poison as busy would make it permanently
+    /// unevictable.
     fn evict_one(
         &self,
         slot: &SessionSlot,
@@ -1169,8 +1339,10 @@ impl Conversations {
         held: &mut HashMap<SessionSlot, Arc<Held>>,
     ) -> bool {
         let fill = self.fill_lock(slot);
-        let Ok(_filling) = fill.try_lock() else {
-            return false;
+        let _filling = match fill.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return false,
         };
         if holds_a_copy {
             let Some(evicted) = held.remove(slot) else {
@@ -1370,10 +1542,10 @@ impl Conversations {
         self.evicted.lock().unwrap_or_else(PoisonError::into_inner).contains(slot)
     }
 
-    /// Whether this set drops rings with the seats it evicts.
+    /// Whether this set holds a ring evictor handle.
     ///
-    /// Test-only: the production switch that pairs a non-zero budget with the
-    /// workspace's evictor is one site, and a hand-built set cannot show it.
+    /// Test-only: `for_workspace` is the one production site that attaches
+    /// the workspace's evictor, and a hand-built set cannot show it.
     #[cfg(any(test, feature = "testing"))]
     pub fn has_ring_evictor(&self) -> bool {
         self.ring_evictor.is_some()
@@ -1476,6 +1648,58 @@ impl Conversations {
         held
     }
 
+    /// Drop a seat's held copy after a frame fold panicked on it, under the
+    /// caller's fill lock, and reset the watermark so the next read rebuilds
+    /// or seeds the copy rather than skipping the frame that failed.
+    ///
+    /// **The ring stays only when its epoch opened without rows.** A seat
+    /// whose latest seal carried history had that history applied from the
+    /// seal frame itself, which the fold has already consumed - the ring
+    /// cannot carry it, so keeping the ring would leave every later read
+    /// refused `AwaitsSeal` for the rest of the epoch. Shedding the ring also
+    /// clears the seal's `sealed_with_rows` mark, so the next read seeds from
+    /// the transcript (the eviction contract) instead. A seat whose epoch
+    /// opened with no rows keeps its ring so a fresh-seat copy rebuilds from
+    /// it.
+    ///
+    /// The caller holds `slot`'s fill lock, so no concurrent fill or seed can
+    /// interleave between the panic and the discard.
+    pub fn discard_under_fill(&self, slot: &SessionSlot) {
+        let shed_ring =
+            self.ring_evictor.as_ref().is_some_and(|evictor| evictor.epoch_opened_with_rows(slot));
+        self.discard_held(slot, shed_ring);
+    }
+
+    /// Drop a seat's held copy AND its ring after a fill's frame replay
+    /// panicked on it, under the caller's fill lock.
+    ///
+    /// **The ring is always shed.** The frame that panicked is in the ring;
+    /// replaying it would panic again, so the next read seeds from the
+    /// transcript instead.
+    pub fn shed_after_fill_panic(&self, slot: &SessionSlot) {
+        self.discard_held(slot, true);
+    }
+
+    /// Shared interior of [`Self::discard_under_fill`] and
+    /// [`Self::shed_after_fill_panic`]; the caller holds the seat's fill lock.
+    fn discard_held(&self, slot: &SessionSlot, shed_ring: bool) {
+        let bytes = {
+            let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+            held.remove(slot).map(|evicted| evicted.bytes())
+        };
+        if let Some(bytes) = bytes {
+            self.subtract_total(bytes);
+        }
+        if shed_ring && let Some(evictor) = &self.ring_evictor {
+            evictor.evict_ring(slot);
+        }
+        self.evicted.lock().unwrap_or_else(PoisonError::into_inner).insert(slot.clone());
+        self.consumed(slot, 0);
+        // Wake an in-flight waiter so it re-checks whether a copy has
+        // arrived; a wake does not promise a copy exists.
+        self.seeded.notify_waiters();
+    }
+
     /// A future that resolves when some seat's copy is first held or reseeded.
     ///
     /// **Enable it before looking the seat up**, or a seat seeded between the
@@ -1486,6 +1710,11 @@ impl Conversations {
     /// A reseed counts: a seal the header has already moved on from lands on
     /// the copy the seat holds, in place, so a reader waiting for that copy
     /// to become current is woken by it rather than by the seat's first hold.
+    ///
+    /// A fold-panic discard wakes this notice too: dropping the seat's copy
+    /// under the fill lock notifies all waiters so a caller waiting for a copy
+    /// re-checks. A wake does not promise a copy is available; the waiter
+    /// re-checks and keeps waiting until its own bound.
     pub fn seeded_notice(&self) -> tokio::sync::futures::Notified<'_> {
         self.seeded.notified()
     }
@@ -1515,79 +1744,18 @@ impl Conversations {
             } => {
                 self.reseed(slot, history, *compaction_count, *dropped, Some(session_id));
             }
-            // **A notice becomes a message of the conversation it is about.**
-            // It is still a statement about the moment a command ran - a new
-            // occupant seeds a new conversation and does not inherit it - but
-            // a page attaching after the frame now reads the line instead of
-            // drawing an answer to nothing. The id travels in the row so the
-            // live frame and this held copy are one item.
-            SessionUpdate::Notice { id, severity, text, .. } => {
-                if let Some(held) = self.get(slot) {
-                    let mut conversation = held.lock();
-                    conversation.append_forged(Message::System {
-                        subtype: "forge_notice".to_owned(),
-                        session_id: None,
-                        data: serde_json::json!({
-                            "severity": severity,
-                            "text": text,
-                            "uuid": id,
-                        }),
-                    });
-                    if let Some(seq) = seq {
-                        conversation.set_watermark(seq);
-                    }
-                    delta = held.reweigh(&conversation);
-                }
-            }
-            SessionUpdate::ChatAppended { msg, .. } => {
-                // **A compaction boundary is a frame like any other.** It
-                // once dropped the seat so the next ask would reseed it, and
-                // that is the door this change closed everywhere else:
-                // replacing a copy the task did not produce is how a frame it
-                // never sees gets lost. The boundary is appended, the task
-                // counts it, and a reader keeps the history a compaction did
-                // not take away.
-                if let Some(held) = self.get(slot) {
-                    let mut conversation = held.lock();
-                    conversation.append(msg.clone());
-                    if let Some(seq) = seq {
-                        conversation.set_watermark(seq);
-                    }
-                    delta = held.reweigh(&conversation);
-                }
-            }
-            // The delivery-failure notice is a row a CONNECTION forges per
-            // client at send time, so it never arrives here as a
-            // `ChatAppended` - and a held copy that ignored it would lose the
-            // row while its ANSWER stayed, which is a reply to nothing.
-            // Forged once here, where the update arrives, rather than in each
-            // connection that sends it. Every other delivery's row is the
-            // session task's, drawn at the CLI's `started` and applied as the
-            // `ChatAppended` it is.
-            //
-            // **Every slotted update also moves the copy's watermark**, not
-            // only the ones that forge a row: a frame that draws nothing still
-            // covers its number, and an answer that left it out would
-            // under-claim. That is why this arm takes the seat's lock for
-            // every update on a live seat, and why `Held::lock` waits out a
-            // running fold.
+            // Every other slotted update folds into the copy the seat holds,
+            // or is dropped when it holds none.
             _ => {
                 let Some(held) = self.get(slot) else {
                     return;
                 };
-                // The parse and its failure log run before the seat's lock is
-                // taken; the lock below covers only the append and the mark.
-                let forged = crate::delivery::delivery_turn(update, slot).map(|(msg, _)| msg);
+                // The delivery row's parse and its failure log run before the
+                // seat's lock is taken, so a bad delivery payload never holds
+                // the fold's lock.
+                let forged = forged_row(update, slot);
                 let mut conversation = held.lock();
-                if let Some(msg) = forged {
-                    // Forged for display, and in no transcript: the seat has
-                    // to know, so a walk below the floor never names one to
-                    // the file as the row it stopped at.
-                    conversation.append_forged(msg);
-                }
-                if let Some(seq) = seq {
-                    conversation.set_watermark(seq);
-                }
+                apply_frame_with(&mut conversation, update, seq, slot, forged);
                 delta = held.reweigh(&conversation);
             }
         }
@@ -2286,6 +2454,23 @@ mod tests {
         let seeded = Held::new(seeded);
         assert!(seeded.holds_occupant(Some(&old)), "a copy of the current occupant is the seat's");
         assert!(!seeded.holds_occupant(Some(&new)), "a copy of another occupant is no copy");
+    }
+
+    /// **`sealed_for` demands an occupant on both sides.** A copy can prove
+    /// its epoch's seal landed only when it and the header name the same
+    /// occupant; an occupant-less copy and a header naming nobody both fail.
+    #[test]
+    fn sealed_for_demands_an_occupant_on_both_sides() {
+        let a = SessionId::from("1f2e3d4c-5b6a-4978-8801-1234567890ab");
+        let b = SessionId::from("2a3b4c5d-6e7f-4809-9a1b-234567890abc");
+        let mut seeded = Conversation::empty();
+        seeded.set_occupant(Some(a.clone()));
+        let named = Held::new(seeded);
+        assert!(named.sealed_for(Some(&a)), "the same occupant on both sides proves the seal");
+        assert!(!named.sealed_for(Some(&b)), "another header occupant cannot");
+        assert!(!named.sealed_for(None), "a header naming nobody cannot");
+        let bare = Held::new(Conversation::empty());
+        assert!(!bare.sealed_for(Some(&a)), "an occupant-less copy cannot prove its seal");
     }
 
     /// **A reseed moves the lock-free occupant mirror with its conversation**:
@@ -3506,6 +3691,10 @@ mod tests {
                 .copied()
                 .unwrap_or(0)
         }
+
+        fn epoch_opened_with_rows(&self, _slot: &SessionSlot) -> bool {
+            false
+        }
     }
 
     fn a_connect_for(slot: &SessionSlot, history: Vec<Message>) -> SessionUpdate {
@@ -3565,6 +3754,58 @@ mod tests {
             conversations.total_retained_bytes() <= budget,
             "the total lands under the budget: {} <= {budget}",
             conversations.total_retained_bytes(),
+        );
+    }
+
+    /// **A discarded copy's bytes leave the held total.** Dropping a seat's
+    /// copy after a fold panic must subtract what it weighed, or the total
+    /// drifts above the budget and evicts healthy seats to pay for a copy
+    /// that no longer exists.
+    #[test]
+    fn discard_under_fill_subtracts_the_discarded_copys_bytes() {
+        let conversations = Conversations::with_budget(usize::MAX, None);
+        let seat = a_seat();
+        let copy = Conversation::new(vec![a_frame("held")], 0, 0);
+        let bytes = copy.bytes();
+        assert!(bytes > 0, "the copy weighs something");
+        let held = conversations.insert(&seat, copy);
+        assert_eq!(conversations.total_retained_bytes(), held.bytes());
+        let fill = conversations.fill_lock(&seat);
+        let _filling = fill.lock().unwrap_or_else(PoisonError::into_inner);
+        conversations.discard_under_fill(&seat);
+        assert!(conversations.get(&seat).is_none(), "the copy is dropped");
+        assert_eq!(conversations.total_retained_bytes(), 0, "the bytes leave the held total");
+    }
+
+    /// **A poisoned fill lock does not make a seat unevictable.** The fill
+    /// lock is poisoned only when its previous holder panicked, which leaves
+    /// the mutex free: treating poison as busy would skip the seat on every
+    /// budget pass and keep its copy for the process's life.
+    #[test]
+    fn a_poisoned_fill_lock_still_evicts_the_seat() {
+        let history =
+            || -> Vec<Message> { (0..40).map(|i| a_frame(&format!("message {i}"))).collect() };
+        let weight = Conversation::new(history(), 0, 0).bytes();
+        let conversations = Conversations::with_budget(weight, None);
+        let seat_a = SessionSlot::orchestrator("TestOrg", "proj-a");
+        let seat_b = SessionSlot::orchestrator("TestOrg", "proj-b");
+        conversations.apply(&a_connect_for(&seat_a, history()), None);
+        let fill = conversations.fill_lock(&seat_a);
+        let poisoner = std::thread::spawn(move || {
+            let _guard = fill.lock().unwrap_or_else(PoisonError::into_inner);
+            panic!("poison the seat's fill lock");
+        });
+        assert!(poisoner.join().is_err(), "precondition: the fill lock is poisoned");
+
+        conversations.apply(&a_connect_for(&seat_b, history()), None);
+        assert!(
+            conversations.get(&seat_a).is_none(),
+            "the poisoned-lock seat is evicted rather than skipped",
+        );
+        assert!(conversations.get(&seat_b).is_some(), "and the seat being served survives");
+        assert!(
+            conversations.total_retained_bytes() <= conversations.budget_bytes(),
+            "the budget is met",
         );
     }
 

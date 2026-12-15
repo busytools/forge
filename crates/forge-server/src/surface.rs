@@ -26,7 +26,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use forge_primitives::SessionSlot;
-use forge_workspace::{Command, DispatchError, Workspace};
+use forge_workspace::{Command, DispatchError, SeatFillWindow, SeatWindowFront, Workspace};
 
 pub use agents::{AgentRow, Agents, PendingKind};
 pub use dictate::DictateView;
@@ -328,6 +328,22 @@ impl ViewSurface {
     /// out of what it must account for.
     pub fn seat_unringed_between(&self, slot: &SessionSlot, from: u64, to: u64) -> u64 {
         self.workspace.seat_unringed_between(slot, from, to)
+    }
+
+    /// The fill window for `slot` ending at `want`, measured in one snapshot
+    /// of the seat's retained frames.
+    ///
+    /// `None` is returned only when [`SeatWindowFront::First`] finds no usable
+    /// front; every other choice answers a window, and callers compare
+    /// `frames.len()` against `needed` to refuse a short range.
+    pub fn seat_fill_window(
+        &self,
+        slot: &SessionSlot,
+        want: u64,
+        base_from: u64,
+        front: SeatWindowFront,
+    ) -> Option<SeatFillWindow> {
+        self.workspace.seat_fill_window(slot, want, base_from, front)
     }
 
     /// How many times `slot`'s stream had compacted before frame `seq`: the

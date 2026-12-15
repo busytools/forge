@@ -72,7 +72,7 @@
      */
     carried?: string | null;
     /** Passed straight through: a call row's ask for its own output. */
-    onreadoutput?: ((callId: string) => void) | null;
+    onreadoutput?: ((callId: string, final?: boolean) => void) | null;
     /**
      * The page's own facts, resolved across every held turn.
      *

@@ -1081,17 +1081,27 @@ command that is _not_ one of the ten refuses as an `error` like anything
 else the core declines, whether or not a reply was asked for.
 
 **`read_call_output` answers a call's own output**: the newest lines of
-the file the CLI streamed the task's output to, or a named reason there is
-none. **It answers while the task still runs as well as after it ends.**
-Until the ending frame arrives the path is composed from the task id the
-launch frame carries - `<base>/claude-<uid>/<slug>/<session-id>/tasks/<task-id>.output`,
-where `base` is the same `CLAUDE_CODE_TMPDIR` the child runs with and the
-slug is a wildcard. The file itself is there from launch, so a read taken
-between the launch and the command's first line comes back as an empty
-tail rather than as a path the read could not find; a path that resolves
-to nothing at all answers no-path. Once the task ends, the path its
-`task_notification` names is the one the read uses. Nothing is parsed out
-of prose on either side.
+the file the CLI streamed the task's output to, or a named reason there
+is none. **It answers while the task still runs as well as after it
+ends.** Until the ending frame arrives the path is composed at
+`<base>/claude-<uid>/<slug>/<session-id>/tasks/<task-id>.output`: `base`
+is the realpath of the `CLAUDE_CODE_TMPDIR` the CLI child runs with, else
+`/tmp`; `<uid>` is the server process's own user id; `<session-id>` and
+`<task-id>` come from the `task_started` frame for the call (its
+`session_id` and `task_id` fields; the call is matched by `tool_use_id`);
+and `<slug>` is the sessions catalog's slug for the working directory the
+seat's CLI child runs in (the project root, or a thread's worktree) - the
+realpath of that directory, or the path as written when it cannot be
+resolved, NFC-normalized, with every character that is not an ASCII
+letter or digit replaced by `-`, and a sanitized form over 200 characters
+truncated to 200 characters and suffixed `-<hash>`. That is the same slug
+the sessions catalog uses under `<config_dir>/projects/`. The file is
+there from launch, so a read taken between the launch and the command's
+first line comes back as an empty tail rather than as a path the read
+could not find. A composed path with no file there answers no-path; once
+the task ends, the path its `task_notification` ending frame carries in
+`output_file` is the one the read uses, and a file that has gone since
+answers file-gone. Nothing is parsed out of prose on either side.
 
 ## What a client receives
 
