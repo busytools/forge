@@ -2433,10 +2433,7 @@ pub async fn encode_subject(state: &TransportState, subject: &Subject) -> Result
 /// (`note_record_read`) for its watch, and reads the seat's file index and
 /// process store; this encode does none of those, leaving them to the record
 /// open.
-pub(crate) async fn encode_seat_patch(
-    state: &TransportState,
-    slot: &SessionSlot,
-) -> Result<Value> {
+pub(crate) async fn encode_seat_patch(state: &TransportState, slot: &SessionSlot) -> Result<Value> {
     let surface = &state.surface;
     let Some(cwd) = surface.roster().cwd_for(slot) else {
         anyhow::bail!("forge holds no session for {}", slot.display());
@@ -6452,8 +6449,8 @@ mod tests {
     /// all five fields rather than an empty shape.
     async fn fixture_state_patch_seeded(root: &Path) -> TransportState {
         let state = fixture_state_seeded(root, |fleet| {
-            let thread = |id: &str, path: &str, text: &str| {
-                forge_primitives::review::ReviewThread {
+            let thread =
+                |id: &str, path: &str, text: &str| forge_primitives::review::ReviewThread {
                     id: id.to_owned(),
                     anchor: forge_primitives::review::ReviewAnchor {
                         path: path.to_owned(),
@@ -6473,8 +6470,7 @@ mod tests {
                     created_at: "2026-01-01T00:00:00Z".to_owned(),
                     updated_at: "2026-01-01T00:00:00Z".to_owned(),
                     commit: None,
-                }
-            };
+                };
             assert!(
                 fleet.workspace().upsert_review_thread(
                     "proj",
@@ -6615,9 +6611,8 @@ mod tests {
         };
         let workspace = fleet.workspace();
         state.surface.hold_seat(&fixture_seat());
-        let pass = workspace
-            .watch_pass_done_for_test(&fixture_seat())
-            .expect("the held seat's watch");
+        let pass =
+            workspace.watch_pass_done_for_test(&fixture_seat()).expect("the held seat's watch");
 
         let _ = encode_seat_patch(&state, &fixture_seat()).await.expect("patch");
 
@@ -6637,31 +6632,32 @@ mod tests {
         );
 
         // Positive control: the full record encode takes every one of them.
-        let _ =
-            encode_subject(&state, &Subject::Session(fixture_seat())).await.expect("encode");
+        let _ = encode_subject(&state, &Subject::Session(fixture_seat())).await.expect("encode");
         let mut asked = Vec::new();
         while let Ok(command) = commands.try_recv() {
             asked.push(command);
         }
         assert!(
-            asked
-                .iter()
-                .any(|command| matches!(command, forge_primitives::AgentCommand::GetContextUsage { .. })),
+            asked.iter().any(|command| matches!(
+                command,
+                forge_primitives::AgentCommand::GetContextUsage { .. }
+            )),
             "the full record encode asks for context usage: {asked:?}",
         );
         assert!(
-            asked
-                .iter()
-                .any(|command| matches!(command, forge_primitives::AgentCommand::GetMcpSnapshot { .. })),
+            asked.iter().any(|command| matches!(
+                command,
+                forge_primitives::AgentCommand::GetMcpSnapshot { .. }
+            )),
             "and for an MCP snapshot: {asked:?}",
         );
         assert!(
             state.surface.file_index(&fixture_seat()).is_some(),
             "and walks and stores the file index",
         );
-        tokio::time::timeout(std::time::Duration::from_secs(10), pass.notified())
-            .await
-            .expect("the full record encode marks the record read and starts the watch's first pass");
+        tokio::time::timeout(std::time::Duration::from_secs(10), pass.notified()).await.expect(
+            "the full record encode marks the record read and starts the watch's first pass",
+        );
     }
 
     /// **A board that could not load its durable table refuses its read.**
