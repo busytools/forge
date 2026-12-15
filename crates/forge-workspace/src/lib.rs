@@ -109,6 +109,8 @@ mod systemone;
 mod target;
 mod tasks;
 pub mod terminal;
+#[cfg(test)]
+pub(crate) mod test_capture;
 mod threads;
 pub mod tts;
 mod update_fanout;

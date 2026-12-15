@@ -3438,7 +3438,7 @@ where
 ///
 /// **The answer is the screen as a VT stream**, so a page that opens a
 /// terminal nobody has drawn yet has content immediately; frames follow.
-fn attach_terminal<S>(
+async fn attach_terminal<S>(
     socket: &mut ClientSocket<S>,
     state: &Arc<TransportState>,
     terminal: &mut TerminalViewingState,
@@ -3457,7 +3457,7 @@ where
     // connection's own (`TerminalViewingState::role`), so a repaint never
     // hands back a keyboard the person is holding.
     terminal.viewing = None;
-    match state.surface.terminal_attach_or_open(&seat, id) {
+    match state.surface.terminal_attach_or_open(&seat, id).await {
         Ok(entry) => {
             // **The grid the client will draw on**, set before the repaint is
             // taken: a repaint laid out for another grid is one the client
@@ -3947,7 +3947,7 @@ where
             attach_view(socket, state, viewing, me, seat, reply_to, None, Some(target)).await
         }
         ClientMessage::TerminalView { seat, id, cols, rows, reply_to } => {
-            attach_terminal(socket, state, terminal, me, seat, id, cols, rows, reply_to)
+            attach_terminal(socket, state, terminal, me, seat, id, cols, rows, reply_to).await
         }
         ClientMessage::TerminalDetach => {
             // **A lower is an implicit release.** Going back to chat gives the

@@ -110,17 +110,25 @@ impl ViewSurface {
     /// a viewer. **An attach naming a terminal the seat no longer has is
     /// refused**; an attach naming none opens the seat's terminal, which is
     /// the person's door on a seat no agent has touched.
-    pub fn terminal_attach_or_open(
+    ///
+    /// **The lookup and the open run on a blocking task**: opening a seat's
+    /// terminal creates its sudo-clear FIFOs and PTY, which waits on the
+    /// filesystem, so no runtime worker runs the spawn.
+    pub async fn terminal_attach_or_open(
         &self,
         seat: &SessionSlot,
         id: Option<u16>,
     ) -> Result<Arc<forge_workspace::terminal::TerminalEntry>, String> {
-        let entry = match id {
-            Some(id) => self.workspace.terminal_by_id(seat, id)?,
+        let workspace = Arc::clone(&self.workspace);
+        let seat = seat.clone();
+        let entry = tokio::task::spawn_blocking(move || match id {
+            Some(id) => workspace.terminal_by_id(&seat, id),
             // **The person's door on an untouched seat.** An attach that
             // names no terminal opens the seat's, creating it on first use.
-            None => self.workspace.open_terminal(seat)?,
-        };
+            None => workspace.open_terminal(&seat),
+        })
+        .await
+        .map_err(|error| format!("the terminal could not be opened: {error}"))??;
         entry.attached.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(entry)
     }

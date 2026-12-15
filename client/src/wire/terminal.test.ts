@@ -35,20 +35,24 @@ describe('the terminal wire', () => {
       shell: '/bin/zsh',
       cwd: '/tmp',
       alive: true,
-      state: { running: true, input_expected: { kind: 'password' } },
+      state: { running: true },
       held: false,
     });
     expect(summary?.shell).toBe('/bin/zsh');
     expect(summary?.state.running).toBe(true);
-    expect(summary?.state.input_expected?.kind).toBe('password');
     expect(terminalSummaryFrom(null)).toBeNull();
   });
 
-  it('treats an input kind it does not know as a prompt rather than a person wait', () => {
+  it('drops an input_expected field a v50 server sent', () => {
     const state = terminalStateFrom({
-      running: false,
-      input_expected: { kind: 'something-new' },
+      running: true,
+      input_expected: { kind: 'password' },
     });
-    expect(state.input_expected?.kind).toBe('prompt');
+    expect(state).toEqual({ running: true });
+    const confirmed = terminalStateFrom({
+      running: false,
+      input_expected: { kind: 'confirm' },
+    });
+    expect(confirmed).toEqual({ running: false });
   });
 });

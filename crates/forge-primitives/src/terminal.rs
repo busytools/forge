@@ -33,22 +33,6 @@ pub enum TerminalSource {
     Heuristic,
 }
 
-/// What kind of input the terminal is waiting for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TerminalInputKind {
-    Password,
-    Confirm,
-    Prompt,
-}
-
-/// One input the terminal is waiting for, with the evidence behind it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TerminalInputExpected {
-    pub kind: TerminalInputKind,
-    pub evidence: String,
-}
-
 /// A command's exit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalExit {
@@ -60,7 +44,6 @@ pub struct TerminalExit {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalState {
     pub running: bool,
-    pub input_expected: Option<TerminalInputExpected>,
     pub exit: Option<TerminalExit>,
     pub source: TerminalSource,
 }
@@ -92,9 +75,6 @@ pub struct TerminalHandOff {
     pub reason: String,
     /// The terminal the person is asked to look at.
     pub terminal: u16,
-    /// Whether the program is reading a secret (ECHO off), so the card can
-    /// say the typing is hidden.
-    pub secret: bool,
 }
 
 /// One answer to a parked terminal hand-off: the ending, the door that sent
@@ -114,15 +94,14 @@ mod tests {
         assert_ne!(TERMINAL_OUTPUT_TAG, TERMINAL_INPUT_TAG);
     }
 
-    /// A hand-off crosses with its reason, its terminal and whether the
-    /// typing is hidden.
+    /// A hand-off crosses with its reason and its terminal, and nothing the
+    /// server would have to infer about the program.
     #[test]
-    fn a_hand_off_crosses_with_its_reason_and_secret() {
+    fn a_hand_off_crosses_with_its_reason_and_terminal() {
         let handoff = TerminalHandOff {
             id: uuid::Uuid::from_u128(7),
             reason: "sudo password".to_owned(),
             terminal: 1,
-            secret: true,
         };
         let encoded = serde_json::to_value(&handoff).expect("a hand-off encodes");
         assert_eq!(
@@ -131,29 +110,29 @@ mod tests {
                 "id": "00000000-0000-0000-0000-000000000007",
                 "reason": "sudo password",
                 "terminal": 1,
-                "secret": true,
             }),
         );
         assert_eq!(serde_json::from_value::<TerminalHandOff>(encoded).expect("decodes"), handoff);
     }
 
-    /// A state crosses with its source, so a reader knows whether the answer
-    /// is exact or a guess.
+    /// A state crosses with its running flag, its exit and its source, and
+    /// carries no inferred input.
     #[test]
     fn a_state_crosses_with_its_source() {
         let state = TerminalState {
             running: false,
-            input_expected: Some(TerminalInputExpected {
-                kind: TerminalInputKind::Password,
-                evidence: "ECHO off".to_owned(),
-            }),
             exit: Some(TerminalExit { code: Some(7), signal: None }),
             source: TerminalSource::Exact,
         };
         let encoded = serde_json::to_value(&state).expect("a state encodes");
-        assert_eq!(encoded["source"], "exact");
-        assert_eq!(encoded["input_expected"]["kind"], "password");
-        assert_eq!(encoded["exit"]["code"], 7);
+        assert_eq!(
+            encoded,
+            serde_json::json!({
+                "running": false,
+                "exit": {"code": 7, "signal": null},
+                "source": "exact",
+            }),
+        );
         assert_eq!(serde_json::from_value::<TerminalState>(encoded).expect("decodes"), state);
     }
 
@@ -169,12 +148,7 @@ mod tests {
             cols: 80,
             rows: 24,
             alive: true,
-            state: TerminalState {
-                running: false,
-                input_expected: None,
-                exit: None,
-                source: TerminalSource::Heuristic,
-            },
+            state: TerminalState { running: false, exit: None, source: TerminalSource::Heuristic },
             title: String::new(),
             held: false,
         };

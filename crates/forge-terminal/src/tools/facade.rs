@@ -59,11 +59,23 @@ pub enum WaitUntil {
 }
 
 /// What `terminal__wait` answers.
+///
+/// When the wait deadline elapses while another terminal action holds the
+/// seat gate, the final screen read is skipped: `text` is empty and `cursor`
+/// is 0 rather than a real cursor position, while `matched` and `state` are
+/// still answered.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WaitAnswer {
+    /// Whether the wait condition arrived before the deadline; carried from
+    /// the poll loop even when the final screen read was skipped.
     pub matched: bool,
+    /// The screen text read after the wait, or empty when the screen was not
+    /// read because the deadline elapsed while another action held the seat.
     pub text: String,
+    /// The cursor paired with `text`, or 0 when the screen was not read.
     pub cursor: u64,
+    /// The terminal's state at answer time; the classification still reads
+    /// the last screen line when `text` was not read.
     pub state: TerminalState,
 }
 
@@ -221,7 +233,6 @@ impl Default for MockTerminalFacade {
 pub(crate) fn empty_state() -> TerminalState {
     TerminalState {
         running: false,
-        input_expected: None,
         exit: None,
         source: forge_primitives::terminal::TerminalSource::Heuristic,
     }

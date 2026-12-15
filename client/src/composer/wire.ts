@@ -306,9 +306,6 @@ export interface TerminalHandOff {
   reason: string;
   /** The terminal the person should see. */
   terminal: number | null;
-  /** Whether the program is reading a secret (ECHO off), so the card says
-   *  the typing is hidden rather than leaving the person guessing. */
-  secret: boolean;
 }
 
 /** The prompt the seat is parked on. */
@@ -545,7 +542,6 @@ function terminalHandOffFrom(value: unknown): Ask {
       id: text(held['id']) ?? '',
       reason: text(held['reason']) ?? '',
       terminal: number(held['terminal']) ?? null,
-      secret: held['secret'] === true,
     },
   };
 }
