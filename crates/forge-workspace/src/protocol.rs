@@ -2588,9 +2588,23 @@ impl SessionUpdate {
     /// one no seat subscription ever delivers, leaving a hole the client
     /// asks to repair; and the frame would enter the seat's ring, where a
     /// `seat_range` answer could hand it to a connection that did not start
-    /// the take.
+    /// the take. The numbering rule for every frame outside a seat's stream
+    /// lives in [`Self::is_unsequenced`].
     pub fn is_take(&self) -> bool {
         self.take_initiator().is_some()
+    }
+
+    /// Whether the frame rides a seat's subject outside its numbered record
+    /// stream: the `Dictate*` take family and `VoiceAudio` clips.
+    ///
+    /// **An unsequenced frame never consumes a seat number and never enters
+    /// its ring.** A take rides the connection's `dictate` subject, so no
+    /// seat subscriber receives it; a voice clip rides the seat's own
+    /// subject, but its order is its inner clip `seq`, so an outer seat
+    /// number would only make a page that missed a clip read a hole it can
+    /// never have repaired from a ring that cannot hold it.
+    pub fn is_unsequenced(&self) -> bool {
+        self.is_take() || matches!(self, Self::VoiceAudio { .. })
     }
 }
 
