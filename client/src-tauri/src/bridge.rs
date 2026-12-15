@@ -2632,6 +2632,23 @@ impl Bridge {
         }
     }
 
+    /// Park one held frame, dropping the oldest on overflow.
+    ///
+    /// A ring this full is a park of hours with everything but a seat's chat
+    /// held; on the pathological overflow the OLDEST goes, and the line names
+    /// what went.
+    fn park_frame(&self, state: &mut State, frame: Value) {
+        if state.parked.len() >= PARKED_RING
+            && let Some(gone) = state.parked.pop_front()
+        {
+            tauri_plugin_log::log::warn!(
+                "bridge_parked_ring_full ({PARKED_RING}); dropping the oldest: {}",
+                describe(&gone)
+            );
+        }
+        state.parked.push_back(frame);
+    }
+
     /// Hand the page one frame, unless it is presumed parked.
     ///
     /// A parked spell's frames are not lost wholesale: the ones the records
@@ -2672,10 +2689,35 @@ impl Bridge {
             if seat_snapshot {
                 return;
             }
-            // The chat is rebuilt from the record's conversation; a repair
-            // answer is rebuilt from the record the shell folded it into.
-            // Neither is parked.
-            if kind == "seat_frames" || rebuilt_by_records(message) {
+            if kind == "seat_frames" {
+                // **A repair answer is rebuilt only where the record folds
+                // it.** The folded frames are withheld for the catch-up; the
+                // rest park as unnumbered updates so page-level events still
+                // reach the page on return (rule 25).
+                if let Some(frames) = message.get("frames").and_then(Value::as_array) {
+                    for frame in frames {
+                        let Some(update) = frame.get("update") else { continue };
+                        if records::rebuilt_by_record(update) {
+                            continue;
+                        }
+                        self.park_frame(
+                            &mut state,
+                            json!({ "kind": "update", "update": update.clone() }),
+                        );
+                    }
+                    return;
+                }
+                // A repair answer without readable frames still reaches the
+                // page, with any seat number removed.
+                let mut parked = message.clone();
+                if let Some(object) = parked.as_object_mut() {
+                    object.remove("seq");
+                }
+                self.park_frame(&mut state, parked);
+                return;
+            }
+            // The chat is rebuilt from the record's conversation.
+            if rebuilt_by_records(message) {
                 return;
             }
             // **Nothing that reaches a parked page carries a seat number.**
@@ -2686,18 +2728,7 @@ impl Bridge {
             if numbered && let Some(object) = parked.as_object_mut() {
                 object.remove("seq");
             }
-            // A ring this full is a park of hours with everything but a
-            // seat's chat held; on the pathological overflow the OLDEST
-            // goes, and the line names what went.
-            if state.parked.len() >= PARKED_RING
-                && let Some(gone) = state.parked.pop_front()
-            {
-                tauri_plugin_log::log::warn!(
-                    "bridge_parked_ring_full ({PARKED_RING}); dropping the oldest: {}",
-                    describe(&gone)
-                );
-            }
-            state.parked.push_back(parked);
+            self.park_frame(&mut state, parked);
             return;
         }
         drop(state);
@@ -5618,6 +5649,166 @@ mod tests {
             "the parked home snapshot goes back on return: {inbound:?}",
         );
         assert_eq!(inbound[0]["data"]["boot_id"], json!("run-2"));
+    }
+
+    /// **A parked repair answer keeps only the frames the record cannot
+    /// rebuild.** The folded frame is withheld for the catch-up; a page-level
+    /// event in the same answer still reaches the page, as an unnumbered
+    /// `update`.
+    #[tokio::test]
+    async fn a_parked_repair_parks_only_its_unfolded_frames() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1, "context": { "percent": 0.1 } },
+                "conversation": { "turns": [] },
+            })),
+        );
+        drain(&mut rx);
+
+        park(&bridge);
+        sent(
+            &bridge,
+            json!({
+                "kind": "seat_frames",
+                "slot": slot(),
+                "epoch": "occ",
+                "frames": [
+                    {
+                        "seq": 2,
+                        "update": {
+                            "context_usage_snapshot": {
+                                "percentage": 0.5,
+                                "key": seat()["session"],
+                            },
+                        },
+                    },
+                    {
+                        "seq": 3,
+                        "update": {
+                            "notice": {
+                                "key": seat()["session"],
+                                "id": "n1",
+                                "severity": "info",
+                                "text": "a line",
+                            },
+                        },
+                    },
+                ],
+            }),
+        );
+        assert!(inbound_frames(&mut rx).is_empty(), "nothing reaches a parked page");
+        let key = records::subject_key(&seat());
+        {
+            let state = bridge.lock();
+            assert_eq!(state.parked.len(), 1, "only the unfolded frame parks: {:?}", state.parked);
+            assert_eq!(state.parked[0]["kind"], json!("update"));
+            assert!(state.parked[0]["update"].get("notice").is_some());
+            assert!(state.parked[0]["update"].get("context_usage_snapshot").is_none());
+            assert!(
+                state.parked[0].get("seq").is_none(),
+                "the parked update carries no seat number: {:?}",
+                state.parked[0],
+            );
+            assert!(state.stream_gap, "a parked repair answer owes resume anchors");
+            let record = state.records.read(&key).expect("held").expect("seeded");
+            assert_eq!(record["header"]["seq"], json!(4), "the repair's numbers folded: {record}");
+            assert_eq!(record["header"]["context"]["percent"], json!(0.5));
+            assert_eq!(state.records.moved(&key), 1, "only the folded frame moved the record");
+        }
+
+        bridge.heartbeat(Some(true));
+        let inbound = inbound_frames(&mut rx);
+        let kinds: Vec<Value> = inbound.iter().map(|frame| frame["kind"].clone()).collect();
+        assert_eq!(
+            kinds,
+            vec![json!("seat_anchors"), json!("update"), json!("snapshot")],
+            "anchors, the unfolded frame, then the catch-up: {inbound:?}",
+        );
+        let seats = inbound[0]["seats"].as_array().expect("anchors");
+        assert_eq!(seats[0]["seq"], json!(4));
+        assert_eq!(inbound[1]["update"]["notice"]["text"], json!("a line"));
+        assert!(inbound[1].get("seq").is_none(), "the flushed update is unnumbered");
+        assert!(
+            inbound[1]["update"].get("context_usage_snapshot").is_none(),
+            "the folded frame is withheld: {inbound:?}",
+        );
+        assert_eq!(inbound[2]["reconciled"], json!(true));
+        assert_eq!(inbound[2]["data"]["header"]["context"]["percent"], json!(0.5));
+        assert_eq!(inbound[2]["data"]["header"]["seq"], json!(4));
+    }
+
+    /// **A repair answer carrying only unfolded frames still gaps and parks
+    /// them all unnumbered.** The record rebuilds none of them, so the page
+    /// must get every one back on return.
+    #[tokio::test]
+    async fn a_parked_repair_with_only_unfolded_frames_keeps_every_frame() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        );
+        drain(&mut rx);
+
+        park(&bridge);
+        sent(
+            &bridge,
+            json!({
+                "kind": "seat_frames",
+                "slot": slot(),
+                "epoch": "occ",
+                "frames": [
+                    {
+                        "seq": 5,
+                        "update": {
+                            "notice": {
+                                "key": seat()["session"],
+                                "id": "n1",
+                                "severity": "info",
+                                "text": "one",
+                            },
+                        },
+                    },
+                    {
+                        "seq": 6,
+                        "update": {
+                            "peer_envelope_appended": {
+                                "key": seat()["session"],
+                                "wrapped": {},
+                                "uuid": "u1",
+                            },
+                        },
+                    },
+                ],
+            }),
+        );
+        {
+            let state = bridge.lock();
+            assert!(state.stream_gap, "a parked repair answer sets the gap");
+            assert_eq!(state.parked.len(), 2, "both unfolded frames park");
+            for frame in &state.parked {
+                assert_eq!(frame["kind"], json!("update"));
+                assert!(frame.get("seq").is_none(), "no envelope number is parked: {frame}");
+            }
+            assert!(state.parked[0]["update"].get("notice").is_some());
+            assert!(state.parked[1]["update"].get("peer_envelope_appended").is_some());
+        }
+        assert!(inbound_frames(&mut rx).is_empty());
+
+        bridge.heartbeat(Some(false));
+        let flushed = inbound_frames(&mut rx);
+        assert_eq!(flushed.len(), 2, "a hidden beat flushes both unfolded updates: {flushed:?}");
+        assert!(flushed.iter().all(|frame| frame.get("seq").is_none()));
     }
 
     /// **No anchors without a numbered frame.** A park that parked only an

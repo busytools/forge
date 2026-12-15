@@ -292,6 +292,57 @@ pub(crate) fn variant_name(update: &Value) -> Option<&str> {
     variant_of(update).map(|(name, _)| name)
 }
 
+/// Whether `seat_update` folds this update's variant into its seat record.
+///
+/// **The set is the fold's own match arms and nothing else.** A parked
+/// `seat_frames` answer withholds exactly these frames; any other variant
+/// still reaches the page through the parked ring, so a page-level event is
+/// never lost (rule 25).
+pub(crate) fn rebuilt_by_record(update: &Value) -> bool {
+    matches!(
+        variant_name(update),
+        Some(
+            "connection_failed"
+                | "machine_turn"
+                | "chat_appended"
+                | "hook_observation"
+                | "context_usage_snapshot"
+                | "mcp_snapshot"
+                | "mcp_operation_error"
+                | "work_changed"
+                | "monitors_changed"
+                | "background_tasks_changed"
+                | "processes_changed"
+                | "slash_commands_changed"
+                | "subagents_changed"
+                | "subagent_cards_changed"
+                | "file_index_changed"
+                | "permission_request"
+                | "question_request"
+                | "slack_post_pending"
+                | "browser_hand_off_pending"
+                | "terminal_hand_off_pending"
+                | "document_hand_off_pending"
+                | "terminal_changed"
+                | "settings_write_pending"
+                | "vault_ask_pending"
+                | "prompt_queued"
+                | "prompt_lifecycle"
+                | "prompt_cancel_resolved"
+                | "pending_interaction_resolved"
+                | "slack_draft_resolved"
+                | "browser_hand_off_resolved"
+                | "terminal_hand_off_resolved"
+                | "document_hand_off_resolved"
+                | "settings_write_resolved"
+                | "vault_ask_resolved"
+                | "turn_complete"
+                | "turn_cancelled"
+                | "turn_error"
+        )
+    )
+}
+
 /// A unit variant's payload, so `variant_of` hands one shape for both.
 static NO_PAYLOAD: Value = Value::Null;
 
@@ -1757,5 +1808,80 @@ mod tests {
 
         records.apply(&seated("document_hand_off_resolved", json!({ "id": "d1" })));
         assert_eq!(held(&records)["pending_asks"], json!([]), "and its own id clears it");
+    }
+
+    /// **The record-rebuilt set is the fold's own match arms.** A parked
+    /// `seat_frames` answer withholds exactly the updates `seat_update` folds;
+    /// every other variant still reaches the page through the ring.
+    #[test]
+    fn rebuilt_by_record_matches_the_fold_arms() {
+        for variant in [
+            "chat_appended",
+            "hook_observation",
+            "context_usage_snapshot",
+            "mcp_snapshot",
+            "mcp_operation_error",
+            "work_changed",
+            "monitors_changed",
+            "background_tasks_changed",
+            "processes_changed",
+            "slash_commands_changed",
+            "subagents_changed",
+            "subagent_cards_changed",
+            "file_index_changed",
+            "permission_request",
+            "question_request",
+            "slack_post_pending",
+            "browser_hand_off_pending",
+            "terminal_hand_off_pending",
+            "document_hand_off_pending",
+            "terminal_changed",
+            "settings_write_pending",
+            "vault_ask_pending",
+            "prompt_queued",
+            "prompt_lifecycle",
+            "prompt_cancel_resolved",
+            "pending_interaction_resolved",
+            "slack_draft_resolved",
+            "browser_hand_off_resolved",
+            "terminal_hand_off_resolved",
+            "document_hand_off_resolved",
+            "settings_write_resolved",
+            "vault_ask_resolved",
+            "turn_complete",
+            "turn_cancelled",
+            "turn_error",
+            "connection_failed",
+            "machine_turn",
+        ] {
+            let update = seated(variant, json!({}));
+            assert!(rebuilt_by_record(&update), "{variant} is folded by seat_update");
+        }
+        for variant in [
+            "notice",
+            "review_activity_notice",
+            "set_mode_failed",
+            "set_model_failed",
+            "tasks_changed",
+            "task_detail",
+            "cron_schedules_changed",
+            "connector_subscriptions_changed",
+            "peer_envelope_appended",
+            "gotify_notification_appended",
+            "slack_message_appended",
+            "voice_mode_state",
+            "releasing",
+            "dictate_started",
+            "dictate_ended",
+            "voice_audio",
+            "spawning",
+            "connected",
+            "session_replaced",
+            "something_new",
+        ] {
+            let update = seated(variant, json!({}));
+            assert!(!rebuilt_by_record(&update), "{variant} is not folded by seat_update");
+        }
+        assert!(!rebuilt_by_record(&json!(null)), "a non-update folds nothing");
     }
 }
