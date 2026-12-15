@@ -1560,6 +1560,93 @@ async fn a_landing_reaches_a_watching_connection_as_a_seat_patch() {
     assert_eq!(notice["generation"], 7);
 }
 
+/// **A seat patch encodes the projected fields alone and never builds the
+/// conversation page.** The same dirty seat that logs a page cut and a capped
+/// record on its full record read logs neither when its patch is read.
+#[tokio::test]
+async fn a_seat_patch_does_not_build_the_page_or_cap_records() {
+    // The process-wide capture rather than `catch_records`: `page_cut_by_budget`
+    // and `tool_record_capped` are emitted inside the record's blocking page
+    // read, on a blocking-pool thread the thread-local subscriber never reaches.
+    let buffer = install_capture();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fleet = Fleet::in_dir_with_server(
+        dir.path(),
+        &[("TestOrg", &["proj"])],
+        "[server]\nfirst_frame_cap_kb = 1\ntool_record_cap_kb = 1\n",
+    )
+    .expect("the fleet builds");
+    let rows: Vec<String> = (0..20)
+        .map(|turn| if turn == 19 { a_big_result_rows(turn, 20_000) } else { a_turns_rows(turn) })
+        .collect();
+    fleet
+        .seed_transcript(
+            "TestOrg",
+            "proj",
+            "orchestrator",
+            &rows.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+        .expect("the transcript seeds");
+    let (url, state) = serve_fleet(&fleet, Heartbeat::default()).await;
+    fleet
+        .hold_conversation(&state, "TestOrg", "proj", "orchestrator")
+        .expect("the seat's conversation is held");
+
+    let mut watcher = connect(&url).await;
+    send(
+        &mut watcher,
+        ClientMessage::Subscribe {
+            what: Subject::Session(orchestrator_seat()),
+            answering: true,
+            review: false,
+        },
+    )
+    .await;
+    let _ = snapshot_answering(&mut watcher).await;
+    buffer.lock().expect("not poisoned").clear();
+
+    // Positive control: the full record encode of the same seat still builds
+    // the page, cuts it, and caps the oversized record.
+    let _ =
+        wire::encode_subject(&state, &Subject::Session(orchestrator_seat())).await.expect("encode");
+    let control = captured();
+    assert!(
+        control.contains("page_cut_by_budget"),
+        "the full record encode cuts the page: {control}",
+    );
+    assert!(control.contains("tool_record_capped"), "and caps the oversized record: {control}");
+    buffer.lock().expect("not poisoned").clear();
+
+    state.conversations.hold_the_fold(true);
+    fleet.emit(SessionUpdate::DictateEnded {
+        key: orchestrator_seat(),
+        outcome: forge_server::surface::DictateOutcome::Landed {
+            text: "the words the reader spoke".to_owned(),
+            truncated: false,
+        },
+        generation: 7,
+        surface: Some("composer".to_owned()),
+        initiator: Some(u64::MAX),
+    });
+
+    let patch = seat_patch_carrying(&mut watcher, &orchestrator_seat(), "composer", 5_000).await;
+    state.conversations.hold_the_fold(false);
+    let patch = patch.expect("the landed words reach a watching connection as a seat patch");
+    assert_eq!(patch["composer"]["notice"]["text"], "the words the reader spoke");
+    assert_eq!(patch["composer"]["notice"]["carried"], true);
+    let during = captured();
+    assert!(!during.contains("page_cut_by_budget"), "the seat patch cut the page: {during}");
+    assert!(!during.contains("tool_record_capped"), "the seat patch capped a record: {during}");
+    let fields = patch.as_object().expect("a patch is an object");
+    for key in fields.keys() {
+        assert!(
+            ["composer", "reviews", "tree_reviews", "resume_sessions", "diff"]
+                .contains(&key.as_str()),
+            "the seat patch carried a field outside the patch projection: {key}",
+        );
+    }
+}
+
 /// **A submitted take outlives the connection that submitted it.** The
 /// phone-sleep shape: the stop goes out, the take is submitted, the socket
 /// dies while the transcript runs, and the words still land - re-handed to

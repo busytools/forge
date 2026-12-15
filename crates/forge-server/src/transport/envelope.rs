@@ -627,7 +627,8 @@ pub enum ServerMessage {
     Update {
         update: Box<SessionUpdate>,
         /// The number the frame's oldest update was minted under, `None` for
-        /// a frame belonging to no seat and for a take's frame.
+        /// a frame belonging to no seat, for a take's frame, and for a
+        /// `VoiceAudio` clip.
         ///
         /// **A client reads the numbers to see what it missed.** Every frame
         /// the workspace emits for a seat is numbered on that seat's counter,
@@ -638,6 +639,10 @@ pub enum ServerMessage {
         /// **A take names a seat and is still `None`.** The `Dictate*` family
         /// rides the connection's `dictate` subject rather than the seat's,
         /// so it is never numbered and never enters the seat's ring.
+        ///
+        /// **A voice clip names its seat and is still `None`.** It rides the
+        /// seat's own subject, but its order is its own inner clip `seq`, so
+        /// it never consumes a seat number and never enters the seat's ring.
         seq: Option<u64>,
         /// How many of the seat's numbers this frame stands for: 1 for a
         /// frame that is one update, and n for a run the batch folded into

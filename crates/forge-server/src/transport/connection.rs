@@ -33,8 +33,9 @@ use super::frame::FrameTransport as _;
 use super::origin as origin_gate;
 use super::wire::{
     FileContentWire, OpenTimings, ReviewedThreadWire, StreamVersion, cap_message_record,
-    cap_tool_records, carry_checked_base, conversation_for, encode_subject, encode_subject_timed,
-    floor_cursor, page_within, patch_for_record, patch_projection, placement_wire,
+    cap_tool_records, carry_checked_base, conversation_for, encode_seat_patch, encode_subject,
+    encode_subject_timed, floor_cursor, page_within, patch_for_record, patch_projection,
+    placement_wire,
 };
 use super::{PROTOCOL_VERSION, TransportState, WRITE_BOUND, WriteStalled, write_within};
 use crate::live::Live;
@@ -5031,7 +5032,11 @@ where
             continue;
         }
         let Some(held) = watching.streams.remove(&subject) else { continue };
-        let new = match encode_subject(state, &subject).await {
+        let encoded = match &subject {
+            Subject::Session(slot) => encode_seat_patch(state, slot).await,
+            _ => encode_subject(state, &subject).await,
+        };
+        let new = match encoded {
             Ok(new) => new,
             Err(error) => {
                 tracing::debug!(

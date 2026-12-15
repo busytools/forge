@@ -1045,10 +1045,13 @@ rather than as the reader's turn.
 
 **`voice_audio {key, seq, sample_rate, pcm}`** - one rendered clip of the
 seat's speech, mono 16-bit samples at `sample_rate`. Clips arrive in `seq`
-order, numbered per seat in render order, and every connection subscribed
-to that seat receives them; a client plays them only while its own voice is
-on. **`voice_mode_state {key, listeners}`** carries how many clients have
-voice on for that seat, so a control shows the room rather than only itself.
+order, numbered per seat in render order; the inner `seq` orders the clips
+only, and the update carrying a clip rides the seat's stream unnumbered
+(`seq: null`, `span: 1`), like a take frame. Every connection subscribed
+to that seat receives the clips, and a client plays them only while its own
+voice is on. **`voice_mode_state {key, listeners}`** carries how many clients
+have voice on for that seat, so a control shows the room rather than only
+itself.
 
 **`command {command, reply_to?}`** - any of the core's own commands, as
 the core's own enum. `reply_to` is absent or `null` on most of them, and
@@ -1173,13 +1176,16 @@ of prose on either side.
   reader joins. `seq` is the number the frame's OLDEST update was minted
   under and `span` how many of the seat's numbers it stands for - 1 for a
   frame that is one update, and n for a run of token appends the batch folded
-  into the one frame they draw as. `seq` is `null` for a frame belonging to
-  no seat and for a take's frame - the `Dictate*` family rides the
-  connection's `dictate` subject and is never numbered on the seat it names -
-  and `span` is 0 only on the turn the batch forges from a delivery-failure
-  notice, a frame with no number, and 1 everywhere else. Both fields are
-  missing from a server older than them, which leaves a client with the
-  frames alone.
+  into the one frame they draw as. **`seq` is `null` for a frame belonging to
+  no seat, for a take's frame, and for a `voice_audio` clip.** The `Dictate*`
+  family rides the connection's `dictate` subject and is never numbered on
+  the seat it names. A `voice_audio` clip rides the seat's own subject, but
+  its order is its own inner clip `seq` rather than the seat's counter: its
+  update crosses with `seq: null` and `span: 1`, consumes no seat number and
+  never enters the seat's repair ring. `span` is 0 only on the turn the batch
+  forges from a delivery-failure notice, a frame with no number, and 1
+  everywhere else. Both fields are missing from a server older than them,
+  which leaves a client with the frames alone.
   `seq` alone is `null` on a seat's frame the server answers out of band
   rather than emitting into the stream: the `read_call_output` answer carries
   its seat, `seq: null` and `span: 1`, because it stands nowhere in the

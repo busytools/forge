@@ -2410,6 +2410,118 @@ pub async fn encode_subject(state: &TransportState, subject: &Subject) -> Result
     encode_subject_timed(state, subject, false).await.map(|(value, _)| value)
 }
 
+/// The patch fields of one seat, encoded without building the seat's record.
+///
+/// **A dirty seat patch carries only [`SEAT_PATCH_FIELDS`].** Encoding the
+/// whole record to project five fields built the conversation page, cut it
+/// at `first_frame_cap_kb` and capped every tool record in it, then threw
+/// the page away: 113 page cuts and 959 capped records in one locked spell.
+/// This reads the five fields' own sources and nothing of the conversation.
+pub async fn encode_seat_patch(state: &TransportState, slot: &SessionSlot) -> Result<Value> {
+    let surface = &state.surface;
+    let Some(cwd) = surface.roster().cwd_for(slot) else {
+        anyhow::bail!("forge holds no session for {}", slot.display());
+    };
+    let held = surface.work(slot, &cwd, false).await;
+    // The same base rules an ordinary (non-review) record read applies.
+    let base = held
+        .diff
+        .branch_ahead
+        .is_populated()
+        .then_some(forge_primitives::git_diff::BaseState::Unverified);
+    let base_error = diff_base_error(None, held.base_error.as_deref());
+    let diff = scan_content(&held.cwd, &held.diff, base, None, base_error).await;
+    let branch = work_from_scan(&held.diff, &held.cwd).branch.unwrap_or_default();
+    let views = surface.reviews(slot.project(), &branch);
+    let whole = match &views.threads {
+        Ok(threads) => {
+            whole_files_for(
+                &held.cwd,
+                surface.document_max_bytes(),
+                threads,
+                &diff,
+                held.diff.default_branch.as_deref(),
+                None,
+            )
+            .await
+        }
+        Err(_) => WholeFiles::new(),
+    };
+    let reviews = ReviewsWire {
+        threads: ReadWire::from(views.threads.map(|threads| {
+            reviewed_threads(threads, &diff, held.diff.default_branch.as_deref(), &whole)
+        })),
+        reviews: ReadWire::from(views.reviews),
+    };
+    let tree_reviews = {
+        let surface = std::sync::Arc::clone(&state.surface);
+        let seat = slot.clone();
+        tokio::task::spawn_blocking(move || surface.tree_reviews(&seat)).await.unwrap_or_else(
+            |error| {
+                tracing::warn!(
+                    event_name = "tree_reviews_read_failed",
+                    %error,
+                    slot = %slot.display(),
+                    "the seat-tree review read did not finish; the record answers the failure",
+                );
+                let why = "the seat tree's reviews could not be read".to_owned();
+                crate::surface::reviews::TreeReviewsView {
+                    scope: forge_primitives::review::tree_scope_ref(slot),
+                    threads: Err(why.clone()),
+                    reviews: Err(why),
+                }
+            },
+        )
+    };
+    let tree_reviews = ReviewsWire {
+        threads: ReadWire::from(tree_reviews.threads.map(|threads| {
+            threads
+                .into_iter()
+                .map(|held| ReviewedThreadWire {
+                    thread: held.thread,
+                    resolution: held.placement.map(placement_wire),
+                })
+                .collect()
+        })),
+        reviews: ReadWire::from(tree_reviews.reviews),
+    };
+    let resume_sessions: Vec<ResumableSessionWire> = surface
+        .resumable_sessions(slot)
+        .await
+        .into_iter()
+        .map(|info| ResumableSessionWire { session_id: info.session_id, summary: info.summary })
+        .collect();
+    let composer = {
+        let live = crate::live::Live::lock(&state.live).snapshot();
+        let composer = &live.composer;
+        ComposerWire {
+            machine: crate::surface::machine_turn(
+                surface.handoff_in_flight(slot),
+                composer.compacting(slot),
+            ),
+            bind: surface.dictate_bind().label().to_owned(),
+            mode: surface.dictate_mode().label().to_owned(),
+            notice: composer.landed(slot).map(|landed| {
+                serde_json::json!({
+                    "kind": "landed",
+                    "text": landed.text,
+                    "truncated": landed.truncated,
+                    "generation": landed.generation,
+                    "carried": true,
+                    "surface": landed.surface,
+                })
+            }),
+        }
+    };
+    Ok(serde_json::json!({
+        "composer": composer,
+        "reviews": reviews,
+        "tree_reviews": tree_reviews,
+        "resume_sessions": resume_sessions,
+        "diff": diff,
+    }))
+}
+
 /// [`encode_subject`], carrying the session's own open timings.
 ///
 /// **Split from the plain encode so the thirty readers that want only the
@@ -6353,6 +6465,44 @@ mod tests {
             .hold_conversation(&state, "TestOrg", "proj", "orchestrator")
             .expect("the fixture's conversation is held");
         state
+    }
+
+    /// **A seat patch encodes the five projected fields and nothing of the
+    /// record**, and it is in lockstep with the full encode's projection.
+    ///
+    /// The fixture's held copy is dropped first, so only the full record's
+    /// read would seed one from the seated transcript - the patch encode must
+    /// leave the seat with no copy.
+    #[tokio::test]
+    async fn a_seat_patch_matches_the_record_projection_without_seeding_the_conversation() {
+        let dir = fixture_dir();
+        let mut state = fixture_state(dir.path()).await;
+        state.conversations = Arc::new(crate::transport::conversation::Conversations::new());
+        assert!(
+            state.conversations.get(&fixture_seat()).is_none(),
+            "precondition: the fixture holds no conversation copy for the seat",
+        );
+
+        let patch = encode_seat_patch(&state, &fixture_seat()).await.expect("patch");
+        assert!(
+            state.conversations.get(&fixture_seat()).is_none(),
+            "the patch encode seeded a conversation copy from the transcript",
+        );
+
+        let full = encode_subject(&state, &Subject::Session(fixture_seat())).await.expect("encode");
+        assert!(
+            state.conversations.get(&fixture_seat()).is_some(),
+            "precondition: the full record encode seeds a conversation copy from the transcript",
+        );
+        assert_eq!(
+            patch,
+            patch_projection(&Subject::Session(fixture_seat()), &full),
+            "the patch encode and the full record's projection drifted apart",
+        );
+        let keys: BTreeSet<&str> =
+            patch.as_object().expect("a patch is an object").keys().map(String::as_str).collect();
+        let expected: BTreeSet<&str> = SEAT_PATCH_FIELDS.iter().copied().collect();
+        assert_eq!(keys, expected, "the patch carries exactly the seat patch fields");
     }
 
     /// **A board that could not load its durable table refuses its read.**
