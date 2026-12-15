@@ -225,10 +225,11 @@ interface Seat {
    * and refused. This seat marks the same thing: a read in flight when the
    * run reset answers for the run before it, so its same-epoch `restarted`
    * snapshot must not be adopted as fresh authority (an epoch change or the
-   * parked-seal witness still admit it). A reconciled catch-up consumes no
-   * ask mark and leaves a pending ask awaited, so this stays set for that
-   * ask's later answer. Cleared when the snapshot answer lands, and on every
-   * path that ends an ask without one.
+   * parked-seal witness still admit it). A reconciled catch-up landing while
+   * a read ask is in flight also sets it: the catch-up ends the wait, and
+   * that old ask's late answer is still refused fresh. Cleared by a
+   * non-reconciled snapshot answer, a new ask, and every path that ends an
+   * ask without one.
    */
   answerSpansReset: boolean;
   /**
@@ -2167,19 +2168,13 @@ function createSeat(
         // the one the server answers with is a different object saying the same
         // thing, so `===` never matches it.
         if (subjectKey(message.subject) !== key) return;
-        // **A reconciled catch-up consumes no ask mark**: it is the shell's
-        // own assembled record, not the answer to a read this seat asked
-        // for. When a read is in flight it stays awaited, and the reset the
-        // catch-up establishes makes that ask one that predates it - so a
-        // later same-epoch `restarted` answer to it is not adopted fresh.
-        const awaitingAsk = message.reconciled === true && seat.asking;
-        const predates = awaitingAsk || seat.answerSpansReset;
-        if (awaitingAsk) {
-          seat.answerSpansReset = true;
-        } else {
-          seat.asking = false;
-          seat.answerSpansReset = false;
-        }
+        // A reconciled catch-up ends the pending wait (it is the record the
+        // ask wanted), but a read that was in flight across it is still
+        // marked pre-reset so a late same-epoch `restarted` answer to that old
+        // ask is refused fresh.
+        const predates = seat.answerSpansReset || (message.reconciled === true && seat.asking);
+        seat.asking = false;
+        seat.answerSpansReset = message.reconciled === true ? predates : false;
         // Any answer clears the refusal mark, even a stale one dropped below:
         // the refusal burst's read has been answered for the epoch.
         seat.refusedEpoch = false;

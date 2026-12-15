@@ -7218,13 +7218,14 @@ describe('the seat sequence', () => {
   });
 
   /**
-   * **A reconciled catch-up consumes no ask.** It is the shell's own record,
-   * not the answer to a read in flight, so the pending ask stays awaited -
-   * and the reset the catch-up established makes that ask one that predates
-   * it: the later same-epoch `restarted` answer is not adopted fresh and
-   * does not rewind the seat.
+   * **A reconciled catch-up ends the pending wait.** It is the shell's own
+   * record - the one the ask wanted - so the seat is no longer asking and a
+   * later read goes out rather than latching behind an ask that is no longer
+   * coming. The reset the catch-up establishes still marks the ask it
+   * supplanted pre-reset: that old ask's late same-epoch `restarted` answer
+   * is not adopted fresh and does not rewind the seat.
    */
-  it('a reconciled catch-up leaves a pending ask awaited and its answer pre-reset', () => {
+  it('a reconciled catch-up ends the pending wait and marks its late answer pre-reset', () => {
     const connection = drivable();
     const page = watch(connection);
     // The subscribe ask is in flight when the shell's catch-up lands.
@@ -7262,6 +7263,27 @@ describe('the seat sequence', () => {
       [],
     );
     page.stop();
+
+    // The catch-up cleared `asking`, so a read wanted after it goes out
+    // instead of latching behind an answer that will never come.
+    const next = drivable();
+    const fresh = watch(next);
+    fresh.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'catch-up' } },
+        { epoch: 'occ', seq: 5 },
+        { reconciled: true },
+      ),
+    );
+    paint();
+    const sent = next.refreshes.length;
+    rereadSeat(next, ORCHESTRATOR);
+    expect(
+      next.refreshes,
+      'the reconciled catch-up left the seat asking so the read latched',
+    ).toHaveLength(sent + 1);
+    fresh.stop();
   });
 
   /**
