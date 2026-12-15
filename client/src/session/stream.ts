@@ -97,10 +97,11 @@ interface StreamState {
    *
    * **A snapshot answer behind the floor predates the anchor** and must not
    * rewind the anchored expectation when no ask mark judges it. It is on the
-   * same next-owed `header.seq` scale as the anchor's `seq`. A numbered seal
-   * or a processed `seat_range` refusal clears it to null; a refusal for an
-   * ask that predates the anchor is spent and keeps it, and an
-   * occupant-changing snapshot behind a held floor is dropped and keeps it.
+   * same next-owed `header.seq` scale as the anchor's `seq`. An adopted
+   * snapshot ahead of the floor raises it. A numbered seal or a processed
+   * `seat_range` refusal clears it to null; a refusal for an ask that
+   * predates the anchor is spent and keeps it, and an occupant-changing
+   * snapshot behind a held floor is dropped and keeps it.
    */
   floor: number | null;
   /**
@@ -109,8 +110,10 @@ interface StreamState {
    *
    * **The parked shell strips a seal's number and folds the reset itself**, so
    * a same-epoch `restarted` snapshot behind the old anchor is still fresh
-   * even when frames moved the stream after the anchor. Cleared by `clear`
-   * (a numbered seal, an anchor, a fresh adoption or a refusal).
+   * even when frames moved the stream after the anchor. Set by a seq-less
+   * `connected`/`session_replaced` seal; cleared by `clear` (a numbered seal,
+   * a seat anchor, a fresh adoption, an occupant wipe, a refusal or a
+   * release).
    */
   restartSeen: boolean;
   /**
@@ -118,10 +121,10 @@ interface StreamState {
    *
    * **A refusal arriving before any post-anchor ask answers an ask from
    * before the anchor** and is spent: it must not clear the floor or unanchor
-   * the seat. `clear` resets it, so an anchor, seal or refusal starts false.
-   * A raised floor keeps it. This is the fallback only for a gate with no
-   * shared `rangeAsks` counter; with one, refusals are judged against
-   * `rangeAskBaseline`.
+   * the seat. Set by `open` when a range ask goes out; `clear` resets it, so
+   * an anchor, seal or refusal starts false. A raised floor keeps it. This is
+   * the fallback only for a gate with no shared `rangeAsks` counter; with
+   * one, refusals are judged against `rangeAskBaseline`.
    */
   askedSinceAnchor: boolean;
   /**
@@ -131,9 +134,9 @@ interface StreamState {
    *
    * **Both ordering layers ask on the same connection**, so a refusal that
    * answers an ask from either of them is told from a pre-anchor one by the
-   * one count (`session/rangeAsk`). Captured when the fresh answer, numbered
-   * seal, seat anchor or an adopting/anchoring snapshot sets the run, and
-   * reset by `clear`. A raised floor keeps the baseline; clearing or
+   * one count (`session/rangeAsk`). Captured by the fresh answer, numbered
+   * seal, seat anchor, occupant wipe and an adopting or anchoring snapshot,
+   * and reset by `clear`. A raised floor keeps the baseline; clearing or
    * re-establishing the floor captures it anew.
    */
   rangeAskBaseline: number | null;
@@ -166,12 +169,13 @@ interface StreamState {
    * `framesSeen` at the last (re)baseline of the run, or `0` before any.
    *
    * **What says whether frames moved since the anchor or ask.** A
-   * same-epoch `restarted` answer is fresh only while no frame has been
-   * delivered since the baseline and the anchored expectation has not passed
-   * it. Set by `clear` (fresh admission, numbered seal, seat anchor,
-   * occupant wipe, refusal, release), when a settled snapshot is adopted,
-   * and when a snapshot anchors a previously unanchored seat; a snapshot
-   * dropped as stale or behind the floor leaves it alone.
+   * same-epoch `restarted` answer is fresh through this field only while no
+   * frame has been delivered since the baseline (with a current ask mark)
+   * and the anchored expectation has not passed its `seq`. Set by `clear`
+   * (fresh admission, numbered seal, seat anchor, occupant wipe, refusal,
+   * release), when a settled snapshot is adopted, and when a snapshot
+   * anchors a previously unanchored seat; a snapshot dropped as stale or
+   * behind the floor leaves it alone.
    */
   framesAtBaseline: number;
   /** Update frames seen but not yet deliverable, in arrival order. */

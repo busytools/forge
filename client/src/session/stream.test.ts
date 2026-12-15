@@ -813,6 +813,24 @@ describe('the stream gate', () => {
     expect(asked, 'the hole is asked over the restarted count').toEqual([{ from: 2, to: 2 }]);
   });
 
+  it('a second same-epoch restarted snapshot after a parked-seal adoption is dropped', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(anchors('occ', 6));
+    gate.inbound(seqlessSeal('connected', 'occ'));
+    expect(
+      gate.inbound(snap('occ', 1, { restarted: true })),
+      'the restarted answer passes through',
+    ).toHaveLength(1);
+    gate.inbound(update(1));
+    gate.inbound(update(2));
+    expect(
+      gate.inbound(snap('occ', 1, { restarted: true })),
+      'the second outrun restarted answer passes through',
+    ).toHaveLength(1);
+    expect(gate.inbound(update(3)), 'the successor passes').toHaveLength(1);
+    expect(asked, 'the second restarted answer opened a phantom ask').toEqual([]);
+  });
+
   it('an epoch-changing restarted snapshot stays fresh after frames were delivered', () => {
     const { gate, asked } = aGate();
     gate.inbound(snap('A', 1));
