@@ -1104,7 +1104,7 @@ mod tests {
         );
         let shared = fanout.shared.lock();
         assert_eq!(
-            shared.rings.get(&seat).map(|ring| ring.len()),
+            shared.rings.get(&seat).map(std::collections::VecDeque::len),
             Some(1),
             "the ring holds the numbered frame alone",
         );
