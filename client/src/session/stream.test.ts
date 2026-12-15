@@ -523,15 +523,33 @@ describe('the stream gate', () => {
   });
 
   it('an anchor clears an open hold and lets the next number continue', () => {
-    const { gate, asked, emitted } = aGate();
-    gate.inbound(snap('occ', 1));
-    gate.inbound(update(1));
-    expect(gate.inbound(update(3)), 'the frame above the hole is held').toHaveLength(0);
-    expect(asked, 'precondition: the hole is asked for').toEqual([{ from: 2, to: 2 }]);
-    expect(gate.inbound(anchors('occ', 6)), 'the anchor passes at once').toHaveLength(1);
-    expect(emitted, 'the held frame was dropped, not released').toHaveLength(0);
-    expect(gate.inbound(update(6))).toHaveLength(1);
-    expect(asked, 'only the pre-anchor ask went out').toEqual([{ from: 2, to: 2 }]);
+    vi.useFakeTimers();
+    try {
+      const { gate, asked, emitted } = aGate();
+      gate.inbound(snap('occ', 1));
+      gate.inbound(update(1));
+      expect(gate.inbound(update(3)), 'the frame above the hole is held').toHaveLength(0);
+      expect(asked, 'precondition: the hole is asked for').toEqual([{ from: 2, to: 2 }]);
+      expect(gate.inbound(anchors('occ', 6)), 'the anchor passes at once').toHaveLength(1);
+      // The held frame's deadline must be gone, not merely quiet: past it,
+      // nothing is released and no second ask goes out.
+      vi.advanceTimersByTime(5001);
+      expect(emitted, 'the held frame was dropped, not released').toHaveLength(0);
+      expect(asked, 'the cleared hold asked again').toEqual([{ from: 2, to: 2 }]);
+      expect(gate.inbound(update(6))).toHaveLength(1);
+      expect(asked, 'only the pre-anchor ask went out').toEqual([{ from: 2, to: 2 }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('an anchor anchors a followed seat that has never snapshotted', () => {
+    const { gate, asked, epochs } = aGate();
+    expect(gate.inbound(anchors('next', 5)), 'the anchor passes through').toHaveLength(1);
+    expect(gate.inbound(update(5)), 'the anchored successor passes').toHaveLength(1);
+    expect(gate.inbound(update(7)), 'a frame above the anchored number is held').toHaveLength(0);
+    expect(asked, 'the hole above the anchored frame is asked for').toEqual([{ from: 6, to: 6 }]);
+    expect(epochs, 'the ask carries the anchor occupant').toEqual(['next']);
   });
 
   it('a stale snapshot answer behind an anchor does not adopt a lower number', () => {
