@@ -97,7 +97,10 @@ interface StreamState {
    *
    * **A snapshot answer behind the floor predates the anchor** and must not
    * rewind the anchored expectation when no ask mark judges it. It is on the
-   * same next-owed `header.seq` scale as the anchor's `seq`.
+   * same next-owed `header.seq` scale as the anchor's `seq`. A numbered seal
+   * or a processed `seat_range` refusal clears it to null; a refusal for an
+   * ask that predates the anchor is spent and keeps it, and an
+   * occupant-changing snapshot behind a held floor is dropped and keeps it.
    */
   floor: number | null;
   /**

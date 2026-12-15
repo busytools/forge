@@ -128,9 +128,9 @@ interface Seat {
    *
    * **The record does not rebuild these** - forged unnumbered rows, voice
    * clips, `connection_failed`'s ending line, `mcp_operation_error` and
-   * unknown variants - so they replay in `publish` rather than being frozen
-   * with the numbered record-backed frames. Bounded: the oldest is dropped
-   * past the cap.
+   * unknown variants - so they replay in `publish` rather than waiting with
+   * the numbered record-backed frames. Bounded: the oldest is dropped past
+   * the cap.
    */
   heldMoments: SessionUpdate[];
   /**
@@ -242,10 +242,12 @@ interface Seat {
    * and is dropped rather than rewinding `lastSeq` or owing a range for
    * numbers the anchor already accounts for. An anchor sets it to
    * `anchor.seq`; a fresh answer sets it to its own `seq` (or `null` when
-   * the answer carries none); and a stale-wire catch-up record replaces it
-   * with the record's `seq` when that number is at or above the floor (or
-   * no floor is held). A numbered seal, an occupant-changing snapshot or a
-   * `seat_range` refusal clears it to null.
+   * the answer carries none); a stale-wire catch-up record replaces it with
+   * the record's `seq` when that number is at or above the floor (or no
+   * floor is held); and an adopted snapshot ahead of it raises it. A numbered
+   * seal or a processed `seat_range` refusal clears it to null; a refusal for
+   * an ask that predates the anchor is spent and keeps it, and an
+   * occupant-changing snapshot behind a held floor is dropped and keeps it.
    */
   floor: number | null;
   /**
@@ -1935,10 +1937,11 @@ function createSeat(
           answeredRead();
           return;
         }
-        // **A snapshot naming another occupant than an active anchor or a
-        // stale record predates it.** The anchor moved the seat to the new
-        // epoch; an answer for the previous occupant cannot revert it, and
-        // the catch-up record settles the new one. Drop the answer.
+        // **A snapshot naming another occupant than the active anchor or a
+        // stale record is not this epoch's.** The anchor moved the seat to
+        // the new epoch, so an answer for another occupant cannot revert it;
+        // the shell's replacement snapshot reaches the page marked
+        // `restarted` or `reconciled`, and anything else is dropped here.
         if (reach.epoch !== seat.epoch && (seat.floor !== null || seat.wireStale)) {
           if (
             !seat.wireStale &&
@@ -1951,10 +1954,10 @@ function createSeat(
           return;
         }
         // **The first same-epoch record after an anchor lands in place of the
-        // stale wire**, whatever its number: frames were frozen above, so the
-        // record is the shell's catch-up copy rather than an answer the
-        // frames outran. A snapshot behind the anchor floor still predates it
-        // and is dropped below.
+        // stale wire when it is at or above the anchor floor**: frames were
+        // held off the stale wire above, so the record is the shell's
+        // catch-up copy rather than an answer the frames outran. An unmarked
+        // snapshot below the floor predates the anchor and is dropped below.
         if (seat.wireStale && reach.epoch === seat.epoch) {
           if (reach.seq === null || seat.floor === null || reach.seq >= seat.floor) {
             if (reach.seq !== null) {

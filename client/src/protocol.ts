@@ -590,12 +590,16 @@ export type ServerMessage =
    * bookkeeping survives, and an unmarked answer would be spliced as an older
    * page or dropped as stale. The web build never sees it.
    *
-   * `restarted` is the desktop's own mark too: the shell's frozen record reset
-   * its seat counter (the epoch changed or `header.seq` lowered) while the
-   * page was parked, so this snapshot carries the restarted run's epoch and
-   * count as fresh authority. The ordering gate and the seat store treat
-   * either mark as fresh authority for the snapshot's epoch and count. The
-   * web build never sees it.
+   * `restarted` is the desktop's own mark too: the shell marks a snapshot
+   * `restarted` when its folded record saw an explicit run reset - a folded
+   * `connected`/`session_replaced` seal pending, or an epoch change between
+   * snapshots - so this snapshot carries the restarted run's epoch and count
+   * as fresh authority. A snapshot merely behind frames already folded is
+   * not marked `restarted`. The ordering gate and the seat store treat
+   * `reconciled`, or a `restarted` snapshot the frames have not already
+   * outrun, as fresh authority for the snapshot's epoch and count; a
+   * same-epoch `restarted` snapshot with frames already delivered past it
+   * yields to the stale-answer judgement. The web build never sees it.
    */
   | {
       kind: 'snapshot';
