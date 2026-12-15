@@ -329,10 +329,10 @@ pub(crate) fn variant_name(update: &Value) -> Option<&str> {
 
 /// Whether `seat_update` folds this update's variant into its seat record.
 ///
-/// **The set is the record-rebuildable fold arms, except the page-only
-/// moments named here.** A parked `seat_frames` answer withholds exactly
-/// these frames; any other variant still reaches the page through the parked
-/// ring, so a page-level event is never lost (rule 25).
+/// **A hand-kept list, kept in lockstep with `seat_update`'s match arms**
+/// except the page-only moments named below. A parked `seat_frames` answer
+/// withholds exactly these frames; any other variant still reaches the page
+/// through the parked ring, so a page-level event is never lost (rule 25).
 ///
 /// **Two folded arms are deliberately excluded.** `connection_failed` folds
 /// the queue empty here, but the page-only `queue_ended` ending line it draws
@@ -840,6 +840,9 @@ fn seat_update(record: &mut Value, name: &str, payload: &Value) -> bool {
         // it. All three settle the turn; only `turn_error` reaches the wire
         // today.
         "turn_complete" | "turn_cancelled" | "turn_error" => settled(record),
+        // **A new arm here belongs in `rebuilt_by_record` and its test too**
+        // when the record rebuilds its page effect; an arm whose page effect
+        // the record does not rebuild is excluded there and named.
         _ => false,
     }
 }
@@ -1910,13 +1913,14 @@ mod tests {
         assert_eq!(held(&records)["pending_asks"], json!([]), "and its own id clears it");
     }
 
-    /// **The record-rebuilt set is the fold's match arms except the page-only
-    /// moments.** A parked `seat_frames` answer withholds exactly the updates
-    /// `seat_update` rebuilds, save the two arms whose page effect the record
-    /// does not rebuild; every other variant still reaches the page through
-    /// the ring.
+    /// **The record-rebuilt set covers the record-rebuildable fold arms.**
+    /// This is a hand-kept list kept in lockstep with `seat_update`'s match
+    /// arms except the page-only exclusions: a parked `seat_frames` answer
+    /// withholds exactly the updates `seat_update` rebuilds, save the two
+    /// arms whose page effect the record does not rebuild; every other
+    /// variant still reaches the page through the ring.
     #[test]
-    fn rebuilt_by_record_matches_the_fold_arms() {
+    fn rebuilt_by_record_covers_the_record_rebuildable_fold_arms() {
         for variant in [
             "chat_appended",
             "hook_observation",
