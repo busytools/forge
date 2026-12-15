@@ -6954,6 +6954,52 @@ describe('the seat sequence', () => {
     page.stop();
   });
 
+  /**
+   * **A record-clearing refusal clears the parked seal's restart witness.**
+   * The refusal retires the run the witness belonged to, so an outrun
+   * same-epoch `restarted` snapshot after it is dropped rather than admitted
+   * fresh off a lingering witness.
+   */
+  it('a record-clearing refusal clears the restart witness', () => {
+    const connection = drivable(false, false, true);
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'start' } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    for (let at = 1; at <= 5; at += 1) {
+      page.land(
+        frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke(`line ${at}`, `u${at}`) } }, at),
+      );
+    }
+    paint();
+    // The shell stripped a parked seal's number: the witness is set.
+    page.land(updateOf(occupant('occ')));
+    // A refusal publishes a record-less seat, retiring the witness.
+    refuseSeat(connection);
+    expect(page.read().refused, 'precondition: the refusal was published').toBe(NO_SESSION);
+    expect(page.read().wire, 'precondition: the refusal cleared the record').toBeNull();
+    // An outrun same-epoch restarted snapshot is adopted fresh only if the
+    // witness survived the refusal; adopting it rewinds the count and opens a
+    // phantom ask when the next frame lands.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
+        { epoch: 'occ', seq: 3 },
+        { restarted: true },
+      ),
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('five', 'u5') } }, 5));
+    expect(connection.ranges, 'the lingering restart witness adopted the outrun snapshot').toEqual(
+      [],
+    );
+    page.stop();
+  });
+
   it('an epoch-changing restarted snapshot stays fresh after frames were delivered', () => {
     const connection = drivable();
     const page = watch(connection);
@@ -7270,7 +7316,9 @@ describe('the seat sequence', () => {
           }),
         );
       }
-      for (let generation = 1; generation <= 5; generation += 1) {
+      // Ten distinct lifecycles past the four-take cap force repeated
+      // evictions, so the single report has to be the latch itself.
+      for (let generation = 1; generation <= 10; generation += 1) {
         page.land(updateOf({ dictate_started: { key: ORCHESTRATOR, floor_db: -50, generation } }));
         page.land(
           updateOf({
@@ -7528,6 +7576,100 @@ describe('the seat sequence', () => {
       note.mockRestore();
       page.stop();
     }
+  });
+
+  it('notes an unnumbered frozen repository event while the wire is stale', () => {
+    for (const explicitNull of [false, true]) {
+      const connection = drivable();
+      git.show(ORCHESTRATOR);
+      const page = watch(connection);
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'old' } },
+          { epoch: 'A', seq: 1 },
+        ),
+      );
+      paint();
+      page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }] });
+      const note = vi.spyOn(git, 'note');
+      const update: SessionUpdate = {
+        chat_appended: {
+          key: ORCHESTRATOR,
+          msg: {
+            type: 'system',
+            subtype: 'vcs_state_changed',
+            kind: 'commit',
+            branch: 'main',
+            uuid: 'v1',
+          },
+        },
+      };
+      page.land(explicitNull ? frameOf(update, null) : updateOf(update));
+      expect(git.noteNow()?.line, 'the unnumbered frozen event missed the strip').toBe(
+        'committed on main',
+      );
+      expect(note, 'the unnumbered frozen event was not noted once').toHaveBeenCalledTimes(1);
+      note.mockRestore();
+      page.stop();
+    }
+  });
+
+  it('advances the repository watermark by a frozen frame span', () => {
+    const connection = drivable();
+    git.show(ORCHESTRATOR);
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'old' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    paint();
+    page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }] });
+    const note = vi.spyOn(git, 'note');
+    const commit: SessionUpdate = {
+      chat_appended: {
+        key: ORCHESTRATOR,
+        msg: {
+          type: 'system',
+          subtype: 'vcs_state_changed',
+          kind: 'commit',
+          branch: 'main',
+          uuid: 'v1',
+        },
+      },
+    };
+    // seq 5 with span 2 covers 5 and 6, moving the watermark to 6.
+    page.land(frameOf(commit, 5, 2));
+    expect(note, 'the spanned frozen event was not noted').toHaveBeenCalledTimes(1);
+    expect(git.noteNow()?.line, 'the spanned event did not reach the strip').toBe(
+      'committed on main',
+    );
+    // A following seq 6 duplicate of the same range is skipped.
+    page.land(frameOf(commit, 6));
+    expect(note, 'a duplicate inside the spanned range was noted again').toHaveBeenCalledTimes(1);
+    // A seq 7 event is past the watermark and notes.
+    const push: SessionUpdate = {
+      chat_appended: {
+        key: ORCHESTRATOR,
+        msg: {
+          type: 'system',
+          subtype: 'vcs_state_changed',
+          kind: 'push',
+          branch: 'main',
+          uuid: 'v2',
+        },
+      },
+    };
+    page.land(frameOf(push, 7));
+    expect(note, 'the event past the watermark was not noted').toHaveBeenCalledTimes(2);
+    expect(git.noteNow()?.line, 'the event past the watermark did not reach the strip').toBe(
+      'pushed main',
+    );
+    note.mockRestore();
+    page.stop();
   });
 
   /**
