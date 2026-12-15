@@ -490,6 +490,11 @@ pub struct Bridge {
     /// role is refused one per move - and the first of the burst is the
     /// record, not every frame.
     refusal_logged: Mutex<Option<Instant>>,
+    /// How many times [`Bridge::lock`] ran, so a test can pin that an arm
+    /// folds and forwards under one guard rather than dropping and
+    /// re-acquiring.
+    #[cfg(test)]
+    locks: AtomicU64,
 }
 
 /// Clears the picker flag however the picker ends, a panic included.
@@ -567,10 +572,14 @@ impl Bridge {
             picking: std::sync::atomic::AtomicBool::new(false),
             live_file: AtomicU64::new(0),
             refusal_logged: Mutex::new(None),
+            #[cfg(test)]
+            locks: AtomicU64::new(0),
         })
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
+        #[cfg(test)]
+        self.locks.fetch_add(1, Ordering::Relaxed);
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -3885,6 +3894,60 @@ mod tests {
         let inbound = inbound_frames(&mut rx);
         assert_eq!(inbound.len(), 1, "the held guard still forwards the frame: {inbound:?}");
         assert_eq!(inbound[0]["update"]["context_usage_snapshot"]["percentage"], json!(0.5),);
+    }
+
+    /// **The update and repair arms fold and forward under ONE state guard.**
+    /// A per-bridge acquisition counter pins that each arm takes the lock
+    /// once for the whole fold-and-forward section: dropping the guard before
+    /// forwarding would buy a second acquisition and trip this.
+    #[test]
+    fn the_update_and_repair_arms_fold_and_forward_under_one_guard() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        let update = json!({
+            "kind": "update",
+            "seq": 2,
+            "span": 1,
+            "update": {
+                "context_usage_snapshot": { "percentage": 0.5, "key": seat()["session"] },
+            },
+        });
+        let before = bridge.locks.load(Ordering::Relaxed);
+        bridge.message(update, 0, 0.0);
+        assert_eq!(
+            bridge.locks.load(Ordering::Relaxed) - before,
+            1,
+            "the update arm folds and forwards under one guard",
+        );
+        let inbound = inbound_frames(&mut rx);
+        assert_eq!(inbound.len(), 1, "the update is forwarded: {inbound:?}");
+
+        let repair = json!({
+            "kind": "seat_frames",
+            "slot": slot(),
+            "epoch": "occ",
+            "frames": [{
+                "seq": 2,
+                "update": {
+                    "notice": {
+                        "key": seat()["session"],
+                        "id": "n1",
+                        "severity": "info",
+                        "text": "one",
+                    },
+                },
+            }],
+        });
+        let before = bridge.locks.load(Ordering::Relaxed);
+        bridge.message(repair, 0, 0.0);
+        assert_eq!(
+            bridge.locks.load(Ordering::Relaxed) - before,
+            1,
+            "the repair arm folds and forwards under one guard",
+        );
+        let inbound = inbound_frames(&mut rx);
+        assert_eq!(inbound.len(), 1, "the repair is forwarded: {inbound:?}");
+        assert_eq!(inbound[0]["kind"], json!("seat_frames"));
     }
 
     /// **The socket's liveness beat reaches the page as `Alive`**, while the
