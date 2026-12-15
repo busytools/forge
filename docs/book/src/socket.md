@@ -1086,7 +1086,8 @@ none. **It answers while the task still runs as well as after it ends.**
 Until the ending frame arrives the path is composed from the task id the
 launch frame carries - `<base>/claude-<uid>/<slug>/<session-id>/tasks/<task-id>.output`,
 where `base` is the same `CLAUDE_CODE_TMPDIR` the child runs with and the
-slug is a wildcard. The file itself is there from launch, so a read taken
+slug is the seat's own cwd's project key, the same slug the transcript
+catalog uses. The file itself is there from launch, so a read taken
 between the launch and the command's first line comes back as an empty
 tail rather than as a path the read could not find; a path that resolves
 to nothing at all answers no-path. Once the task ends, the path its
