@@ -1904,9 +1904,10 @@ impl Bridge {
     /// seat's snapshot and the record-folded frames of a `seat_frames` repair
     /// answer are withheld: what it does hold is stream-only frames (a
     /// released seat, a dock's ending, a dictation's close), non-seat
-    /// snapshots, unsequenced updates (`voice_audio` and the like), the
-    /// repair answer's unfolded frames as unnumbered updates, and non-chat
-    /// numbered updates with their envelope `seq` stripped. It goes back on
+    /// snapshots, non-seat patch and error frames, unsequenced updates
+    /// (`voice_audio` and the like), the repair answer's unfolded frames as
+    /// unnumbered updates, and non-chat numbered updates with their envelope
+    /// `seq` stripped. It goes back on
     /// each hidden beat, which is the page's proof that it runs, so a
     /// read-aloud behind a hidden window plays at the beat's cadence rather
     /// than live - and the ring's cap drops the oldest on overflow, so a long
@@ -1924,12 +1925,13 @@ impl Bridge {
     /// **`flush_parked` goes first once reconcile runs**, and the frames it
     /// hands back are the ones no record rebuilds: stream-only frames (a
     /// released seat, a dock's ending, a dictation's close), non-seat
-    /// snapshots, unsequenced updates parked in the ring (`voice_audio` like
-    /// any other), the repair answer's unfolded frames as unnumbered updates,
-    /// and non-chat numbered updates parked with their envelope `seq`
-    /// stripped - see [`Self::flush_parked`]. A reconcile without them would
-    /// be the drop rule 25 forbids. On a visible beat the resume anchors
-    /// precede this call (see [`Self::heartbeat`]).
+    /// snapshots, non-seat patch and error frames, unsequenced updates parked
+    /// in the ring (`voice_audio` like any other), the repair answer's
+    /// unfolded frames as unnumbered updates, and non-chat numbered updates
+    /// parked with their envelope `seq` stripped - see [`Self::flush_parked`].
+    /// A reconcile without them would be the drop rule 25 forbids. On a
+    /// visible beat the resume anchors precede this call (see
+    /// [`Self::heartbeat`]).
     ///
     /// **Then the seat the page is drawing, and no other** (#2944). A seat's
     /// record is replayed as the snapshot the core would have carried, its
