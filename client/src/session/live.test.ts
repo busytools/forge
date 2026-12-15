@@ -5510,6 +5510,61 @@ describe('the seat sequence', () => {
   });
 
   /**
+   * **New-epoch frames wait for the new occupant's record.** An anchor naming
+   * another occupant leaves the page holding the previous record until the
+   * catch-up snapshot lands; drawing the new stream's rows onto it would put
+   * them in the old occupant's conversation.
+   */
+  it('holds new-epoch frames out of the previous occupant record until its snapshot lands', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        {
+          conversation: {
+            turns: [{ key: 'a', messages: [spoke('old row', 'ua')] }],
+            compaction_count: 0,
+          },
+        },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    paint();
+    expect(spoken(page), 'precondition: the previous occupant row is drawn').toEqual(['old row']);
+
+    page.land({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }],
+    });
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('new row', 'ub') } }, 5));
+    paint();
+    expect(spoken(page), 'a new-epoch frame drew onto the previous occupant record').not.toContain(
+      'new row',
+    );
+    expect(page.read().wire?.header.session_id, 'precondition: the old record still stands').toBe(
+      'A',
+    );
+
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        {
+          conversation: {
+            turns: [{ key: 'b', messages: [spoke('new row', 'ub')] }],
+            compaction_count: 0,
+          },
+        },
+        { epoch: 'B', seq: 6 },
+      ),
+    );
+    paint();
+    expect(spoken(page), 'the new occupant record never landed').toContain('new row');
+    expect(page.read().wire?.header.session_id).toBe('B');
+    page.stop();
+  });
+
+  /**
    * **One refusal burst buys one whole read.** Several asks in flight across
    * one occupant change all come back refused for the same epoch; the read
    * already on its way answers for the new one.

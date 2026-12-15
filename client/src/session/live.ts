@@ -97,6 +97,14 @@ interface Seat {
    */
   wire: SessionRecord | null;
   /**
+   * Whether `wire` still holds the previous occupant's record.
+   *
+   * **An anchor can move the seat to another occupant before the new record
+   * lands.** Frames of the new epoch must not draw onto the old record; they
+   * wait for the fresh record, which clears this.
+   */
+  wireStale: boolean;
+  /**
    * The server's own words for turning the subscription down, or `null`.
    *
    * Beside the record because the store carries the two as one value, and a
@@ -607,6 +615,7 @@ function createSeat(
   const seat: Seat = {
     view: writable<SessionRead>(NOTHING, showing),
     wire: null,
+    wireStale: false,
     refused: null,
     held: null,
     answering,
@@ -855,6 +864,9 @@ function createSeat(
   function publish(next: SessionRecord | null, refused: string | null): void {
     seat.wire = next;
     seat.refused = refused;
+    // Only a fresh record clears the stale mark: a refusal or a patch leaves
+    // the previous occupant's record in place.
+    if (next !== null) seat.wireStale = false;
     // A refusal has no record for a read to have produced, so it is no
     // review answer either.
     seat.readReview = next !== null && seat.askingReview;
@@ -1278,7 +1290,7 @@ function createSeat(
    * it carries.
    */
   function draw(update: SessionUpdate): void {
-    if (seat.wire === null) return;
+    if (seat.wire === null || seat.wireStale) return;
     if (held !== null) noteRepositoryEvent(update, held);
     const next = applyUpdate(seat.wire, update);
     // An update this record has nothing to do with: publishing it would
@@ -1447,7 +1459,16 @@ function createSeat(
           // **The record carries the parked stretch.** The shell folded it;
           // a repair owed before the park answers a stream that has moved on.
           const changed = anchor.session_id !== seat.epoch;
-          if (changed) seat.refusedEpoch = false;
+          if (changed) {
+            seat.refusedEpoch = false;
+            if (
+              seat.wire !== null &&
+              anchor.session_id !== null &&
+              seat.wire.header.session_id !== anchor.session_id
+            ) {
+              seat.wireStale = true;
+            }
+          }
           seat.owed.length = 0;
           seat.repairHeld.length = 0;
           seat.epoch = anchor.session_id;
