@@ -2875,13 +2875,6 @@ impl Bridge {
     }
 }
 
-/// Whether the records rebuild this frame for a returning page: the chat's
-/// own bulk, which the record's conversation carries. **One case wide on
-/// purpose** - everything else, a kind neither side knows included, is held
-/// across a park rather than dropped. The held set is load-bearing beyond
-/// the obvious marks: a `prompt_queued` row is folded by the PAGE (the
-/// record's `state.queue` is only the snapshot's copy), so a park that ate
-/// it would lose the row from the pile a reader is looking at.
 /// The occupant a REPLACES frame names, or `None` for one that names none
 /// (`spawning`). Only the payload's own `session_id` counts: the frame's
 /// `key` is the seat, and the occupant is what the record belongs to.
@@ -2890,6 +2883,18 @@ fn occupant_of(update: &Value) -> Option<String> {
     payload.get("session_id").and_then(Value::as_str).map(str::to_owned)
 }
 
+/// Whether the records rebuild this update frame for a returning page: the
+/// chat's own bulk, which the record's conversation carries. **One case wide
+/// on purpose** - everything else here, a kind neither side knows included,
+/// is held across a park rather than dropped. The held set is load-bearing
+/// beyond the obvious marks: a `prompt_queued` row is folded by the page as
+/// well as the record, so a park that ate it would lose the row from the pile
+/// a reader is looking at.
+///
+/// **This names only the chat case.** The other rebuilt frames are matched in
+/// `Bridge::forward_locked`'s park branch: a held seat's `snapshot` and the
+/// record-folded frames of a `seat_frames` repair answer (see
+/// `records::rebuilt_by_record`).
 fn rebuilt_by_records(message: &Value) -> bool {
     message.get("kind").and_then(Value::as_str) == Some("update")
         && message
