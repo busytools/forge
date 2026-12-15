@@ -6840,6 +6840,64 @@ describe('the seat sequence', () => {
     expect(connection.ranges, 'the stale window opened a range ask').toEqual([]);
     page.stop();
   });
+
+  /**
+   * **A take's whole lifecycle survives a stale record.** A live take
+   * streams `dictate_level` at 20Hz; a raw frame cap evicted
+   * `dictate_started`, so the replayed tail landed on a record with no take
+   * and the notice vanished. Repeated levels coalesce to the newest and the
+   * start and end ride together.
+   */
+  it('coalesces a take lifecycle while stale and lands its notice on the fresh record', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'old' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }] });
+
+    page.land(updateOf({ dictate_started: { key: ORCHESTRATOR, floor_db: -50, generation: 1 } }));
+    for (let peak = -49; peak <= -38; peak += 1) {
+      page.land(updateOf({ dictate_level: { key: ORCHESTRATOR, peak_db: peak, generation: 1 } }));
+    }
+    page.land(
+      updateOf({
+        dictate_ended: {
+          key: ORCHESTRATOR,
+          outcome: { landed: { text: 'the words', truncated: false } },
+          generation: 1,
+          surface: 'review',
+        },
+      }),
+    );
+    paint();
+    expect(page.read().wire?.composer.take, 'the take drew on the stale record').toBeNull();
+
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'new' } },
+        { epoch: 'B', seq: 5 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the fresh record did not land').toBe('new');
+    expect(page.read().wire?.composer.take, 'the replayed take was left standing').toBeNull();
+    expect(page.read().wire?.composer.notice, 'the coalesced take did not land its notice').toEqual(
+      {
+        kind: 'landed',
+        text: 'the words',
+        truncated: false,
+        generation: 1,
+        surface: 'review',
+      },
+    );
+    page.stop();
+  });
 });
 
 describe('the review read', () => {

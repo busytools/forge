@@ -112,14 +112,16 @@ interface Seat {
    */
   wireStale: boolean;
   /**
-   * Take updates that arrived while `wire` was stale, waiting for the fresh
-   * record to land.
+   * Take lifecycles that arrived while `wire` was stale, oldest first,
+   * waiting for the fresh record to land.
    *
-   * **The new record is not the old occupant's to draw onto**, and a whole
-   * record carries no take of this connection's. Held in arrival order (the
-   * oldest dropped past the cap) and replayed in `publish`.
+   * **Coalesced by take, not a raw frame FIFO.** A live take streams
+   * `dictate_level` at 20Hz, so a frame cap evicted `dictate_started` and
+   * replayed the tail onto a record with no take to fold it onto. Repeated
+   * level frames per take keep only the newest, and the cap drops the oldest
+   * whole take lifecycle. Replayed in `publish`.
    */
-  heldTakes: SessionUpdate[];
+  heldTakes: HeldTake[];
   /**
    * Unnumbered updates and page-only moments that arrived while `wire` was
    * stale, waiting for the fresh record to land.
@@ -326,6 +328,17 @@ interface Seat {
   paint: () => void;
 }
 
+/** One take's held frames while the record is stale, in arrival order. */
+interface HeldTake {
+  /**
+   * The generation the take's frames name, or `undefined` when they name
+   * none (`apply.ts`'s `ofThisTake` treats an absent generation as the live
+   * take).
+   */
+  generation: unknown;
+  frames: SessionUpdate[];
+}
+
 /**
  * The seats this client has visited, by the connection they were subscribed on
  * and by the seat's own key.
@@ -382,15 +395,13 @@ const REFUSED_RETRY_MS = 2_000;
 const REPAIR_HELD_CAP = 256;
 
 /**
- * How many take updates one stale seat holds before it drops the oldest.
+ * How many take lifecycles one stale seat holds before dropping the oldest.
  *
- * **The composer's own live state, kept for the fresh record.** A take update
- * arriving while the record belongs to a previous occupant is not the old
- * record's to draw; it replays onto the replacement in `publish`. A take sends
- * a handful of transitions, and the cap keeps a take that outlives a missing
- * record bounded.
+ * **Whole lifecycles, not frames.** A take is coalesced to its transitions
+ * and newest level, so four takes is a bounded list that keeps a take's
+ * `dictate_started` with its tail.
  */
-const HELD_TAKES_CAP = 8;
+const HELD_TAKES_CAP = 4;
 
 /**
  * How many unnumbered updates and page-only moments one stale seat holds.
@@ -1024,7 +1035,9 @@ function createSeat(
         // onto the fresh record**, in arrival order: the take is this
         // connection's own live state and a page-only moment is a frame the
         // record does not rebuild.
-        record = seat.heldTakes.reduce((held, take) => applyTake(held, take), record);
+        for (const take of seat.heldTakes) {
+          for (const frame of take.frames) record = applyTake(record, frame);
+        }
         seat.heldTakes.length = 0;
         for (const moment of seat.heldMoments) {
           if (held !== null) noteRepositoryEvent(moment, held);
@@ -1485,14 +1498,56 @@ function createSeat(
       // **The record in hand is the previous occupant's.** The take is this
       // connection's own live state, so it waits for the fresh record rather
       // than drawing onto a record that is about to be replaced.
-      seat.heldTakes.push(update);
-      if (seat.heldTakes.length > HELD_TAKES_CAP) seat.heldTakes.shift();
+      holdTake(update);
       return;
     }
     const next = applyTake(seat.wire, update);
     if (next === seat.wire) return;
     seat.wire = next;
     soon();
+  }
+
+  /**
+   * Hold one take frame for the fresh record, coalescing by take lifecycle.
+   *
+   * **A live take streams `dictate_level` at 20Hz**, so a raw frame FIFO
+   * evicted `dictate_started` and replayed the tail onto a record with no
+   * take to fold it onto. Frames group by generation (`apply.ts`'s
+   * `ofThisTake`: an absent generation is the live take), repeated level
+   * frames keep only the newest, and past the cap the oldest whole take
+   * lifecycle goes.
+   */
+  function holdTake(update: SessionUpdate): void {
+    const [name, payload] = variantOf(update);
+    if (name === null) return;
+    const generation = payload['generation'];
+    let lifecycle: HeldTake | undefined;
+    if (generation !== undefined) {
+      for (let at = seat.heldTakes.length - 1; at >= 0; at -= 1) {
+        const held = seat.heldTakes[at];
+        if (held !== undefined && held.generation === generation) {
+          lifecycle = held;
+          break;
+        }
+      }
+    } else {
+      lifecycle = seat.heldTakes[seat.heldTakes.length - 1];
+    }
+    if (lifecycle === undefined) {
+      lifecycle = { generation, frames: [] };
+      seat.heldTakes.push(lifecycle);
+      while (seat.heldTakes.length > HELD_TAKES_CAP) seat.heldTakes.shift();
+    }
+    if (name === 'dictate_level') {
+      for (let at = lifecycle.frames.length - 1; at >= 0; at -= 1) {
+        const frame = lifecycle.frames[at];
+        if (frame !== undefined && variantOf(frame)[0] === 'dictate_level') {
+          lifecycle.frames[at] = update;
+          return;
+        }
+      }
+    }
+    lifecycle.frames.push(update);
   }
 
   /**
