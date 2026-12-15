@@ -1769,8 +1769,16 @@ impl Bridge {
             seats.push(json!({ "slot": slot, "session_id": session_id, "seq": seq }));
         }
         if seats.is_empty() {
+            tauri_plugin_log::log::debug!(
+                "no held seat has a folded record to anchor (event_name \
+                 bridge_seat_anchors_skipped)"
+            );
             return;
         }
+        tauri_plugin_log::log::debug!(
+            "the resume anchors went out (event_name bridge_seat_anchors, seats {})",
+            seats.len()
+        );
         self.emit(ClientEvent::Inbound(json!({ "kind": "seat_anchors", "seats": seats })));
     }
 
@@ -2646,7 +2654,8 @@ impl Bridge {
             && let Some(gone) = state.parked.pop_front()
         {
             tauri_plugin_log::log::warn!(
-                "bridge_parked_ring_full ({PARKED_RING}); dropping the oldest: {}",
+                "the parked ring is full and drops the oldest frame (event_name \
+                 bridge_parked_ring_full, cap {PARKED_RING}): {}",
                 describe(&gone)
             );
         }
@@ -3044,15 +3053,50 @@ pub(crate) fn browser_nav(app: &tauri::AppHandle, back: bool) {
     }
 }
 
-/// What a held frame is, for a log line: its kind and, for an update, its
-/// variant.
+/// The slot or subject a frame names, for a log line.
+///
+/// Looks at a top-level `slot`, a seat subject's `session`, and the update
+/// payload's own `key` (the slot a seat update addresses). A non-seat
+/// subject names itself by its string key.
+fn frame_target(message: &Value) -> Option<String> {
+    let slot = message
+        .get("slot")
+        .or_else(|| message.get("subject").and_then(|subject| subject.get("session")))
+        .or_else(|| {
+            message
+                .get("update")
+                .and_then(|update| update.as_object())
+                .and_then(|update| update.values().next())
+                .and_then(|payload| payload.get("key"))
+        });
+    if let Some(slot) = slot
+        && let (Some(org), Some(project), Some(label)) = (
+            slot.get("org").and_then(Value::as_str),
+            slot.get("project").and_then(Value::as_str),
+            slot.get("label").and_then(Value::as_str),
+        )
+    {
+        return Some(format!("slot {org}/{project}/{label}"));
+    }
+    match message.get("subject") {
+        Some(Value::String(what)) => Some(format!("subject {what}")),
+        Some(Value::Object(map)) if map.contains_key("board") => Some("subject board".to_owned()),
+        Some(Value::Object(_)) => Some("subject".to_owned()),
+        _ => None,
+    }
+}
+
+/// What a held frame is, for a log line: its kind, an update's variant, and
+/// the slot or subject it names when it carries one.
 fn describe(message: &Value) -> String {
     let kind = message.get("kind").and_then(Value::as_str).unwrap_or("?");
-    match message.get("update") {
-        Some(update) => {
-            format!("{kind} {}", records::variant_name(update).unwrap_or("?"))
-        }
+    let base = match message.get("update") {
+        Some(update) => format!("{kind} {}", records::variant_name(update).unwrap_or("?")),
         None => kind.to_owned(),
+    };
+    match frame_target(message) {
+        Some(target) => format!("{base} ({target})"),
+        None => base,
     }
 }
 
@@ -3267,6 +3311,33 @@ mod tests {
     fn a_drop_has_its_own_event_name() {
         assert_eq!(download_event(true), "client_browser_download_dropped");
         assert_eq!(download_event(false), "client_browser_download_refused");
+    }
+
+    /// **A dropped frame's log line names its kind, variant and slot.** The
+    /// ring's overflow warning is triaged from one line, so it carries the
+    /// seat or subject the frame was for.
+    #[test]
+    fn describe_names_the_slot_or_subject_a_frame_carries() {
+        let update = json!({
+            "kind": "update",
+            "update": { "notice": { "key": slot(), "id": "n1" } },
+        });
+        assert_eq!(
+            describe(&update),
+            "update notice (slot Busytools/forge/orchestrator)",
+            "an update names its slot",
+        );
+        let patch = json!({ "kind": "patch", "subject": seat(), "data": {} });
+        assert_eq!(describe(&patch), "patch (slot Busytools/forge/orchestrator)");
+        let home = json!({ "kind": "snapshot", "subject": "home" });
+        assert_eq!(describe(&home), "snapshot (subject home)");
+        let board = json!({
+            "kind": "snapshot",
+            "subject": { "board": { "org": "Busytools", "name": "forge" } },
+        });
+        assert_eq!(describe(&board), "snapshot (subject board)");
+        let plain = json!({ "kind": "something_new" });
+        assert_eq!(describe(&plain), "something_new");
     }
 
     /// **A refused gesture is one line a second, not one a frame.** The
