@@ -105,6 +105,15 @@ interface Seat {
    */
   wireStale: boolean;
   /**
+   * Take updates that arrived while `wire` was stale, waiting for the fresh
+   * record to land.
+   *
+   * **The new record is not the old occupant's to draw onto**, and a whole
+   * record carries no take of this connection's. Held in arrival order (the
+   * oldest dropped past the cap) and replayed in `publish`.
+   */
+  heldTakes: SessionUpdate[];
+  /**
    * The server's own words for turning the subscription down, or `null`.
    *
    * Beside the record because the store carries the two as one value, and a
@@ -325,6 +334,17 @@ const REFUSED_RETRY_MS = 2_000;
  * fallback is the arrival order the hold replaced.
  */
 const REPAIR_HELD_CAP = 256;
+
+/**
+ * How many take updates one stale seat holds before it drops the oldest.
+ *
+ * **The composer's own live state, kept for the fresh record.** A take update
+ * arriving while the record belongs to a previous occupant is not the old
+ * record's to draw; it replays onto the replacement in `publish`. A take sends
+ * a handful of transitions, and the cap keeps a take that outlives a missing
+ * record bounded.
+ */
+const HELD_TAKES_CAP = 8;
 
 /** Whether any owed range overlaps `from..to`. */
 function overlaps(ranges: Range[], from: number, to: number): boolean {
@@ -631,6 +651,7 @@ function createSeat(
     view: writable<SessionRead>(NOTHING, showing),
     wire: null,
     wireStale: false,
+    heldTakes: [],
     refused: null,
     held: null,
     answering,
@@ -862,6 +883,7 @@ function createSeat(
     releaseConversation(connection, key);
     // The answers its calls were opened with are the same conversation's.
     outputs.clear(key);
+    seat.heldTakes.length = 0;
     pageReturns?.release();
     visited.delete(key);
   }
@@ -878,14 +900,24 @@ function createSeat(
    * a paint.
    */
   function publish(next: SessionRecord | null, refused: string | null): void {
-    seat.wire = next;
+    let record = next;
+    if (record !== null) {
+      if (seat.wireStale) {
+        // **The takes held while the record was stale replay onto the fresh
+        // record**, oldest first, before the stale mark goes: the take is this
+        // connection's own live state.
+        record = seat.heldTakes.reduce((held, take) => applyTake(held, take), record);
+        seat.heldTakes.length = 0;
+      }
+      // Only a fresh record clears the stale mark: a refusal or a patch
+      // leaves the previous occupant's record in place.
+      seat.wireStale = false;
+    }
+    seat.wire = record;
     seat.refused = refused;
-    // Only a fresh record clears the stale mark: a refusal or a patch leaves
-    // the previous occupant's record in place.
-    if (next !== null) seat.wireStale = false;
     // A refusal has no record for a read to have produced, so it is no
     // review answer either.
-    seat.readReview = next !== null && seat.askingReview;
+    seat.readReview = record !== null && seat.askingReview;
     flush();
   }
 
@@ -1327,6 +1359,14 @@ function createSeat(
    */
   function drawTake(update: SessionUpdate): void {
     if (seat.wire === null) return;
+    if (seat.wireStale) {
+      // **The record in hand is the previous occupant's.** The take is this
+      // connection's own live state, so it waits for the fresh record rather
+      // than drawing onto a record that is about to be replaced.
+      seat.heldTakes.push(update);
+      if (seat.heldTakes.length > HELD_TAKES_CAP) seat.heldTakes.shift();
+      return;
+    }
     const next = applyTake(seat.wire, update);
     if (next === seat.wire) return;
     seat.wire = next;
@@ -1510,13 +1550,12 @@ function createSeat(
           if (changed) {
             // A new epoch's refusals buy their own read.
             seat.refusedEpoch = false;
-            if (
-              seat.wire !== null &&
-              anchor.session_id !== null &&
-              seat.wire.header.session_id !== anchor.session_id
-            ) {
-              seat.wireStale = true;
-            }
+          }
+          // **A record whose header occupant differs is stale** - a `null`
+          // anchor occupant included - and new-epoch frames wait for the
+          // fresh record rather than drawing onto the previous occupant's.
+          if (seat.wire !== null && seat.wire.header.session_id !== anchor.session_id) {
+            seat.wireStale = true;
           }
           seat.owed.length = 0;
           seat.repairHeld.length = 0;
@@ -1602,6 +1641,10 @@ function createSeat(
         // replaces that field, narrowed exactly as a read narrows it; the
         // frames keep every field the patch does not name.
         if (subjectKey(message.subject) !== key) return;
+        // **A patch is the shell's fold for the fresh record.** While the
+        // record in hand belongs to a previous occupant it is not the stale
+        // record's to apply; the fresh record carries the patch.
+        if (seat.wireStale) return;
         if (seat.wire === null) {
           // **A patch before the seat's first read has no base to apply to**,
           // and it can be the ONLY delivery of a landing: the take's own

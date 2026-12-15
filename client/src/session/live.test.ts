@@ -5919,6 +5919,59 @@ describe('the seat sequence', () => {
     expect(connection.ranges, 'the stale snapshot opened a range ask').toEqual([]);
     page.stop();
   });
+
+  /**
+   * **A null-occupant anchor leaves the old record stale too.** Patches wait
+   * for the fresh record, a take is held and replays onto that record, and a
+   * patch the shell folded is present on the fresh record when it lands.
+   */
+  it('holds patches and takes off a record a null-occupant anchor made stale', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'old-branch' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('old row', 'u1') } }, 1));
+    paint();
+    expect(spoken(page), 'precondition: the old record drew').toEqual(['old row']);
+
+    page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: null, seq: 1 }] });
+    page.land(patchOf(ORCHESTRATOR, { work: { branch: 'stale-patch' } }));
+    page.land(updateOf({ dictate_started: { key: ORCHESTRATOR, floor_db: -50, generation: 1 } }));
+    paint();
+    expect(page.read().wire?.work.branch, 'a patch touched the stale record').toBe('old-branch');
+    expect(page.read().wire?.composer.take, 'a take drew on the stale record').toBeNull();
+    expect(spoken(page), 'the old record stayed').toEqual(['old row']);
+
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        {
+          conversation: {
+            turns: [{ key: 'n', messages: [spoke('new row', 'un')] }],
+            compaction_count: 0,
+          },
+          work: { branch: 'stale-patch' },
+        },
+        { epoch: null, seq: 2 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.header.session_id, 'the null-occupant record did not land').toBeNull();
+    expect(page.read().wire?.work.branch, 'the fresh record patch did not land').toBe(
+      'stale-patch',
+    );
+    expect(
+      page.read().wire?.composer.take,
+      'the held take was not applied to the fresh record',
+    ).toMatchObject({ phase: 'recording' });
+    expect(spoken(page), 'the fresh record did not replace the old one').toEqual(['new row']);
+    page.stop();
+  });
 });
 
 describe('the review read', () => {
