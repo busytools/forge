@@ -40,7 +40,7 @@ import { seatOfSubject, slotOf, subjectKey, type SessionUpdate, type Subject } f
 import { report, type Connection, type ConnectionStatus } from '../socket';
 import type { Store } from '../stores';
 import type { SessionSlot } from '../wire/types';
-import { applyTake, applyUpdate, isTakeUpdate, REPLACES, variantOf } from './apply';
+import { applyTake, applyUpdate, IGNORED, isTakeUpdate, REPLACES, variantOf } from './apply';
 import { noteRangeAsk, rangeAsks } from './rangeAsk';
 import { cover as coverRanges, filled as fillRanges, type Range } from './stream';
 import { patchRecord, sessionFrom, type SessionRecord } from './wire';
@@ -101,14 +101,13 @@ interface Seat {
    * Whether `wire` still holds the previous occupant's record.
    *
    * **An anchor or a numbered seal can move the seat to another occupant
-   * before the new record lands.** While this is set, numbered
-   * record-backed frames are not drawn onto the old record and do not
-   * advance its sequence (the shell's folded record carries them); take
-   * frames are held in `heldTakes`, unnumbered updates and page-only moments
-   * the record does not rebuild are held in `heldMoments`, and both replay
-   * on the fresh record; replacement frames still pass through; patches are
-   * dropped; and the fresh record clears the mark in `publish` (a refusal
-   * leaves it set).
+   * before the new record lands.** While this is set, record-backed frames
+   * are frozen by variant regardless of their number (the shell's folded
+   * record carries them and they advance no sequence); take frames are held
+   * in `heldTakes`, non-record-backed updates are held in `heldMoments`, and
+   * both replay on the fresh record; replacement frames still pass through;
+   * patches are dropped; and the fresh record clears the mark in `publish`
+   * (a refusal leaves it set).
    */
   wireStale: boolean;
   /**
@@ -123,14 +122,14 @@ interface Seat {
    */
   heldTakes: HeldTake[];
   /**
-   * Unnumbered updates and page-only moments that arrived while `wire` was
-   * stale, waiting for the fresh record to land.
+   * Non-record-backed updates that arrived while `wire` was stale, waiting
+   * for the fresh record to land.
    *
-   * **The record does not rebuild these** - forged unnumbered rows, voice
-   * clips, `connection_failed`'s ending line, `mcp_operation_error` and
-   * unknown variants - so they replay in `publish` rather than waiting with
-   * the numbered record-backed frames. Bounded: the oldest is dropped past
-   * the cap.
+   * **The record does not rebuild these** - `mcp_operation_error`, the
+   * page-only variants other listeners fold and variants this client does
+   * not know - so they replay in `publish`. Record-ignored variants and
+   * `voice_audio` are not held. Bounded: past `HELD_MOMENTS_CAP` the oldest
+   * entry is dropped.
    */
   heldMoments: SessionUpdate[];
   /**
@@ -418,15 +417,17 @@ const HELD_MOMENTS_CAP = 256;
  * The update variants the desktop shell's folded record rebuilds.
  *
  * **Mirrors `records::rebuilt_by_record` in `client/src-tauri/src/records.rs`**
- * (the Rust source of truth), which excludes the page-only moments
- * `connection_failed`'s ending line and `mcp_operation_error`. A numbered
- * frame naming one of these needs no replay while a seat's record is stale:
- * the fresh record already carries its effect. Everything else is held for
- * replay in `publish`.
+ * (the Rust source of truth), which excludes only the page-only
+ * `mcp_operation_error` among the fold arms. A frame naming one of these
+ * needs no replay while a seat's record is stale, whatever its envelope
+ * number: the fresh record already carries its effect. Non-record-backed
+ * updates the page folds are held for replay in `publish`; variants the
+ * record ignores and `voice_audio` are skipped.
  */
 const RECORD_BACKED: ReadonlySet<string> = new Set([
   'machine_turn',
   'chat_appended',
+  'connection_failed',
   'hook_observation',
   'context_usage_snapshot',
   'mcp_snapshot',
@@ -461,6 +462,30 @@ const RECORD_BACKED: ReadonlySet<string> = new Set([
   'turn_cancelled',
   'turn_error',
 ]);
+
+/**
+ * The record-ignored variants other listeners on the connection fold: each
+ * has its own consumer (the close overlay, the chat line, the board and
+ * connector stores), so a stale seat still holds the frame for replay.
+ */
+const PAGE_ONLY: ReadonlySet<string> = new Set([
+  'releasing',
+  'notice',
+  'review_activity_notice',
+  'set_mode_failed',
+  'set_model_failed',
+  'tasks_changed',
+  'task_detail',
+  'cron_schedules_changed',
+  'connector_subscriptions_changed',
+  'peer_envelope_appended',
+  'gotify_notification_appended',
+  'slack_message_appended',
+  'voice_mode_state',
+]);
+
+/** Variants the record touches nothing for; replaying them onto it is a no-op. */
+const RECORD_IGNORED: ReadonlySet<string> = new Set(IGNORED);
 
 /** Whether any owed range overlaps `from..to`. */
 function overlaps(ranges: Range[], from: number, to: number): boolean {
@@ -1042,7 +1067,6 @@ function createSeat(
         }
         seat.heldTakes.length = 0;
         for (const moment of seat.heldMoments) {
-          if (held !== null) noteRepositoryEvent(moment, held);
           record = applyUpdate(record, moment);
         }
         seat.heldMoments.length = 0;
@@ -1631,18 +1655,28 @@ function createSeat(
       return;
     }
 
-    // **A stale wire freezes only what the fresh record rebuilds.** A
-    // numbered record-backed update cannot draw onto the previous occupant's
-    // record, and advancing the sequence onto it would make the fresh record
-    // look stale when it lands - the shell's folded record carries it. An
-    // unnumbered update (a forged delivery-turn row, a voice clip) or a
-    // numbered page-only moment the record does not rebuild
-    // (`connection_failed`, `mcp_operation_error`, an unknown variant) is
-    // held for replay in `publish` (rule 25). Replacement frames were
-    // handled above.
+    // **A stale wire freezes record-backed updates by variant, not by
+    // number.** Anything the shell's folded record rebuilds cannot draw onto
+    // the previous occupant's record, and advancing the sequence onto it
+    // would make the fresh record look stale when it lands - the fresh record
+    // carries it (a forged delivery-turn row with no number included). What
+    // the fresh record does not rebuild - `mcp_operation_error`, the
+    // page-only variants other listeners fold, and variants this client does
+    // not know - is held for replay in `publish` (rule 25). The record-ignored
+    // variants and `voice_audio` are skipped; replacement frames were handled
+    // above.
     const seq = typeof frame.seq === 'number' ? frame.seq : null;
     if (seat.wireStale) {
-      if (seq !== null && name !== null && RECORD_BACKED.has(name)) return;
+      if (name !== null && RECORD_BACKED.has(name)) {
+        if (name === 'chat_appended' && held !== null) noteRepositoryEvent(frame.update, held);
+        return;
+      }
+      if (
+        name !== null &&
+        (name === 'voice_audio' || (RECORD_IGNORED.has(name) && !PAGE_ONLY.has(name)))
+      ) {
+        return;
+      }
       seat.heldMoments.push(frame.update);
       if (seat.heldMoments.length > HELD_MOMENTS_CAP) seat.heldMoments.shift();
       return;

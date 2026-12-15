@@ -6731,12 +6731,13 @@ describe('the seat sequence', () => {
   });
 
   /**
-   * **A stale wire freezes only what the fresh record rebuilds.** Numbered
-   * record-backed updates wait for the fresh record (its fold carries them),
-   * while unnumbered updates and page-only moments the record does not
-   * rebuild are held and replayed onto it - rule 25: nothing is dropped.
+   * **A stale wire freezes record-backed updates by variant, not by number.**
+   * The fresh record rebuilds `connection_failed`'s ending and every other
+   * record-backed variant whatever envelope number it carried, while
+   * non-record-backed page-only moments are held and replayed onto it - rule
+   * 25: nothing the record does not rebuild is dropped.
    */
-  it('replays unnumbered updates and page-only moments across a stale record', () => {
+  it('freezes record-backed updates by variant and replays page-only moments across a stale record', () => {
     const connection = drivable();
     git.show(ORCHESTRATOR);
     const page = watch(connection);
@@ -6759,23 +6760,18 @@ describe('the seat sequence', () => {
       seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }],
     });
 
-    // A numbered record-backed frame while stale: the fresh record supplies it.
+    // Record-backed frames are frozen regardless of their number: numbered
+    // chat, unnumbered work_changed, the forged delivery-turn row and the
+    // connection_failed ending the fresh record carries.
     page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('stale row', 'us') } }, 5));
-    // Unnumbered updates and page-only moments the record does not rebuild:
-    // the queue ending, the MCP failure and a forged delivery-turn row.
     page.land(
       updateOf({
-        prompt_queued: { key: ORCHESTRATOR, uuid: 'p1', source: 'you', text: 'queued words' },
-      }),
-    );
-    page.land(
-      updateOf({ connection_failed: { key: ORCHESTRATOR, message: 'the process exited' } }),
-    );
-    page.land(
-      updateOf({
-        mcp_operation_error: {
+        work_changed: {
           key: ORCHESTRATOR,
-          error: { server_name: 'github', operation: 'mcp_status', message: 'timed out' },
+          work: { branch: 'stale-work', changed: 0, gate: 'in_repo' },
+          git: {},
+          pr: null,
+          closes: [],
         },
       }),
     );
@@ -6783,16 +6779,26 @@ describe('the seat sequence', () => {
       frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('forged row', 'uf') } }, null, 0),
     );
     page.land(
-      updateOf({
-        chat_appended: {
-          key: ORCHESTRATOR,
-          msg: {
-            type: 'system',
-            subtype: 'vcs_state_changed',
-            kind: 'commit',
-            branch: 'main',
-            uuid: 'v1',
+      updateOf({ connection_failed: { key: ORCHESTRATOR, message: 'the process exited' } }),
+    );
+    // Non-record-backed moments: a numbered page-only failure and an
+    // unnumbered one replay onto the fresh record.
+    page.land(
+      frameOf(
+        {
+          mcp_operation_error: {
+            key: ORCHESTRATOR,
+            error: { server_name: 'github', operation: 'mcp_status', message: 'first' },
           },
+        },
+        5,
+      ),
+    );
+    page.land(
+      updateOf({
+        mcp_operation_error: {
+          key: ORCHESTRATOR,
+          error: { server_name: 'github', operation: 'mcp_status', message: 'timed out' },
         },
       }),
     );
@@ -6803,6 +6809,116 @@ describe('the seat sequence', () => {
     expect(page.read().wire?.mcp_operation_error).toBeNull();
     expect(spoken(page), 'a stale frame drew onto the old record').toEqual(['old row']);
 
+    const ending = {
+      text: 'queued words',
+      state: 'not_sent',
+      reason: 'the session ended before this prompt ran',
+      source: 'you',
+    };
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        {
+          state: { scan_cwd: '/tmp', queue_ended: ending },
+          conversation: {
+            turns: [{ key: 'b', messages: [spoke('fresh row', 'ub')] }],
+            compaction_count: 0,
+          },
+          work: { branch: 'new' },
+        },
+        { epoch: 'B', seq: 5 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.header.session_id, 'the fresh record did not land').toBe('B');
+    expect(page.read().wire?.work.branch, 'an unnumbered record-backed frame replayed').toBe('new');
+    expect(page.read().wire?.queue_ended, 'the fresh record carries its own ending').toEqual(
+      ending,
+    );
+    expect(page.read().wire?.mcp_operation_error, 'the held mcp failure did not replay').toEqual({
+      server_name: 'github',
+      operation: 'mcp_status',
+      message: 'timed out',
+    });
+    expect(spoken(page), 'the forged row was replayed or the stale row drawn').toEqual([
+      'fresh row',
+    ]);
+    expect(connection.ranges, 'the stale window opened a range ask').toEqual([]);
+    page.stop();
+  });
+
+  it('replays numbered and unnumbered non-record-backed moments from a stale window', () => {
+    for (const numbered of [true, false]) {
+      const connection = drivable();
+      const page = watch(connection);
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'old' } },
+          { epoch: 'A', seq: 1 },
+        ),
+      );
+      page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }] });
+      const message = numbered ? 'numbered failure' : 'unnumbered failure';
+      const failure: SessionUpdate = {
+        mcp_operation_error: {
+          key: ORCHESTRATOR,
+          error: { server_name: 'github', operation: 'mcp_status', message },
+        },
+      };
+      page.land(numbered ? frameOf(failure, 5) : updateOf(failure));
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'new' } },
+          { epoch: 'B', seq: 5 },
+        ),
+      );
+      paint();
+      expect(
+        page.read().wire?.mcp_operation_error,
+        `${numbered ? 'numbered' : 'unnumbered'} moment did not replay`,
+      ).toEqual({ server_name: 'github', operation: 'mcp_status', message });
+      page.stop();
+    }
+  });
+
+  it('freezes seq-less record-backed frames instead of replaying them', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        {
+          conversation: {
+            turns: [{ key: 'a', messages: [spoke('old row', 'ua')] }],
+            compaction_count: 0,
+          },
+          work: { branch: 'old' },
+        },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    paint();
+    page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }] });
+    // Neither a seq-less record-backed update nor a forged delivery row may
+    // replay over the fresh record that already carries them.
+    page.land(
+      updateOf({
+        work_changed: {
+          key: ORCHESTRATOR,
+          work: { branch: 'stale-work', changed: 0, gate: 'in_repo' },
+          git: {},
+          pr: null,
+          closes: [],
+        },
+      }),
+    );
+    page.land(
+      frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('forged row', 'uf') } }, null, 0),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'a stale frame touched the old record').toBe('old');
     page.land(
       snapshotOf(
         ORCHESTRATOR,
@@ -6817,28 +6933,67 @@ describe('the seat sequence', () => {
       ),
     );
     paint();
-    expect(page.read().wire?.header.session_id, 'the fresh record did not land').toBe('B');
-    expect(page.read().wire?.work.branch).toBe('new');
-    expect(page.read().wire?.queue_ended, 'the held queue ending did not replay').toEqual({
-      text: 'queued words',
-      state: 'not_sent',
-      reason: 'the session ended before this prompt ran',
-      source: 'you',
-    });
-    expect(page.read().wire?.mcp_operation_error, 'the held mcp failure did not replay').toEqual({
-      server_name: 'github',
-      operation: 'mcp_status',
-      message: 'timed out',
-    });
-    expect(spoken(page), 'the held row did not replay or the stale row was drawn').toEqual([
-      'fresh row',
-      'forged row',
-    ]);
-    expect(git.noteNow()?.line, 'the held repository event did not reach the strip').toBe(
-      'committed on main',
-    );
-    expect(connection.ranges, 'the stale window opened a range ask').toEqual([]);
+    expect(page.read().wire?.work.branch, 'a seq-less record-backed frame replayed').toBe('new');
+    expect(spoken(page), 'a forged row was replayed').toEqual(['fresh row']);
     page.stop();
+  });
+
+  it('updates the strip from a numbered repository event frozen while stale', () => {
+    for (const event of [
+      {
+        msg: {
+          type: 'system',
+          subtype: 'vcs_state_changed',
+          kind: 'commit',
+          branch: 'main',
+          uuid: 'v1',
+        },
+        line: 'committed on main',
+      },
+      {
+        msg: {
+          type: 'system',
+          subtype: 'code_change_published',
+          provider: 'github',
+          identifier: '42',
+          action: 'ready',
+          repo: 'forge',
+          uuid: 'v2',
+        },
+        line: 'PR #42 marked ready in forge',
+      },
+    ]) {
+      const connection = drivable();
+      git.show(ORCHESTRATOR);
+      const page = watch(connection);
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'old' } },
+          { epoch: 'A', seq: 1 },
+        ),
+      );
+      paint();
+      page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }] });
+      const note = vi.spyOn(git, 'note');
+      page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: event.msg } }, 5));
+      expect(git.noteNow()?.line, 'the frozen repository event missed the strip').toBe(event.line);
+      expect(note, 'the repository event was noted more than once').toHaveBeenCalledTimes(1);
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'new' } },
+          { epoch: 'B', seq: 5 },
+        ),
+      );
+      paint();
+      expect(
+        note,
+        'replaying the fresh record noted the repository event again',
+      ).toHaveBeenCalledTimes(1);
+      note.mockRestore();
+      page.stop();
+    }
   });
 
   /**
