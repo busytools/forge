@@ -603,10 +603,13 @@ export type ServerMessage =
    * that mark is current-generation at the same `framesSeen`, or absent with
    * `framesSeen === framesAtBaseline`; the seat store compares `seen` against
    * `askedAt`). A mark from an older generation - its ask predates a reset -
-   * is refused fresh. A same-epoch `restarted` snapshot with frames moved
-   * since the baseline or the ask it answers, an old-generation mark, and no
-   * witness, yields to the stale-answer judgement: it must not rewind the
-   * count or open an ask. The web build never sees it.
+   * is refused fresh. An ask that receives no snapshot - a refused subscribe,
+   * a failed send, a superseded ask, a dropped socket - drops its pending
+   * mark so the queue stays aligned with the answers that come. A same-epoch
+   * `restarted` snapshot with frames moved since the baseline or the ask it
+   * answers, an old-generation mark, and no witness, yields to the
+   * stale-answer judgement: it must not rewind the count or open an ask. The
+   * web build never sees it.
    */
   | {
       kind: 'snapshot';

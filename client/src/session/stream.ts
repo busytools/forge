@@ -151,6 +151,13 @@ interface StreamState {
    * before frames this gate already delivered; the mark its ask went out at
    * says whether anything arrived after it. Answers come back in ask order,
    * so the oldest mark judges the next one.
+   *
+   * **Marks stay across `clear`, which bumps `generation` past them**, so an
+   * answer to an ask sent before a reset is refused rather than taken for the
+   * new run's first anchor. An ask that will get no snapshot drops its mark
+   * instead of waiting for an answer that never comes: `askLost` for one ask
+   * (a refused subscribe, a failed send, a superseded ask) and `asksLost`
+   * for a dropped socket.
    */
   askedAt: Ask[];
   /**
@@ -353,10 +360,11 @@ export class StreamGate {
         // pending mark) is current-generation at the same `framesSeen` or
         // absent with no frame moved since the baseline
         // (`framesSeen === framesAtBaseline`; the store compares `seen ===
-        // askedAt`, which it re-baselines at every ask, anchor, seal and
-        // adoption). A mark from an older generation - its ask predates a
-        // reset - is refused fresh, matching the refusal of an answer from
-        // before a seal. A same-epoch `restarted` snapshot with frames moved
+        // askedAt`, which it re-baselines at every read ask, anchor, seal and
+        // adoption - a range ask does not move it, see live.ts's `askedAt`
+        // doc). A mark from an older generation - its ask predates a reset -
+        // is refused fresh, matching the refusal of an answer from before a
+        // seal. A same-epoch `restarted` snapshot with frames moved
         // since the baseline or the ask it answers, an old-generation mark,
         // and no witness, yields to the stale-answer judgement below: no
         // rewind, no ask.
