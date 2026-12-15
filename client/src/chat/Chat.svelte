@@ -2070,6 +2070,19 @@
   });
 
   /**
+   * **A column that leaves the route is a seat nobody is drawing.** The
+   * `shownFor` effect above tells the seat a SWITCH left; unmounting the
+   * session page is a leave too, and without this the last-shown seat's
+   * conversation stayed `shown` while the reader was on the Home or Board
+   * page, keeping the gates that stop a hidden seat asking for pages open.
+   */
+  $effect(() => () => {
+    const last = untrack(() => shownFor);
+    if (last === null) return;
+    untrack(() => conversations().live.get(last))?.chat.leaving();
+  });
+
+  /**
    * **The seat's terminal drawing (#2374).** The effect runs after the
    * update that first puts this seat's answer on screen, which is what the
    * switch's own timing is measured to - the mark is written where the

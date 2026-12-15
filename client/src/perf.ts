@@ -173,7 +173,8 @@ export interface ChatMove {
 }
 
 /**
- * Why a whole read went out: the page call that asked for a subject.
+ * Why a read went out, or what pushed a frame that answered no ask: the page
+ * call that asked for a subject, or the delta kind a transport forwarded.
  *
  * **The ask is what a snapshot record was missing** (row aa9ff6bf): a window
  * that parsed 71 whole seat records in 70 minutes, with no subscribe seen in
@@ -189,8 +190,14 @@ export interface ChatMove {
  *   catch-up read or its internal reconnect re-ask - which no page call made.
  *   Without it those answers read `unsolicited`, indistinguishable from a
  *   server push, which is the question this field exists to settle.
+ * - `more`: a `page` frame - a conversation's history answer. The server
+ *   only builds `Page` for a `more` ask, so the record names it without a
+ *   queued ask and spends none.
+ * - `settled`: a `settled_turns` delta - the server's folded turn rows
+ *   pushed at a turn end. It is not an ask and spends no queued ask.
  */
-export type Ask = 'open' | 'read' | 'refresh' | 'reread' | 'resubscribe' | 'shell';
+export type Ask =
+  'open' | 'read' | 'refresh' | 'reread' | 'resubscribe' | 'shell' | 'more' | 'settled';
 
 /** One line of the perf log, as the shell writes it. */
 export interface PerfRecord {
@@ -347,7 +354,8 @@ export interface PerfRecord {
   /** A `snapshot`: how long its JSON.parse took, at the boundary. */
   parse_ms?: number;
   /**
-   * A `subscribe` or `snapshot`: why the whole read went out, from [`Ask`].
+   * A `subscribe` or `snapshot`: why the read went out or what pushed the
+   * frame, from [`Ask`].
    *
    * A `subscribe` always names one - `shell` where the desktop shell asked on
    * its own - so `unsolicited` appears only on a `snapshot`: a frame that
@@ -364,7 +372,8 @@ export interface PerfRecord {
   /**
    * A `snapshot` record's framed message kind, as the frame carried it:
    * `snapshot` for a whole record, `page` for a bounded history page (a
-   * `more` answer), `patch` for a seat patch.
+   * `more` answer), `patch` for a seat patch, `settled_turns` for a turn
+   * end's pushed rows.
    *
    * **Every framed message with a subject used to read `snapshot`**, which
    * made a trimmed seat's ~1 MB page re-fetch indistinguishable from a whole
@@ -1796,7 +1805,18 @@ export function noteSnapshot(
   // whether or not a page read is in flight, so it must not take the ask the
   // wire answer owns - that answer would then read `unsolicited` and the pair
   // would misstate itself (#aa9ff6bf). A wire answer is the one that spends.
-  const ask = origin === 'handoff' ? (peekAsk(key) ?? 'unsolicited') : takeAsk(key);
+  // **A page frame is a `more` answer, not a whole read**: the server only
+  // builds `Page` for a `more` ask. **A `settled_turns` frame is the turn
+  // end's push**: neither is an ask, so each names its own cause without a
+  // queued ask and leaves any subscribe ask outstanding.
+  const ask: Ask | 'unsolicited' =
+    frameKind === 'settled_turns'
+      ? 'settled'
+      : frameKind === 'page'
+        ? 'more'
+        : origin === 'handoff'
+          ? (peekAsk(key) ?? 'unsolicited')
+          : takeAsk(key);
   const seat = seatOfSubject(subject);
   running?.noteSnapshot(
     seat === null ? null : seatLabel(seat),

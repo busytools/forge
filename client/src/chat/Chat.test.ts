@@ -364,7 +364,7 @@ const appended = (msg: unknown): ServerMessage => ({
   update: { chat_appended: { key: ORCHESTRATOR, msg } },
 });
 
-/** The core saying the turn is over, which is what asks for the page that settles it. */
+/** The core saying the turn is over; its settled rows arrive as a `settled_turns` delta. */
 const ended = (): ServerMessage => ({
   kind: 'update',
   update: { turn_complete: { key: ORCHESTRATOR } },
@@ -435,6 +435,56 @@ describe('the chat column as it draws', () => {
     // `more` beside it (#2420) - the ask fetched the same page a second time,
     // 0.66-9.02 MB on the live seats.
     expect(server.asks).toEqual([]);
+  });
+
+  /**
+   * **A turn end asks the column for no page.** The settled rows arrive as
+   * the server's `settled_turns` delta, never a column-level `more` pull, so
+   * a mounted column hearing the core's turn end keeps its ask count flat.
+   */
+  it('asks for no page when a mounted column hears the turn end', async () => {
+    const server = stub();
+    draw({}, server);
+    server.answer([{ key: 't1', messages: [frame('a1', 100)] }]);
+    server.send(appended(prompting('go')));
+    // The CLI's own `init` head marks the turn running first, so the turn end
+    // below has a mark of its own to clear.
+    server.send(appended({ type: 'system', subtype: 'init', session_id: 's', uuid: 'init-1' }));
+    server.send(appended(frame('a-run', 100)));
+    await painted();
+
+    const held = conversationsFor(server.connection).live.get(
+      subjectKey({ session: ORCHESTRATOR }),
+    );
+    if (held === undefined) throw new Error('the column opened no conversation');
+    const newestRunning = (): boolean | undefined => {
+      let running: boolean | undefined;
+      const stop = held.chat.value.subscribe((value) => {
+        running = value.turns.at(-1)?.running;
+      });
+      stop();
+      return running;
+    };
+    expect(newestRunning(), 'precondition: the live turn carries the running mark').toBe(true);
+
+    // The store's running answer turns false while the conversation has not
+    // heard it, so the turn end below is what reads the record and clears the
+    // mark - a column that dropped turn_complete leaves it standing.
+    server.hold(ORCHESTRATOR, { chat_appended: { key: ORCHESTRATOR, msg: settledFrame() } });
+    const before = server.asks.filter((ask) => ask.kind === 'more').length;
+    const dispatchedBefore = server.dispatched.length;
+
+    server.send(ended());
+    await painted();
+
+    expect(newestRunning(), 'the turn end cleared the running mark it carried').toBe(false);
+    expect(
+      server.asks.filter((ask) => ask.kind === 'more').length,
+      'the turn end asks for no page',
+    ).toBe(before);
+    expect(server.dispatched.length, 'and dispatches no command for the turn end').toBe(
+      dispatchedBefore,
+    );
   });
 
   /**
@@ -3104,5 +3154,32 @@ describe('the scroll record a pin writes', () => {
       pin: true,
       foot: false,
     });
+  });
+
+  it('stops pulling pages when the column leaves the route, and asks on the return', async () => {
+    const server = stub();
+    draw({}, server);
+    const before = server.asks.filter((ask) => ask.kind === 'more').length;
+
+    // Leaving the session route unmounts the column: the seat is no longer
+    // drawn, so a snapshot that carries no page asks nothing.
+    if (app !== null) await unmount(app);
+    app = null;
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      data: { header: {}, conversation: { turns: [], cursor: null } },
+    });
+    expect(
+      server.asks.filter((ask) => ask.kind === 'more').length,
+      'a snapshot with no page asked while the seat was off screen',
+    ).toBe(before);
+
+    // The return spends the deferred ask: one read.
+    draw({}, server);
+    await painted();
+    const more = server.asks.filter((ask) => ask.kind === 'more');
+    expect(more.length, 'the return asked once').toBe(before + 1);
+    expect(more.at(-1), 'for the newest page').toMatchObject({ before: null });
   });
 });

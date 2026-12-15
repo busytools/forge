@@ -2163,6 +2163,35 @@ describe('the ask behind a whole read', () => {
       const page = records.filter((record) => record.kind === 'snapshot').at(-1);
       expect(page?.frame_kind, 'a page answer names its kind').toBe('page');
       expect(page?.via, 'and still crossed the wire').toBe('wire');
+
+      // **A page frame is a `more` answer, not an unsolicited whole read.**
+      // The server only builds `Page` for a `more` ask, so the record names
+      // it without spending the subscribe ask that may be queued.
+      noteAsk(key, 'open');
+      noteSnapshot(seat, 120_000, 3.0, 'wire', 'page');
+      const pageAnswer = records.filter((record) => record.kind === 'snapshot').at(-1);
+      expect(pageAnswer?.subject, 'a page answer is a session record').toBe('session');
+      expect(pageAnswer?.session, 'and names its seat').toBe('Busytools/forge/visualize-native');
+      expect(pageAnswer?.ask, 'the page is the answer to a more ask').toBe('more');
+      expect(pageAnswer?.frame_kind, 'and keeps its kind').toBe('page');
+      expect(pageAnswer?.via, 'and crossed the wire').toBe('wire');
+      noteSnapshot(seat, 12, 2.5, 'wire');
+      const afterPage = records.filter((record) => record.kind === 'snapshot').at(-1);
+      expect(afterPage?.ask, 'the page spent no subscribe ask').toBe('open');
+
+      // **A settled-turn delta is the turn end's push, not an ask.** It names
+      // its own cause and spends none of the queued ask either.
+      noteAsk(key, 'open');
+      noteSnapshot(seat, 120_000, 3.0, 'wire', 'settled_turns');
+      const settled = records.filter((record) => record.kind === 'snapshot').at(-1);
+      expect(settled?.subject, 'a settled delta is a session record').toBe('session');
+      expect(settled?.session, 'and names its seat').toBe('Busytools/forge/visualize-native');
+      expect(settled?.ask, 'the turn end names its push cause').toBe('settled');
+      expect(settled?.frame_kind, 'and keeps its kind').toBe('settled_turns');
+      expect(settled?.via, 'and crossed the wire').toBe('wire');
+      noteSnapshot(seat, 12, 2.5, 'wire');
+      const afterSettled = records.filter((record) => record.kind === 'snapshot').at(-1);
+      expect(afterSettled?.ask, 'the settled delta spent no subscribe ask').toBe('open');
     } finally {
       probe?.stop();
     }
