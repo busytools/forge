@@ -1548,10 +1548,10 @@ function createSeat(
           // means the header names no occupant yet; it is adopted as the
           // epoch all the same.
           //
-          // **An anchor's `seq` is monotone for a same-epoch record**, so an
-          // unchanged occupant keeps `seen` as the high-water mark; on an
-          // epoch change `seen` resets to `lastSeq` instead, because the old
-          // epoch's numbers say nothing about the new one. Only `owed` and
+          // **Any anchor resets `seen` to `lastSeq`.** A lowering anchor for
+          // the same epoch is a restart, not a high-water mark: keeping the
+          // old maximum makes a jump above the lowered anchor read as already
+          // seen, so the hole between was never asked for. Only `owed` and
           // `repairHeld` are cleared here: `asking` and `wanted` stay, since a
           // read in flight is answered by the catch-up snapshot.
           const changed = anchor.session_id !== seat.epoch;
@@ -1570,11 +1570,7 @@ function createSeat(
           seat.epoch = anchor.session_id;
           seat.floor = anchor.seq;
           seat.lastSeq = anchor.seq - 1;
-          if (changed) {
-            seat.seen = seat.lastSeq;
-          } else {
-            seat.seen = Math.max(seat.seen, seat.lastSeq);
-          }
+          seat.seen = seat.lastSeq;
           break;
         }
         return;

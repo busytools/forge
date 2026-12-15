@@ -6065,6 +6065,32 @@ describe('the seat sequence', () => {
     expect(connection.ranges, 'the catch-up record opened a range ask').toEqual([]);
     page.stop();
   });
+
+  /**
+   * **A lowering same-epoch anchor is a restart, so `seen` drops with it.**
+   * Keeping the old high-water mark made a jump above the lowered anchor read
+   * as already seen, so the hole between was never asked for.
+   */
+  it('a lowering same-epoch anchor resets the seen high-water', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 1 }));
+    for (let at = 1; at <= 5; at += 1) {
+      page.land(
+        frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke(`line ${at}`, `u${at}`) } }, at),
+      );
+    }
+    page.land({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 1 }],
+    });
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'v1') } }, 1));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'v3') } }, 3));
+    expect(connection.ranges, 'the hole in the lowered run was not asked for').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'occ', from: 2, to: 2 },
+    ]);
+    page.stop();
+  });
 });
 
 describe('the review read', () => {
