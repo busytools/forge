@@ -6169,7 +6169,10 @@ describe('the seat sequence', () => {
           { epoch: 'A', seq: 1 },
         ),
       );
-      page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: null, seq: 5 }] });
+      page.land({
+        kind: 'seat_anchors',
+        seats: [{ slot: ORCHESTRATOR, session_id: null, seq: 5 }],
+      });
 
       page.land(
         snapshotOf(
@@ -6186,10 +6189,9 @@ describe('the seat sequence', () => {
         ),
       );
       paint();
-      expect(
-        page.read().wire?.work.branch,
-        `${flag} null-epoch snapshot was not adopted`,
-      ).toBe(flag);
+      expect(page.read().wire?.work.branch, `${flag} null-epoch snapshot was not adopted`).toBe(
+        flag,
+      );
       expect(page.read().wire?.header.session_id).toBeNull();
       expect(spoken(page), `${flag} null-epoch snapshot did not replace the old record`).toEqual([
         'new row',
