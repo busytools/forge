@@ -349,21 +349,23 @@ pub(crate) fn variant_name(update: &Value) -> Option<&str> {
 /// Whether `seat_update` folds this update's variant into its seat record.
 ///
 /// **A hand-kept list, kept in lockstep with `seat_update`'s match arms**
-/// except the page-only moments named below. A parked `seat_frames` answer
+/// except the page-only moment named below. A parked `seat_frames` answer
 /// withholds exactly these frames; any other variant still reaches the page
 /// through the parked ring, so a page-level event is never lost (rule 25).
 ///
-/// **Two folded arms are deliberately excluded.** `connection_failed` folds
-/// the queue empty here, but the page-only `queue_ended` ending line it draws
-/// is not rebuilt by the snapshot; `mcp_operation_error` is a moment the page
-/// folds from the frame itself, and a snapshot resets it to null. Both park
-/// unnumbered and reach the page. The separate `bridge::rebuilt_by_records`
-/// names only the park's chat case, not this set.
+/// **One folded arm is deliberately excluded.** `mcp_operation_error` is a
+/// moment the page folds from the frame itself, and a snapshot resets it to
+/// null; it parks unnumbered and reaches the page. `connection_failed` is
+/// rebuilt here (the record clears the queue and writes the `queue_ended`
+/// ending line), so it is withheld like the rest. The separate
+/// `bridge::rebuilt_by_records` names only the park's chat case, not this
+/// set.
 pub(crate) fn rebuilt_by_record(update: &Value) -> bool {
     matches!(
         variant_name(update),
         Some(
-            "machine_turn"
+            "connection_failed"
+                | "machine_turn"
                 | "chat_appended"
                 | "hook_observation"
                 | "context_usage_snapshot"
@@ -546,13 +548,29 @@ fn seat_update(record: &mut Value, name: &str, payload: &Value) -> bool {
     let Some(record) = record.as_object_mut() else { return false };
     match name {
         "connection_failed" => {
-            // The CLI the rows were written to is gone, so the pile goes. The
-            // ending a foot draws is this view's own observation and is NOT
-            // written here: the page holds that line from the same frame.
-            if queue_of(record).is_empty() {
+            // The CLI the rows were written to is gone, so the pile goes and
+            // the last row leaves the ending line the page draws, exactly as
+            // `apply.ts` folds it: the snapshot a returning page reads has no
+            // frame left to carry the line.
+            let queue = queue_of(record);
+            if queue.is_empty() {
                 return false;
             }
             set_queue(record, Vec::new());
+            if let Some(last) = queue.last() {
+                let state = record.entry("state".to_owned()).or_insert_with(|| json!({}));
+                if let Some(state) = state.as_object_mut() {
+                    state.insert(
+                        "queue_ended".to_owned(),
+                        json!({
+                            "text": last.get("text").cloned().unwrap_or(Value::Null),
+                            "state": "not_sent",
+                            "reason": "the session ended before this prompt ran",
+                            "source": last.get("source").cloned().unwrap_or(Value::Null),
+                        }),
+                    );
+                }
+            }
             true
         }
         // **The machine turn, as the core announces it.** A handoff displaces
@@ -1860,6 +1878,42 @@ mod tests {
         );
     }
 
+    /// **A dead connection clears the pile and leaves the last row's ending
+    /// line**, matching `apply.ts`: the row that never ran is drawn where the
+    /// cards were, because the snapshot a returning page reads has no frame
+    /// left to carry the line. An empty queue moves nothing.
+    #[test]
+    fn connection_failed_folds_the_last_rows_ending_line() {
+        let mut records = open();
+        records.apply(&seated(
+            "prompt_queued",
+            json!({ "uuid": "u1", "text": "one", "source": "you" }),
+        ));
+        records.apply(&seated(
+            "prompt_queued",
+            json!({ "uuid": "u2", "text": "two", "source": "forge" }),
+        ));
+        records.apply(&seated("connection_failed", json!({ "message": "gone" })));
+        let seen = held(&records);
+        assert_eq!(seen["state"]["queue"], json!([]), "the pile went: {seen}");
+        assert_eq!(
+            seen["state"]["queue_ended"],
+            json!({
+                "text": "two",
+                "state": "not_sent",
+                "reason": "the session ended before this prompt ran",
+                "source": "forge",
+            }),
+            "the last row leaves its ending line: {seen}",
+        );
+
+        let mut empty = open();
+        let before = empty.moved(key());
+        empty.apply(&seated("connection_failed", json!({ "message": "gone" })));
+        assert_eq!(empty.moved(key()), before, "an empty queue is not news");
+        assert!(held(&empty)["state"].get("queue_ended").is_none(), "and writes no ending");
+    }
+
     /// A REPLACES update is a fresh read, not a patch: the caller is told to
     /// ask again, and the record held now stays readable until the answer
     /// lands - never an empty seat.
@@ -2024,13 +2078,14 @@ mod tests {
 
     /// **The record-rebuilt set covers the record-rebuildable fold arms.**
     /// This is a hand-kept list kept in lockstep with `seat_update`'s match
-    /// arms except the page-only exclusions: a parked `seat_frames` answer
-    /// withholds exactly the updates `seat_update` rebuilds, save the two
-    /// arms whose page effect the record does not rebuild; every other
+    /// arms except the page-only exclusion: a parked `seat_frames` answer
+    /// withholds exactly the updates `seat_update` rebuilds, save the one
+    /// arm whose page effect the record does not rebuild; every other
     /// variant still reaches the page through the ring.
     #[test]
     fn rebuilt_by_record_covers_the_record_rebuildable_fold_arms() {
         for variant in [
+            "connection_failed",
             "chat_appended",
             "hook_observation",
             "context_usage_snapshot",
@@ -2095,7 +2150,7 @@ mod tests {
             let update = seated(variant, json!({}));
             assert!(!rebuilt_by_record(&update), "{variant} is not folded by seat_update");
         }
-        for variant in ["connection_failed", "mcp_operation_error"] {
+        for variant in ["mcp_operation_error"] {
             let update = seated(variant, json!({}));
             assert!(
                 !rebuilt_by_record(&update),

@@ -6423,12 +6423,13 @@ mod tests {
         assert_eq!(inbound[2]["data"]["header"]["seq"], json!(4));
     }
 
-    /// **Two folded arms are page-only moments and still reach a parked
-    /// page.** `connection_failed` folds the queue empty but its page-only
-    /// ending line is not rebuilt by the snapshot; `mcp_operation_error` is
-    /// folded from the frame and reset to null by a snapshot. Both park as
-    /// unnumbered updates while a record-rebuilt frame in the same repair
-    /// answer is withheld.
+    /// **`connection_failed` is rebuilt by the record; only
+    /// `mcp_operation_error` still reaches a parked page from the folded
+    /// arms.** The record clears the queue and writes the `queue_ended`
+    /// ending line the page draws, so a parked repair withholds it like any
+    /// other record-rebuilt frame; `mcp_operation_error` is folded from the
+    /// frame and reset to null by a snapshot, so it parks as an unnumbered
+    /// update.
     #[tokio::test]
     async fn a_parked_repair_keeps_the_page_only_folded_frames() {
         let (bridge, mut rx) = bridge();
@@ -6481,12 +6482,11 @@ mod tests {
             let state = bridge.lock();
             assert_eq!(
                 state.parked.len(),
-                2,
-                "the two page-only folded frames park: {:?}",
+                1,
+                "only the page-only folded frame parks: {:?}",
                 state.parked,
             );
-            assert_eq!(state.parked[0], json!({ "kind": "update", "update": failed.clone() }));
-            assert_eq!(state.parked[1], json!({ "kind": "update", "update": mcp.clone() }));
+            assert_eq!(state.parked[0], json!({ "kind": "update", "update": mcp.clone() }));
             for frame in &state.parked {
                 assert!(
                     frame.get("seq").is_none(),
@@ -6497,7 +6497,17 @@ mod tests {
             assert_eq!(
                 record["state"]["queue"],
                 json!([]),
-                "connection_failed still folded the queue: {record}",
+                "connection_failed cleared the queue: {record}",
+            );
+            assert_eq!(
+                record["state"]["queue_ended"],
+                json!({
+                    "text": "one",
+                    "state": "not_sent",
+                    "reason": "the session ended before this prompt ran",
+                    "source": "you",
+                }),
+                "and folded its ending line: {record}",
             );
             assert_eq!(
                 record["mcp_operation_error"]["server_name"],
@@ -6515,13 +6525,8 @@ mod tests {
 
         bridge.heartbeat(Some(false));
         let flushed = inbound_frames(&mut rx);
-        assert_eq!(
-            flushed.len(),
-            2,
-            "the hidden beat hands both page-only frames over: {flushed:?}"
-        );
-        assert_eq!(flushed[0], json!({ "kind": "update", "update": failed.clone() }));
-        assert_eq!(flushed[1], json!({ "kind": "update", "update": mcp.clone() }));
+        assert_eq!(flushed.len(), 1, "the hidden beat hands the page-only frame over: {flushed:?}");
+        assert_eq!(flushed[0], json!({ "kind": "update", "update": mcp.clone() }));
     }
 
     /// **A repair answer carrying only unfolded frames still gaps and parks
