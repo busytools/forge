@@ -1796,25 +1796,57 @@ impl Bridge {
     /// before the parked ring flush and the catch-up snapshot.
     fn emit_anchors(&self, state: &State) {
         let mut seats = Vec::new();
+        let mut anchored = Vec::new();
+        let mut skipped = Vec::new();
         for key in &state.order {
             let Some(watch) = state.held.get(key) else { continue };
-            let Some(slot) = watch.what.get("session") else { continue };
-            let Some(Ok(record)) = state.records.read(key) else { continue };
-            let Some(header) = record.get("header") else { continue };
-            let Some(seq) = header.get("seq").and_then(Value::as_u64) else { continue };
-            let session_id = header.get("session_id").cloned().unwrap_or(Value::Null);
+            let Some(slot) = watch.what.get("session") else {
+                skipped.push(format!("{} (no session subject)", key_name(key)));
+                continue;
+            };
+            let record = match state.records.read(key) {
+                Some(Ok(record)) => record,
+                Some(Err(_)) => {
+                    skipped.push(format!("{} (refused record)", key_name(key)));
+                    continue;
+                }
+                None => {
+                    skipped.push(format!("{} (no record)", key_name(key)));
+                    continue;
+                }
+            };
+            let Some(seq) =
+                record.get("header").and_then(|header| header.get("seq")).and_then(Value::as_u64)
+            else {
+                skipped.push(format!("{} (no numeric header.seq)", key_name(key)));
+                continue;
+            };
+            let session_id = record
+                .get("header")
+                .and_then(|header| header.get("session_id"))
+                .cloned()
+                .unwrap_or(Value::Null);
             seats.push(json!({ "slot": slot, "session_id": session_id, "seq": seq }));
+            anchored.push(key_name(key));
         }
+        let skipped_note = if skipped.is_empty() {
+            String::new()
+        } else {
+            format!(", skipped {}", bounded_names(&skipped))
+        };
         if seats.is_empty() {
             tauri_plugin_log::log::debug!(
                 "no held seat has a folded record to anchor (event_name \
-                 bridge_seat_anchors_skipped)"
+                 bridge_seat_anchors_skipped, held {}{skipped_note})",
+                state.order.len()
             );
             return;
         }
         tauri_plugin_log::log::debug!(
-            "the resume anchors went out (event_name bridge_seat_anchors, seats {})",
-            seats.len()
+            "the resume anchors went out (event_name bridge_seat_anchors, seats {}, anchored \
+             {}{skipped_note})",
+            seats.len(),
+            bounded_names(&anchored)
         );
         self.emit(ClientEvent::Inbound(json!({ "kind": "seat_anchors", "seats": seats })));
     }
@@ -3157,6 +3189,26 @@ fn frame_target(message: &Value) -> Option<String> {
         Some(Value::Object(_)) => Some("subject".to_owned()),
         _ => None,
     }
+}
+
+/// A held key as a log line spells it: the records' NUL separator reads as a
+/// slash and the seat prefix comes off, so the line names the slot itself.
+fn key_name(key: &str) -> String {
+    key.strip_prefix("session:").unwrap_or(key).replace('\u{0}', "/")
+}
+
+/// Up to eight names comma-separated, with a count of the rest, so a large
+/// fleet cannot make one debug line unbounded.
+fn bounded_names(names: &[String]) -> String {
+    const SHOWN: usize = 8;
+    let mut text = names.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
+    if names.len() > SHOWN {
+        if !text.is_empty() {
+            text.push_str(", ");
+        }
+        text.push_str(&format!("+{} more", names.len() - SHOWN));
+    }
+    text
 }
 
 /// What a held frame is, for a log line: its kind, an update's variant, and
@@ -6150,7 +6202,11 @@ mod tests {
 
         bridge.heartbeat(Some(false));
         let flushed = inbound_frames(&mut rx);
-        assert_eq!(flushed.len(), 2, "the hidden beat hands both page-only frames over: {flushed:?}");
+        assert_eq!(
+            flushed.len(),
+            2,
+            "the hidden beat hands both page-only frames over: {flushed:?}"
+        );
         assert_eq!(flushed[0], json!({ "kind": "update", "update": failed.clone() }));
         assert_eq!(flushed[1], json!({ "kind": "update", "update": mcp.clone() }));
     }
