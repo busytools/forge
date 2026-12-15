@@ -2667,7 +2667,7 @@ impl Bridge {
     /// A ring this full is a park of hours with everything but a seat's chat
     /// held; on the pathological overflow the OLDEST goes, and the line names
     /// what went.
-    fn park_frame(&self, state: &mut State, frame: Value) {
+    fn park_frame(state: &mut State, frame: Value) {
         if state.parked.len() >= PARKED_RING
             && let Some(gone) = state.parked.pop_front()
         {
@@ -2745,7 +2745,7 @@ impl Bridge {
                         if records::rebuilt_by_record(update) {
                             continue;
                         }
-                        self.park_frame(
+                        Self::park_frame(
                             state,
                             json!({ "kind": "update", "update": update.clone() }),
                         );
@@ -2758,7 +2758,7 @@ impl Bridge {
                 if let Some(object) = parked.as_object_mut() {
                     object.remove("seq");
                 }
-                self.park_frame(state, parked);
+                Self::park_frame(state, parked);
                 return;
             }
             // The chat is rebuilt from the record's conversation.
@@ -2775,7 +2775,7 @@ impl Bridge {
             if numbered && let Some(object) = parked.as_object_mut() {
                 object.remove("seq");
             }
-            self.park_frame(state, parked);
+            Self::park_frame(state, parked);
             return;
         }
         self.emit(ClientEvent::Inbound(message.clone()));
@@ -6199,7 +6199,7 @@ mod tests {
         let first = inbound_frames(&mut rx);
         let kinds: Vec<Value> = first.iter().map(|frame| frame["kind"].clone()).collect();
         assert_eq!(
-            kinds.first().map(Value::clone),
+            kinds.first().cloned(),
             Some(json!("seat_anchors")),
             "the return opens with anchors: {first:?}",
         );
