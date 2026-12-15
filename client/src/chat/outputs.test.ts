@@ -2,6 +2,12 @@ import { describe, expect, it } from 'vitest';
 
 import { outputs } from './outputs.svelte';
 
+/** The token an ask granted, failing the test when it was refused. */
+function granted(token: number | null): number {
+  if (typeof token !== 'number') throw new Error(`expected an ask token, got ${String(token)}`);
+  return token;
+}
+
 describe('the answers a call-output read leaves behind', () => {
   it('hands a call its answer back by the id it asked with', () => {
     outputs.post('seat-a', 'tu-1', { kind: 'lines', lines: ['one'] });
@@ -30,41 +36,72 @@ describe('the answers a call-output read leaves behind', () => {
 
 describe('the asks a call-output read keeps outstanding', () => {
   it('one ask per call is outstanding until its answer arrives', () => {
-    expect(outputs.ask('seat-a', 'tu-ask-answer', 0)).toBe(true);
-    expect(outputs.ask('seat-a', 'tu-ask-answer', 1000)).toBe(false);
+    expect(granted(outputs.ask('seat-a', 'tu-ask-answer', 0))).toEqual(expect.any(Number));
+    expect(outputs.ask('seat-a', 'tu-ask-answer', 1000)).toBeNull();
     outputs.post('seat-a', 'tu-ask-answer', { kind: 'no_path' });
-    expect(outputs.ask('seat-a', 'tu-ask-answer', 1001)).toBe(true);
+    expect(outputs.ask('seat-a', 'tu-ask-answer', 1001)).not.toBeNull();
     outputs.clear('seat-a');
   });
 
   it('a release re-grants the ask at once', () => {
-    expect(outputs.ask('seat-a', 'tu-ask-release', 0)).toBe(true);
-    outputs.release('tu-ask-release');
-    expect(outputs.ask('seat-a', 'tu-ask-release', 0)).toBe(true);
+    const token = granted(outputs.ask('seat-a', 'tu-ask-release', 0));
+    outputs.release('seat-a', 'tu-ask-release', token);
+    expect(outputs.ask('seat-a', 'tu-ask-release', 0)).not.toBeNull();
     outputs.clear('seat-a');
   });
 
   it('an ask goes stale after five seconds', () => {
-    expect(outputs.ask('seat-a', 'tu-ask-stale', 0)).toBe(true);
-    expect(outputs.ask('seat-a', 'tu-ask-stale', 4999)).toBe(false);
-    expect(outputs.ask('seat-a', 'tu-ask-stale', 5000)).toBe(true);
+    expect(outputs.ask('seat-a', 'tu-ask-stale', 0)).not.toBeNull();
+    expect(outputs.ask('seat-a', 'tu-ask-stale', 4999)).toBeNull();
+    expect(outputs.ask('seat-a', 'tu-ask-stale', 5000)).not.toBeNull();
+    outputs.clear('seat-a');
+  });
+
+  it('a clock that went backwards is stale rather than fresh', () => {
+    // A negative age must not look like an ask that just went out.
+    const first = granted(outputs.ask('seat-a', 'tu-ask-backward', 1000));
+    const second = granted(outputs.ask('seat-a', 'tu-ask-backward', 999));
+    expect(second).not.toBe(first);
+    expect(outputs.ask('seat-a', 'tu-ask-backward', 1000)).toBeNull();
     outputs.clear('seat-a');
   });
 
   it('a final ask supersedes a pending one', () => {
-    expect(outputs.ask('seat-a', 'tu-ask-final', 0)).toBe(true);
-    expect(outputs.ask('seat-a', 'tu-ask-final', 1, true)).toBe(true);
+    const first = granted(outputs.ask('seat-a', 'tu-ask-final', 0));
+    const second = granted(outputs.ask('seat-a', 'tu-ask-final', 1, true));
+    expect(second).not.toBe(first);
     outputs.clear('seat-a');
+  });
+
+  it('a late release with an older token leaves the newer ask standing', () => {
+    const first = granted(outputs.ask('seat-a', 'tu-ask-token', 0));
+    const second = granted(outputs.ask('seat-a', 'tu-ask-token', 1, true));
+    outputs.release('seat-a', 'tu-ask-token', first);
+    expect(outputs.ask('seat-a', 'tu-ask-token', 2)).toBeNull();
+    outputs.release('seat-a', 'tu-ask-token', second);
+    expect(outputs.ask('seat-a', 'tu-ask-token', 2)).not.toBeNull();
+    outputs.clear('seat-a');
+  });
+
+  it('a seat answer or release leaves another seat ask for the same call standing', () => {
+    const askedA = granted(outputs.ask('seat-a', 'tu-ask-shared', 0));
+    granted(outputs.ask('seat-b', 'tu-ask-shared', 0));
+    outputs.post('seat-b', 'tu-ask-shared', { kind: 'no_path' });
+    expect(outputs.ask('seat-a', 'tu-ask-shared', 1)).toBeNull();
+    outputs.release('seat-b', 'tu-ask-shared', askedA);
+    expect(outputs.ask('seat-a', 'tu-ask-shared', 1)).toBeNull();
+    outputs.clear('seat-a');
+    outputs.clear('seat-b');
   });
 
   it('clear drops the seats answers and its outstanding asks', () => {
     outputs.post('seat-a', 'tu-clear-answer', { kind: 'no_path' });
-    expect(outputs.ask('seat-a', 'tu-clear-a', 0)).toBe(true);
-    expect(outputs.ask('seat-b', 'tu-clear-b', 0)).toBe(true);
+    expect(outputs.ask('seat-a', 'tu-clear-a', 0)).not.toBeNull();
+    expect(outputs.ask('seat-b', 'tu-clear-b', 0)).not.toBeNull();
     outputs.clear('seat-a');
     expect(outputs.of('tu-clear-answer')).toBeUndefined();
-    expect(outputs.ask('seat-a', 'tu-clear-a', 1)).toBe(true);
-    expect(outputs.ask('seat-b', 'tu-clear-b', 1)).toBe(false);
+    expect(outputs.ask('seat-a', 'tu-clear-a', 1)).not.toBeNull();
+    expect(outputs.ask('seat-b', 'tu-clear-b', 1)).toBeNull();
     outputs.clear('seat-a');
     outputs.clear('seat-b');
   });

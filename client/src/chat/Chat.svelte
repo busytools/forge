@@ -29,6 +29,7 @@
     type Turn as HeldTurn,
   } from './conversation';
   import { conversationsFor, places, type Place } from './conversations';
+  import { readCallOutput } from './call-read';
   import { glideTo as glideToward, wantsMotion } from './glide';
   import { outputs } from './outputs.svelte';
   import { pinnedRow } from './pinnedRow.svelte';
@@ -693,19 +694,14 @@
    * holds - and the answer comes back as a `call_output` update this
    * conversation folds into the store the row reads.
    *
-   * **One read outstanding per call.** The ask is gated by `outputs.ask`
-   * until the answer lands (`outputs.post` drops the mark), a send fails or
-   * throws (`outputs.release`), or the mark goes stale after
-   * `ASK_STALE_MS`; the settle ask is final and supersedes a pending one.
+   * The ask goes out only when `outputs.ask` grants it. The outstanding mark
+   * is cleared by `outputs.post` when the answer lands, by `outputs.release`
+   * when the send fails or throws, or when the ask is older than
+   * `ASK_STALE_MS`; the settle ask passes `final = true` and supersedes a
+   * pending mark.
    */
   function readOutput(callId: string, final = false): void {
-    if (!outputs.ask(seat, callId, Date.now(), final)) return;
-    try {
-      const sent = connection.dispatch({ read_call_output: { key: slot, call_id: callId } }, slot);
-      void Promise.resolve(sent).catch(() => outputs.release(callId));
-    } catch {
-      outputs.release(callId);
-    }
+    readCallOutput(outputs, connection, seat, slot, callId, final);
   }
   /**
    * Every seat's conversation, kept for the life of the connection.
