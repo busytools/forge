@@ -598,11 +598,13 @@ export type ServerMessage =
    * not marked `restarted`. The ordering gate and the seat store treat a
    * snapshot as fresh when it is `reconciled`; or when it is `restarted` and
    * either its epoch changed, a seq-less parked-seal witness was seen, or no
-   * frame moved since the latest baseline or ask (the ordering gate compares
-   * `framesSeen` against `framesAtBaseline`, or against the latest ask mark
-   * of the current generation taken at that same `framesSeen`; the seat
-   * store compares `seen` against `askedAt`). A same-epoch `restarted`
-   * snapshot with frames moved since the latest baseline or ask, and no
+   * frame moved since the baseline or the ask the answer consumes (the
+   * ordering gate judges the oldest pending ask mark it consumes: fresh when
+   * that mark is current-generation at the same `framesSeen`, or absent with
+   * `framesSeen === framesAtBaseline`; the seat store compares `seen` against
+   * `askedAt`). A mark from an older generation - its ask predates a reset -
+   * is refused fresh. A same-epoch `restarted` snapshot with frames moved
+   * since the baseline or the ask it answers, an old-generation mark, and no
    * witness, yields to the stale-answer judgement: it must not rewind the
    * count or open an ask. The web build never sees it.
    */

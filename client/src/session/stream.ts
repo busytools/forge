@@ -169,14 +169,15 @@ interface StreamState {
    * `framesSeen` at the last (re)baseline of the run, or `0` before any.
    *
    * **What says whether frames moved since the anchor or an ask.** Together
-   * with the latest ask mark it decides a same-epoch `restarted` snapshot:
-   * fresh when `reconciled`; or when `restarted` and either the epoch
-   * changed, a seq-less parked-seal witness was seen, or no frame moved
-   * since the latest baseline or ask (here `framesSeen === framesAtBaseline`,
-   * or the latest `askedAt` mark from the current generation at the same
-   * `framesSeen`; the seat store's rule is `seen === askedAt`). A same-epoch
-   * `restarted` snapshot with frames moved since the latest baseline or ask,
-   * and no witness, yields to the stale-answer judgement: no rewind, no ask.
+   * with the ask mark this answer consumes it decides a same-epoch
+   * `restarted` snapshot: fresh when `reconciled`; or when `restarted` and
+   * either the epoch changed, a seq-less parked-seal witness was seen, or
+   * the consumed (oldest pending) mark is current-generation at the same
+   * `framesSeen` or absent with `framesSeen === framesAtBaseline` (the seat
+   * store's rule is `seen === askedAt`). A mark from an older generation -
+   * its ask predates a reset - is refused fresh, as is a current-generation
+   * mark whose frames have moved on; without a witness the answer yields to
+   * the stale-answer judgement: no rewind, no ask.
    *
    * Set by `clear` (fresh admission, numbered seal, seat anchor, occupant
    * wipe, refusal, release), when a settled snapshot is adopted, and when a
@@ -340,21 +341,24 @@ export class StreamGate {
         const markCurrent =
           mark === undefined || (mark.generation === askedIn && mark.frames === state.framesSeen);
         // **A same-epoch restarted answer is fresh only while no frame moved
-        // since the latest baseline or ask.** The shell marks a snapshot
-        // restarted after an explicit run reset in the folded record, but a
-        // stale answer can carry the mark too; adopting one the frames
-        // outran rewinds the count onto numbers the readers hold. A seq-less
-        // parked seal announced the reset the anchored run missed.
+        // since the baseline or the ask it answers.** The shell marks a
+        // snapshot restarted after an explicit run reset in the folded
+        // record, but a stale answer can carry the mark too; adopting one the
+        // frames outran rewinds the count onto numbers the readers hold. A
+        // seq-less parked seal announced the reset the anchored run missed.
         //
         // The rule mirrors the seat store's: fresh when `reconciled`; or when
         // `restarted` and either the epoch changed, a seq-less parked-seal
-        // witness was seen, or no frame moved since the latest baseline or
-        // ask. Here that is `framesSeen === framesAtBaseline`, or the latest
-        // pending ask mark from the current generation at the same
-        // `framesSeen` (the store compares `seen === askedAt`, which it
-        // re-baselines at every ask, anchor, seal and adoption). A same-epoch
-        // `restarted` snapshot with frames moved since the latest baseline or
-        // ask, and no witness, yields to the stale-answer judgement below: no
+        // witness was seen, or the ask mark this answer consumes (the oldest
+        // pending mark) is current-generation at the same `framesSeen` or
+        // absent with no frame moved since the baseline
+        // (`framesSeen === framesAtBaseline`; the store compares `seen ===
+        // askedAt`, which it re-baselines at every ask, anchor, seal and
+        // adoption). A mark from an older generation - its ask predates a
+        // reset - is refused fresh, matching the refusal of an answer from
+        // before a seal. A same-epoch `restarted` snapshot with frames moved
+        // since the baseline or the ask it answers, an old-generation mark,
+        // and no witness, yields to the stale-answer judgement below: no
         // rewind, no ask.
         const sinceBaseline = state.framesSeen === state.framesAtBaseline;
         const sinceAsk =
