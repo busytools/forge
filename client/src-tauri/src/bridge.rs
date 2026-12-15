@@ -2362,7 +2362,7 @@ impl Bridge {
             "greeting" => {
                 self.lock().greeting = Some(message.clone());
                 self.emit(ClientEvent::Connection);
-                self.forward(&message, None);
+                self.forward(message, None);
             }
             "snapshot" => {
                 let Some(subject) = message.get("subject") else { return };
@@ -2428,7 +2428,7 @@ impl Bridge {
                         object.insert("restarted".to_owned(), json!(true));
                     }
                 }
-                self.forward(&frame, Some((bytes, parse_ms)));
+                self.forward(frame, Some((bytes, parse_ms)));
                 // **The home roster is where an ask is announced.** A page
                 // parked with the display off runs no timer of its own, and
                 // this half has the frame either way.
@@ -2487,7 +2487,7 @@ impl Bridge {
                         self.refresh(&json!("home"), None);
                     }
                 }
-                self.forward(&message, Some((bytes, parse_ms)));
+                self.forward(message, Some((bytes, parse_ms)));
             }
             "update" => {
                 let Some(update) = message.get("update") else { return };
@@ -2561,7 +2561,7 @@ impl Bridge {
                 if let Some(profile) = message.get("profile").and_then(Value::as_str) {
                     self.lock().view_profile = Some(profile.to_owned());
                 }
-                self.forward(&message, None);
+                self.forward(message, None);
             }
             // **The strip follows the pushed tab list**: the page listens for
             // this as a shell event, and every change the connection asked
@@ -2570,7 +2570,7 @@ impl Bridge {
                 if let Some(app) = &self.app {
                     let _ = app.emit("browser_tabs", message.clone());
                 }
-                self.forward(&message, None);
+                self.forward(message, None);
             }
             // **The terminal's attach snapshot reaches the page as its own
             // event**, the same way the browser's view does: the page's link
@@ -2580,7 +2580,7 @@ impl Bridge {
                 if let Some(app) = &self.app {
                     let _ = app.emit("terminal_view", message.clone());
                 }
-                self.forward(&message, None);
+                self.forward(message, None);
             }
             // **A controller change reaches every bar as its own event**, the
             // way the attach snapshot does: the page's surface store listens
@@ -2589,7 +2589,7 @@ impl Bridge {
                 if let Some(app) = &self.app {
                     let _ = app.emit("terminal_control", message.clone());
                 }
-                self.forward(&message, None);
+                self.forward(message, None);
             }
             // The page's surface store listens for these as shell events:
             // the history is the browser's, not something a frame reader
@@ -2604,7 +2604,7 @@ impl Bridge {
                         }),
                     );
                 }
-                self.forward(&message, None);
+                self.forward(message, None);
             }
             // **A finished download is the shell's save door.** The bytes
             // come from the server's temp file; the person chooses where
@@ -2614,7 +2614,7 @@ impl Bridge {
                 // attachment; this is the shell's own guard on a stale or
                 // retargeted connection.
                 if !self.for_viewed_tab(&message) {
-                    self.forward(&message, None);
+                    self.forward(message, None);
                     return;
                 }
                 let name =
@@ -2629,7 +2629,7 @@ impl Bridge {
                         save_download(&app, name, data, error, dropped, lost).await;
                     });
                 }
-                self.forward(&message, None);
+                self.forward(message, None);
             }
             // **A page's file chooser is the shell's own panel.** The host
             // is a windowless process on the server; the person is here, so
@@ -2639,7 +2639,7 @@ impl Bridge {
                 // **A picker is the tab's.** A dialog raised on a tab this
                 // viewer is not watching is never opened here.
                 if !self.for_viewed_tab(&message) {
-                    self.forward(&message, None);
+                    self.forward(message, None);
                     return;
                 }
                 let id = message.get("id").and_then(Value::as_u64);
@@ -2664,7 +2664,7 @@ impl Bridge {
                         );
                     }
                 }
-                self.forward(&message, None);
+                self.forward(message, None);
             }
             // **A refused attach is a failed surface, not a dark one.** The
             // server answers an unattachable `browser_view` with an `error`,
@@ -2703,7 +2703,7 @@ impl Bridge {
                     );
                     crate::browser::lost(app);
                 }
-                self.forward(&message, None);
+                self.forward(message, None);
             }
             // The browser stopped: the overlay comes down at once rather than
             // leaving the last frame standing over a dead page, and the
@@ -2730,7 +2730,7 @@ impl Bridge {
                     );
                     crate::browser::lost_for(app, id, tab);
                 }
-                self.forward(&message, None);
+                self.forward(message, None);
             }
             // **A history page is a whole read of its own** (row 193d9eac):
             // a trimmed seat's `more` answer is ~1 MB parsed here, and it was
@@ -2745,9 +2745,9 @@ impl Bridge {
                 {
                     object.insert("subject".to_owned(), seat);
                 }
-                self.forward(&frame, Some((bytes, parse_ms)));
+                self.forward(frame, Some((bytes, parse_ms)));
             }
-            _ => self.forward(&message, None),
+            _ => self.forward(message, None),
         }
     }
 
@@ -2801,10 +2801,15 @@ impl Bridge {
     /// otherwise emit its re-subscribe answers live to a page that draws
     /// none; the visibility the last beat carried is the other half of the
     /// test, and it is the page's own.
-    fn forward(&self, message: &Value, framed: Option<(usize, f64)>) {
-        let owned = message.clone();
+    ///
+    /// **The frame is taken by value.** The fresh path moves it into the page
+    /// event without cloning, and the parked path moves it into the ring; a
+    /// parked `seat_frames` repair answer is the one copy left, cloning each
+    /// unfolded frame's `update` into its own unnumbered frame under the
+    /// guard.
+    fn forward(&self, message: Value, framed: Option<(usize, f64)>) {
         let mut state = self.lock();
-        self.forward_locked(&mut state, owned, framed);
+        self.forward_locked(&mut state, message, framed);
     }
 
     /// Hand the page one frame under a state guard its caller already holds.
@@ -2814,7 +2819,8 @@ impl Bridge {
     /// fold and the forward. `emit` is a non-blocking send, so holding the
     /// lock across it costs nothing. **The frame is owned**, so the fresh
     /// forward moves it into the event without cloning a whole payload under
-    /// the bridge mutex.
+    /// the bridge mutex; the framed facts read the subject and kind off it
+    /// before it moves.
     fn forward_locked(&self, state: &mut State, message: Value, framed: Option<(usize, f64)>) {
         let fresh = state.visible
             && state.last_beat.is_some_and(|at| at.elapsed() < Duration::from_millis(FRESH_MS));
