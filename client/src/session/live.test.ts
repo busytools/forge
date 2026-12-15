@@ -8168,6 +8168,76 @@ describe('the seat sequence', () => {
   });
 
   /**
+   * **An ordinary lowering snapshot is a run restart.** With no frame since
+   * the ask, a same-epoch plain snapshot that lowers the count is the stream
+   * restarting under the client: the old run's noted repository events and
+   * held frames belong to the run it replaced.
+   */
+  it('resets noted repository events when an ordinary snapshot lowers the count', () => {
+    const connection = drivable();
+    git.show(ORCHESTRATOR);
+    const page = watch(connection);
+    const commit: SessionUpdate = {
+      chat_appended: {
+        key: ORCHESTRATOR,
+        msg: {
+          type: 'system',
+          subtype: 'vcs_state_changed',
+          kind: 'commit',
+          branch: 'main',
+          uuid: 'v1',
+        },
+      },
+    };
+    const push: SessionUpdate = {
+      chat_appended: {
+        key: ORCHESTRATOR,
+        msg: {
+          type: 'system',
+          subtype: 'vcs_state_changed',
+          kind: 'push',
+          branch: 'main',
+          uuid: 'v2',
+        },
+      },
+    };
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 1 }));
+    const note = vi.spyOn(git, 'note');
+    // The old run reaches seq 5 and notes a repository event there.
+    for (let at = 1; at <= 4; at += 1) {
+      page.land(
+        frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke(`row ${at}`, `u${at}`) } }, at),
+      );
+    }
+    page.land(frameOf(commit, 5));
+    expect(note, 'precondition: the old run event did not note').toHaveBeenCalledTimes(1);
+    // A read goes out and its answer lowers the count to 2.
+    rereadSeat(connection, ORCHESTRATOR);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
+        { epoch: 'occ', seq: 2 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the lowering snapshot was not adopted').toBe(
+      'restarted',
+    );
+    // The new run reaches seq 5 and notes a repository event there again.
+    for (let at = 2; at <= 4; at += 1) {
+      page.land(
+        frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke(`new ${at}`, `n${at}`) } }, at),
+      );
+    }
+    page.land(frameOf(push, 5));
+    expect(note, 'the new run event at the same number was suppressed').toHaveBeenCalledTimes(2);
+    expect(git.noteNow()?.line, 'the new run event did not reach the strip').toBe('pushed main');
+    note.mockRestore();
+    page.stop();
+  });
+
+  /**
    * **A hold-cap release records the repository events it draws.** A
    * numbered repository event drawn to the strip from the release notes once
    * per span, so a second event inside the same span is not noted again.

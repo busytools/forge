@@ -318,8 +318,9 @@ interface Seat {
    * dropped past `NOTED_REPO_EVENTS_CAP`. Unnumbered events note directly
    * without being recorded. Cleared only on a real run restart or a new
    * epoch: a numbered seal, an epoch-changing or lowering same-epoch anchor,
-   * an epoch wipe, a restarted or epoch-changing fresh snapshot, and a fresh
-   * reconciled snapshot that rewinds the count.
+   * an epoch wipe, a restarted or epoch-changing fresh snapshot, a fresh
+   * reconciled snapshot that rewinds the count, and an ordinary same-epoch
+   * snapshot that lowers the count.
    */
   notedRepoEvents: Range[];
   /**
@@ -2354,7 +2355,15 @@ function createSeat(
           }
         }
         if (reach.seq !== null) {
+          const previousLastSeq = seat.lastSeq;
           seat.lastSeq = reach.seq - 1;
+          // A plain same-epoch snapshot that lowers the count is the stream
+          // restarted under the client: the old run's held frames and noted
+          // repository events belong to the run it replaced.
+          if (reach.seq - 1 < previousLastSeq) {
+            clearHeld();
+            seat.notedRepoEvents.length = 0;
+          }
           seat.seen = Math.max(seat.seen, seat.lastSeq);
           if (seat.floor !== null && reach.seq > seat.floor) seat.floor = reach.seq;
           acceptCarry();
