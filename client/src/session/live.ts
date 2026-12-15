@@ -101,12 +101,14 @@ interface Seat {
    * Whether `wire` still holds the previous occupant's record.
    *
    * **An anchor or a numbered seal can move the seat to another occupant
-   * before the new record lands.** While this is set, ordinary frames are
-   * not drawn onto the old record and do not advance its sequence;
-   * replacement frames still pass through; take frames are held in
-   * `heldTakes` and replayed on the fresh record; patches are dropped; and
-   * the fresh record, which includes the folded frames, clears the mark in
-   * `publish` (a refusal leaves it set).
+   * before the new record lands.** While this is set, numbered
+   * record-backed frames are not drawn onto the old record and do not
+   * advance its sequence (the shell's folded record carries them); take
+   * frames are held in `heldTakes`, unnumbered updates and page-only moments
+   * the record does not rebuild are held in `heldMoments`, and both replay
+   * on the fresh record; replacement frames still pass through; patches are
+   * dropped; and the fresh record clears the mark in `publish` (a refusal
+   * leaves it set).
    */
   wireStale: boolean;
   /**
@@ -118,6 +120,17 @@ interface Seat {
    * oldest dropped past the cap) and replayed in `publish`.
    */
   heldTakes: SessionUpdate[];
+  /**
+   * Unnumbered updates and page-only moments that arrived while `wire` was
+   * stale, waiting for the fresh record to land.
+   *
+   * **The record does not rebuild these** - forged unnumbered rows, voice
+   * clips, `connection_failed`'s ending line, `mcp_operation_error` and
+   * unknown variants - so they replay in `publish` rather than being frozen
+   * with the numbered record-backed frames. Bounded: the oldest is dropped
+   * past the cap.
+   */
+  heldMoments: SessionUpdate[];
   /**
    * The server's own words for turning the subscription down, or `null`.
    *
@@ -378,6 +391,63 @@ const REPAIR_HELD_CAP = 256;
  * record bounded.
  */
 const HELD_TAKES_CAP = 8;
+
+/**
+ * How many unnumbered updates and page-only moments one stale seat holds.
+ *
+ * **Rule 25: nothing the record does not rebuild is dropped.** The bound is
+ * only what keeps a stale window that never gets its fresh record from
+ * growing the list forever; the oldest entries go first.
+ */
+const HELD_MOMENTS_CAP = 256;
+
+/**
+ * The update variants the desktop shell's folded record rebuilds.
+ *
+ * **Mirrors `records::rebuilt_by_record` in `client/src-tauri/src/records.rs`**
+ * (the Rust source of truth), which excludes the page-only moments
+ * `connection_failed`'s ending line and `mcp_operation_error`. A numbered
+ * frame naming one of these needs no replay while a seat's record is stale:
+ * the fresh record already carries its effect. Everything else is held for
+ * replay in `publish`.
+ */
+const RECORD_BACKED: ReadonlySet<string> = new Set([
+  'machine_turn',
+  'chat_appended',
+  'hook_observation',
+  'context_usage_snapshot',
+  'mcp_snapshot',
+  'work_changed',
+  'monitors_changed',
+  'background_tasks_changed',
+  'processes_changed',
+  'slash_commands_changed',
+  'subagents_changed',
+  'subagent_cards_changed',
+  'file_index_changed',
+  'permission_request',
+  'question_request',
+  'slack_post_pending',
+  'browser_hand_off_pending',
+  'terminal_hand_off_pending',
+  'document_hand_off_pending',
+  'terminal_changed',
+  'settings_write_pending',
+  'vault_ask_pending',
+  'prompt_queued',
+  'prompt_lifecycle',
+  'prompt_cancel_resolved',
+  'pending_interaction_resolved',
+  'slack_draft_resolved',
+  'browser_hand_off_resolved',
+  'terminal_hand_off_resolved',
+  'document_hand_off_resolved',
+  'settings_write_resolved',
+  'vault_ask_resolved',
+  'turn_complete',
+  'turn_cancelled',
+  'turn_error',
+]);
 
 /** Whether any owed range overlaps `from..to`. */
 function overlaps(ranges: Range[], from: number, to: number): boolean {
@@ -690,6 +760,7 @@ function createSeat(
     wire: null,
     wireStale: false,
     heldTakes: [],
+    heldMoments: [],
     refused: null,
     held: null,
     answering,
@@ -924,6 +995,7 @@ function createSeat(
     // The answers its calls were opened with are the same conversation's.
     outputs.clear(key);
     seat.heldTakes.length = 0;
+    seat.heldMoments.length = 0;
     pageReturns?.release();
     visited.delete(key);
   }
@@ -942,16 +1014,24 @@ function createSeat(
   function publish(next: SessionRecord | null, refused: string | null): void {
     let record = next;
     if (record !== null) {
-      if (seat.wireStale) {
-        // **The takes held while the record was stale replay onto the fresh
-        // record**, oldest first, before the stale mark goes: the take is this
-        // connection's own live state.
+      // Only a fresh record clears the stale mark: a refusal or a patch
+      // leaves the previous occupant's record in place. Cleared before the
+      // replay so draw's stale guard never covers a held frame.
+      const stale = seat.wireStale;
+      seat.wireStale = false;
+      if (stale) {
+        // **The takes and moments held while the record was stale replay
+        // onto the fresh record**, in arrival order: the take is this
+        // connection's own live state and a page-only moment is a frame the
+        // record does not rebuild.
         record = seat.heldTakes.reduce((held, take) => applyTake(held, take), record);
         seat.heldTakes.length = 0;
+        for (const moment of seat.heldMoments) {
+          if (held !== null) noteRepositoryEvent(moment, held);
+          record = applyUpdate(record, moment);
+        }
+        seat.heldMoments.length = 0;
       }
-      // Only a fresh record clears the stale mark: a refusal or a patch
-      // leaves the previous occupant's record in place.
-      seat.wireStale = false;
     }
     seat.wire = record;
     seat.refused = refused;
@@ -1494,13 +1574,22 @@ function createSeat(
       return;
     }
 
-    // **Frames wait for the fresh record while the wire is stale.** A new
-    // epoch's frames cannot draw onto the previous occupant's record, and
-    // advancing the sequence onto it would make the catch-up record look
-    // stale when it lands. The shell's folded record carries them and the
-    // catch-up or fresh record replaces the stale wire; a seat nobody is
-    // showing gets its record at showing's catch-up snapshot.
-    if (seat.wireStale) return;
+    // **A stale wire freezes only what the fresh record rebuilds.** A
+    // numbered record-backed update cannot draw onto the previous occupant's
+    // record, and advancing the sequence onto it would make the fresh record
+    // look stale when it lands - the shell's folded record carries it. An
+    // unnumbered update (a forged delivery-turn row, a voice clip) or a
+    // numbered page-only moment the record does not rebuild
+    // (`connection_failed`, `mcp_operation_error`, an unknown variant) is
+    // held for replay in `publish` (rule 25). Replacement frames were
+    // handled above.
+    const seq = typeof frame.seq === 'number' ? frame.seq : null;
+    if (seat.wireStale) {
+      if (seq !== null && name !== null && RECORD_BACKED.has(name)) return;
+      seat.heldMoments.push(frame.update);
+      if (seat.heldMoments.length > HELD_MOMENTS_CAP) seat.heldMoments.shift();
+      return;
+    }
 
     // **A machine turn's ending and a review's write are the record's to
     // state, and the server patches both.** The core's abort says only "not a
@@ -1509,7 +1598,6 @@ function createSeat(
     // and the patch is. The `patch` arm below carries either of them in; no
     // read is asked for here.
 
-    const seq = typeof frame.seq === 'number' ? frame.seq : null;
     const span = typeof frame.span === 'number' && frame.span > 0 ? frame.span : 1;
     if (seq !== null) {
       // The frame stands for `span` of the seat's numbers - a run of token

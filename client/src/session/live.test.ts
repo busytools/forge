@@ -6729,6 +6729,117 @@ describe('the seat sequence', () => {
     expect(connection.ranges, 'the reconciled answer opened a phantom ask').toEqual([]);
     page.stop();
   });
+
+  /**
+   * **A stale wire freezes only what the fresh record rebuilds.** Numbered
+   * record-backed updates wait for the fresh record (its fold carries them),
+   * while unnumbered updates and page-only moments the record does not
+   * rebuild are held and replayed onto it - rule 25: nothing is dropped.
+   */
+  it('replays unnumbered updates and page-only moments across a stale record', () => {
+    const connection = drivable();
+    git.show(ORCHESTRATOR);
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        {
+          conversation: {
+            turns: [{ key: 'a', messages: [spoke('old row', 'ua')] }],
+            compaction_count: 0,
+          },
+          work: { branch: 'old' },
+        },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    paint();
+    page.land({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }],
+    });
+
+    // A numbered record-backed frame while stale: the fresh record supplies it.
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('stale row', 'us') } }, 5));
+    // Unnumbered updates and page-only moments the record does not rebuild:
+    // the queue ending, the MCP failure and a forged delivery-turn row.
+    page.land(
+      updateOf({
+        prompt_queued: { key: ORCHESTRATOR, uuid: 'p1', source: 'you', text: 'queued words' },
+      }),
+    );
+    page.land(
+      updateOf({ connection_failed: { key: ORCHESTRATOR, message: 'the process exited' } }),
+    );
+    page.land(
+      updateOf({
+        mcp_operation_error: {
+          key: ORCHESTRATOR,
+          error: { server_name: 'github', operation: 'mcp_status', message: 'timed out' },
+        },
+      }),
+    );
+    page.land(
+      frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('forged row', 'uf') } }, null, 0),
+    );
+    page.land(
+      updateOf({
+        chat_appended: {
+          key: ORCHESTRATOR,
+          msg: {
+            type: 'system',
+            subtype: 'vcs_state_changed',
+            kind: 'commit',
+            branch: 'main',
+            uuid: 'v1',
+          },
+        },
+      }),
+    );
+    paint();
+    // Nothing touched the old occupant's record while stale.
+    expect(page.read().wire?.work.branch, 'a moment touched the stale record').toBe('old');
+    expect(page.read().wire?.queue_ended, 'a moment touched the stale record').toBeNull();
+    expect(page.read().wire?.mcp_operation_error).toBeNull();
+    expect(spoken(page), 'a stale frame drew onto the old record').toEqual(['old row']);
+
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        {
+          conversation: {
+            turns: [{ key: 'b', messages: [spoke('fresh row', 'ub')] }],
+            compaction_count: 0,
+          },
+          work: { branch: 'new' },
+        },
+        { epoch: 'B', seq: 5 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.header.session_id, 'the fresh record did not land').toBe('B');
+    expect(page.read().wire?.work.branch).toBe('new');
+    expect(page.read().wire?.queue_ended, 'the held queue ending did not replay').toEqual({
+      text: 'queued words',
+      state: 'not_sent',
+      reason: 'the session ended before this prompt ran',
+      source: 'you',
+    });
+    expect(page.read().wire?.mcp_operation_error, 'the held mcp failure did not replay').toEqual({
+      server_name: 'github',
+      operation: 'mcp_status',
+      message: 'timed out',
+    });
+    expect(spoken(page), 'the held row did not replay or the stale row was drawn').toEqual([
+      'fresh row',
+      'forged row',
+    ]);
+    expect(git.noteNow()?.line, 'the held repository event did not reach the strip').toBe(
+      'committed on main',
+    );
+    expect(connection.ranges, 'the stale window opened a range ask').toEqual([]);
+    page.stop();
+  });
 });
 
 describe('the review read', () => {
