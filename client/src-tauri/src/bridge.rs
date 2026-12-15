@@ -2744,10 +2744,11 @@ impl Bridge {
 
     /// Park one held frame, dropping the oldest on overflow.
     ///
-    /// A ring this full is a park of hours with everything but a seat's chat
-    /// held; on the pathological overflow the OLDEST goes, and the dropped
-    /// frame is answered back so the caller logs one warning for the whole
-    /// answer rather than one under the lock per dropped frame.
+    /// A ring this full is a park of hours with everything except the chat,
+    /// held-seat snapshots, and folded repair frames held; on the
+    /// pathological overflow the OLDEST goes, and the dropped frame is
+    /// answered back so the caller logs one warning for the whole answer
+    /// rather than one under the lock per dropped frame.
     fn park_frame(state: &mut State, frame: Value) -> Option<Value> {
         let gone = if state.parked.len() >= PARKED_RING {
             state.parked.pop_front()
