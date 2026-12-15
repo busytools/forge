@@ -218,8 +218,9 @@ struct Watch {
     /// unconditionally only when the snapshot says `reconciled`, and an
     /// ordinary snapshot can be swallowed by an ask that died with the park.
     /// Set when the read is issued, spent by the snapshot that answers it (or
-    /// by a hand-off that beats it), so a lost answer leaves the next
-    /// snapshot marked rather than the seat blank.
+    /// by a hand-off that beats it, or by a page ask that takes the seat's
+    /// read over), so a lost answer leaves the next snapshot marked rather
+    /// than the seat blank.
     catch_up: bool,
     /// Whether this watch has asked for a subject with no socket to carry it.
     ///
@@ -432,8 +433,22 @@ struct State {
 
 impl State {
     /// The page has asked this seat for a record, and is owed its answer.
+    ///
+    /// **The page's ask takes the park's catch-up over.** A shell catch-up
+    /// read still in flight when the page asks for the seat itself is
+    /// superseded: the page's own read answers the record, so the catch-up
+    /// flag and the park's marks are spent with it. Left standing, the
+    /// server's released-before-answer sentence for the superseded read
+    /// would keep the flag and stamp the page's own answer `reconciled`.
     fn page_asked(&mut self, key: &str) {
         *self.page_asks.entry(key.to_owned()).or_insert(0) += 1;
+        let took_catch_up =
+            self.held.get_mut(key).is_some_and(|watch| std::mem::take(&mut watch.catch_up));
+        if took_catch_up {
+            self.behind.remove(key);
+            self.catch_up_failed.remove(key);
+            self.withheld_snapshots.remove(key);
+        }
     }
 
     /// One whole answer for this seat has landed, so one page ask is served.
@@ -2391,6 +2406,12 @@ impl Bridge {
                 // says `reconciled`; an ask that died with the park would
                 // otherwise swallow it. The flag is spent here, and the
                 // park's mark with it - the record is current again.
+                //
+                // **A snapshot serving a page ask is the page's own answer**
+                // and must never wear the catch-up mark: a flag left pending
+                // must not stamp it `reconciled`, a landing the page did not
+                // ask the shell for. Read before the answer spends the ask.
+                let serves_page = state.page_asks.contains_key(&key);
                 let catch_up = state
                     .held
                     .get_mut(&key)
@@ -2441,7 +2462,7 @@ impl Bridge {
                 // the size and the parse travel beside the frame.
                 let mut frame = message;
                 if let Some(object) = frame.as_object_mut() {
-                    if catch_up {
+                    if catch_up && !serves_page {
                         object.insert("reconciled".to_owned(), json!(true));
                     }
                     if restarted {
@@ -4954,6 +4975,98 @@ mod tests {
             unreachable!("filtered to inbound");
         };
         assert_eq!(caught["reconciled"], json!(true), "the answer is still the catch-up");
+    }
+
+    /// **A page's own ask takes the catch-up over.** A catch-up read still in
+    /// flight when the page asks for the seat itself is superseded: the
+    /// page's read answers the record, so the catch-up flag and the park's
+    /// marks are spent with it. Left standing, the server's
+    /// released-before-answer sentence for the superseded read would keep the
+    /// flag and stamp the page's own answer `reconciled`.
+    #[tokio::test]
+    async fn a_page_ask_while_a_catch_up_read_is_out_lands_unmarked() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        // The answer above stamped the beat; a frame lands and the beat is
+        // driven by this script, so the next return is a catch-up read.
+        bridge.lock().catch_up_interval = Duration::ZERO;
+        sent(&bridge, context_usage(0.2));
+        drain(&mut rx);
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&heard, &seat()), 1, "precondition: the return read: {heard:?}");
+        let key = records::subject_key(&seat());
+        {
+            let state = bridge.lock();
+            assert!(
+                state.held.get(&key).is_some_and(|watch| watch.catch_up),
+                "precondition: the catch-up flag stands on the in-flight read",
+            );
+            assert!(state.behind.contains(&key), "precondition: the park marked the seat");
+        }
+
+        // The page asks for the seat itself while the catch-up read is out:
+        // the page's ask takes the park's catch-up and spends its marks.
+        bridge.refresh(&seat(), None);
+        {
+            let state = bridge.lock();
+            assert!(
+                !state.held.get(&key).is_some_and(|watch| watch.catch_up),
+                "the page's ask took the catch-up over",
+            );
+            assert!(!state.behind.contains(&key), "and spent the park's mark");
+            assert!(!state.catch_up_failed.contains(&key), "and any retry mark");
+            assert!(!state.withheld_snapshots.contains(&key), "and any withheld mark");
+            assert!(state.page_asks.contains_key(&key), "precondition: the page's ask is counted");
+        }
+
+        // The refresh released the shell's read; the server answers it with
+        // the bookkeeping sentence, which draws no refusal and queues no
+        // retry for the page's ask now on its way.
+        let id = bridge.lock().socket_id;
+        bridge.socket_event(
+            id,
+            SocketEvent::Refused { key: key.clone(), why: RELEASED_BEFORE_ANSWER.to_owned() },
+        );
+        let mut refused = false;
+        while let Ok(event) = rx.try_recv() {
+            refused |= matches!(event, ClientEvent::Refused { .. });
+        }
+        assert!(!refused, "the released sentence draws no refusal on the page");
+        assert!(
+            !bridge.lock().catch_up_failed.contains(&key),
+            "the page's ask is not owed a catch-up retry",
+        );
+
+        // The snapshot answering the page's ask lands as the page's own
+        // answer, not as the shell's catch-up.
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "context": { "percent": 0.2 } },
+                "conversation": { "turns": [], "cursor": "page" },
+            })),
+        );
+        let ClientEvent::Inbound(answer) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert!(
+            answer.get("reconciled").is_none(),
+            "the page's own answer is not stamped as the shell's catch-up: {answer}",
+        );
+        assert!(
+            !bridge.lock().held.get(&key).is_some_and(|watch| watch.catch_up),
+            "the catch-up flag is spent",
+        );
+        assert!(!bridge.lock().behind.contains(&key), "and the park's mark stays spent");
     }
 
     /// **A refused catch-up read is retried on the next visible beat.** Its
