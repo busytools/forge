@@ -32,11 +32,14 @@
 //! have carried. **Every other held seat is marked, not replayed**, and is
 //! handed the same two the moment `showing` names it: a reconcile that folded
 //! all of them at once is what froze a page holding fourteen seats nobody was
-//! looking at (#2944). A `chat_appended` update and a `seat_frames` repair
-//! answer are left out of the ring, because the record rebuilds both, and a
-//! numbered `update` envelope is held with its `seq` stripped: the first
-//! fresh beat after a park opens with `seat_anchors`, one watermark per held
-//! seat, so the page resumes without asking for the withheld stretch.
+//! looking at (#2944). A `chat_appended` update, a held seat's `snapshot`,
+//! and the record-rebuilt frames of a `seat_frames` repair answer are
+//! withheld from the ring, because the record rebuilds them; the answer's
+//! other frames park as unnumbered `update` frames (an unreadable answer
+//! parks with its `seq` stripped), and a numbered `update` envelope is held
+//! with its `seq` stripped: the first fresh beat after a park opens with
+//! `seat_anchors`, one watermark per held seat, so the page resumes without
+//! asking for the withheld stretch.
 //! **Nothing is re-read on a return**: every subject's
 //! changes arrived as frames while the socket stayed open, so the ring and
 //! the drawn seat's own record are the whole of what a park held back (rule
@@ -269,14 +272,15 @@ struct State {
     /// `connect`.
     generation: u64,
     greeting: Option<Value>,
-    /// When the page last heartbeated, and how many frames went unforwarded
-    /// while it was presumed parked. **Every frame the records do not rebuild
-    /// is HELD, not dropped** (rule 25): the ring carries a released seat, a
-    /// dock's ending, a dictation's close, a prompt's queued row and an error
-    /// across the spell, and the reconcile flushes it first. A seat's
-    /// `chat_appended` update and a `seat_frames` repair answer are left out:
-    /// the record's conversation rebuilds the chat, and the record the shell
-    /// folded rebuilds the repair.
+    /// When the page last heartbeated. **Every frame the records do not
+    /// rebuild is HELD, not dropped** (rule 25): the ring carries a released
+    /// seat, a dock's ending, a dictation's close, a prompt's queued row and
+    /// an error across the spell, and the reconcile flushes it first. A
+    /// `chat_appended` update, a held seat's `snapshot`, and the
+    /// record-rebuilt frames of a `seat_frames` repair answer are withheld
+    /// from the ring: the record rebuilds them. The answer's other frames park
+    /// as unnumbered `update` frames, and an unreadable answer parks with its
+    /// `seq` stripped.
     last_beat: Option<Instant>,
     /// Whether the page's last beat said it was drawing.
     ///
