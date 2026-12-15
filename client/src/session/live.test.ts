@@ -6085,6 +6085,126 @@ describe('the seat sequence', () => {
   });
 
   /**
+   * **A null-occupant anchor at a higher number makes the previous record
+   * stale.** Its frames are neither drawn onto the old record nor allowed to
+   * advance the sequence, and the fresh null-epoch record clears the stale
+   * mark so the next frame draws.
+   */
+  it('a null-occupant anchor freezes frames until the fresh null-epoch record lands', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        {
+          conversation: {
+            turns: [{ key: 'a', messages: [spoke('old row', 'ua')] }],
+            compaction_count: 0,
+          },
+          work: { branch: 'old' },
+        },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    paint();
+    expect(spoken(page), 'precondition: the old record drew').toEqual(['old row']);
+
+    page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: null, seq: 5 }] });
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('five', 'u5') } }, 5));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('seven', 'u7') } }, 7));
+    paint();
+    expect(spoken(page), 'a new-epoch frame drew onto the stale record').toEqual(['old row']);
+    expect(page.read().wire?.header.session_id, 'the old record was replaced early').toBe('A');
+    expect(connection.ranges, 'a stale frame opened a range ask').toEqual([]);
+
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        {
+          conversation: {
+            turns: [{ key: 'n', messages: [spoke('new row', 'un')] }],
+            compaction_count: 0,
+          },
+          work: { branch: 'new' },
+        },
+        { epoch: null, seq: 6 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.header.session_id, 'the null-epoch record did not land').toBeNull();
+    expect(page.read().wire?.work.branch).toBe('new');
+    expect(spoken(page), 'the fresh record did not replace the old one').toEqual(['new row']);
+
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
+    paint();
+    expect(spoken(page), 'the stale mark did not clear for the next frame').toEqual([
+      'new row',
+      'six',
+    ]);
+    expect(connection.ranges, 'the fresh record or its successor opened a range ask').toEqual([]);
+    page.stop();
+  });
+
+  /**
+   * **A fresh null-epoch snapshot is authority below the anchor floor too.**
+   * The shell's reconciled or restarted catch-up replaces the stale previous
+   * occupant record and clears the stale mark, letting the restarted count
+   * from one draw.
+   */
+  it('a fresh null-epoch snapshot clears the stale record below the anchor floor', () => {
+    for (const flag of ['reconciled', 'restarted'] as const) {
+      const flags = flag === 'reconciled' ? { reconciled: true } : { restarted: true };
+      const connection = drivable();
+      const page = watch(connection);
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          {
+            conversation: {
+              turns: [{ key: 'a', messages: [spoke('old row', 'ua')] }],
+              compaction_count: 0,
+            },
+            work: { branch: 'old' },
+          },
+          { epoch: 'A', seq: 1 },
+        ),
+      );
+      page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: null, seq: 5 }] });
+
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          {
+            conversation: {
+              turns: [{ key: 'n', messages: [spoke('new row', 'un')] }],
+              compaction_count: 0,
+            },
+            work: { branch: flag },
+          },
+          { epoch: null, seq: 1 },
+          flags,
+        ),
+      );
+      paint();
+      expect(
+        page.read().wire?.work.branch,
+        `${flag} null-epoch snapshot was not adopted`,
+      ).toBe(flag);
+      expect(page.read().wire?.header.session_id).toBeNull();
+      expect(spoken(page), `${flag} null-epoch snapshot did not replace the old record`).toEqual([
+        'new row',
+      ]);
+      page.land(
+        frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('new first', 'n1') } }, 1),
+      );
+      paint();
+      expect(spoken(page), `${flag} left the stale mark set`).toEqual(['new row', 'new first']);
+      expect(connection.ranges, `${flag} opened a range ask`).toEqual([]);
+      page.stop();
+    }
+  });
+
+  /**
    * **The sequence is frozen while the record is stale.** A new-epoch frame
    * arriving before the catch-up record opens no hole and advances nothing;
    * the record lands and the next frame draws on it.

@@ -729,4 +729,25 @@ describe('the stream gate', () => {
     expect(gate.inbound(update(10)), 'the refusal cleared the anchor').toHaveLength(1);
     expect(asked, 'the refusal opened a new ask').toEqual([{ from: 6, to: 8 }]);
   });
+
+  it('a null-occupant anchor anchors the followed seat and asks with a null epoch', () => {
+    const { gate, asked, epochs } = aGate();
+    expect(gate.inbound(anchors(null, 5)), 'the anchor passes through').toHaveLength(1);
+    expect(gate.inbound(update(5)), 'the anchored successor passes').toHaveLength(1);
+    expect(gate.inbound(update(7)), 'a frame above the anchored number is held').toHaveLength(0);
+    expect(asked, 'the hole above the anchored frame is asked for').toEqual([{ from: 6, to: 6 }]);
+    expect(epochs, 'the ask carries the null epoch').toEqual([null]);
+  });
+
+  it('a snapshot naming a previous occupant after a null anchor is dropped', () => {
+    const { gate, asked, epochs } = aGate();
+    gate.inbound(snap('A', 1));
+    gate.inbound(update(1));
+    gate.inbound(anchors(null, 5));
+    expect(gate.inbound(snap('A', 2)), 'the stale snapshot still passes through').toHaveLength(1);
+    expect(gate.inbound(update(5)), 'the null anchor kept its count').toHaveLength(1);
+    expect(gate.inbound(update(7)), 'a hole above the anchor is held').toHaveLength(0);
+    expect(asked, 'the stale snapshot opened an ask').toEqual([{ from: 6, to: 6 }]);
+    expect(epochs, 'the ask carries the null epoch').toEqual([null]);
+  });
 });
