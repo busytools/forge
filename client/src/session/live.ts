@@ -289,6 +289,16 @@ interface Seat {
    */
   seen: number;
   /**
+   * The newest numbered `chat_appended` the frozen-wire branch has noted on
+   * the repository strip, re-baselined with the stream.
+   *
+   * **While `wireStale`, record-backed `chat_appended` frames are frozen and
+   * never reach the normal `reach <= seat.lastSeq` guard**, so a duplicate
+   * numbered answer would note the strip twice for one event; this watermark
+   * notes each numbered event once, while unnumbered events still note.
+   */
+  repoEventThrough: number;
+  /**
    * `lastSeq` as it stood when the ask in flight went out.
    *
    * **What tells a stale answer from a counter that started over.** An answer
@@ -844,6 +854,7 @@ function createSeat(
     seen: 0,
     askedAt: 0,
     restartSeen: false,
+    repoEventThrough: 0,
     owed: [],
     repairHeld: [],
     end,
@@ -1089,6 +1100,7 @@ function createSeat(
     seat.heldMoments.length = 0;
     reportedMomentsOverflow = false;
     reportedTakesOverflow = false;
+    seat.repoEventThrough = seat.seen;
   }
 
   /**
@@ -1113,7 +1125,10 @@ function createSeat(
       seat.wireStale = false;
       // A fresh record landing retires a parked seal's restart witness: the
       // run it belonged to has been answered for.
-      if (adopted) seat.restartSeen = false;
+      if (adopted) {
+        seat.restartSeen = false;
+        seat.repoEventThrough = seat.seen;
+      }
       if (stale) {
         // **The takes and moments held while the record was stale replay
         // onto the fresh record in arrival order across both kinds.** Each
@@ -1698,6 +1713,7 @@ function createSeat(
         seat.seen = 0;
         seat.askedAt = 0;
         seat.restartSeen = false;
+        seat.repoEventThrough = seat.seen;
         seat.floor = null;
         seat.rangeAskBaseline = baseRangeAsks();
         // Frames held under the old run are not the restarted one's to draw.
@@ -1750,11 +1766,24 @@ function createSeat(
     // fanout independently, so nothing is dropped for them. Only
     // non-record-backed moments (`mcp_operation_error`) and variants this
     // client does not know are held for replay in `publish` (rule 25).
-    // Replacement frames were handled above.
+    // A numbered frozen `chat_appended` notes the repository strip at most
+    // once, through the per-seat `repoEventThrough` watermark. Replacement
+    // frames were handled above.
     const seq = typeof frame.seq === 'number' ? frame.seq : null;
     if (seat.wireStale) {
       if (name !== null && RECORD_BACKED.has(name)) {
-        if (name === 'chat_appended' && held !== null) noteRepositoryEvent(frame.update, held);
+        if (name === 'chat_appended' && held !== null) {
+          if (seq === null) {
+            noteRepositoryEvent(frame.update, held);
+          } else {
+            const eventSpan = typeof frame.span === 'number' && frame.span > 0 ? frame.span : 1;
+            const reach = seq + eventSpan - 1;
+            if (reach > seat.repoEventThrough) {
+              seat.repoEventThrough = reach;
+              noteRepositoryEvent(frame.update, held);
+            }
+          }
+        }
         return;
       }
       if (name !== null && (name === 'voice_audio' || RECORD_IGNORED.has(name))) {
@@ -1917,6 +1946,7 @@ function createSeat(
           // The anchor is the baseline the next answer is judged against:
           // frames before it are not news the answer was outrun by.
           seat.askedAt = seat.seen;
+          seat.repoEventThrough = seat.seen;
           break;
         }
         return;
@@ -2068,6 +2098,7 @@ function createSeat(
           seat.lastSeq = reach.seq === null ? 0 : reach.seq - 1;
           seat.seen = seat.lastSeq;
           seat.askedAt = seat.seen;
+          seat.repoEventThrough = seat.seen;
           seat.floor = reach.seq;
           seat.rangeAskBaseline = baseRangeAsks();
           seat.owed.length = 0;
@@ -2105,6 +2136,7 @@ function createSeat(
             }
             seat.restartSeen = false;
             seat.askedAt = seat.seen;
+            seat.repoEventThrough = seat.seen;
             seat.rangeAskBaseline = baseRangeAsks();
             seat.owed.length = 0;
             seat.repairHeld.length = 0;
@@ -2123,6 +2155,7 @@ function createSeat(
           seat.lastSeq = reach.seq === null ? 0 : reach.seq - 1;
           seat.seen = seat.lastSeq;
           seat.askedAt = seat.seen;
+          seat.repoEventThrough = seat.seen;
           seat.floor = null;
           seat.rangeAskBaseline = baseRangeAsks();
           // Old-epoch holds and holes answer for a stream that is gone.
@@ -2191,6 +2224,7 @@ function createSeat(
         }
         seat.restartSeen = false;
         seat.askedAt = seat.seen;
+        seat.repoEventThrough = seat.seen;
         answeredRead();
         return;
       }

@@ -7367,9 +7367,33 @@ describe('the seat sequence', () => {
       paint();
       page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }] });
       const note = vi.spyOn(git, 'note');
-      page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: event.msg } }, 5));
+      const frozen = frameOf({ chat_appended: { key: ORCHESTRATOR, msg: event.msg } }, 5);
+      page.land(frozen);
       expect(git.noteNow()?.line, 'the frozen repository event missed the strip').toBe(event.line);
       expect(note, 'the repository event was noted more than once').toHaveBeenCalledTimes(1);
+      // A duplicate numbered answer for the same range does not note again.
+      page.land(frozen);
+      expect(note, 'a duplicate numbered event was noted again').toHaveBeenCalledTimes(1);
+      // A later distinct numbered event still notes.
+      page.land(
+        frameOf(
+          {
+            chat_appended: {
+              key: ORCHESTRATOR,
+              msg: {
+                type: 'system',
+                subtype: 'vcs_state_changed',
+                kind: 'push',
+                branch: 'main',
+                uuid: 'v3',
+              },
+            },
+          },
+          6,
+        ),
+      );
+      expect(note, 'a later distinct numbered event was not noted').toHaveBeenCalledTimes(2);
+      expect(git.noteNow()?.line, 'the later event did not reach the strip').toBe('pushed main');
       page.land(
         snapshotOf(
           ORCHESTRATOR,
@@ -7381,7 +7405,7 @@ describe('the seat sequence', () => {
       expect(
         note,
         'replaying the fresh record noted the repository event again',
-      ).toHaveBeenCalledTimes(1);
+      ).toHaveBeenCalledTimes(2);
       note.mockRestore();
       page.stop();
     }
