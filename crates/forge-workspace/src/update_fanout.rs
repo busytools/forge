@@ -1005,7 +1005,7 @@ mod tests {
     /// **A voice clip rides unnumbered too.** Its order is its own inner
     /// clip `seq`, not the seat's record stream: an outer seat number would
     /// leave a hole any subscriber that missed the clip asks to repair, and
-    /// the clip (megabytes of PCM) would sit in the seat's ring.
+    /// the clip (large PCM buffers) would sit in the seat's ring.
     #[test]
     fn a_voice_clip_rides_unnumbered() {
         let fanout = UpdateFanout::default();
@@ -1026,10 +1026,18 @@ mod tests {
             None,
             "a voice clip is unnumbered on its seat's counter",
         );
+        {
+            let shared = fanout.shared.lock();
+            assert!(
+                !shared.rings.contains_key(&seat),
+                "the clip opened no ring entry for the seat",
+            );
+            assert_eq!(shared.oldest_kept(&seat), None, "nor has the seat a ring frame to name");
+        }
         assert_eq!(
-            fanout.shared.lock().oldest_kept(&seat),
-            None,
-            "nor is the clip in the seat's ring",
+            fanout.ring_bytes(&seat),
+            0,
+            "nor is the clip charged against the ring's byte ceiling",
         );
         assert!(
             fanout.frames_between(&seat, 1, 10).is_empty(),
@@ -1042,6 +1050,65 @@ mod tests {
             Some(1),
             "and the clip did not consume the seat's first number",
         );
+        assert!(
+            !fanout.frames_between(&seat, 1, 1).is_empty(),
+            "while the numbered frame after it is in the ring",
+        );
+    }
+
+    /// **A large clip is charged nothing and leaves no ring entry under a
+    /// small byte ceiling.** The clip is large enough to overrun the ceiling
+    /// on its own, while the numbered frame after it opens the ring with its
+    /// own bytes: the window must hold that frame and never the clip.
+    #[test]
+    fn a_large_voice_clip_is_uncharged_under_a_small_ring_ceiling() {
+        let fanout = UpdateFanout::default();
+        let mut rx = fanout.subscribe(SubscriberRole::Answering);
+        let seat = seat("orchestrator");
+        fanout.set_ring_cap_bytes(1_000);
+
+        assert!(
+            fanout.send(SessionUpdate::VoiceAudio {
+                key: seat.clone(),
+                seq: 1,
+                sample_rate: 24_000,
+                pcm: vec![7; 1 << 19],
+            }),
+            "a subscribed fan-out delivers",
+        );
+        assert_eq!(
+            next_seq(&mut rx, "clip"),
+            None,
+            "the large clip is unnumbered on its seat's counter",
+        );
+        assert_eq!(
+            fanout.ring_bytes(&seat),
+            0,
+            "the large clip is charged no bytes against the ring ceiling",
+        );
+        assert!(
+            !fanout.shared.lock().rings.contains_key(&seat),
+            "the large clip opens no ring entry for the seat",
+        );
+
+        assert!(fanout.send(a_turn_ends(&seat)), "a subscribed fan-out delivers");
+        assert_eq!(
+            next_seq(&mut rx, "seat"),
+            Some(1),
+            "the numbered frame after the clip takes the seat's first number",
+        );
+        assert!(
+            fanout.ring_bytes(&seat) > 0,
+            "and is charged against the ring ceiling: {} bytes",
+            fanout.ring_bytes(&seat),
+        );
+        let shared = fanout.shared.lock();
+        assert_eq!(
+            shared.rings.get(&seat).map(|ring| ring.len()),
+            Some(1),
+            "the ring holds the numbered frame alone",
+        );
+        assert_eq!(shared.oldest_kept(&seat), Some(1), "which is the oldest it has");
     }
 
     /// Two seats interleaved keep independent counters: a frame for another
