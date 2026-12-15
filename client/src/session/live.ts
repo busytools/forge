@@ -41,6 +41,7 @@ import { report, type Connection, type ConnectionStatus } from '../socket';
 import type { Store } from '../stores';
 import type { SessionSlot } from '../wire/types';
 import { applyTake, applyUpdate, isTakeUpdate, REPLACES, variantOf } from './apply';
+import { noteRangeAsk, rangeAsks } from './rangeAsk';
 import { cover as coverRanges, filled as fillRanges, type Range } from './stream';
 import { patchRecord, sessionFrom, type SessionRecord } from './wire';
 
@@ -233,15 +234,18 @@ interface Seat {
    */
   floor: number | null;
   /**
-   * Whether a range ask has gone out since the anchor or fresh answer that
-   * set `floor`.
+   * The shared range-ask count at the anchor or fresh answer that set `floor`
+   * (or at a numbered-seal restart), `0` before any.
    *
    * **A `seat_range` refusal arriving before any post-anchor ask answers an
    * ask from before the anchor** and is spent: it must not clear the floor,
-   * the owed ranges or the refusal mark, nor buy a read. Reset whenever the
-   * floor is set anew or cleared.
+   * the owed ranges or the refusal mark, nor buy a read. Both ordering layers
+   * ask on the same connection, so the shared count (`session/rangeAsk`) is
+   * what says whether an ask went out since this baseline. A raised floor
+   * keeps the baseline; clearing or re-establishing the floor captures it
+   * anew.
    */
-  rangeAskedSinceAnchor: boolean;
+  rangeAskBaseline: number;
   /**
    * The newest number this seat has SEEN, applied or held above a hole.
    *
@@ -596,6 +600,11 @@ function createSeat(
   // builds it for a session subject.
   const held = seatOfSubject(subject);
 
+  /** The shared count of range asks sent on this connection for this seat. */
+  function baseRangeAsks(): number {
+    return held === null ? 0 : rangeAsks(connection, held);
+  }
+
   /**
    * A page is showing this seat: nothing is asked for it.
    *
@@ -685,7 +694,7 @@ function createSeat(
     epoch: null,
     lastSeq: 0,
     floor: null,
-    rangeAskedSinceAnchor: false,
+    rangeAskBaseline: 0,
     seen: 0,
     askedAt: 0,
     owed: [],
@@ -1217,7 +1226,7 @@ function createSeat(
   function askRange(from: number, to: number): boolean {
     if (to < from || held === null) return false;
     const asked = connection.seatRange(held, seat.epoch, from, to);
-    if (asked) seat.rangeAskedSinceAnchor = true;
+    if (asked) noteRangeAsk(connection, held);
     return asked;
   }
 
@@ -1433,7 +1442,7 @@ function createSeat(
         seat.lastSeq = 0;
         seat.seen = 0;
         seat.floor = null;
-        seat.rangeAskedSinceAnchor = false;
+        seat.rangeAskBaseline = baseRangeAsks();
         // Frames held under the old run are not the restarted one's to draw.
         seat.repairHeld.length = 0;
         seat.owed.length = 0;
@@ -1599,7 +1608,7 @@ function createSeat(
           seat.repairHeld.length = 0;
           seat.epoch = anchor.session_id;
           seat.floor = anchor.seq;
-          seat.rangeAskedSinceAnchor = false;
+          seat.rangeAskBaseline = baseRangeAsks();
           seat.lastSeq = anchor.seq - 1;
           seat.seen = seat.lastSeq;
           break;
@@ -1654,16 +1663,22 @@ function createSeat(
         if (message.what === 'seat_range' && message.seat != null) {
           if (subjectKey({ session: message.seat }) !== key) return;
           // **A refusal that answers an ask from before the anchor is
-          // spent.** No range ask has gone out since the anchor, so the
-          // refusal does not clear the floor, the holds or the refusal mark,
-          // and buys no read.
-          if (seat.floor !== null && !seat.rangeAskedSinceAnchor) return;
+          // spent.** No range ask has gone out since the anchor - neither
+          // layer's - so the refusal does not clear the floor, the holds or
+          // the refusal mark, and buys no read.
+          if (
+            seat.floor !== null &&
+            held !== null &&
+            rangeAsks(connection, held) === seat.rangeAskBaseline
+          ) {
+            return;
+          }
           // The frames held above the hole belong to the epoch the refusal
           // just ended; the whole read that follows answers for the new one.
           seat.repairHeld.length = 0;
           seat.owed.length = 0;
           seat.floor = null;
-          seat.rangeAskedSinceAnchor = false;
+          seat.rangeAskBaseline = baseRangeAsks();
           // **One refusal burst buys one read.** Several asks in flight across
           // one occupant change all come back refused for the same epoch; the
           // read already on its way answers for the new one, and a latched
@@ -1736,7 +1751,7 @@ function createSeat(
           seat.lastSeq = reach.seq === null ? 0 : reach.seq - 1;
           seat.seen = seat.lastSeq;
           seat.floor = reach.seq;
-          seat.rangeAskedSinceAnchor = false;
+          seat.rangeAskBaseline = baseRangeAsks();
           seat.owed.length = 0;
           seat.repairHeld.length = 0;
           answeredRead();
@@ -1769,7 +1784,7 @@ function createSeat(
               seat.seen = seat.lastSeq;
               seat.floor = reach.seq;
             }
-            seat.rangeAskedSinceAnchor = false;
+            seat.rangeAskBaseline = baseRangeAsks();
             seat.owed.length = 0;
             seat.repairHeld.length = 0;
             answeredRead();
@@ -1785,7 +1800,7 @@ function createSeat(
           seat.lastSeq = reach.seq === null ? 0 : reach.seq - 1;
           seat.seen = seat.lastSeq;
           seat.floor = null;
-          seat.rangeAskedSinceAnchor = false;
+          seat.rangeAskBaseline = baseRangeAsks();
           // Old-epoch holds and holes answer for a stream that is gone.
           seat.owed.length = 0;
           seat.repairHeld.length = 0;

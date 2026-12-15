@@ -12,6 +12,7 @@
 
 import { READ_BOUND_MS, ReadBounds, SLOW_RETRY_MS } from './read-bound';
 import { refused } from './refusals';
+import { noteRangeAsk, rangeAsks as connectionRangeAsks } from './session/rangeAsk';
 import { StreamGate } from './session/stream';
 import {
   MORE_TURNS,
@@ -828,6 +829,8 @@ export function connect(
    * a seat has been let go.
    */
   let gate: StreamGate | null = null;
+  /** The connection object itself, for the shared range-ask count. */
+  let self: object | null = null;
   let status: ConnectionStatus = 'connecting';
   /**
    * When a frame last arrived, for the page's silence line.
@@ -1350,12 +1353,14 @@ export function connect(
       ask: (slot, epoch, from, to) => {
         if (!isOpen()) return false;
         sendNow({ kind: 'seat_range', slot, epoch, from, to });
+        if (self !== null) noteRangeAsk(self, slot);
         return true;
       },
       emit: (messages) => {
         for (const message of messages) deliver(message);
       },
       follows: (slot) => held.has(subjectKey({ session: slot })),
+      rangeAsks: (slot) => (self === null ? 0 : connectionRangeAsks(self, slot)),
     });
     gate = opened;
 
@@ -1854,7 +1859,7 @@ export function connect(
 
   open();
 
-  return {
+  const connection: Connection & BrowserWire & TerminalWire = {
     subscribe,
     unsubscribe,
     holds,
@@ -1967,6 +1972,7 @@ export function connect(
     },
     seatRange(slot, epoch, from, to) {
       if (!isOpen()) return false;
+      noteRangeAsk(this, slot);
       sendNow({ kind: 'seat_range', slot, epoch, from, to });
       return true;
     },
@@ -2038,4 +2044,6 @@ export function connect(
       current?.close();
     },
   };
+  self = connection;
+  return connection;
 }

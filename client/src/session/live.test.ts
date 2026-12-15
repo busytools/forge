@@ -43,7 +43,9 @@ import { Stores, type Store, type StoreState, type StoreValue } from '../stores'
 import { DEFAULT_SETTINGS, type SessionSlot } from '../wire/types';
 import { REPLACES } from './apply';
 import { clearReview, releaseSeat, rereadSeat, watchSession, type SessionRead } from './live';
+import { noteRangeAsk, rangeAsks } from './rangeAsk';
 import Session from './Session.svelte';
+import { StreamGate } from './stream';
 import Routes from './testing/Routes.svelte';
 
 // This is the one page mounted over a REAL connection, so it drives the
@@ -1947,6 +1949,46 @@ interface Driveable extends Omit<Connection, 'status'> {
 
 /** A seat the server holds no session for, worded as it words the refusal. */
 const NO_SESSION = 'forge holds no session for this seat';
+
+/**
+ * A stream gate wired over a driven connection the way both transports wire
+ * it: the gate's ask goes out through the connection's own `seatRange` and is
+ * counted in the shared range-ask registry, and its output lands on the
+ * connection's listeners.
+ */
+function gated(connection: Driveable): {
+  gate: StreamGate;
+  inbound: (message: ServerMessage) => void;
+} {
+  const gate = new StreamGate({
+    ask: (slot, epoch, from, to) => {
+      const sent = connection.seatRange(slot, epoch, from, to);
+      if (sent) noteRangeAsk(connection, slot);
+      return sent;
+    },
+    emit: (messages) => {
+      for (const message of messages) connection.land(message);
+    },
+    follows: () => true,
+    rangeAsks: (slot) => rangeAsks(connection, slot),
+  });
+  return {
+    gate,
+    inbound: (message) => {
+      for (const out of gate.inbound(message)) connection.land(out);
+    },
+  };
+}
+
+/** The server's refusal of a range ask, as the core words it. */
+function rangeRefusal(): ServerMessage {
+  return {
+    kind: 'error',
+    what: 'seat_range',
+    why: "the seat's occupant has changed since those numbers were minted",
+    seat: ORCHESTRATOR,
+  };
+}
 
 function drivable(
   refusedAtFirst = false,
@@ -5600,6 +5642,125 @@ describe('the seat sequence', () => {
     expect(connection.refreshes, 'the post-anchor refusal did not reread the seat').toHaveLength(
       refreshes + 1,
     );
+    page.stop();
+  });
+
+  /**
+   * **A range ask sent by either ordering layer counts for both.** The gate
+   * and the seat store each send `seat_range` on the same connection, so the
+   * refusal that follows an ask from one layer is current for the other too.
+   */
+  it('a range ask the gate sent makes a refusal current for the seat store', () => {
+    const connection = drivable();
+    const { gate, inbound } = gated(connection);
+    const page = watch(connection);
+    inbound(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'before' } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    inbound(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+    inbound({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
+    });
+    // The gate opens the hole above the anchor and sends its own ask.
+    inbound(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('nine', 'u9') } }, 9));
+    expect(connection.ranges, 'precondition: the gate asked for the hole').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'occ', from: 6, to: 8 },
+    ]);
+    const refreshes = connection.refreshes.length;
+    inbound(rangeRefusal());
+    expect(
+      connection.refreshes,
+      'the seat store ignored the refusal its own layer did not ask for',
+    ).toHaveLength(refreshes + 1);
+    expect(
+      gate.inbound(
+        frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('fifty', 'u50') } }, 50),
+      ),
+      'the gate kept the anchor the refusal answered',
+    ).toHaveLength(1);
+    page.stop();
+  });
+
+  it('a range ask the seat store sent makes a refusal current for the gate', () => {
+    const connection = drivable();
+    const { gate, inbound } = gated(connection);
+    const page = watch(connection);
+    inbound(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'before' } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    inbound({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
+    });
+    // Land a frame directly to the seat, bypassing the gate, so the seat
+    // store opens the hole and sends the only ask since the anchor.
+    connection.land(
+      frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('eight', 'u8') } }, 8),
+    );
+    expect(connection.ranges, 'precondition: the seat store asked for the hole').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'occ', from: 6, to: 7 },
+    ]);
+    const refreshes = connection.refreshes.length;
+    inbound(rangeRefusal());
+    expect(
+      connection.refreshes,
+      'the seat store ignored the refusal its own ask was answered by',
+    ).toHaveLength(refreshes + 1);
+    expect(
+      gate.inbound(
+        frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('fifty', 'u50') } }, 50),
+      ),
+      'the gate kept the anchor the refusal answered',
+    ).toHaveLength(1);
+    page.stop();
+  });
+
+  it('a refusal with no ask on either layer since the anchor stays spent', () => {
+    const connection = drivable();
+    const { gate, inbound } = gated(connection);
+    const page = watch(connection);
+    inbound(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'before' } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    inbound(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+    inbound({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
+    });
+    const refreshes = connection.refreshes.length;
+    inbound(rangeRefusal());
+    expect(connection.refreshes, 'the pre-anchor refusal bought a read').toHaveLength(refreshes);
+    // The gate kept the anchor: the successor passes and the next jump holds.
+    inbound(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
+    expect(
+      gate.inbound(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('eight', 'u8') } }, 8)),
+      'the spent refusal unanchored the gate',
+    ).toHaveLength(0);
+    expect(connection.ranges, 'the hole above the anchor was not asked exactly').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'occ', from: 7, to: 7 },
+    ]);
+    // The seat store kept its floor: a stale snapshot behind it is dropped.
+    inbound(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'stale' } },
+        { epoch: 'occ', seq: 2 },
+      ),
+    );
+    expect(page.read().wire?.work.branch, 'the stale snapshot rewound the seat').toBe('before');
     page.stop();
   });
 

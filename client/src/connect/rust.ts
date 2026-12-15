@@ -56,6 +56,7 @@ import {
 } from '../perf';
 import { READ_BOUND_MS, ReadBounds, SLOW_RETRY_MS } from '../read-bound';
 import { refused } from '../refusals';
+import { noteRangeAsk, rangeAsks as connectionRangeAsks } from '../session/rangeAsk';
 import { StreamGate } from '../session/stream';
 import {
   ANSWERS_THROUGH_A_REPLY,
@@ -735,6 +736,7 @@ class RustConnection implements Connection {
       for (const message of messages) this.deliver(message);
     },
     follows: (slot) => this.stores.get({ session: slot }) !== undefined,
+    rangeAsks: (slot) => connectionRangeAsks(this, slot),
   });
 
   private heard(message: ServerMessage): void {
@@ -1265,6 +1267,7 @@ class RustConnection implements Connection {
 
   seatRange(slot: SessionSlot, epoch: string | null, from: number, to: number): boolean {
     if (this.state !== 'open') return false;
+    noteRangeAsk(this, slot);
     void invoke('client_seat_range', { slot, epoch, from, to }).catch((why: unknown) => {
       report('a repair ask could not reach the shell', why);
     });

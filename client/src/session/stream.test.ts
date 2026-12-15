@@ -728,6 +728,60 @@ describe('the stream gate', () => {
     expect(asked, 'the stale refusal and snapshot opened a phantom ask').toEqual([]);
   });
 
+  it('a post-anchor ask seen by the shared count makes a refusal current', () => {
+    let count = 0;
+    const asked: { from: number; to: number }[] = [];
+    const gate = new StreamGate({
+      ask: (_slot, _epoch, from, to) => {
+        asked.push({ from, to });
+        return true;
+      },
+      emit: () => {},
+      follows: () => true,
+      rangeAsks: () => count,
+    });
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    gate.inbound(anchors('occ', 6));
+    // Another ordering layer asked after the anchor.
+    count += 1;
+    const refusal = {
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed",
+      seat: ORCHESTRATOR,
+    } as unknown as ServerMessage;
+    gate.inbound(refusal);
+    expect(gate.inbound(update(9)), 'the refusal cleared the anchor').toHaveLength(1);
+    expect(asked, 'the cleared seat asked for a range').toEqual([]);
+  });
+
+  it('a refusal whose shared count is unchanged since the anchor is spent', () => {
+    const asked: { from: number; to: number }[] = [];
+    const gate = new StreamGate({
+      ask: (_slot, _epoch, from, to) => {
+        asked.push({ from, to });
+        return true;
+      },
+      emit: () => {},
+      follows: () => true,
+      rangeAsks: () => 0,
+    });
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    gate.inbound(anchors('occ', 6));
+    const refusal = {
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed",
+      seat: ORCHESTRATOR,
+    } as unknown as ServerMessage;
+    gate.inbound(refusal);
+    expect(gate.inbound(update(6)), 'the anchor kept its count').toHaveLength(1);
+    expect(gate.inbound(update(8)), 'the hole above the anchor is held').toHaveLength(0);
+    expect(asked, 'the hole above the anchor was not asked exactly').toEqual([{ from: 7, to: 7 }]);
+  });
+
   it('a refusal after a post-anchor range ask still unanchors the seat', () => {
     const { gate, asked } = aGate();
     gate.inbound(snap('occ', 1));
