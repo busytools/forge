@@ -275,6 +275,13 @@ export class StreamGate {
           state.floor = seq;
           return [message];
         }
+        // **A snapshot naming another occupant than the active anchor epoch
+        // predates the anchor** and cannot revert it: the shell's anchor
+        // names the epoch whose stream the record stands on now. Keep the
+        // anchor and pass the answer through without adopting it.
+        if (state.floor !== null && occupant !== state.epoch) {
+          return [message];
+        }
         if (occupant !== null && occupant !== state.epoch) {
           // A new occupant counts from 1 again, hold and all.
           this.clear(state);

@@ -675,4 +675,17 @@ describe('the stream gate', () => {
     expect(gate.inbound(update(1)), 'the restarted run counts from one').toHaveLength(1);
     expect(asked, 'the fresh answer is authority, not a hole').toEqual([]);
   });
+
+  it('an anchor keeps its epoch against a stale snapshot of the previous occupant', () => {
+    const { gate, asked, epochs } = aGate();
+    gate.inbound(snap('A', 1));
+    gate.inbound(update(1));
+    gate.inbound(anchors('B', 5));
+    expect(gate.inbound(snap('A', 2)), 'the stale snapshot still passes through').toHaveLength(1);
+    expect(gate.inbound(update(5)), 'the anchored epoch continues').toHaveLength(1);
+    expect(asked, 'the stale snapshot opened an ask or reverted the epoch').toEqual([]);
+    expect(gate.inbound(update(7)), 'a hole above the anchor is held').toHaveLength(0);
+    expect(asked, 'the hole is asked for under the anchored epoch').toEqual([{ from: 6, to: 6 }]);
+    expect(epochs, 'the ask carries the anchor occupant').toEqual(['B']);
+  });
 });

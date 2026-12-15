@@ -1657,6 +1657,21 @@ function createSeat(
           answeredRead();
           return;
         }
+        // **A snapshot naming another occupant than an active anchor or a
+        // stale record predates it.** The anchor moved the seat to the new
+        // epoch; an answer for the previous occupant cannot revert it, and
+        // the catch-up record settles the new one. Drop the answer.
+        if (reach.epoch !== seat.epoch && (seat.floor !== null || seat.wireStale)) {
+          if (
+            !seat.wireStale &&
+            seat.wire !== null &&
+            seat.wire.header.session_id === reach.epoch
+          ) {
+            absorbReadOnly();
+          }
+          serveWanted();
+          return;
+        }
         // **An occupant change is a wipe, not a merge.** A `/new` or a
         // `/resume` starts the seat's count again at 1, so a frame this record
         // holds numbers belongs to a stream that is gone - and the answer is

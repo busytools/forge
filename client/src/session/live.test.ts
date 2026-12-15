@@ -5865,6 +5865,60 @@ describe('the seat sequence', () => {
       page.stop();
     }
   });
+
+  /**
+   * **A snapshot of the previous occupant behind an epoch-changing anchor is
+   * dropped.** Taking it would revert the epoch and merge the old record back
+   * over the anchored seat.
+   */
+  it('drops a snapshot of the previous occupant after an epoch-changing anchor', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'old' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('old row', 'u1') } }, 1));
+    paint();
+    expect(spoken(page), 'precondition: the old record drew').toEqual(['old row']);
+
+    page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }] });
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'stale' } },
+        { epoch: 'A', seq: 2 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the stale snapshot replaced the old record').toBe('old');
+    expect(spoken(page), 'the stale snapshot changed the conversation').toEqual(['old row']);
+
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        {
+          conversation: {
+            turns: [{ key: 'b', messages: [spoke('new row', 'ub')] }],
+            compaction_count: 0,
+          },
+          work: { branch: 'new' },
+        },
+        { epoch: 'B', seq: 6 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.header.session_id, 'the new epoch record did not land').toBe('B');
+    expect(page.read().wire?.work.branch).toBe('new');
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('new six', 'u6') } }, 6));
+    paint();
+    expect(spoken(page), 'the new epoch rows are drawn').toEqual(['new row', 'new six']);
+    expect(connection.ranges, 'the stale snapshot opened a range ask').toEqual([]);
+    page.stop();
+  });
 });
 
 describe('the review read', () => {
