@@ -158,6 +158,18 @@ interface StreamState {
    * `seenThrough` resets and so cannot.
    */
   framesSeen: number;
+  /**
+   * `framesSeen` at the last (re)baseline of the run, or `0` before any.
+   *
+   * **What says whether frames moved since the anchor or ask.** A
+   * same-epoch `restarted` answer is fresh only while no frame has been
+   * delivered since the baseline and the anchored expectation has not passed
+   * it. Set by `clear` (fresh admission, numbered seal, seat anchor,
+   * occupant wipe, refusal, release), when a settled snapshot is adopted,
+   * and when a snapshot anchors a previously unanchored seat; a snapshot
+   * dropped as stale or behind the floor leaves it alone.
+   */
+  framesAtBaseline: number;
   /** Update frames seen but not yet deliverable, in arrival order. */
   waiting: Frame[];
   /** Repaired frames received but not yet delivered, in arrival order. */
@@ -211,6 +223,7 @@ function stateOf(streams: Map<string, StreamState>, key: string): StreamState {
       askedAt: [],
       generation: 0,
       framesSeen: 0,
+      framesAtBaseline: 0,
       waiting: [],
       repairs: [],
       origin: null,
@@ -313,12 +326,16 @@ export class StreamGate {
         const markCurrent =
           mark === undefined || (mark.generation === askedIn && mark.frames === state.framesSeen);
         // **A same-epoch restarted answer is fresh only while frames have
-        // not already been delivered past it.** The shell marks a snapshot
-        // restarted after an explicit run reset in the folded record, but a
-        // stale answer can carry the mark too; adopting one the frames
-        // outran rewinds the count onto numbers the readers hold. A seq-less
-        // parked seal announced the reset the anchored run missed.
-        const outrun = seq !== null && state.expecting > seq;
+        // not moved since the baseline and outrun it.** The shell marks a
+        // snapshot restarted after an explicit run reset in the folded
+        // record, but a stale answer can carry the mark too; adopting one
+        // the frames outran rewinds the count onto numbers the readers hold.
+        // A seq-less parked seal announced the reset the anchored run missed.
+        // **Frames since the baseline, not the anchor floor alone**, say the
+        // frames moved: an anchor's floor already sits past a lower restarted
+        // answer even when nothing arrived after the anchor.
+        const outrun =
+          state.framesSeen > state.framesAtBaseline && seq !== null && state.expecting > seq;
         const fresh =
           reconciled ||
           (restarted &&
@@ -330,7 +347,7 @@ export class StreamGate {
           // explicit run reset (a pending `connected`/`session_replaced`
           // seal or an epoch change between snapshots). Whatever this gate
           // has seen for the seat, the answer says where the stream stands
-          // now.
+          // now: `clear` re-baselines `framesSeen` alongside the run.
           this.clear(state);
           state.anchored = true;
           state.epoch = occupant;
@@ -377,18 +394,21 @@ export class StreamGate {
           const judged = !wasAnchored || markCurrent;
           const behindAnchor = mark === undefined && state.floor !== null && seq < state.floor;
           // **A restarted snapshot the frames outran yields to the stale
-          // judgement** instead of rewinding the count.
-          const restartedOutrun = restarted && seq !== null && state.expecting > seq;
+          // judgement** instead of rewinding the count: the same
+          // baseline-relative outrun the fresh test uses.
+          const restartedOutrun = restarted && outrun;
           if (judged && !behindAnchor && !restartedOutrun) {
             state.expecting = seq;
             state.seenThrough = seq - 1;
             if (state.floor !== null && seq > state.floor) state.floor = seq;
+            state.framesAtBaseline = state.framesSeen;
           }
         }
         // **The snapshot is the anchor**, set only after the adoption or
         // wipe decision above: an answer refused by its ask mark must not
         // leave the seat anchored at expecting 1, which would open a phantom
         // 1..seq-1 ask on the next frame.
+        if (!wasAnchored) state.framesAtBaseline = state.framesSeen;
         state.anchored = true;
         return [message];
       }
@@ -765,6 +785,7 @@ export class StreamGate {
     state.restartSeen = false;
     state.askedSinceAnchor = false;
     state.rangeAskBaseline = null;
+    state.framesAtBaseline = state.framesSeen;
     // **The marks stay, and the generation moves past them.** An answer to
     // an ask sent before the reset is still on the wire, and it must be
     // refused rather than taken for the first anchor.

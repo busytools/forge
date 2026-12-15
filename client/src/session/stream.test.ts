@@ -695,7 +695,64 @@ describe('the stream gate', () => {
       'the fresh answer passes through',
     ).toHaveLength(1);
     expect(gate.inbound(update(1)), 'the restarted run counts from one').toHaveLength(1);
-    expect(asked, 'the fresh answer is authority, not a hole').toEqual([]);
+    expect(gate.inbound(update(3)), 'a hole in the restarted run is held').toHaveLength(0);
+    expect(asked, 'the hole is asked over the restarted count').toEqual([{ from: 2, to: 2 }]);
+  });
+
+  it('a restarted snapshot below the anchor floor with no frames since adopts fresh', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(anchors('occ', 6));
+    expect(
+      gate.inbound(snap('occ', 1, { restarted: true })),
+      'the restarted answer passes through',
+    ).toHaveLength(1);
+    expect(gate.inbound(update(2)), 'a frame above the restarted count is held').toHaveLength(0);
+    expect(asked, 'the hole from one is asked for').toEqual([{ from: 1, to: 1 }]);
+    const released = gate.inbound(update(1));
+    expect(released, 'the frame at one delivers and releases the held successor').toHaveLength(2);
+    expect(released.map((m) => (m as { seq: number }).seq)).toEqual([1, 2]);
+    expect(asked, 'filling the hole opened no new ask').toEqual([{ from: 1, to: 1 }]);
+  });
+
+  it('a restarted snapshot the frames outran behind an anchor is dropped', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(anchors('occ', 6));
+    gate.inbound(update(6));
+    gate.inbound(update(7));
+    expect(
+      gate.inbound(snap('occ', 6, { restarted: true })),
+      'the outrun restarted answer passes through',
+    ).toHaveLength(1);
+    expect(gate.inbound(update(8)), 'the successor passes').toHaveLength(1);
+    expect(asked, 'the outrun restarted answer opened a phantom ask').toEqual([]);
+  });
+
+  it('a seq-less parked seal lets a restarted snapshot adopt after frames were delivered', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(anchors('occ', 6));
+    gate.inbound(seqlessSeal('connected', 'occ'));
+    gate.inbound(update(6));
+    gate.inbound(update(7));
+    expect(
+      gate.inbound(snap('occ', 1, { restarted: true })),
+      'the restarted answer passes through',
+    ).toHaveLength(1);
+    expect(gate.inbound(update(1)), 'the restarted run counts from one').toHaveLength(1);
+    expect(gate.inbound(update(3)), 'a hole in the restarted run is held').toHaveLength(0);
+    expect(asked, 'the hole is asked over the restarted count').toEqual([{ from: 2, to: 2 }]);
+  });
+
+  it('a same-epoch restarted snapshot below the delivered count stays stale', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(anchors('occ', 6));
+    gate.inbound(update(6));
+    gate.inbound(update(7));
+    expect(
+      gate.inbound(snap('occ', 2, { restarted: true })),
+      'the rewound restarted answer passes through',
+    ).toHaveLength(1);
+    expect(gate.inbound(update(8)), 'the successor passes').toHaveLength(1);
+    expect(asked, 'the stale restarted answer asked for rewound numbers').toEqual([]);
   });
 
   it('a same-epoch restarted snapshot the frames outran does not rewind the stream', () => {
