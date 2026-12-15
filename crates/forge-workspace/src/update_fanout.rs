@@ -23,6 +23,13 @@ use crate::protocol::SessionUpdate;
 #[derive(Clone, Debug)]
 pub struct SeatUpdate {
     pub seq: Option<u64>,
+    /// The epoch of the seat's stream this frame was minted in.
+    ///
+    /// Bumped each time a `Connected` or `SessionReplaced` seal opens a new
+    /// run, at the mint, so a frame identifies its own epoch rather than a
+    /// reader inferring one from the seals it happened to observe. `0` for a
+    /// frame belonging to no seat and for a take's frames.
+    pub epoch: u64,
     /// **Shared rather than owned, so one delivery is one pointer.** A frame
     /// goes to every subscriber of the fleet, and each of them filters it
     /// afterwards - so a deep clone per subscriber paid for a payload most of
@@ -211,6 +218,11 @@ struct Shared {
     /// **Per seat, keyed by the frame's own slot**, so a frame for one seat
     /// can neither advance another's counter nor leave a hole in it.
     sequences: HashMap<SessionSlot, u64>,
+    /// Each seat's stream epoch: bumped at every `Connected` or
+    /// `SessionReplaced` mint, so the seal frame and the frames after it carry
+    /// the new epoch and every frame before carries the old one. Never reset:
+    /// an epoch names one stream's run even after its ring is evicted.
+    epochs: HashMap<SessionSlot, u64>,
     /// The newest frames each seat's stream has emitted, oldest first, for a
     /// client that read a gap in the numbers and asks for what it missed.
     ///
@@ -268,6 +280,7 @@ impl Default for Shared {
         Self {
             subscribers: Vec::new(),
             sequences: HashMap::new(),
+            epochs: HashMap::new(),
             rings: HashMap::new(),
             ring_bytes: HashMap::new(),
             unringed: HashMap::new(),
@@ -303,17 +316,25 @@ impl Shared {
         // the seat's ring for a repair to hand to a connection that did not
         // start the take. [`SessionUpdate::is_take`] is the one list.
         if update.is_take() {
-            return SeatUpdate { seq: None, update: Arc::new(update) };
+            return SeatUpdate { seq: None, epoch: 0, update: Arc::new(update) };
         }
         let Some(slot) = update.slot().cloned() else {
-            return SeatUpdate { seq: None, update: Arc::new(update) };
+            return SeatUpdate { seq: None, epoch: 0, update: Arc::new(update) };
         };
         let seq = self.next_seq(&slot);
         let epoch_frame = !ringed(&update);
-        if matches!(
+        let opening_epoch = matches!(
             &update,
             SessionUpdate::Connected { .. } | SessionUpdate::SessionReplaced { .. }
-        ) {
+        );
+        let epoch = {
+            let current = self.epochs.entry(slot.clone()).or_insert(0);
+            if opening_epoch {
+                *current = current.saturating_add(1);
+            }
+            *current
+        };
+        if opening_epoch {
             self.sequences.remove(&slot);
             // **A new occupant starts counting again**, so the frames before
             // it belong to a stream no client holds any more - and a repair
@@ -370,7 +391,7 @@ impl Shared {
                 self.compaction_seqs.entry(slot.clone()).or_default().push(seq);
             }
         }
-        let frame = SeatUpdate { seq: Some(seq), update: Arc::new(update) };
+        let frame = SeatUpdate { seq: Some(seq), epoch, update: Arc::new(update) };
         if !epoch_frame {
             let ring = self.rings.entry(slot.clone()).or_default();
             ring.push_back(Kept { frame: frame.clone(), bytes: charge });
@@ -636,7 +657,11 @@ impl UpdateFanout {
         shared.subscribers.retain(|subscriber| {
             let live = subscriber
                 .tx
-                .send(SeatUpdate { seq: update.seq, update: Arc::clone(&update.update) })
+                .send(SeatUpdate {
+                    seq: update.seq,
+                    epoch: update.epoch,
+                    update: Arc::clone(&update.update),
+                })
                 .is_ok();
             took_it |= live && counts(subscriber.role);
             live

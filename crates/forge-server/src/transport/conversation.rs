@@ -38,6 +38,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
+use axum::extract::ws::Message as WsMessage;
 use forge_primitives::{Message, SessionSlot};
 // The window this copy is kept in. The fan-out's ring is sized from the same
 // caps, because a ring exists to fill a copy that is behind; the ceilings' why,
@@ -51,6 +52,23 @@ use forge_workspace::{TurnLiveness, liveness_of};
 
 use crate::SessionUpdate;
 use crate::transcript::Rendered;
+
+/// Where one turn-end frame's settled span sits, in the conversation's own
+/// message numbering (`dropped + index`).
+#[derive(Clone, Copy)]
+struct TurnEndMark {
+    seq: u64,
+    from: usize,
+    to: usize,
+}
+
+/// How many turn-end spans a copy remembers. A connection lagging a few
+/// frames behind the fold still finds its own frame's span; an older one
+/// keeps its live frames and recovers on a reconnect snapshot or a later
+/// reader page (the newest-page `more` the client used to pull at each turn
+/// end is gone). The bound is best-effort: past it a delta is skipped and
+/// logged rather than rebuilt from the transcript.
+const TURN_END_MARKS: usize = 8;
 
 /// One seat's conversation: the messages, where its turns sit and how many
 /// times it has compacted.
@@ -148,6 +166,26 @@ pub struct Conversation {
     /// **It never crosses a turn.** A `Result` closes the turn it belonged to,
     /// and a frame that opens a turn starts the next one with nothing carried.
     dropped_thinking: i64,
+    /// The newest turn-end spans this copy applied, by the frame's seq.
+    ///
+    /// **Keyed by seq, not one running cursor**: the socket's fold and every
+    /// connection read the same update stream, so the fold can be a few frames
+    /// ahead of a connection handling a turn-end update; a single running span
+    /// would already name a later turn end's span.
+    turn_ends: std::collections::VecDeque<TurnEndMark>,
+    /// The absolute position the next turn-end span starts from: where the
+    /// last recorded turn end sat (or the seed's end).
+    settled_to: usize,
+    /// The stream epoch this copy reflects: the epoch stamped on the seal that
+    /// reseeded it (or the seat's current epoch when a fresh copy is
+    /// installed), so a settled-turn build validates the span it reads
+    /// against the epoch its turn-end frame was minted in.
+    stream_epoch: u64,
+    /// This copy's generation. A fresh copy takes the seat's next generation
+    /// and a reseed bumps it; a settled-turn snapshot captures it with the
+    /// rows, and the cache refuses a write whose generation is no longer the
+    /// seat's.
+    generation: u64,
 }
 
 impl Conversation {
@@ -183,6 +221,7 @@ impl Conversation {
         }
         let (window, shed) = Window::tail_of(&blocks);
         let dropped = carried.saturating_add(shed.frames);
+        let settled_to = dropped.saturating_add(window.len());
         Self {
             window,
             rendered: Rendered { turns: Vec::new(), endings: HashMap::new() },
@@ -198,6 +237,10 @@ impl Conversation {
             // A settled turn still draws its report, so a seed keeps the debt
             // its own cut produced whether or not the turn is still open.
             dropped_thinking: shed.thinking,
+            turn_ends: std::collections::VecDeque::new(),
+            settled_to,
+            stream_epoch: 0,
+            generation: 0,
         }
     }
 
@@ -229,6 +272,7 @@ impl Conversation {
     pub fn tail() -> Self {
         let mut conversation = Self::empty();
         conversation.dropped = 1;
+        conversation.settled_to = conversation.dropped.saturating_add(conversation.window.len());
         conversation
     }
 
@@ -298,6 +342,8 @@ impl Conversation {
         self.rendered.turns.clear();
         self.rendered.endings.clear();
         self.dropped = carried.saturating_add(shed.frames);
+        self.settled_to = self.dropped.saturating_add(self.window.len());
+        self.turn_ends.clear();
         // A frame whose id is no longer held cannot be met again, so the set
         // that answers "did forge forge this" holds only what the seat keeps.
         self.forged.retain(|id| self.window.messages().iter().any(|m| frame_id(m) == Some(id)));
@@ -460,6 +506,49 @@ impl Conversation {
     pub fn bytes(&self) -> usize {
         self.window.bytes()
     }
+
+    /// The stream epoch this copy reflects.
+    pub fn stream_epoch(&self) -> u64 {
+        self.stream_epoch
+    }
+
+    /// This copy's generation.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Set the stream epoch and generation a fresh or reseeded copy takes.
+    pub(crate) fn set_copy_state(&mut self, stream_epoch: u64, generation: u64) {
+        self.stream_epoch = stream_epoch;
+        self.generation = generation;
+    }
+
+    /// Move this copy to the stream epoch a frame of its seat carried.
+    pub(crate) fn set_stream_epoch(&mut self, stream_epoch: u64) {
+        self.stream_epoch = stream_epoch;
+    }
+
+    /// Record the span a turn-end frame settled and move the next start
+    /// past it. A seq that does not advance past the newest recorded mark is
+    /// a replay (or an evicted older seq replayed) and changes nothing.
+    pub fn note_turn_end(&mut self, seq: u64) {
+        if self.turn_ends.back().is_some_and(|last| seq <= last.seq) {
+            return;
+        }
+        let to = self.dropped.saturating_add(self.window.len());
+        let from = self.settled_to.min(to);
+        self.turn_ends.push_back(TurnEndMark { seq, from, to });
+        if self.turn_ends.len() > TURN_END_MARKS {
+            self.turn_ends.pop_front();
+        }
+        self.settled_to = to;
+    }
+
+    /// The absolute span a turn-end frame settled, once this copy applied
+    /// that frame.
+    pub fn turn_end_span(&self, seq: u64) -> Option<(usize, usize)> {
+        self.turn_ends.iter().rev().find(|mark| mark.seq == seq).map(|mark| (mark.from, mark.to))
+    }
 }
 
 /// The id a frame carries, for the frames that carry one.
@@ -604,6 +693,12 @@ pub struct Held {
     /// **A monotonic counter rather than a clock**, so two seats touched in
     /// the same instant still order. The counter lives on [`Conversations`].
     last_touch: std::sync::atomic::AtomicU64,
+    /// The stream epoch this copy reflects, **readable without the fold
+    /// lock**, so a settled-turn build's catch-up can check it on the runtime
+    /// worker without waiting on the fold condvar. It moves under the same
+    /// lock as the conversation's own `stream_epoch` so the two never
+    /// disagree about which epoch the copy's rows belong to.
+    stream_epoch: std::sync::atomic::AtomicU64,
     /// The occupant this copy belongs to, **readable without the fold lock**.
     ///
     /// A reader deciding whether a held copy is the seat's must not queue
@@ -624,15 +719,29 @@ impl Held {
     pub fn new(conversation: Conversation) -> Self {
         let bytes = conversation.bytes();
         let occupant = conversation.occupant().cloned();
+        let stream_epoch = conversation.stream_epoch();
         Self {
             conversation: Mutex::new(conversation),
             folded: Condvar::new(),
             bytes: std::sync::atomic::AtomicUsize::new(bytes),
             last_touch: std::sync::atomic::AtomicU64::new(0),
+            stream_epoch: std::sync::atomic::AtomicU64::new(stream_epoch),
             occupant: std::sync::RwLock::new(occupant),
             #[cfg(any(test, feature = "testing"))]
             locks_taken: std::sync::atomic::AtomicU64::new(0),
         }
+    }
+
+    /// The stream epoch this copy reflects, read without the fold lock.
+    pub(crate) fn stream_epoch(&self) -> u64 {
+        self.stream_epoch.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Move the copy's stream epoch and its lock-free mirror together. The
+    /// caller holds the fold lock through `conversation`.
+    fn move_stream_epoch(&self, conversation: &mut Conversation, epoch: u64) {
+        conversation.set_stream_epoch(epoch);
+        self.stream_epoch.store(epoch, std::sync::atomic::Ordering::Release);
     }
 
     /// How many readers have taken this copy's lock. Test-only.
@@ -829,6 +938,203 @@ impl Drop for Folding<'_> {
     }
 }
 
+/// How many built settled-turn deltas are shared across connections.
+///
+/// **Outside `[server] conversation_memory_budget_bytes`.** The cache holds
+/// at most this many encoded `SettledTurns` frames; each entry's turns obey
+/// `[server] more_page_cap_kb` (the sum of the served `TurnWire` bytes; the
+/// whole turn end when that is 0), and the encoded `SettledTurns` frame adds
+/// the JSON envelope overhead around those turns; a single frame over the
+/// budget is still served because the builder keeps at least one. So the
+/// entry count is its own bound rather than part of the conversation budget;
+/// `configuration.md` documents the two together.
+const SETTLED_DELTA_CACHE: usize = 8;
+
+/// The key of one built settled-turn delta: everything the frame is a pure
+/// function of.
+///
+/// The budget and cap are part of it so a subscriber under a reloaded setting
+/// gets its own frame rather than one built for the previous caps; the epoch
+/// and occupant keep a reused seq on a new stream run from matching the
+/// previous run's frame.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct SettledDeltaKey {
+    slot: SessionSlot,
+    seq: u64,
+    epoch: u64,
+    occupant: Option<forge_primitives::SessionId>,
+    budget: usize,
+    cap: usize,
+}
+
+impl SettledDeltaKey {
+    pub(crate) fn new(
+        slot: &SessionSlot,
+        seq: u64,
+        epoch: u64,
+        occupant: Option<&forge_primitives::SessionId>,
+        budget: usize,
+        cap: usize,
+    ) -> Self {
+        Self { slot: slot.clone(), seq, epoch, occupant: occupant.cloned(), budget, cap }
+    }
+}
+
+/// One built `SettledTurns` frame, shared between connections subscribed to
+/// the same seat's turn end.
+///
+/// **Encoded once per wire form a connection asks for.** The serialised text
+/// is kept with a lazily filled frame for each `deflate` flag, so the second
+/// subscriber clones cheap bytes rather than re-encoding or re-compressing
+/// the delta.
+pub(crate) struct SettledFrames {
+    text: Arc<str>,
+    plain: std::sync::OnceLock<WsMessage>,
+    deflated: std::sync::OnceLock<WsMessage>,
+}
+
+impl SettledFrames {
+    pub(crate) fn new(text: Arc<str>) -> Self {
+        Self { text, plain: std::sync::OnceLock::new(), deflated: std::sync::OnceLock::new() }
+    }
+
+    /// The serialised `SettledTurns` JSON body.
+    pub(crate) fn text(&self) -> Arc<str> {
+        Arc::clone(&self.text)
+    }
+
+    /// The encoded frame for this wire form, when one connection already
+    /// built it.
+    pub(crate) fn cached(&self, deflate: bool) -> Option<WsMessage> {
+        let cell = if deflate { &self.deflated } else { &self.plain };
+        cell.get().cloned()
+    }
+
+    /// Keep one connection's encoded frame for the next subscriber in the
+    /// same wire form.
+    pub(crate) fn remember(&self, deflate: bool, frame: WsMessage) {
+        let cell = if deflate { &self.deflated } else { &self.plain };
+        let _ = cell.set(frame);
+    }
+}
+
+/// One cached settled-turn delta: its key, the copy generation it was built
+/// under, and the shared frames, or `None` when the span settled nothing.
+struct SettledDeltaEntry {
+    key: SettledDeltaKey,
+    /// The copy generation the delta was built under. A write whose
+    /// generation is no longer the seat's is refused, and an entry built for
+    /// an older copy is dropped when an outcome is rejected as stale.
+    generation: u64,
+    /// The serialised frame and its per-wire-form encoding, or `None` when
+    /// the span settled nothing.
+    frames: Option<Arc<SettledFrames>>,
+}
+
+impl SettledDeltaEntry {
+    fn matches(&self, key: &SettledDeltaKey) -> bool {
+        self.key == *key
+    }
+}
+
+/// What the settled-delta cache answered for one turn end.
+pub(crate) enum SettledDeltaLookup {
+    /// Nothing cached for this key.
+    Miss,
+    /// The span settled nothing, so no frame is sent.
+    Nothing,
+    /// The serialised `SettledTurns` frame, in each wire form it has been
+    /// encoded for.
+    Frame(Arc<SettledFrames>),
+}
+
+/// One settled-turn delta build in flight, so a second connection asking for
+/// the same key waits for the first build's result rather than building the
+/// same frame again.
+pub(crate) struct SettledFlight {
+    done: tokio::sync::watch::Sender<bool>,
+    /// How many callers are parked on this flight; test-only observation of
+    /// the single-flight path.
+    #[cfg(any(test, feature = "testing"))]
+    waiters: std::sync::atomic::AtomicUsize,
+}
+
+impl SettledFlight {
+    fn new() -> Self {
+        let (done, _) = tokio::sync::watch::channel(false);
+        Self {
+            done,
+            #[cfg(any(test, feature = "testing"))]
+            waiters: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    /// Wait, up to `within`, for the owning build to release its claim.
+    pub(crate) async fn wait(&self, within: std::time::Duration) {
+        #[cfg(any(test, feature = "testing"))]
+        self.waiters.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let mut done = self.done.subscribe();
+        if !*done.borrow() {
+            let _ = tokio::time::timeout(within, done.changed()).await;
+        }
+        #[cfg(any(test, feature = "testing"))]
+        self.waiters.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    #[cfg(any(test, feature = "testing"))]
+    fn waiting(&self) -> usize {
+        self.waiters.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+/// The claim one caller took on a settled delta's build.
+pub(crate) enum SettledDeltaClaim {
+    /// The key was already cached; nothing to build.
+    Cached(SettledDeltaLookup),
+    /// The caller owns the build. Hold the guard until the outcome is cached
+    /// (or the build gives up), so the claim is released however it ends.
+    Owner(SettledFlightGuard),
+    /// Another connection is building this key; wait on the flight and look
+    /// the cache up again.
+    Wait(Arc<SettledFlight>),
+}
+
+/// The guard that releases an owned build claim however the build ended,
+/// including a panic.
+pub(crate) struct SettledFlightGuard {
+    cache: Arc<Mutex<SettledDeltaCache>>,
+    key: SettledDeltaKey,
+    flight: Arc<SettledFlight>,
+}
+
+impl Drop for SettledFlightGuard {
+    fn drop(&mut self) {
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if cache.flights.get(&self.key).is_some_and(|held| Arc::ptr_eq(held, &self.flight)) {
+            cache.flights.remove(&self.key);
+        }
+        self.flight.done.send_replace(true);
+    }
+}
+
+/// The bounded cross-connection cache of built settled-turn deltas and the
+/// copy metadata that guards it.
+#[derive(Default)]
+struct SettledDeltaCache {
+    entries: std::collections::VecDeque<SettledDeltaEntry>,
+    /// Each seat's current copy generation: bumped whenever its copy is
+    /// reseeded, freshly inserted, replaced or evicted. A build captures the
+    /// generation with its snapshot and only writes while it still stands.
+    generations: HashMap<SessionSlot, u64>,
+    /// Each seat's stream epoch: bumped each time a `Connected` or
+    /// `SessionReplaced` seal is applied to the seat, and stamped onto the
+    /// copies built for it. A settled build refuses a frame whose epoch does
+    /// not match the copy it is about to read.
+    epochs: HashMap<SessionSlot, u64>,
+    /// One build in flight per key, so concurrent subscribers share one build.
+    flights: HashMap<SettledDeltaKey, Arc<SettledFlight>>,
+}
+
 /// The conversations the transport is holding, one per seat it has heard of.
 ///
 /// **Every live seat, not only the watched ones, and a seat is let go only
@@ -937,6 +1243,50 @@ pub struct Conversations {
     /// answering. One-shot: the read that finds it takes it.
     #[cfg(any(test, feature = "testing"))]
     read_hold: Mutex<Option<Arc<PageHold>>>,
+    /// A test's hold on the next settled-turn build, so a connection can be
+    /// caught with one delta in flight and its loop proved still answering.
+    /// One-shot: the build that finds it takes it.
+    #[cfg(any(test, feature = "testing"))]
+    settled_hold: Mutex<Option<Arc<PageHold>>>,
+    /// A test's hold on the next settled-turn write, after its snapshot and
+    /// fold and before its cache write, so a reseed can be put into that
+    /// window on purpose. One-shot: the build that finds it takes it.
+    #[cfg(any(test, feature = "testing"))]
+    settled_write_hold: Mutex<Option<Arc<PageHold>>>,
+    /// A test switch that makes the next settled-turn build panic, so the
+    /// panic guard that must still release the seat can be driven.
+    #[cfg(any(test, feature = "testing"))]
+    settled_panic: std::sync::atomic::AtomicBool,
+    /// A test switch that makes the next settled-turn build's blocking fold
+    /// panic, so the `spawn_blocking` join-error path can be driven.
+    #[cfg(any(test, feature = "testing"))]
+    settled_fold_panic: std::sync::atomic::AtomicBool,
+    /// A test switch that makes the next settled-turn build's compression
+    /// panic, so the uncompressed fallback can be driven.
+    #[cfg(any(test, feature = "testing"))]
+    settled_compress_panic: std::sync::atomic::AtomicBool,
+    /// A test switch that parks the settled-turn build's blocking fold just
+    /// before it reads the copy, so a reseed can be put into that window.
+    #[cfg(any(test, feature = "testing"))]
+    settled_snapshot_hold: std::sync::atomic::AtomicBool,
+    /// Whether the held blocking fold has reached that park, for the test to
+    /// observe.
+    #[cfg(any(test, feature = "testing"))]
+    settled_snapshot_entered: std::sync::atomic::AtomicBool,
+    /// A test switch that makes the next settled-turn build's encode report
+    /// an encoding failure, so the encode-failed path can be driven.
+    #[cfg(any(test, feature = "testing"))]
+    settled_encode_fail: std::sync::atomic::AtomicBool,
+    /// How many settled-turn builds actually ran the snapshot and fold, so a
+    /// test can prove a cache hit or a joined single flight built once.
+    #[cfg(any(test, feature = "testing"))]
+    settled_builds: std::sync::atomic::AtomicU64,
+    /// The bounded cross-connection cache of built settled-turn deltas, their
+    /// copy generations and stream epochs, and the builds in flight. An entry
+    /// is keyed by the seat, seq, epoch, occupant, budget and cap, and a
+    /// reseed, fresh insert, replace or eviction bumps the seat's generation
+    /// and clears its entries.
+    settled_deltas: Arc<Mutex<SettledDeltaCache>>,
 }
 
 /// Where a held transcript seed parks.
@@ -1209,6 +1559,11 @@ impl Conversations {
         // the `evicted` field: a dropped seat may rebuild from its window's
         // front, a seat nothing ever folded may not.
         self.evicted.lock().unwrap_or_else(PoisonError::into_inner).insert(slot.clone());
+        // **The consumed watermark belongs to the copy that was dropped.** It
+        // goes with the copy so no stale mark can outlive what it described;
+        // catch_up also refuses a stale mark beside a missing copy.
+        self.consumed.lock().unwrap_or_else(PoisonError::into_inner).remove(slot);
+        self.bump_copy_generation(slot);
         true
     }
 
@@ -1352,6 +1707,156 @@ impl Conversations {
         }
     }
 
+    /// Hold the next settled-turn delta build before its catch-up and fold,
+    /// so a test can catch a connection with one delta in flight.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn hold_the_settled_delta(&self, hold: Arc<PageHold>) {
+        *self.settled_hold.lock().unwrap_or_else(PoisonError::into_inner) = Some(hold);
+    }
+
+    /// Park at a test's settled-delta hold when one is armed: say it has
+    /// arrived, then wait to be let go. One-shot.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn pass_the_settled_hold(&self) {
+        let hold = self.settled_hold.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(hold) = hold {
+            hold.entered.notify_one();
+            let _release = hold.release.acquire().await;
+        }
+    }
+
+    /// Hold the next settled-turn write after its snapshot and before its
+    /// cache write, so a test can put a reseed into that window.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn hold_the_settled_write(&self, hold: Arc<PageHold>) {
+        *self.settled_write_hold.lock().unwrap_or_else(PoisonError::into_inner) = Some(hold);
+    }
+
+    /// Park at a test's settled-write hold when one is armed. One-shot.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn pass_the_settled_write_hold(&self) {
+        let hold = self.settled_write_hold.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(hold) = hold {
+            hold.entered.notify_one();
+            let _release = hold.release.acquire().await;
+        }
+    }
+
+    /// Make the next settled-turn build panic on purpose.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn panic_the_next_settled_delta(&self) {
+        self.settled_panic.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Panic when the test armed it.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn maybe_panic_settled(&self) {
+        assert!(
+            !self.settled_panic.swap(false, std::sync::atomic::Ordering::AcqRel),
+            "test: the settled-turn build panicked on purpose",
+        );
+    }
+
+    /// Make the next settled-turn build's blocking fold panic on purpose.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn panic_the_next_settled_fold(&self) {
+        self.settled_fold_panic.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Panic the blocking fold when the test armed it.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn maybe_panic_settled_fold(&self) {
+        assert!(
+            !self.settled_fold_panic.swap(false, std::sync::atomic::Ordering::AcqRel),
+            "test: the settled-turn fold panicked on purpose",
+        );
+    }
+
+    /// Make the next settled-turn build's compression panic on purpose.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn panic_the_next_settled_compress(&self) {
+        self.settled_compress_panic.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Panic the compression when the test armed it.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn maybe_panic_settled_compress(&self) {
+        assert!(
+            !self.settled_compress_panic.swap(false, std::sync::atomic::Ordering::AcqRel),
+            "test: the settled-turn compression panicked on purpose",
+        );
+    }
+
+    /// Park the next settled-turn build's blocking fold just before it reads
+    /// the copy, so a reseed can be put into that window. One-shot.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn hold_the_settled_snapshot(&self) {
+        self.settled_snapshot_entered.store(false, std::sync::atomic::Ordering::Release);
+        self.settled_snapshot_hold.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether the held blocking fold has reached the snapshot hold.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn settled_snapshot_hold_reached(&self) -> bool {
+        self.settled_snapshot_entered.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Let the held blocking fold go on to read the copy.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn release_the_settled_snapshot(&self) {
+        self.settled_snapshot_hold.store(false, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Park at the snapshot hold when the test armed it: say it has arrived,
+    /// then wait to be let go. One-shot.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn pass_the_settled_snapshot_hold(&self) {
+        if self.settled_snapshot_hold.load(std::sync::atomic::Ordering::Acquire) {
+            self.settled_snapshot_entered.store(true, std::sync::atomic::Ordering::Release);
+            while self.settled_snapshot_hold.load(std::sync::atomic::Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+            self.settled_snapshot_entered.store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    /// Make the next settled-turn build's encode fail on purpose.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn fail_the_next_settled_encode(&self) {
+        self.settled_encode_fail.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether the test armed an encode failure for this build.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn maybe_fail_settled_encode(&self) -> bool {
+        self.settled_encode_fail.swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
+
+    /// Record that one settled-turn build ran its snapshot and fold.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn note_settled_build(&self) {
+        self.settled_builds.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    /// How many settled-turn builds ran, cache hits and joined flights aside.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn settled_builds(&self) -> u64 {
+        self.settled_builds.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// How many callers are parked on single-flight builds right now.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn settled_waiters(&self) -> usize {
+        let cache = self.settled_deltas.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.flights.values().map(|flight| flight.waiting()).sum()
+    }
+
+    /// How many settled-turn builds are claimed right now.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn settled_flights(&self) -> usize {
+        self.settled_deltas.lock().unwrap_or_else(PoisonError::into_inner).flights.len()
+    }
+
     pub fn get(&self, slot: &SessionSlot) -> Option<Arc<Held>> {
         let held =
             self.held.lock().unwrap_or_else(PoisonError::into_inner).get(slot).map(Arc::clone);
@@ -1362,6 +1867,196 @@ impl Conversations {
             self.note_seen(slot, seq);
         }
         held
+    }
+
+    /// The stream epoch `slot`'s copy reflects: the epoch of the last seal
+    /// applied for the seat.
+    pub(crate) fn stream_epoch(&self, slot: &SessionSlot) -> u64 {
+        self.settled_deltas
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .epochs
+            .get(slot)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// The stream epoch the held copy for `slot` reflects, read without the
+    /// fold lock; `None` when the seat holds no copy.
+    pub(crate) fn copy_stream_epoch(&self, slot: &SessionSlot) -> Option<u64> {
+        self.held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(slot)
+            .map(|held| held.stream_epoch())
+    }
+
+    /// Wait, up to `within`, for `slot`'s held copy to reach `want` (or a
+    /// later epoch), answering whether it did.
+    ///
+    /// **Enabled before the look**, so a reseed landing between the state
+    /// check and the wait is still seen rather than leaving the caller waiting
+    /// out the bound.
+    pub(crate) async fn await_copy_epoch(
+        &self,
+        slot: &SessionSlot,
+        want: u64,
+        within: std::time::Duration,
+    ) -> bool {
+        let deadline = tokio::time::Instant::now() + within;
+        loop {
+            let seeded = self.seeded_notice();
+            tokio::pin!(seeded);
+            seeded.as_mut().enable();
+            if self.copy_stream_epoch(slot).is_some_and(|epoch| epoch >= want) {
+                return true;
+            }
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            if tokio::time::timeout(left, seeded.as_mut()).await.is_err() {
+                return self.copy_stream_epoch(slot).is_some_and(|epoch| epoch >= want);
+            }
+        }
+    }
+
+    /// The current copy generation for `slot`.
+    #[cfg(test)]
+    pub(crate) fn copy_generation(&self, slot: &SessionSlot) -> u64 {
+        self.settled_deltas
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .generations
+            .get(slot)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Note the stream epoch a frame carried, bumping the seat's epoch when the
+    /// frame is a seal and no stamp was handed in; answers the epoch in force.
+    fn record_stream_epoch(&self, slot: &SessionSlot, stamped: Option<u64>, seal: bool) -> u64 {
+        let mut cache = self.settled_deltas.lock().unwrap_or_else(PoisonError::into_inner);
+        let epoch = match cache.epochs.get_mut(slot) {
+            Some(epoch) => epoch,
+            None => cache.epochs.entry(slot.clone()).or_insert(0),
+        };
+        if let Some(stamped) = stamped {
+            if stamped > *epoch {
+                *epoch = stamped;
+            }
+        } else if seal {
+            *epoch = epoch.saturating_add(1);
+        }
+        *epoch
+    }
+
+    /// Assign `slot`'s next copy generation, clearing its cached deltas, and
+    /// answer it with the stream epoch the copy reflects.
+    fn fresh_copy_state(&self, slot: &SessionSlot) -> (u64, u64) {
+        let mut cache = self.settled_deltas.lock().unwrap_or_else(PoisonError::into_inner);
+        let generation = {
+            let entry = cache.generations.entry(slot.clone()).or_insert(0);
+            *entry = entry.saturating_add(1);
+            *entry
+        };
+        let epoch = cache.epochs.get(slot).copied().unwrap_or(0);
+        cache.entries.retain(|entry| entry.key.slot != *slot);
+        (epoch, generation)
+    }
+
+    /// Bump only `slot`'s copy generation and drop its cached deltas, for a
+    /// copy replaced or evicted while the stream epoch stays.
+    fn bump_copy_generation(&self, slot: &SessionSlot) -> u64 {
+        self.fresh_copy_state(slot).1
+    }
+
+    fn lookup_cached(cache: &SettledDeltaCache, key: &SettledDeltaKey) -> SettledDeltaLookup {
+        let current_generation = cache.generations.get(&key.slot).copied().unwrap_or(0);
+        let current_epoch = cache.epochs.get(&key.slot).copied().unwrap_or(0);
+        if current_epoch != key.epoch {
+            return SettledDeltaLookup::Miss;
+        }
+        match cache
+            .entries
+            .iter()
+            .rev()
+            .find(|entry| entry.matches(key) && entry.generation == current_generation)
+        {
+            None => SettledDeltaLookup::Miss,
+            Some(entry) => match entry.frames.clone() {
+                Some(frames) => SettledDeltaLookup::Frame(frames),
+                None => SettledDeltaLookup::Nothing,
+            },
+        }
+    }
+
+    /// The built delta another connection cached for this turn end, if any.
+    #[cfg(test)]
+    pub(crate) fn cached_settled_delta(&self, key: &SettledDeltaKey) -> SettledDeltaLookup {
+        let cache = self.settled_deltas.lock().unwrap_or_else(PoisonError::into_inner);
+        Self::lookup_cached(&cache, key)
+    }
+
+    /// Look up the cache for one turn end and claim its build when it misses:
+    /// one connection owns the build and any second asking for the same key
+    /// waits for it rather than building the same frame again.
+    pub(crate) fn begin_settled_delta(&self, key: &SettledDeltaKey) -> SettledDeltaClaim {
+        let mut cache = self.settled_deltas.lock().unwrap_or_else(PoisonError::into_inner);
+        let cached = Self::lookup_cached(&cache, key);
+        if !matches!(cached, SettledDeltaLookup::Miss) {
+            return SettledDeltaClaim::Cached(cached);
+        }
+        if let Some(flight) = cache.flights.get(key) {
+            return SettledDeltaClaim::Wait(Arc::clone(flight));
+        }
+        let flight = Arc::new(SettledFlight::new());
+        cache.flights.insert(key.clone(), Arc::clone(&flight));
+        SettledDeltaClaim::Owner(SettledFlightGuard {
+            cache: Arc::clone(&self.settled_deltas),
+            key: key.clone(),
+            flight,
+        })
+    }
+
+    /// Share one built `SettledTurns` frame with the next subscriber to this
+    /// turn end, bounded to the newest [`SETTLED_DELTA_CACHE`] entries.
+    ///
+    /// Answers whether the write was accepted: a write whose copy generation
+    /// or stream epoch has moved since the snapshot was taken is refused, so a
+    /// reseed cannot be followed by an older build's frame landing after the
+    /// clear.
+    pub(crate) fn cache_settled_delta(
+        &self,
+        key: &SettledDeltaKey,
+        generation: u64,
+        frames: Option<Arc<SettledFrames>>,
+    ) -> bool {
+        let mut cache = self.settled_deltas.lock().unwrap_or_else(PoisonError::into_inner);
+        let current_generation = cache.generations.get(&key.slot).copied().unwrap_or(0);
+        let current_epoch = cache.epochs.get(&key.slot).copied().unwrap_or(0);
+        if current_generation != generation || current_epoch != key.epoch {
+            return false;
+        }
+        if let Some(existing) = cache.entries.iter_mut().find(|entry| entry.matches(key)) {
+            existing.frames = frames;
+            existing.generation = generation;
+            return true;
+        }
+        cache.entries.push_back(SettledDeltaEntry { key: key.clone(), generation, frames });
+        while cache.entries.len() > SETTLED_DELTA_CACHE {
+            cache.entries.pop_front();
+        }
+        true
+    }
+
+    /// Drop a seat's cached deltas from earlier epochs when an outcome for it
+    /// is rejected as stale, leaving entries built for the current epoch
+    /// alone: another connection may have just cached a valid delta for it.
+    pub(crate) fn drop_stale_settled_deltas(&self, slot: &SessionSlot) {
+        let mut cache = self.settled_deltas.lock().unwrap_or_else(PoisonError::into_inner);
+        let current_epoch = cache.epochs.get(slot).copied().unwrap_or(0);
+        cache.entries.retain(|entry| entry.key.slot != *slot || entry.key.epoch == current_epoch);
     }
 
     /// Whether the budget dropped this seat's retained memory, with no copy
@@ -1425,16 +2120,19 @@ impl Conversations {
     }
 
     /// Hold `conversation` for `slot`, unless the stream got there first.
-    pub fn insert(&self, slot: &SessionSlot, conversation: Conversation) -> Arc<Held> {
+    pub fn insert(&self, slot: &SessionSlot, mut conversation: Conversation) -> Arc<Held> {
         let held = {
             let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-            let existed = held.contains_key(slot);
-            let entry = Arc::clone(
-                held.entry(slot.clone()).or_insert_with(|| Arc::new(Held::new(conversation))),
-            );
-            if !existed {
+            let entry = if let Some(existing) = held.get(slot) {
+                Arc::clone(existing)
+            } else {
+                let (epoch, generation) = self.fresh_copy_state(slot);
+                conversation.set_copy_state(epoch, generation);
+                let entry = Arc::new(Held::new(conversation));
                 self.adjust_total(entry.bytes().cast_signed());
-            }
+                held.insert(slot.clone(), Arc::clone(&entry));
+                entry
+            };
             // **A seat just held or just read is the LRU's youngest**, so the
             // next eviction does not take the seat this call is serving. A
             // fresh `Held` starts at zero, which would read as the oldest.
@@ -1456,7 +2154,9 @@ impl Conversations {
     /// **What a copy built from a ring stretch needs**: `insert` keeps what is
     /// there, and the stretch replaces it so the frames after it apply to the
     /// copy the read is served from.
-    pub fn replace(&self, slot: &SessionSlot, conversation: Conversation) -> Arc<Held> {
+    pub fn replace(&self, slot: &SessionSlot, mut conversation: Conversation) -> Arc<Held> {
+        let (epoch, generation) = self.fresh_copy_state(slot);
+        conversation.set_copy_state(epoch, generation);
         let (held, delta) = {
             let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
             let fresh = Arc::new(Held::new(conversation));
@@ -1493,11 +2193,29 @@ impl Conversations {
     /// Fold one update into the seat it names.
     ///
     /// `seq` is the number the frame was minted under; the copy records it as
-    /// the newest it reflects.
+    /// the newest it reflects. This carries no stream epoch, so a seal's epoch
+    /// is counted from the seals applied; the transport's fold and fill use
+    /// [`Self::apply_at`] with the epoch the fanout stamped on the frame.
     pub fn apply(&self, update: &SessionUpdate, seq: Option<u64>) {
+        self.apply_at(update, seq, None);
+    }
+
+    /// Fold one update stamped with the stream epoch its frame carried.
+    ///
+    /// A seal moves the seat's epoch to the stamp (or one past the current
+    /// when none was given) and reseeds the copy; every other update moves the
+    /// copy's epoch with the seat's without touching its generation, so the
+    /// copy validates the spans a settled-turn build reads against the epoch
+    /// its turn-end frame was minted in.
+    pub(crate) fn apply_at(&self, update: &SessionUpdate, seq: Option<u64>, epoch: Option<u64>) {
         let Some(slot) = update.slot() else {
             return;
         };
+        let seal = matches!(
+            update,
+            SessionUpdate::Connected { .. } | SessionUpdate::SessionReplaced { .. }
+        );
+        let epoch = self.record_stream_epoch(slot, epoch, seal);
         let mut delta = 0isize;
         match update {
             // A connect and a resume say the same thing about this seat -
@@ -1524,6 +2242,7 @@ impl Conversations {
             SessionUpdate::Notice { id, severity, text, .. } => {
                 if let Some(held) = self.get(slot) {
                     let mut conversation = held.lock();
+                    held.move_stream_epoch(&mut conversation, epoch);
                     conversation.append_forged(Message::System {
                         subtype: "forge_notice".to_owned(),
                         session_id: None,
@@ -1549,6 +2268,7 @@ impl Conversations {
                 // not take away.
                 if let Some(held) = self.get(slot) {
                     let mut conversation = held.lock();
+                    held.move_stream_epoch(&mut conversation, epoch);
                     conversation.append(msg.clone());
                     if let Some(seq) = seq {
                         conversation.set_watermark(seq);
@@ -1579,6 +2299,7 @@ impl Conversations {
                 // taken; the lock below covers only the append and the mark.
                 let forged = crate::delivery::delivery_turn(update, slot).map(|(msg, _)| msg);
                 let mut conversation = held.lock();
+                held.move_stream_epoch(&mut conversation, epoch);
                 if let Some(msg) = forged {
                     // Forged for display, and in no transcript: the seat has
                     // to know, so a walk below the floor never names one to
@@ -1589,6 +2310,14 @@ impl Conversations {
                     conversation.set_watermark(seq);
                 }
                 delta = held.reweigh(&conversation);
+                if let Some(seq) = seq
+                    && matches!(
+                        update,
+                        SessionUpdate::TurnComplete { .. } | SessionUpdate::TurnCancelled { .. }
+                    )
+                {
+                    conversation.note_turn_end(seq);
+                }
             }
         }
         self.adjust_total(delta);
@@ -1617,6 +2346,13 @@ impl Conversations {
                 let mut conversation = held.lock();
                 conversation.seed(history.to_vec(), compaction_count, carried);
                 conversation.set_watermark(0);
+                // **The new epoch and generation move under the copy's own
+                // lock**, so a settled-turn snapshot sees either the old copy
+                // with its old epoch or the new copy with the new epoch, never
+                // the new rows under the old epoch.
+                let (epoch, generation) = self.fresh_copy_state(slot);
+                conversation.set_copy_state(epoch, generation);
+                held.stream_epoch.store(epoch, std::sync::atomic::Ordering::Release);
                 // **The lock-free mirror moves with the conversation it
                 // mirrors**, in one step: a reader deciding whether this copy
                 // is the seat's must never wait for the fold, and must never
@@ -2286,6 +3022,532 @@ mod tests {
         let seeded = Held::new(seeded);
         assert!(seeded.holds_occupant(Some(&old)), "a copy of the current occupant is the seat's");
         assert!(!seeded.holds_occupant(Some(&new)), "a copy of another occupant is no copy");
+    }
+
+    /// The turn-end span this copy recorded for `seq`, read under its lock.
+    fn turn_span(held: &Conversations, seq: u64) -> Option<(usize, usize)> {
+        let conversation = held.get(&a_seat()).expect("the seat is held");
+        let conversation = conversation.lock();
+        conversation.turn_end_span(seq)
+    }
+
+    /// **Each turn end records the span it settled**, in the conversation's
+    /// own numbering, and a replayed frame changes nothing.
+    #[test]
+    fn a_turn_end_span_runs_from_the_previous_end_and_moves_on() {
+        let held = Conversations::new();
+        held.insert(
+            &a_seat(),
+            Conversation::new(vec![a_frame("seed one"), a_frame("seed two")], 0, 0),
+        );
+        let end = SessionUpdate::TurnComplete { key: a_seat(), terminal_reason: None };
+        held.apply(
+            &SessionUpdate::ChatAppended {
+                key: a_seat(),
+                msg: a_frame("first appended"),
+                source: None,
+            },
+            Some(1),
+        );
+        held.apply(&end, Some(2));
+        assert_eq!(
+            turn_span(&held, 2),
+            Some((2, 3)),
+            "the first span runs from the seed's end to the frame's own end",
+        );
+
+        held.apply(
+            &SessionUpdate::ChatAppended {
+                key: a_seat(),
+                msg: a_frame("second appended"),
+                source: None,
+            },
+            Some(3),
+        );
+        held.apply(
+            &SessionUpdate::ChatAppended {
+                key: a_seat(),
+                msg: a_frame("third appended"),
+                source: None,
+            },
+            Some(4),
+        );
+        held.apply(&end, Some(5));
+        assert_eq!(
+            turn_span(&held, 5),
+            Some((3, 5)),
+            "the next span starts where the previous one stopped",
+        );
+
+        held.apply(&end, Some(5));
+        assert_eq!(turn_span(&held, 5), Some((3, 5)), "a replayed end leaves its span as it was");
+        held.apply(
+            &SessionUpdate::ChatAppended {
+                key: a_seat(),
+                msg: a_frame("after the replay"),
+                source: None,
+            },
+            Some(6),
+        );
+        held.apply(&end, Some(7));
+        assert_eq!(
+            turn_span(&held, 7),
+            Some((5, 6)),
+            "and the next span still starts at the last recorded end",
+        );
+    }
+
+    /// **Replaying an older turn-end seq after a newer one changes nothing.**
+    /// A guard that only looked at the newest mark would push a shadowing
+    /// mark over the original span and move the next start.
+    #[test]
+    fn a_replayed_older_turn_end_leaves_its_span_original() {
+        let held = Conversations::new();
+        held.insert(&a_seat(), Conversation::new(vec![a_frame("seed")], 0, 0));
+        let end = SessionUpdate::TurnComplete { key: a_seat(), terminal_reason: None };
+        for seq in 1..=2u64 {
+            held.apply(
+                &SessionUpdate::ChatAppended {
+                    key: a_seat(),
+                    msg: a_frame(&format!("row {seq}")),
+                    source: None,
+                },
+                Some(seq),
+            );
+        }
+        // Two turn ends: seq 3 settles rows after the seed through row 2, seq
+        // 6 settles rows 3 and 4.
+        held.apply(&SessionUpdate::TurnComplete { key: a_seat(), terminal_reason: None }, Some(3));
+        assert_eq!(turn_span(&held, 3), Some((1, 3)), "precondition: the first span");
+        for seq in 4..=5u64 {
+            held.apply(
+                &SessionUpdate::ChatAppended {
+                    key: a_seat(),
+                    msg: a_frame(&format!("row {seq}")),
+                    source: None,
+                },
+                Some(seq),
+            );
+        }
+        held.apply(&SessionUpdate::TurnComplete { key: a_seat(), terminal_reason: None }, Some(6));
+        assert_eq!(turn_span(&held, 6), Some((3, 5)), "precondition: the second span");
+
+        // Replay the older seq after the newer mark.
+        held.apply(&end, Some(3));
+        assert_eq!(turn_span(&held, 3), Some((1, 3)), "the older span stays as it was recorded");
+        assert_eq!(turn_span(&held, 6), Some((3, 5)), "and the newer span is untouched");
+        held.apply(
+            &SessionUpdate::ChatAppended { key: a_seat(), msg: a_frame("row 6"), source: None },
+            Some(7),
+        );
+        held.apply(&SessionUpdate::TurnComplete { key: a_seat(), terminal_reason: None }, Some(8));
+        assert_eq!(
+            turn_span(&held, 8),
+            Some((5, 6)),
+            "and the next span still starts at the last recorded end",
+        );
+    }
+
+    /// **A tail copy's first turn-end span starts at its base**, not at the
+    /// empty copy's zero.
+    #[test]
+    fn a_tail_copy_records_a_turn_end_span_from_its_base() {
+        let mut tail = Conversation::tail();
+        assert_eq!(tail.dropped(), 1, "precondition: the rebuilt front is a cut at one");
+        tail.append(a_frame("first after the cut"));
+        tail.note_turn_end(1);
+        assert_eq!(tail.turn_end_span(1), Some((1, 2)), "the span starts at the tail's own base");
+    }
+
+    /// **A reseed clears the turn-end spans and resets where the next one
+    /// starts**, so a span from before it never crosses into the new window.
+    #[test]
+    fn a_reseed_resets_the_turn_end_span() {
+        let held = Conversations::new();
+        held.insert(&a_seat(), Conversation::new(vec![a_frame("seed")], 0, 0));
+        held.apply(
+            &SessionUpdate::ChatAppended {
+                key: a_seat(),
+                msg: a_frame("before the reseed"),
+                source: None,
+            },
+            Some(1),
+        );
+        held.apply(&SessionUpdate::TurnComplete { key: a_seat(), terminal_reason: None }, Some(2));
+        assert_eq!(turn_span(&held, 2), Some((1, 2)), "precondition: a span before the reseed");
+
+        let history: Vec<Message> = (0..5).map(|at| a_frame(&format!("reseed {at}"))).collect();
+        held.apply(&a_connect(history, 0), None);
+        assert_eq!(turn_span(&held, 2), None, "a reseed clears the spans recorded before it");
+
+        held.apply(
+            &SessionUpdate::ChatAppended {
+                key: a_seat(),
+                msg: a_frame("after the reseed"),
+                source: None,
+            },
+            Some(3),
+        );
+        held.apply(&SessionUpdate::TurnComplete { key: a_seat(), terminal_reason: None }, Some(4));
+        assert_eq!(
+            turn_span(&held, 4),
+            Some((5, 6)),
+            "the first span after a reseed starts at the reseed's own end",
+        );
+    }
+
+    /// **A window drop moves the held indices but not the numbering a span
+    /// is recorded in**: the absolute positions of the frames stay exact
+    /// across the drop.
+    #[test]
+    fn a_window_drop_keeps_turn_end_span_positions() {
+        let held = Conversations::new();
+        let seed = a_frame("seed");
+        let seeded: Vec<Message> = vec![seed; CONVERSATION_CAP];
+        let seeded_len = seeded.len();
+        held.insert(&a_seat(), Conversation::new(seeded, 0, 0));
+        {
+            let conversation = held.get(&a_seat()).expect("the seat is held");
+            let conversation = conversation.lock();
+            assert_eq!(conversation.dropped(), 0, "precondition: the seed fits the window");
+            assert_eq!(conversation.messages().len(), seeded_len);
+        }
+        // The window grows into its slack and sheds its front on the frame
+        // that pushes it past `CONVERSATION_CAP + CONVERSATION_SLACK`.
+        let appended = CONVERSATION_SLACK + 1;
+        let chat =
+            SessionUpdate::ChatAppended { key: a_seat(), msg: a_frame("appended"), source: None };
+        for _ in 0..appended {
+            held.apply(&chat, None);
+        }
+        held.apply(&SessionUpdate::TurnComplete { key: a_seat(), terminal_reason: None }, Some(1));
+
+        assert_eq!(
+            turn_span(&held, 1),
+            Some((seeded_len, seeded_len + appended)),
+            "the span keeps the conversation's absolute numbering across the drop",
+        );
+        let conversation = held.get(&a_seat()).expect("the seat is held");
+        let conversation = conversation.lock();
+        assert!(conversation.dropped() > 0, "precondition: the window shed its front");
+        assert_eq!(
+            conversation.dropped().saturating_add(conversation.messages().len()),
+            seeded_len + appended,
+            "and the window still ends at the conversation's newest row",
+        );
+    }
+
+    /// **An eviction clears the consumed watermark with the copy.** The
+    /// watermark belongs to the dropped copy; left standing it would tell a
+    /// catch-up a missing seat is current, and catch_up refuses a stale mark
+    /// beside a missing copy. The copy generation moves and any cached delta
+    /// for it goes with the copy so a stale build cannot land after the clear.
+    #[test]
+    fn an_eviction_clears_the_consumed_watermark() {
+        let first = Conversation::new(vec![a_frame("first seat")], 0, 0);
+        let weight = first.bytes();
+        assert!(weight > 0, "precondition: the copy weighs something");
+        let held = Conversations::with_budget(weight, None);
+        held.insert(&a_seat(), first);
+        held.consumed(&a_seat(), 9);
+        assert_eq!(held.consumed_for(&a_seat()), 9, "precondition: the copy took its mark");
+        let generation = held.copy_generation(&a_seat());
+        let key = SettledDeltaKey::new(&a_seat(), 1, 0, None, 4_096, 2_048);
+        let frames = Arc::new(SettledFrames::new(Arc::from("{\"kind\":\"settled_turns\"}")));
+        assert!(
+            held.cache_settled_delta(&key, generation, Some(Arc::clone(&frames))),
+            "precondition: the copy's delta is cached under its generation",
+        );
+
+        let other = SessionSlot::orchestrator("Org", "other");
+        held.insert(&other, Conversation::new(vec![a_frame("other seat")], 0, 0));
+
+        assert!(held.get(&a_seat()).is_none(), "the first seat was evicted under the budget");
+        assert_eq!(
+            held.consumed_for(&a_seat()),
+            0,
+            "and its consumed watermark went with the copy",
+        );
+        assert_eq!(
+            held.copy_stream_epoch(&a_seat()),
+            None,
+            "no copy epoch stands for the evicted seat"
+        );
+        assert!(
+            held.copy_generation(&a_seat()) > generation,
+            "the eviction bumped the copy generation",
+        );
+        assert!(
+            matches!(held.cached_settled_delta(&key), SettledDeltaLookup::Miss),
+            "and cleared the seat's cached delta",
+        );
+    }
+
+    /// **The lock-free copy epoch mirror follows the copy across a reseed and
+    /// its wait wakes when the copy reaches the wanted epoch.**
+    #[tokio::test]
+    async fn awaiting_the_copy_epoch_returns_once_the_reseed_lands() {
+        let held = Arc::new(Conversations::new());
+        held.insert(&a_seat(), Conversation::new(vec![a_frame("seed")], 0, 0));
+        assert_eq!(held.copy_stream_epoch(&a_seat()), Some(0), "a fresh copy stands at epoch 0");
+        let driver = {
+            let held = Arc::clone(&held);
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                held.apply_at(&a_connect(Vec::new(), 0), None, Some(1));
+            })
+        };
+        assert!(
+            held.await_copy_epoch(&a_seat(), 1, std::time::Duration::from_secs(5)).await,
+            "the wait returned when the reseed moved the copy to epoch 1",
+        );
+        assert_eq!(held.copy_stream_epoch(&a_seat()), Some(1));
+        driver.await.expect("the driver completed");
+    }
+
+    /// **The shared delta cache is keyed by seat, seq, epoch, occupant, budget
+    /// and cap, bounded to its newest entries, cleared for a seat on reseed,
+    /// and refuses a write whose generation has moved.**
+    #[test]
+    fn the_settled_delta_cache_is_bounded_keyed_and_cleared_on_reseed() {
+        let held = Conversations::new();
+        let occupant = SessionId::from("5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45");
+        let text: Arc<str> = Arc::from("{\"kind\":\"settled_turns\"}");
+        let key =
+            |seq: u64, epoch: u64, occupant: Option<&SessionId>, budget: usize, cap: usize| {
+                SettledDeltaKey::new(&a_seat(), seq, epoch, occupant, budget, cap)
+            };
+        let first = key(1, 0, Some(&occupant), 4_096, 2_048);
+        assert!(
+            matches!(held.cached_settled_delta(&first), SettledDeltaLookup::Miss),
+            "precondition: a miss before anything is cached",
+        );
+        let generation = held.copy_generation(&a_seat());
+        let frames = Arc::new(SettledFrames::new(Arc::clone(&text)));
+        assert!(
+            held.cache_settled_delta(&first, generation, Some(Arc::clone(&frames))),
+            "a current-generation write is accepted",
+        );
+        assert!(
+            matches!(
+                held.cached_settled_delta(&first),
+                SettledDeltaLookup::Frame(cached) if cached.text() == text
+            ),
+            "the same key hits",
+        );
+        assert!(
+            matches!(
+                held.cached_settled_delta(&key(1, 0, None, 4_096, 2_048)),
+                SettledDeltaLookup::Miss
+            ),
+            "another occupant misses",
+        );
+        assert!(
+            matches!(
+                held.cached_settled_delta(&key(1, 0, Some(&occupant), 8_192, 2_048)),
+                SettledDeltaLookup::Miss
+            ),
+            "the effective budget is part of the key",
+        );
+        assert!(
+            matches!(
+                held.cached_settled_delta(&key(1, 0, Some(&occupant), 4_096, 1_024)),
+                SettledDeltaLookup::Miss
+            ),
+            "the tool-record cap is part of the key",
+        );
+        let empty = key(2, 0, Some(&occupant), 4_096, 2_048);
+        assert!(held.cache_settled_delta(&empty, generation, None));
+        assert!(
+            matches!(held.cached_settled_delta(&empty), SettledDeltaLookup::Nothing),
+            "an empty span is a cache hit that sends nothing",
+        );
+
+        for seq in 0..=SETTLED_DELTA_CACHE as u64 {
+            let cached = key(100 + seq, 0, Some(&occupant), 4_096, 2_048);
+            held.cache_settled_delta(&cached, generation, Some(Arc::clone(&frames)));
+        }
+        assert!(
+            matches!(held.cached_settled_delta(&first), SettledDeltaLookup::Miss),
+            "the cache keeps only its newest entries",
+        );
+        assert!(
+            matches!(
+                held.cached_settled_delta(&key(
+                    100 + SETTLED_DELTA_CACHE as u64,
+                    0,
+                    Some(&occupant),
+                    4_096,
+                    2_048
+                )),
+                SettledDeltaLookup::Frame(_)
+            ),
+            "and the newest is still held",
+        );
+
+        let mut conversation = Conversation::new(vec![a_frame("seed")], 0, 0);
+        conversation.set_occupant(Some(occupant.clone()));
+        held.insert(&a_seat(), conversation);
+        let generation = held.copy_generation(&a_seat());
+        let old_key = key(500, 0, Some(&occupant), 4_096, 2_048);
+        assert!(
+            held.cache_settled_delta(&old_key, generation, Some(Arc::clone(&frames))),
+            "precondition: the entry is cached",
+        );
+        assert!(
+            matches!(held.cached_settled_delta(&old_key), SettledDeltaLookup::Frame(_)),
+            "precondition: the old epoch's entry hits",
+        );
+        // A same-session-id reseed moves the epoch and generation and clears
+        // the seat's entries.
+        held.apply(&a_connect(Vec::new(), 0), None);
+        assert_eq!(held.stream_epoch(&a_seat()), 1, "the seal opened the next stream epoch");
+        assert!(
+            matches!(held.cached_settled_delta(&old_key), SettledDeltaLookup::Miss),
+            "a reseed clears the seat's cached deltas",
+        );
+        assert!(
+            !held.cache_settled_delta(&old_key, generation, Some(Arc::clone(&frames))),
+            "an old-generation write racing the clear is refused",
+        );
+        let new_generation = held.copy_generation(&a_seat());
+        let new_key = key(500, 1, Some(&occupant), 4_096, 2_048);
+        let fresh: Arc<str> = Arc::from("{\"kind\":\"settled_turns\",\"fresh\":true}");
+        let fresh_frames = Arc::new(SettledFrames::new(Arc::clone(&fresh)));
+        assert!(
+            held.cache_settled_delta(&new_key, new_generation, Some(Arc::clone(&fresh_frames))),
+            "the new epoch's same seq takes its own entry",
+        );
+        assert!(
+            matches!(
+                held.cached_settled_delta(&new_key),
+                SettledDeltaLookup::Frame(cached) if cached.text() == fresh
+            ),
+            "and serves its own rows rather than the old epoch's",
+        );
+        assert!(
+            matches!(held.cached_settled_delta(&old_key), SettledDeltaLookup::Miss),
+            "while the old epoch's key still misses",
+        );
+    }
+
+    /// **A delta built under one budget or cap is not served under another**:
+    /// the cache key carries both, so a connection under reloaded settings
+    /// builds its own frame instead of receiving one over or under its caps.
+    #[test]
+    fn a_cached_delta_under_one_budget_is_not_served_under_another() {
+        let held = Conversations::new();
+        let occupant = SessionId::from("5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45");
+        let text: Arc<str> = Arc::from("{\"kind\":\"settled_turns\"}");
+        let key = SettledDeltaKey::new(&a_seat(), 4, 0, Some(&occupant), 1_024, 512);
+        let generation = held.copy_generation(&a_seat());
+        let frames = Arc::new(SettledFrames::new(Arc::clone(&text)));
+        assert!(
+            held.cache_settled_delta(&key, generation, Some(Arc::clone(&frames))),
+            "precondition: the entry is cached",
+        );
+        let other_budget = SettledDeltaKey::new(&a_seat(), 4, 0, Some(&occupant), 2_048, 512);
+        assert!(
+            matches!(held.cached_settled_delta(&other_budget), SettledDeltaLookup::Miss),
+            "the entry built under 1 KB does not answer a 2 KB reader",
+        );
+        let other_cap = SettledDeltaKey::new(&a_seat(), 4, 0, Some(&occupant), 1_024, 1_024);
+        assert!(
+            matches!(held.cached_settled_delta(&other_cap), SettledDeltaLookup::Miss),
+            "nor one built under a different record cap",
+        );
+        assert!(
+            matches!(held.begin_settled_delta(&other_budget), SettledDeltaClaim::Owner(_)),
+            "the different-budget reader claims its own build rather than reusing the old frame",
+        );
+        assert!(
+            matches!(held.cached_settled_delta(&key), SettledDeltaLookup::Frame(_)),
+            "while the original reader still hits its own entry",
+        );
+    }
+
+    /// **Single flight: one build per key.** A second caller asking for a key
+    /// that is already cached hits it; one asking while a build is claimed
+    /// waits for that build instead of claiming another.
+    #[test]
+    fn a_settled_delta_claim_is_single_flight_and_cleaned_up() {
+        let held = Conversations::new();
+        let occupant = SessionId::from("5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45");
+        let key = SettledDeltaKey::new(&a_seat(), 9, 0, Some(&occupant), 1_024, 512);
+        let SettledDeltaClaim::Owner(owner) = held.begin_settled_delta(&key) else {
+            panic!("the first caller owns the build");
+        };
+        assert_eq!(held.settled_flights(), 1, "the build is in flight");
+        match held.begin_settled_delta(&key) {
+            SettledDeltaClaim::Wait(_) => {}
+            _ => panic!("a second caller waits for the in-flight build"),
+        }
+        drop(owner);
+        assert_eq!(held.settled_flights(), 0, "dropping the owner releases the flight");
+        assert!(
+            matches!(held.begin_settled_delta(&key), SettledDeltaClaim::Owner(_)),
+            "with the flight released a later caller claims the build again",
+        );
+    }
+
+    /// **A stale-era drop leaves the current epoch's cached delta alone**:
+    /// another connection may have just cached a valid frame for it.
+    #[test]
+    fn dropping_stale_deltas_keeps_the_current_epochs_entry() {
+        let held = Conversations::new();
+        held.insert(&a_seat(), Conversation::new(vec![a_frame("seed")], 0, 0));
+        held.apply_at(&a_connect(Vec::new(), 0), None, Some(1));
+        let generation = held.copy_generation(&a_seat());
+        let key = SettledDeltaKey::new(&a_seat(), 4, 1, None, 4_096, 2_048);
+        let frames = Arc::new(SettledFrames::new(Arc::from("{\"kind\":\"settled_turns\"}")));
+        assert!(held.cache_settled_delta(&key, generation, Some(Arc::clone(&frames))));
+        let stale = SettledDeltaKey::new(&a_seat(), 3, 0, None, 4_096, 2_048);
+        {
+            let mut cache =
+                held.settled_deltas.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache.entries.push_back(SettledDeltaEntry {
+                key: stale.clone(),
+                generation,
+                frames: Some(Arc::clone(&frames)),
+            });
+        }
+        held.drop_stale_settled_deltas(&a_seat());
+        assert!(
+            matches!(held.cached_settled_delta(&key), SettledDeltaLookup::Frame(_)),
+            "the current epoch's entry survives the stale drop",
+        );
+        let cache = held.settled_deltas.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(
+            cache.entries.iter().all(|entry| entry.key != stale),
+            "the old epoch's entry was dropped",
+        );
+    }
+
+    /// **A replayed evicted turn-end seq does not move the newest spans.**
+    /// Accepted, an older seq would pop the newest mark out of the bounded
+    /// deque and leave a gap in the spans later signatures read.
+    #[test]
+    fn a_replayed_evicted_turn_end_leaves_the_newest_spans_untouched() {
+        let mut conversation = Conversation::new(vec![a_frame("seed")], 0, 0);
+        for seq in 1..=10u64 {
+            conversation.append(a_frame(&format!("row {seq}")));
+            conversation.note_turn_end(seq * 2);
+        }
+        let newest = conversation.turn_end_span(20);
+        let previous = conversation.turn_end_span(18);
+        assert!(newest.is_some() && previous.is_some(), "precondition: the newest spans stand");
+        // Seq 2's mark was evicted (TURN_END_MARKS keep only the newest 8);
+        // replaying it must neither re-add it nor pop another mark.
+        conversation.note_turn_end(2);
+        assert_eq!(conversation.turn_end_span(2), None, "the evicted replay was rejected");
+        assert_eq!(conversation.turn_end_span(20), newest, "the newest span is untouched");
+        assert_eq!(conversation.turn_end_span(18), previous, "and so is the one before it");
+        conversation.note_turn_end(22);
+        assert_eq!(
+            conversation.turn_end_span(22),
+            Some((conversation.messages().len(), conversation.messages().len())),
+            "the next span starts where the newest recorded end sat, not where the replay would",
+        );
     }
 
     /// **A reseed moves the lock-free occupant mirror with its conversation**:

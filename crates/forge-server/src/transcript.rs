@@ -33,6 +33,10 @@ pub struct TurnSpan {
     /// conversation read from a transcript carries no `Result` frame, and the
     /// key comes from one.
     pub key: Option<String>,
+    /// Whether a report already named this turn, even when the name it gave
+    /// was `None`: a later Result or close in the same rendered turn must not
+    /// rename it, so a sequential suffix delta keeps the turn's original key.
+    pub(crate) named: bool,
 }
 
 /// A folded conversation: where its turns sit, and the endings it holds.
@@ -103,16 +107,25 @@ fn answered_later(messages: &[Message], from: usize, open: &[String]) -> bool {
 /// at only one of them leaves every turn of the other kind outside the page's
 /// boundary list.
 fn open_turn(turns: &mut Vec<TurnSpan>, index: usize) -> usize {
-    turns.push(TurnSpan { opens_at: index, key: None });
+    turns.push(TurnSpan { opens_at: index, key: None, named: false });
     turns.len() - 1
 }
 
-/// Name the turn the fold has open, if it has one: the report that closed a
-/// turn is what names it.
+/// Name the turn the fold has open, if it has one and no earlier report
+/// already named it: the first report that closed a rendered turn keeps the
+/// turn's key stable across later renders and later Results in the same turn.
 fn name_open(turns: &mut [TurnSpan], open: Option<usize>, key: Option<String>) {
-    if let Some(span) = open.and_then(|at| turns.get_mut(at)) {
+    if let Some(span) = open.and_then(|at| turns.get_mut(at))
+        && !span.named
+    {
         span.key = key;
+        span.named = true;
     }
+}
+
+/// Whether the turn the fold has open was already named by an earlier report.
+fn open_named(turns: &[TurnSpan], open: Option<usize>) -> bool {
+    open.and_then(|at| turns.get(at)).is_some_and(|span| span.named)
 }
 
 /// Fold a conversation into where its turns sit in the message list, and the
@@ -188,8 +201,10 @@ pub fn render(messages: &[Message], live: bool) -> Rendered {
         // than as a block, so it ends the turn the calls before it built and
         // names it.
         if let Message::Result { uuid, .. } = message {
-            let key = take_key(&mut keys, traced.opened.clone(), uuid.as_deref());
-            name_open(&mut turns, open, key);
+            if !open_named(&turns, open) {
+                let key = take_key(&mut keys, traced.opened.clone(), uuid.as_deref());
+                name_open(&mut turns, open, key);
+            }
             traced = TurnTrace::default();
             open_calls.clear();
             continue;
@@ -520,7 +535,10 @@ fn close_traced(
     turns: &mut [TurnSpan],
     open: Option<usize>,
 ) {
-    if trace.drew_work() && (known_over || trace.stopped_of_its_own_accord()) {
+    if trace.drew_work()
+        && (known_over || trace.stopped_of_its_own_accord())
+        && !open_named(turns, open)
+    {
         let key = take_key(keys, trace.opened.clone(), None);
         name_open(turns, open, key);
     }

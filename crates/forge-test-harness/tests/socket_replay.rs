@@ -265,6 +265,7 @@ census!(ServerMessage,
         Pong unit,
         Settings struct,
         Greeting struct, Snapshot struct, Patch struct, Update struct, Page struct,
+        SettledTurns struct,
         SeatFrames struct,
         CommitDiff struct, FileContent struct, Reply struct,
         BrowserView struct, TerminalView struct, TerminalControl struct,
@@ -943,6 +944,12 @@ fn frames_record() -> Value {
             span: 0,
         },
         ServerMessage::Page { conversation: seat.clone(), turns: Vec::new(), cursor: None },
+        ServerMessage::SettledTurns {
+            slot: seat.clone(),
+            turns: Vec::new(),
+            seq: 0,
+            reread: false,
+        },
         ServerMessage::Reply { reply_to: 1, body: Value::Null },
         ServerMessage::Error {
             what: "what".to_owned(),
@@ -1180,6 +1187,20 @@ fn frames_record() -> Value {
                 })],
             }],
             cursor: Some("message-1".to_owned()),
+        }),
+    );
+    // **The delta a turn end pushes**, whose fields a client reads by hand:
+    // the slot it belongs to, the turns the server's fold settled, the
+    // turn-end seq it follows and the explicit reread cue. A rename of any of
+    // them would fail no census line while the settled delta stopped finding
+    // its seat, its rows or its re-read fallback.
+    payload_sampled.insert(
+        "SettledTurns".to_owned(),
+        shape_of(&ServerMessage::SettledTurns {
+            slot: seat.clone(),
+            turns: Vec::new(),
+            seq: 0,
+            reread: false,
         }),
     );
     // **The vault's own frames.** The client reads `refresh_token` by hand to

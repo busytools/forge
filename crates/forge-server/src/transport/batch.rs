@@ -241,7 +241,7 @@ mod tests {
     /// One frame of the stream: the update, with the number a seat would have
     /// minted for it.
     fn frame(update: SessionUpdate) -> SeatUpdate {
-        SeatUpdate { seq: Some(1), update: std::sync::Arc::new(update) }
+        SeatUpdate { seq: Some(1), epoch: 0, update: std::sync::Arc::new(update) }
     }
 
     /// What a run of frames carries, in the order it was given.
@@ -303,7 +303,7 @@ mod tests {
                 else {
                     panic!("every frame a batch writes is an update");
                 };
-                SeatUpdate { seq, update: update.into() }
+                SeatUpdate { seq, epoch: 0, update: update.into() }
             })
             .collect()
     }
