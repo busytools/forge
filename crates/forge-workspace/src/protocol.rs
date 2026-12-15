@@ -2566,10 +2566,10 @@ impl SessionUpdate {
     /// and every reader that has to tell them apart asks this: the routing
     /// classification (`is_take`) and the per-connection gate that keeps one
     /// client's take off another's connection. A variant added to the family
-    /// is therefore routed and gated by one edit. Which frames the fanout
-    /// leaves unnumbered is [`Self::is_unsequenced`]'s list, not this
-    /// family's - a frame can be unsequenced without being a take. The one
-    /// remaining spelling is [`Self::slot`], which must name every
+    /// is therefore routed and gated by one edit. Which seat-bearing frames
+    /// the fanout leaves unnumbered is [`Self::is_unsequenced`]'s list, not
+    /// this family's - a frame can be unsequenced without being a take. The
+    /// one remaining spelling is [`Self::slot`], which must name every
     /// slot-bearing variant whether or not it is a take.
     ///
     /// `Some(None)` is an in-process take, which belongs to no connection.
@@ -2590,20 +2590,27 @@ impl SessionUpdate {
     /// one no seat subscription ever delivers, leaving a hole the client
     /// asks to repair; and the frame would enter the seat's ring, where a
     /// `seat_range` answer could hand it to a connection that did not start
-    /// the take. The numbering rule for every frame outside a seat's stream
-    /// lives in [`Self::is_unsequenced`].
+    /// the take. The numbering rule for every seat-bearing frame outside a
+    /// seat's stream lives in [`Self::is_unsequenced`].
     pub fn is_take(&self) -> bool {
         self.take_initiator().is_some()
     }
 
-    /// Whether the frame is outside a seat's numbered record stream: the
-    /// `Dictate*` take family (which rides the connection's `dictate`
-    /// subject) and `VoiceAudio` (which rides the seat's subject).
+    /// Whether the frame is a seat-bearing frame outside a seat's numbered
+    /// record stream: the `Dictate*` take family (which rides the
+    /// connection's `dictate` subject) and `VoiceAudio` (which rides the
+    /// seat's subject).
     ///
-    /// **The numbering list is named once, here.** A new unsequenced frame
-    /// is added to this predicate, not to [`Self::take_initiator`] unless it
-    /// belongs to a take; that method owns the `Dictate*` family and the
-    /// routing, this one owns what the fanout leaves unnumbered.
+    /// **A slotless update is not this predicate's.** `ServiceStatus`,
+    /// `CatalogLoaded`, `VaultLockChanged` and the rest name no seat and are
+    /// left unnumbered by the `slot()` branch in the fanout's `numbered`,
+    /// not here.
+    ///
+    /// **The numbering list for seat-bearing frames is named once, here.** A
+    /// new seat-bearing unsequenced frame is added to this predicate, not to
+    /// [`Self::take_initiator`] unless it belongs to a take; that method owns
+    /// the `Dictate*` family and the routing, this one owns the seat-bearing
+    /// frames the fanout leaves unnumbered.
     ///
     /// **An unsequenced frame never consumes a seat number and never enters
     /// its ring.** A take rides the connection's `dictate` subject, so no

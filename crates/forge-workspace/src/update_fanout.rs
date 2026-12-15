@@ -306,8 +306,10 @@ impl Shared {
         // voice clip rides the seat's subject but orders itself by its inner
         // clip `seq`, so an outer number would leave a hole any subscriber
         // that missed the clip asks to repair, and the clip would sit in the
-        // ring. [`SessionUpdate::is_unsequenced`] is the numbering list; the
-        // take family's routing is [`SessionUpdate::take_initiator`]'s.
+        // ring. [`SessionUpdate::is_unsequenced`] lists the seat-bearing
+        // unsequenced frames; the `slot()` branch below leaves the slotless
+        // ones unnumbered, and the take family's routing is
+        // [`SessionUpdate::take_initiator`]'s.
         if update.is_unsequenced() {
             return SeatUpdate { seq: None, update: Arc::new(update) };
         }
