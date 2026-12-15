@@ -2150,13 +2150,11 @@ mod tests {
             let update = seated(variant, json!({}));
             assert!(!rebuilt_by_record(&update), "{variant} is not folded by seat_update");
         }
-        for variant in ["mcp_operation_error"] {
-            let update = seated(variant, json!({}));
-            assert!(
-                !rebuilt_by_record(&update),
-                "{variant} folds the record, but its page effect is not rebuilt by a snapshot",
-            );
-        }
+        let update = seated("mcp_operation_error", json!({}));
+        assert!(
+            !rebuilt_by_record(&update),
+            "mcp_operation_error folds the record, but its page effect is not rebuilt by a snapshot",
+        );
         assert!(!rebuilt_by_record(&json!(null)), "a non-update folds nothing");
     }
 }
