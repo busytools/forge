@@ -2407,9 +2407,11 @@ impl Bridge {
                 // hole for a snapshot.** A resume anchor emitted in between is
                 // read from the record this fold already wrote, so a snapshot
                 // forwarded after it carries the same `header.seq` the anchor
-                // named; and a record whose count lowered or whose epoch
-                // changed is marked `restarted`, which the page's floor
-                // handles.
+                // named; a snapshot answering after an explicit run reset (a
+                // folded `connected`/`session_replaced` seal or a changed
+                // epoch) is marked `restarted`, which the page's floor
+                // handles. A lowered count with no pending seal is an outrun
+                // stale answer and is forwarded unmarked.
                 drop(state);
                 if let Some(occupant) = deferred {
                     self.replacement_read(&key, occupant.as_deref());
@@ -3830,9 +3832,12 @@ mod tests {
         assert_eq!(seen["payload"]["a"], json!(1));
     }
 
-    /// **A snapshot that restarted the seat's record is marked for the page.**
-    /// A lowered count or changed occupant is a fresh run, not a stale answer
-    /// behind the page's stream; a normal advance is left as it was.
+    /// **A snapshot that followed an explicit run reset is marked for the
+    /// page.** A folded `connected`/`session_replaced` seal or a changed
+    /// occupant is a fresh run, not a stale answer behind the page's stream.
+    /// A lowered count with no pending seal is an outrun stale answer: it is
+    /// forwarded unmarked, and the page's own floor and stale-answer logic
+    /// handles it. A normal advance is left as it was.
     #[tokio::test]
     async fn a_restarted_seat_snapshot_is_forwarded_marked() {
         let (bridge, mut rx) = bridge();
@@ -3861,6 +3866,17 @@ mod tests {
         let ClientEvent::Inbound(ahead) = ahead else { unreachable!("filtered to inbound") };
         assert!(ahead.get("restarted").is_none(), "a normal advance is not marked: {ahead}");
 
+        // Frames folded past the answer's own number make the answer outrun:
+        // with no pending seal, the lowered count is forwarded unmarked.
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 12,
+                "span": 1,
+                "update": { "context_usage_snapshot": { "percentage": 0.5, "key": slot() } },
+            }),
+        );
         sent(
             &bridge,
             snapshot(json!({
@@ -3870,7 +3886,49 @@ mod tests {
         );
         let lower = event(&mut rx, is_inbound_kind("snapshot")).await;
         let ClientEvent::Inbound(lower) = lower else { unreachable!("filtered to inbound") };
-        assert_eq!(lower["restarted"], json!(true), "a lowered count is marked: {lower}");
+        assert!(
+            lower.get("restarted").is_none(),
+            "an outrun lower count with no seal is not marked: {lower}",
+        );
+
+        // A folded connected seal resets the run; the next snapshot carries
+        // the marker even at the same occupant.
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "update": { "connected": { "key": slot(), "session_id": "occ" } },
+            }),
+        );
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 3 },
+                "conversation": { "turns": [] },
+            })),
+        );
+        let sealed = event(&mut rx, is_inbound_kind("snapshot")).await;
+        let ClientEvent::Inbound(sealed) = sealed else { unreachable!("filtered to inbound") };
+        assert_eq!(
+            sealed["restarted"],
+            json!(true),
+            "a folded connected seal marks the answer: {sealed}",
+        );
+
+        // The seal is spent by that answer.
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 2 },
+                "conversation": { "turns": [] },
+            })),
+        );
+        let spent = event(&mut rx, is_inbound_kind("snapshot")).await;
+        let ClientEvent::Inbound(spent) = spent else { unreachable!("filtered to inbound") };
+        assert!(
+            spent.get("restarted").is_none(),
+            "the seal was spent by one snapshot answer: {spent}",
+        );
 
         sent(
             &bridge,
