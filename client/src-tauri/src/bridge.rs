@@ -2757,11 +2757,7 @@ impl Bridge {
     /// answered back so the caller logs one warning for the whole answer
     /// rather than one under the lock per dropped frame.
     fn park_frame(state: &mut State, frame: Value) -> Option<Value> {
-        let gone = if state.parked.len() >= PARKED_RING {
-            state.parked.pop_front()
-        } else {
-            None
-        };
+        let gone = if state.parked.len() >= PARKED_RING { state.parked.pop_front() } else { None };
         state.parked.push_back(frame);
         gone
     }
@@ -2769,10 +2765,10 @@ impl Bridge {
     /// One warning line for the frames a park dropped: the count and a
     /// bounded sample of what went.
     fn log_parked_overflow(dropped: &[Value]) {
+        const NAMED: usize = 3;
         if dropped.is_empty() {
             return;
         }
-        const NAMED: usize = 3;
         let targets = dropped.iter().take(NAMED).map(describe).collect::<Vec<_>>().join(", ");
         let more = dropped.len().saturating_sub(NAMED);
         let more = if more == 0 { String::new() } else { format!(" (+{more} more)") };
@@ -3256,10 +3252,13 @@ fn bounded_names(names: &[String]) -> String {
     const SHOWN: usize = 8;
     let mut text = names.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
     if names.len() > SHOWN {
-        if !text.is_empty() {
+        let rest = format!("+{} more", names.len() - SHOWN);
+        if text.is_empty() {
+            text = rest;
+        } else {
             text.push_str(", ");
+            text.push_str(&rest);
         }
-        text.push_str(&format!("+{} more", names.len() - SHOWN));
     }
     text
 }
@@ -6037,11 +6036,7 @@ mod tests {
                 json!("occ-a"),
                 "the previous occupant's record stands until the read answers: {record}",
             );
-            assert_eq!(
-                record["header"]["seq"],
-                json!(1),
-                "the seal recorded no number: {record}",
-            );
+            assert_eq!(record["header"]["seq"], json!(1), "the seal recorded no number: {record}");
         }
         assert!(inbound_frames(&mut rx).is_empty(), "nothing reaches a parked page live");
 
