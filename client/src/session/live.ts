@@ -299,7 +299,7 @@ interface Seat {
    */
   repoEventThrough: number;
   /**
-   * `lastSeq` as it stood when the ask in flight went out.
+   * `seen` as it stood when the ask in flight went out.
    *
    * **What tells a stale answer from a counter that started over.** An answer
    * whose number is behind what the record holds is stale when frames arrived
@@ -324,10 +324,12 @@ interface Seat {
    * **The shell stripped the seal's number while parked and folded the reset
    * itself**, so a same-epoch `restarted` snapshot behind the old anchor is
    * adopted as fresh even when frames moved the stream after the anchor.
-   * Cleared by a numbered seal, an anchor, the fresh snapshot branch when it
-   * restarts the run or changes the epoch, the stale-wire catch-up branch,
-   * the epoch-wipe branch, an ordinary snapshot adoption, and `publish` when
-   * a fresh record lands.
+   * Cleared by a numbered seal, an anchor, fresh admission (a same-epoch
+   * reconciled snapshot included; the fresh branch clears it regardless of
+   * `restarted` or an epoch change), an occupant wipe, a refusal, a release,
+   * a non-fresh snapshot adoption (the stale-wire catch-up, epoch wipe and
+   * ordinary adoption paths), and `publish` only when the record is adopted
+   * (a read-only absorb keeps the witness).
    */
   restartSeen: boolean;
   /**
@@ -1086,6 +1088,7 @@ function createSeat(
     // The answers its calls were opened with are the same conversation's.
     outputs.clear(key);
     clearHeld();
+    seat.restartSeen = false;
     pageReturns?.release();
     visited.delete(key);
   }
@@ -1157,6 +1160,9 @@ function createSeat(
         }
         clearHeld();
       }
+    } else {
+      // A refusal clears the record and retires a parked seal's witness.
+      seat.restartSeen = false;
     }
     seat.wire = record;
     seat.refused = refused;
