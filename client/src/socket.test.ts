@@ -33,6 +33,7 @@ import {
   type Subject,
 } from './protocol';
 import { DEFAULT_AXES } from './session/wire';
+import { rangeAsks } from './session/rangeAsk';
 import { DEFAULT_SETTINGS, type SessionSlot } from './wire/types';
 
 /**
@@ -636,6 +637,51 @@ describe('the connection', () => {
     conn.relist(subject);
     await until(() => server.received.length === 4, 'the relist to arrive');
     expect(peekAsk(subjectKey(subject)), 'a relist names itself').toBe('resubscribe');
+  });
+
+  /**
+   * **The transport owns the shared range-ask epoch on the web socket too.**
+   * The gate's own ask and a caller's direct `seatRange` each send one
+   * `seat_range` frame and advance `rangeAsks` exactly once.
+   */
+  it('notes each sent seat_range ask once in the shared ask epoch', async () => {
+    const { server, conn } = await connected();
+    const subject: Subject = { session: ORCHESTRATOR };
+    const chat = (seq: number): ServerMessage => ({
+      kind: 'update',
+      seq,
+      span: 1,
+      update: {
+        chat_appended: {
+          key: ORCHESTRATOR,
+          msg: { type: 'user', uuid: `u${seq}`, message: { role: 'user', content: `m${seq}` } },
+        },
+      },
+    });
+    conn.subscribe(subject);
+    await until(() => server.received.length === 1, 'the subscribe to arrive');
+    server.send({
+      kind: 'snapshot',
+      subject,
+      data: { header: { session_id: 'occ', seq: 1 } },
+    });
+    server.send(chat(1));
+    server.send(chat(3));
+    await until(
+      () => server.received.some((message) => message.kind === 'seat_range'),
+      'the gate range ask to arrive',
+    );
+    expect(
+      server.received.filter((message) => message.kind === 'seat_range'),
+      'the gate ask did not go out as one seat_range frame',
+    ).toEqual([{ kind: 'seat_range', slot: ORCHESTRATOR, epoch: 'occ', from: 2, to: 2 }]);
+    expect(rangeAsks(conn, ORCHESTRATOR), 'the gate ask did not advance the shared epoch').toBe(1);
+    expect(conn.seatRange(ORCHESTRATOR, 'occ', 2, 5)).toBe(true);
+    await until(
+      () => server.received.filter((message) => message.kind === 'seat_range').length === 2,
+      'the direct range ask to arrive',
+    );
+    expect(rangeAsks(conn, ORCHESTRATOR), 'a direct seatRange call advanced it twice').toBe(2);
   });
 
   /**

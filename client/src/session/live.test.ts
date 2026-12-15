@@ -1952,20 +1952,16 @@ const NO_SESSION = 'forge holds no session for this seat';
 
 /**
  * A stream gate wired over a driven connection the way both transports wire
- * it: the gate's ask goes out through the connection's own `seatRange` and is
- * counted in the shared range-ask registry, and its output lands on the
- * connection's listeners.
+ * it: the gate's ask goes out through the connection's own `seatRange`, which
+ * advances the shared range-ask epoch once (as the real transports do), and
+ * its output lands on the connection's listeners.
  */
 function gated(connection: Driveable): {
   gate: StreamGate;
   inbound: (message: ServerMessage) => void;
 } {
   const gate = new StreamGate({
-    ask: (slot, epoch, from, to) => {
-      const sent = connection.seatRange(slot, epoch, from, to);
-      if (sent) noteRangeAsk(connection, slot);
-      return sent;
-    },
+    ask: (slot, epoch, from, to) => connection.seatRange(slot, epoch, from, to),
     emit: (messages) => {
       for (const message of messages) connection.land(message);
     },
@@ -2049,7 +2045,7 @@ function drivable(
     };
   };
 
-  return {
+  const connection: Driveable = {
     subscribe: (what, options) => {
       subscribed += 1;
       opens.push(options ?? {});
@@ -2100,7 +2096,11 @@ function drivable(
     readDocument: () => false,
     seatRange: (slot, epoch, from, to) => {
       ranges.push({ slot, epoch, from, to });
-      return !askFails;
+      if (askFails) return false;
+      // One `seat_range` frame sent advances the shared epoch once, the way
+      // both real transports note it inside their own `seatRange`.
+      noteRangeAsk(connection, slot);
+      return true;
     },
     frame: () => false,
     browserInput: () => false,
@@ -2154,6 +2154,7 @@ function drivable(
     },
     ranges,
   };
+  return connection;
 }
 
 /**

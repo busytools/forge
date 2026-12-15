@@ -47,6 +47,7 @@ import { clearAsks, noteSnapshot, noteSubscribeWritten, peekAsk } from '../perf'
 import { subjectKey, type Command, type ServerMessage, type Subject } from '../protocol';
 import { onRefusal, type Refusal } from '../refusals';
 import { variantOf } from '../session/apply';
+import { rangeAsks } from '../session/rangeAsk';
 import { SILENCE_MS, silenceOf } from '../silence';
 import { ANSWERS_THROUGH_A_REPLY, type BrowserFrame, type Connection } from '../socket';
 import { DEFAULT_SETTINGS, type SessionSlot } from '../wire/types';
@@ -1206,6 +1207,67 @@ describe('frames from the bridge', () => {
       invoke.mock.calls.filter(([command]) => command === 'client_seat_range'),
       'a real hole still asks for its range',
     ).toHaveLength(1);
+  });
+
+  /**
+   * **The transport owns the shared range-ask epoch.** Every `seat_range`
+   * frame that goes out - the ordering gate's own ask or a caller's direct
+   * `seatRange` - advances `rangeAsks` once, and the gate judges a
+   * `seat_range` refusal against that epoch. Dropping the note or the
+   * `rangeAsks` wiring leaves the shared epoch at zero.
+   */
+  it('notes each sent seat_range ask once in the shared ask epoch', async () => {
+    const connection = await opened();
+    connection.subscribe(subject);
+    const answer = (seq: number): void => {
+      fire('client://inbound', {
+        kind: 'snapshot',
+        subject,
+        data: { header: { session_id: 'occ', seq } },
+      });
+    };
+    const chat = (seq: number): void => {
+      fire('client://inbound', {
+        kind: 'update',
+        seq,
+        span: 1,
+        update: {
+          chat_appended: {
+            key: slot,
+            msg: { type: 'user', uuid: `u${seq}`, message: { role: 'user', content: `m${seq}` } },
+          },
+        },
+      });
+    };
+    const rangeCalls = (): unknown[] =>
+      invoke.mock.calls.filter(([command]) => command === 'client_seat_range');
+    answer(1);
+    chat(1);
+    fire('client://inbound', {
+      kind: 'seat_anchors',
+      seats: [{ slot, session_id: 'occ', seq: 6 }],
+    });
+    expect(rangeAsks(connection, slot), 'the anchor baseline was not zero').toBe(0);
+    chat(9);
+    expect(rangeCalls(), 'precondition: the gate sent one range ask').toHaveLength(1);
+    expect(rangeAsks(connection, slot), 'the gate ask did not advance the shared epoch').toBe(1);
+    expect(connection.seatRange(slot, 'occ', 2, 5)).toBe(true);
+    expect(rangeAsks(connection, slot), 'a direct seatRange call advanced it twice').toBe(2);
+    // The post-anchor ask makes the refusal current: the gate clears its
+    // anchor, so the next frame of the new run passes straight through.
+    fire('client://inbound', {
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed since those numbers were minted",
+      seat: slot,
+    });
+    const seen: ServerMessage[] = [];
+    connection.onMessage((message) => seen.push(message));
+    chat(10);
+    expect(
+      seen.some((message) => message.kind === 'update'),
+      'the refusal was treated as spent and the gate stayed anchored',
+    ).toBe(true);
   });
 
   describe('the parked stream resumed with anchors', () => {

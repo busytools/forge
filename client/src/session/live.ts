@@ -41,7 +41,7 @@ import { report, type Connection, type ConnectionStatus } from '../socket';
 import type { Store } from '../stores';
 import type { SessionSlot } from '../wire/types';
 import { applyTake, applyUpdate, IGNORED, isTakeUpdate, REPLACES, variantOf } from './apply';
-import { noteRangeAsk, rangeAsks } from './rangeAsk';
+import { rangeAsks } from './rangeAsk';
 import { cover as coverRanges, filled as fillRanges, type Range } from './stream';
 import { patchRecord, sessionFrom, type SessionRecord } from './wire';
 
@@ -255,16 +255,17 @@ interface Seat {
    */
   floor: number | null;
   /**
-   * The shared range-ask count at the anchor or fresh answer that set `floor`
+   * The shared range-ask epoch at the anchor or fresh answer that set `floor`
    * (or at a numbered-seal restart), `0` before any.
    *
    * **A `seat_range` refusal arriving before any post-anchor ask answers an
    * ask from before the anchor** and is spent: it must not clear the floor,
    * the owed ranges or the refusal mark, nor buy a read. Both ordering layers
-   * ask on the same connection, so the shared count (`session/rangeAsk`) is
-   * what says whether an ask went out since this baseline. A raised floor
-   * keeps the baseline; clearing or re-establishing the floor captures it
-   * anew.
+   * cause asks on the same connection, so the shared ask epoch
+   * (`session/rangeAsk`), advanced once per `seat_range` frame sent by the
+   * transport, is what says whether an ask went out since this baseline. A
+   * raised floor keeps the baseline; clearing or re-establishing the floor
+   * captures it anew.
    */
   rangeAskBaseline: number;
   /**
@@ -741,7 +742,7 @@ function createSeat(
   // builds it for a session subject.
   const held = seatOfSubject(subject);
 
-  /** The shared count of range asks sent on this connection for this seat. */
+  /** The shared range-ask epoch for this connection and seat. */
   function baseRangeAsks(): number {
     return held === null ? 0 : rangeAsks(connection, held);
   }
@@ -1397,9 +1398,7 @@ function createSeat(
    */
   function askRange(from: number, to: number): boolean {
     if (to < from || held === null) return false;
-    const asked = connection.seatRange(held, seat.epoch, from, to);
-    if (asked) noteRangeAsk(connection, held);
-    return asked;
+    return connection.seatRange(held, seat.epoch, from, to);
   }
 
   /**
