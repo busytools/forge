@@ -104,10 +104,14 @@ interface Seat {
    * before the new record lands.** While this is set, record-backed frames
    * are frozen by variant regardless of their number (the shell's folded
    * record carries them and they advance no sequence); take frames are held
-   * in `heldTakes`, non-record-backed updates are held in `heldMoments`, and
-   * both replay on the fresh record; replacement frames still pass through;
-   * patches are dropped; and the fresh record clears the mark in `publish`
-   * (a refusal leaves it set).
+   * in `heldTakes`; record-ignored variants and `voice_audio` are skipped
+   * unconditionally (other listeners on the connection receive frames from
+   * the connection fanout independently, so nothing is dropped for them);
+   * only non-record-backed moments (`mcp_operation_error`) and unknown
+   * variants are held in `heldMoments`, and both held kinds replay on the
+   * fresh record; replacement frames still pass through; patches are
+   * dropped; and the fresh record clears the mark in `publish` (a refusal
+   * leaves it set).
    */
   wireStale: boolean;
   /**
@@ -129,10 +133,12 @@ interface Seat {
    * Non-record-backed updates that arrived while `wire` was stale, waiting
    * for the fresh record to land.
    *
-   * **The record does not rebuild these** - `mcp_operation_error`, the
-   * page-only variants other listeners fold and variants this client does
-   * not know - so they replay in `publish`, merged with the held takes in
-   * arrival order. Record-ignored variants and `voice_audio` are not held.
+   * **The record does not rebuild these** - `mcp_operation_error` and
+   * variants this client does not know - so they replay in `publish`, merged
+   * with the held takes in arrival order. Record-backed variants are frozen
+   * by variant, and record-ignored variants and `voice_audio` are skipped
+   * unconditionally: other listeners on the connection receive frames from
+   * the connection fanout independently, so nothing is dropped for them.
    * Each is tagged with the `epoch` current when it was buffered and the
    * per-seat arrival order; `publish` replays only the ones whose epoch tag
    * matches the fresh record's occupant, dropping the rest. **Bounded:** past
@@ -442,7 +448,7 @@ const REPAIR_HELD_CAP = 256;
 const HELD_TAKES_CAP = 4;
 
 /**
- * How many unnumbered updates and page-only moments one stale seat holds.
+ * How many non-record-backed moments one stale seat holds.
  *
  * **Rule 25: nothing the record does not rebuild is dropped.** The bound is
  * only what keeps a stale window that never gets its fresh record from
@@ -457,9 +463,12 @@ const HELD_MOMENTS_CAP = 256;
  * (the Rust source of truth), which excludes only the page-only
  * `mcp_operation_error` among the fold arms. A frame naming one of these
  * needs no replay while a seat's record is stale, whatever its envelope
- * number: the fresh record already carries its effect. Non-record-backed
- * updates the page folds are held for replay in `publish`; variants the
- * record ignores and `voice_audio` are skipped.
+ * number: the fresh record already carries its effect, so the variant is
+ * frozen by variant. Record-ignored variants and `voice_audio` are skipped
+ * unconditionally (other listeners on the connection receive frames from the
+ * connection fanout independently, so nothing is dropped for them); only
+ * non-record-backed moments (`mcp_operation_error`) and unknown variants are
+ * held for replay in `publish`.
  */
 const RECORD_BACKED: ReadonlySet<string> = new Set([
   'machine_turn',
@@ -498,27 +507,6 @@ const RECORD_BACKED: ReadonlySet<string> = new Set([
   'turn_complete',
   'turn_cancelled',
   'turn_error',
-]);
-
-/**
- * The record-ignored variants other listeners on the connection fold: each
- * has its own consumer (the close overlay, the chat line, the board and
- * connector stores), so a stale seat still holds the frame for replay.
- */
-const PAGE_ONLY: ReadonlySet<string> = new Set([
-  'releasing',
-  'notice',
-  'review_activity_notice',
-  'set_mode_failed',
-  'set_model_failed',
-  'tasks_changed',
-  'task_detail',
-  'cron_schedules_changed',
-  'connector_subscriptions_changed',
-  'peer_envelope_appended',
-  'gotify_notification_appended',
-  'slack_message_appended',
-  'voice_mode_state',
 ]);
 
 /** Variants the record touches nothing for; replaying them onto it is a no-op. */
@@ -1733,22 +1721,20 @@ function createSeat(
     // number.** Anything the shell's folded record rebuilds cannot draw onto
     // the previous occupant's record, and advancing the sequence onto it
     // would make the fresh record look stale when it lands - the fresh record
-    // carries it (a forged delivery-turn row with no number included). What
-    // the fresh record does not rebuild - `mcp_operation_error`, the
-    // page-only variants other listeners fold, and variants this client does
-    // not know - is held for replay in `publish` (rule 25). The record-ignored
-    // variants and `voice_audio` are skipped; replacement frames were handled
-    // above.
+    // carries it (a forged delivery-turn row with no number included).
+    // Record-ignored variants and `voice_audio` are skipped unconditionally:
+    // other listeners on the connection receive frames from the connection
+    // fanout independently, so nothing is dropped for them. Only
+    // non-record-backed moments (`mcp_operation_error`) and variants this
+    // client does not know are held for replay in `publish` (rule 25).
+    // Replacement frames were handled above.
     const seq = typeof frame.seq === 'number' ? frame.seq : null;
     if (seat.wireStale) {
       if (name !== null && RECORD_BACKED.has(name)) {
         if (name === 'chat_appended' && held !== null) noteRepositoryEvent(frame.update, held);
         return;
       }
-      if (
-        name !== null &&
-        (name === 'voice_audio' || (RECORD_IGNORED.has(name) && !PAGE_ONLY.has(name)))
-      ) {
+      if (name !== null && (name === 'voice_audio' || RECORD_IGNORED.has(name))) {
         return;
       }
       seat.heldMoments.push({ epoch: seat.epoch, order: holdOrder, update: frame.update });

@@ -7126,6 +7126,68 @@ describe('the seat sequence', () => {
     }
   });
 
+  /**
+   * **Record-ignored variants do not occupy the held-moment cap.** They are
+   * skipped unconditionally while stale - other listeners on the connection
+   * receive frames from the connection fanout independently - so a burst of
+   * them cannot fill the cap or evict a non-record-backed moment.
+   */
+  it('skips record-ignored variants while stale without filling the moment cap', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'old' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }] });
+
+    page.land(
+      updateOf({
+        mcp_operation_error: {
+          key: ORCHESTRATOR,
+          error: { server_name: 'github', operation: 'mcp_status', message: 'kept' },
+        },
+      }),
+    );
+    const ignored: SessionUpdate[] = [
+      { notice: { key: ORCHESTRATOR } },
+      { tasks_changed: { key: ORCHESTRATOR } },
+      { releasing: { key: ORCHESTRATOR } },
+    ];
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    for (let at = 0; at < 300; at += 1) {
+      const update = ignored[at % ignored.length];
+      if (update !== undefined) page.land(updateOf(update));
+    }
+    expect(
+      warn.mock.calls.filter((call) => String(call[0]).includes('held moment')),
+      'an ignored variant was held and reported past the cap',
+    ).toEqual([]);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'new' } },
+        { epoch: 'B', seq: 5 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.header.session_id, 'the fresh record did not land').toBe('B');
+    expect(page.read().wire?.work.branch).toBe('new');
+    expect(
+      page.read().wire?.mcp_operation_error,
+      'an ignored variant evicted the held failure past the cap',
+    ).toEqual({ server_name: 'github', operation: 'mcp_status', message: 'kept' });
+    expect(
+      warn.mock.calls.filter((call) => String(call[0]).includes('stale seat')),
+      'an overflow report was emitted for ignored variants',
+    ).toEqual([]);
+    warn.mockRestore();
+    page.stop();
+  });
+
   it('freezes seq-less record-backed frames instead of replaying them', () => {
     const connection = drivable();
     const page = watch(connection);
