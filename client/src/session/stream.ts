@@ -101,12 +101,23 @@ interface StreamState {
    */
   floor: number | null;
   /**
+   * Whether a seq-less `connected`/`session_replaced` seal passed through
+   * since the last reset.
+   *
+   * **The parked shell strips a seal's number and folds the reset itself**, so
+   * a same-epoch `restarted` snapshot behind the old anchor is still fresh
+   * even when frames moved the stream after the anchor. Cleared by `clear`
+   * (a numbered seal, an anchor, a fresh adoption or a refusal).
+   */
+  restartSeen: boolean;
+  /**
    * Whether a range ask has gone out since the anchor that set `floor`.
    *
    * **A refusal arriving before any post-anchor ask answers an ask from
    * before the anchor** and is spent: it must not clear the floor or unanchor
    * the seat. `clear` resets it, so an anchor, seal or refusal starts false.
-   * This is the fallback when the connection shares no range-ask counter.
+   * A raised floor keeps it. This is the fallback when the connection shares
+   * no range-ask counter.
    */
   askedSinceAnchor: boolean;
   /**
@@ -115,7 +126,8 @@ interface StreamState {
    * **Both ordering layers ask on the same connection**, so a refusal that
    * answers an ask from either of them is told from a pre-anchor one by the
    * one count (`session/rangeAsk`). Captured when the anchor, fresh answer or
-   * numbered seal sets the run, and reset by `clear`.
+   * numbered seal sets the run, and reset by `clear`. A raised floor keeps
+   * the baseline; clearing or re-establishing the floor captures it anew.
    */
   rangeAskBaseline: number | null;
   /** Ranges seen as holes and not yet filled, sorted and merged. */
@@ -188,6 +200,7 @@ function stateOf(streams: Map<string, StreamState>, key: string): StreamState {
       expecting: 1,
       seenThrough: 0,
       floor: null,
+      restartSeen: false,
       askedSinceAnchor: false,
       rangeAskBaseline: null,
       missing: [],
@@ -280,7 +293,8 @@ export class StreamGate {
           ?.header;
         const occupant = typeof header?.session_id === 'string' ? header.session_id : null;
         const seq = typeof header?.seq === 'number' ? header.seq : null;
-        const fresh = message.reconciled === true || message.restarted === true;
+        const reconciled = message.reconciled === true;
+        const restarted = message.restarted === true;
         // **The mark is judged against the generation this answer was asked
         // under**, taken before the reset the answer itself may report: a
         // snapshot announcing a new occupant is still the answer to the ask
@@ -292,14 +306,28 @@ export class StreamGate {
         // other answer consumes one, whether or not it is adopted: answers
         // return in ask order, so the oldest mark is the one it was sent in
         // answer to.
-        const mark = message.reconciled === true ? undefined : state.askedAt.shift();
+        const mark = reconciled ? undefined : state.askedAt.shift();
+        const markCurrent =
+          mark === undefined || (mark.generation === askedIn && mark.frames === state.framesSeen);
+        // **A same-epoch restarted answer is fresh only while frames have
+        // not already been delivered past it.** The shell marks a snapshot
+        // restarted after an explicit run reset in the folded record, but a
+        // stale answer can carry the mark too; adopting one the frames
+        // outran rewinds the count onto numbers the readers hold. A seq-less
+        // parked seal announced the reset the anchored run missed.
+        const outrun = seq !== null && state.expecting > seq;
+        const fresh =
+          reconciled ||
+          (restarted &&
+            (occupant !== state.epoch || (markCurrent && (!outrun || state.restartSeen))));
         if (fresh) {
           // **A fresh answer is authority for its whole epoch and count.**
           // The desktop shell marks its catch-up snapshot `reconciled`, and
-          // marks a snapshot `restarted` when its frozen record reset the
-          // seat's counter (a new epoch or a lowered `header.seq`). Whatever
-          // this gate has seen for the seat, the answer says where the stream
-          // stands now.
+          // marks a snapshot `restarted` when its folded record saw an
+          // explicit run reset (a pending `connected`/`session_replaced`
+          // seal or an epoch change between snapshots). Whatever this gate
+          // has seen for the seat, the answer says where the stream stands
+          // now.
           this.clear(state);
           state.anchored = true;
           state.epoch = occupant;
@@ -310,9 +338,10 @@ export class StreamGate {
           return [message];
         }
         // **A snapshot naming another occupant than the active anchor epoch
-        // predates the anchor** and cannot revert it: the shell's anchor
-        // names the epoch whose stream the record stands on now. Keep the
-        // anchor and pass the answer through without adopting it.
+        // is a stale snapshot**, not this epoch's: the shell's replacement
+        // reaches this gate marked `restarted` or `reconciled`, so an
+        // unmarked answer for another occupant passes through without
+        // adopting it and the anchor and floor stay (`live.ts` drops it).
         if (state.floor !== null && occupant !== state.epoch) {
           return [message];
         }
@@ -342,12 +371,12 @@ export class StreamGate {
           //
           // **An unanchored seat, or an answer with no ask behind it, adopts
           // unjudged**: nothing here has drawn a number for it to contradict.
-          const judged =
-            !wasAnchored ||
-            mark === undefined ||
-            (mark.generation === askedIn && mark.frames === state.framesSeen);
+          const judged = !wasAnchored || markCurrent;
           const behindAnchor = mark === undefined && state.floor !== null && seq < state.floor;
-          if (judged && !behindAnchor) {
+          // **A restarted snapshot the frames outran yields to the stale
+          // judgement** instead of rewinding the count.
+          const restartedOutrun = restarted && seq !== null && state.expecting > seq;
+          if (judged && !behindAnchor && !restartedOutrun) {
             state.expecting = seq;
             state.seenThrough = seq - 1;
           }
@@ -381,10 +410,7 @@ export class StreamGate {
           // whatever the id says (a restart under the same occupant counts
           // from 1 again), so this expects 1 after one - holding only on an
           // id change would read the restarted run's frames as already drawn
-          // and never hold a hole in it. A seq-less seal is one the desktop
-          // shell stripped while parked: the anchor or the records already
-          // hold where the stream stands, so it passes through unnumbered
-          // without restarting the counter or moving the epoch.
+          // and never hold a hole in it.
           const occupant = seal['session_id'];
           this.clear(state);
           state.expecting = 1;
@@ -393,6 +419,14 @@ export class StreamGate {
           state.rangeAskBaseline = this.baselineOf(slot);
           // The seal is the wipe signal itself: it goes out at once.
           return [message];
+        }
+        if (seal !== null && seq === null) {
+          // **A seq-less seal is the parked shell's copy**: the shell stripped
+          // its number while parked and folded the reset itself, so it passes
+          // through without restarting the counter or moving the epoch. It is
+          // remembered as a restart witness so a later same-epoch `restarted`
+          // snapshot behind the old anchor still adopts.
+          state.restartSeen = true;
         }
 
         if (seq === null) return [message];
@@ -724,6 +758,7 @@ export class StreamGate {
     state.missing.length = 0;
     state.asked.length = 0;
     state.floor = null;
+    state.restartSeen = false;
     state.askedSinceAnchor = false;
     state.rangeAskBaseline = null;
     // **The marks stay, and the generation moves past them.** An answer to

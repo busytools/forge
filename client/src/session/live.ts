@@ -269,6 +269,15 @@ interface Seat {
    */
   askedAt: number;
   /**
+   * Whether a seq-less parked seal passed through since the last reset.
+   *
+   * **The shell stripped the seal's number while parked and folded the reset
+   * itself**, so a same-epoch `restarted` snapshot behind the old anchor is
+   * adopted as fresh even when frames moved the stream after the anchor.
+   * Cleared by a numbered seal, an anchor, and a fresh snapshot adoption.
+   */
+  restartSeen: boolean;
+  /**
    * The stretches this record has SEEN but never applied, sorted and merged.
    *
    * **A hole can open above another**, so one range is not enough: a frame
@@ -697,6 +706,7 @@ function createSeat(
     rangeAskBaseline: 0,
     seen: 0,
     askedAt: 0,
+    restartSeen: false,
     owed: [],
     repairHeld: [],
     end,
@@ -1441,6 +1451,8 @@ function createSeat(
         seat.epoch = occupant;
         seat.lastSeq = 0;
         seat.seen = 0;
+        seat.askedAt = 0;
+        seat.restartSeen = false;
         seat.floor = null;
         seat.rangeAskBaseline = baseRangeAsks();
         // Frames held under the old run are not the restarted one's to draw.
@@ -1451,6 +1463,15 @@ function createSeat(
         if (seat.wire !== null && seat.wire.header.session_id !== occupant) {
           seat.wireStale = true;
         }
+      } else if (
+        (name === 'connected' || name === 'session_replaced') &&
+        typeof frame.seq !== 'number'
+      ) {
+        // **The shell stripped this seal's number while parked** and folded
+        // the reset itself, so it resets no count or epoch here; remembered,
+        // it lets a later same-epoch `restarted` snapshot behind the anchor
+        // still adopt.
+        seat.restartSeen = true;
       }
       // **One replacement is one read.** The shell holds the socket and folds
       // every seat's record, so it answers a replacement itself (`acted`) and
@@ -1606,11 +1627,15 @@ function createSeat(
           }
           seat.owed.length = 0;
           seat.repairHeld.length = 0;
+          seat.restartSeen = false;
           seat.epoch = anchor.session_id;
           seat.floor = anchor.seq;
           seat.rangeAskBaseline = baseRangeAsks();
           seat.lastSeq = anchor.seq - 1;
           seat.seen = seat.lastSeq;
+          // The anchor is the baseline the next answer is judged against:
+          // frames before it are not news the answer was outrun by.
+          seat.askedAt = seat.seen;
           break;
         }
         return;
@@ -1739,14 +1764,24 @@ function createSeat(
         // the refusal burst's read has been answered for the epoch.
         seat.refusedEpoch = false;
         const reach = reachOf(message.data);
-        const fresh = message.reconciled === true || message.restarted === true;
+        // **What tells a stale answer from a counter that started over.**
+        // Frames after the ask (or after the anchor the seat resumed from)
+        // mean the answer was encoded before them; with nothing moved, a
+        // lower count is the stream restarted under it.
+        const moved = seat.seen !== seat.askedAt;
+        const fresh =
+          message.reconciled === true ||
+          (message.restarted === true &&
+            (reach.epoch !== seat.epoch || !moved || seat.restartSeen));
         if (fresh) {
           // **A fresh answer is authority for its whole epoch and count.**
           // The desktop shell's catch-up snapshot is marked `reconciled`, and
-          // a snapshot after its frozen record reset the seat counter (a new
-          // epoch or a lowered `header.seq`) is marked `restarted`. Either
-          // lands the record and its epoch and count as the truth, whatever
-          // this seat's frames have seen.
+          // a snapshot after its folded record saw an explicit run reset (a
+          // pending `connected`/`session_replaced` seal or an epoch change
+          // between snapshots) is marked `restarted`. A restarted snapshot
+          // the frames outran since the ask or the anchor is stale and falls
+          // through to the stale-answer handling below.
+          seat.restartSeen = false;
           seat.epoch = reach.epoch;
           seat.lastSeq = reach.seq === null ? 0 : reach.seq - 1;
           seat.seen = seat.lastSeq;
@@ -1796,6 +1831,7 @@ function createSeat(
         // holds numbers belongs to a stream that is gone - and the answer is
         // read afresh rather than reconciled with it.
         if (reach.epoch !== seat.epoch) {
+          seat.restartSeen = false;
           seat.epoch = reach.epoch;
           seat.lastSeq = reach.seq === null ? 0 : reach.seq - 1;
           seat.seen = seat.lastSeq;
@@ -1818,7 +1854,6 @@ function createSeat(
         // about where the stream stands. Refusing it would ask forever for an
         // answer that never comes, so it is taken: never a merge, and never a
         // loop.
-        const moved = seat.seen !== seat.askedAt;
         if (reach.seq !== null && reach.seq - 1 < seat.lastSeq) {
           // **An answer behind the anchor floor, or arriving while the
           // record still belongs to a previous occupant, predates what is

@@ -698,6 +698,96 @@ describe('the stream gate', () => {
     expect(asked, 'the fresh answer is authority, not a hole').toEqual([]);
   });
 
+  it('a same-epoch restarted snapshot the frames outran does not rewind the stream', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    gate.inbound(anchors('occ', 6));
+    gate.inbound(update(6));
+    gate.inbound(update(7));
+    expect(
+      gate.inbound(snap('occ', 6, { restarted: true })),
+      'the outrun restarted answer passes through',
+    ).toHaveLength(1);
+    expect(gate.inbound(update(8)), 'the successor passes').toHaveLength(1);
+    expect(asked, 'the outrun restarted answer rewound the count into a phantom ask').toEqual([]);
+  });
+
+  it('a restarted snapshot answering an ask the frames outran yields to stale judgement', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    gate.inbound(anchors('occ', 6));
+    gate.askSent(ORCHESTRATOR);
+    gate.inbound(update(6));
+    gate.inbound(update(7));
+    gate.inbound(snap('occ', 6, { restarted: true }));
+    expect(gate.inbound(update(8)), 'the successor passes').toHaveLength(1);
+    expect(asked, 'the stale-marked restarted answer opened a phantom ask').toEqual([]);
+  });
+
+  it('a numbered seal then a restarted snapshot adopts the restarted count', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    gate.inbound(anchors('occ', 6));
+    gate.inbound(seal('occ', 6));
+    expect(
+      gate.inbound(snap('occ', 1, { restarted: true })),
+      'the restarted answer passes through',
+    ).toHaveLength(1);
+    expect(gate.inbound(update(1)), 'the restarted run counts from one').toHaveLength(1);
+    expect(gate.inbound(update(3)), 'a hole in the restarted run is held').toHaveLength(0);
+    expect(asked, 'the hole is asked over the restarted count').toEqual([{ from: 2, to: 2 }]);
+  });
+
+  it('a seq-less parked seal lets a restarted snapshot below the anchor adopt', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    gate.inbound(anchors('occ', 6));
+    gate.inbound(seqlessSeal('connected', 'occ'));
+    expect(
+      gate.inbound(snap('occ', 1, { restarted: true })),
+      'the restarted answer passes through',
+    ).toHaveLength(1);
+    expect(gate.inbound(update(1)), 'the restarted run counts from one').toHaveLength(1);
+    expect(gate.inbound(update(3)), 'a hole in the restarted run is held').toHaveLength(0);
+    expect(asked, 'the hole is asked over the restarted count').toEqual([{ from: 2, to: 2 }]);
+  });
+
+  it('an epoch-changing restarted snapshot stays fresh after frames were delivered', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('A', 1));
+    gate.inbound(update(1));
+    gate.inbound(anchors('A', 6));
+    gate.inbound(update(6));
+    gate.inbound(update(7));
+    expect(
+      gate.inbound(snap('B', 1, { restarted: true })),
+      'the new-epoch answer passes through',
+    ).toHaveLength(1);
+    expect(gate.inbound(update(1)), 'the new epoch counts from one').toHaveLength(1);
+    expect(gate.inbound(update(3)), 'a hole in the new epoch is held').toHaveLength(0);
+    expect(asked, 'the hole is asked over the new epoch').toEqual([{ from: 2, to: 2 }]);
+  });
+
+  it('a reconciled snapshot stays fresh after frames were delivered', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    gate.inbound(anchors('occ', 6));
+    gate.inbound(update(6));
+    gate.inbound(update(7));
+    expect(
+      gate.inbound(snap('occ', 1, { reconciled: true })),
+      'the reconciled answer passes through',
+    ).toHaveLength(1);
+    expect(gate.inbound(update(1)), 'the restarted run counts from one').toHaveLength(1);
+    expect(gate.inbound(update(3)), 'a hole in the restarted run is held').toHaveLength(0);
+    expect(asked, 'the hole is asked over the restarted count').toEqual([{ from: 2, to: 2 }]);
+  });
+
   it('an anchor keeps its epoch against a stale snapshot of the previous occupant', () => {
     const { gate, asked, epochs } = aGate();
     gate.inbound(snap('A', 1));

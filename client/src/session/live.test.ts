@@ -6490,6 +6490,245 @@ describe('the seat sequence', () => {
     ]);
     page.stop();
   });
+
+  /**
+   * **A same-epoch restarted snapshot the frames outran is stale.**
+   * Frames delivered past its number mean the answer was encoded before
+   * them; adopting it rewinds `lastSeq` and opens a phantom ask.
+   */
+  it('a same-epoch restarted snapshot outrun by frames does not rewind the seat', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'start' } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+    paint();
+    page.land({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
+    });
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('seven', 'u7') } }, 7));
+    paint();
+
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'outrun-restart' } },
+        { epoch: 'occ', seq: 6 },
+        { restarted: true },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the outrun restarted answer rewound the record').toBe(
+      'start',
+    );
+    expect(spoken(page), 'the outrun restarted answer replaced the conversation').toEqual([
+      'one',
+      'six',
+      'seven',
+    ]);
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('eight', 'u8') } }, 8));
+    paint();
+    expect(spoken(page), 'the successor did not apply after the dropped answer').toEqual([
+      'one',
+      'six',
+      'seven',
+      'eight',
+    ]);
+    expect(connection.ranges, 'the outrun restarted answer opened a phantom ask').toEqual([]);
+    page.stop();
+  });
+
+  it('a restarted snapshot answering an ask the frames outran falls to stale judgement', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'start' } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+    paint();
+    rereadSeat(connection, ORCHESTRATOR);
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('two', 'u2') } }, 2));
+    paint();
+
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'stale-restart' } },
+        { epoch: 'occ', seq: 2 },
+        { restarted: true },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the stale restarted answer was adopted').toBe('start');
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    paint();
+    expect(spoken(page), 'the stale restarted answer broke the drawn run').toEqual([
+      'one',
+      'two',
+      'three',
+    ]);
+    expect(connection.ranges, 'the stale restarted answer opened a phantom ask').toEqual([]);
+    page.stop();
+  });
+
+  it('a numbered seal then a restarted snapshot adopts the restarted run', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'before' } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    for (let at = 1; at <= 5; at += 1) {
+      page.land(
+        frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke(`line ${at}`, `u${at}`) } }, at),
+      );
+    }
+    paint();
+    page.land({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
+    });
+    page.land(frameOf(occupant('occ'), 6));
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
+        { epoch: 'occ', seq: 1 },
+        { restarted: true },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the restarted answer was not adopted').toBe('restarted');
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('new first', 'n1') } }, 1));
+    paint();
+    expect(spoken(page), 'the restarted run dropped its first frame').toEqual(['new first']);
+    expect(connection.ranges, 'the restarted run opened a range ask').toEqual([]);
+    page.stop();
+  });
+
+  it('a seq-less parked seal lets a restarted snapshot below the anchor adopt', () => {
+    const connection = drivable(false, false, true);
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'before' } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    page.land({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
+    });
+    // A frame after the anchor moves the stream past the anchor baseline.
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
+    // The shell stripped the parked seal's number; it folded the reset.
+    page.land(updateOf(occupant('occ')));
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
+        { epoch: 'occ', seq: 1 },
+        { restarted: true },
+      ),
+    );
+    paint();
+    expect(
+      page.read().wire?.work.branch,
+      'the restarted answer behind the anchor was dropped',
+    ).toBe('restarted');
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('new first', 'n1') } }, 1));
+    paint();
+    expect(spoken(page), 'the restarted run dropped its first frame').toContain('new first');
+    expect(connection.ranges, 'the restarted run opened a range ask').toEqual([]);
+    page.stop();
+  });
+
+  it('an epoch-changing restarted snapshot stays fresh after frames were delivered', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'A' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('a1', 'ua1') } }, 1));
+    paint();
+    page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: 'A', seq: 6 }] });
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('a6', 'ua6') } }, 6));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('a7', 'ua7') } }, 7));
+    paint();
+
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'B' } },
+        { epoch: 'B', seq: 1 },
+        { restarted: true },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the new epoch answer was dropped').toBe('B');
+    expect(page.read().wire?.header.session_id).toBe('B');
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('b1', 'ub1') } }, 1));
+    paint();
+    expect(spoken(page), 'the new epoch dropped its first frame').toEqual(['b1']);
+    expect(connection.ranges, 'the new epoch opened a phantom ask').toEqual([]);
+    page.stop();
+  });
+
+  it('a reconciled snapshot stays fresh after frames were delivered', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'before' } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+    paint();
+    page.land({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
+    });
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('seven', 'u7') } }, 7));
+    paint();
+
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'reconciled' } },
+        { epoch: 'occ', seq: 1 },
+        { reconciled: true },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the reconciled answer was dropped').toBe('reconciled');
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('new first', 'n1') } }, 1));
+    paint();
+    expect(spoken(page), 'the reconciled run dropped its first frame').toEqual(['new first']);
+    expect(connection.ranges, 'the reconciled answer opened a phantom ask').toEqual([]);
+    page.stop();
+  });
 });
 
 describe('the review read', () => {
