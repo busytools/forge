@@ -287,6 +287,13 @@ interface Seat {
    * restart: the same occupant, the count from 1 again) - and that answer is
    * the truth about where the stream stands, so re-asking would never
    * converge on anything else.
+   *
+   * **Re-baselined on every adoption.** Every branch that sets the stream's
+   * standing - a numbered seal (count 0), an anchor, a fresh snapshot, a
+   * stale-wire catch-up, an epoch wipe and an ordinary snapshot adoption -
+   * moves `askedAt` to `seen`, because that answer is the baseline later
+   * answers are judged against; without it an adopted lower count leaves
+   * `askedAt` above `seen` and frames arriving afterward read as no movement.
    */
   askedAt: number;
   /**
@@ -295,7 +302,10 @@ interface Seat {
    * **The shell stripped the seal's number while parked and folded the reset
    * itself**, so a same-epoch `restarted` snapshot behind the old anchor is
    * adopted as fresh even when frames moved the stream after the anchor.
-   * Cleared by a numbered seal, an anchor, and a fresh snapshot adoption.
+   * Cleared by a numbered seal, an anchor, the fresh snapshot branch when it
+   * restarts the run or changes the epoch, the stale-wire catch-up branch,
+   * the epoch-wipe branch, an ordinary snapshot adoption, and `publish` when
+   * a fresh record lands.
    */
   restartSeen: boolean;
   /**
@@ -1068,7 +1078,12 @@ function createSeat(
    * the whole of it too: neither is a frame in a stream, so neither waits for
    * a paint.
    */
-  function publish(next: SessionRecord | null, refused: string | null): void {
+  function publish(
+    next: SessionRecord | null,
+    refused: string | null,
+    /** `false` for a read-only absorb, which keeps the record it patches. */
+    adopted = true,
+  ): void {
     let record = next;
     if (record !== null) {
       // Only a fresh record clears the stale mark: a refusal or a patch
@@ -1076,6 +1091,9 @@ function createSeat(
       // replay so draw's stale guard never covers a held frame.
       const stale = seat.wireStale;
       seat.wireStale = false;
+      // A fresh record landing retires a parked seal's restart witness: the
+      // run it belonged to has been answered for.
+      if (adopted) seat.restartSeen = false;
       if (stale) {
         // **The takes and moments held while the record was stale replay
         // onto the fresh record**, in arrival order: the take is this
@@ -1156,6 +1174,7 @@ function createSeat(
         resume_sessions: answer.resume_sessions,
       },
       null,
+      false,
     );
   }
 
@@ -1996,6 +2015,7 @@ function createSeat(
           seat.epoch = reach.epoch;
           seat.lastSeq = reach.seq === null ? 0 : reach.seq - 1;
           seat.seen = seat.lastSeq;
+          seat.askedAt = seat.seen;
           seat.floor = reach.seq;
           seat.rangeAskBaseline = baseRangeAsks();
           seat.owed.length = 0;
@@ -2031,6 +2051,8 @@ function createSeat(
               seat.seen = seat.lastSeq;
               seat.floor = reach.seq;
             }
+            seat.restartSeen = false;
+            seat.askedAt = seat.seen;
             seat.rangeAskBaseline = baseRangeAsks();
             seat.owed.length = 0;
             seat.repairHeld.length = 0;
@@ -2048,6 +2070,7 @@ function createSeat(
           seat.epoch = reach.epoch;
           seat.lastSeq = reach.seq === null ? 0 : reach.seq - 1;
           seat.seen = seat.lastSeq;
+          seat.askedAt = seat.seen;
           seat.floor = null;
           seat.rangeAskBaseline = baseRangeAsks();
           // Old-epoch holds and holes answer for a stream that is gone.
@@ -2114,6 +2137,8 @@ function createSeat(
           if (seat.floor !== null && reach.seq > seat.floor) seat.floor = reach.seq;
           acceptCarry();
         }
+        seat.restartSeen = false;
+        seat.askedAt = seat.seen;
         answeredRead();
         return;
       }

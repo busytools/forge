@@ -6658,6 +6658,220 @@ describe('the seat sequence', () => {
     page.stop();
   });
 
+  /**
+   * **A fresh restarted adoption re-baselines the stale-answer guard.** After
+   * the seq-less parked seal and its `restarted` snapshot land, frames moving
+   * the restored run must read as movement: a second outrun `restarted`
+   * snapshot is stale and dropped rather than rewinding the record.
+   */
+  it('adopting a seq-less seal restarted snapshot re-baselines the stale-answer guard', () => {
+    const connection = drivable(false, false, true);
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'before' } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    for (let at = 1; at <= 5; at += 1) {
+      page.land(
+        frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke(`line ${at}`, `u${at}`) } }, at),
+      );
+    }
+    paint();
+    // A read at the drawn count puts askedAt at 5, so an adoption that drops
+    // seen to 0 without re-baselining askedAt would misread the restarted
+    // frames as no movement.
+    rereadSeat(connection, ORCHESTRATOR);
+    page.land(updateOf(occupant('occ')));
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
+        { epoch: 'occ', seq: 1 },
+        { restarted: true },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the restarted answer was not adopted').toBe('restarted');
+    for (let at = 1; at <= 5; at += 1) {
+      page.land(
+        frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke(`new ${at}`, `n${at}`) } }, at),
+      );
+    }
+    paint();
+    expect(spoken(page), 'precondition: the restarted frames drew').toEqual([
+      'new 1',
+      'new 2',
+      'new 3',
+      'new 4',
+      'new 5',
+    ]);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'stale-restart' } },
+        { epoch: 'occ', seq: 3 },
+        { restarted: true },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the outrun restarted snapshot rewound the seat').toBe(
+      'restarted',
+    );
+    expect(spoken(page), 'the outrun restarted snapshot replaced the conversation').toEqual([
+      'new 1',
+      'new 2',
+      'new 3',
+      'new 4',
+      'new 5',
+    ]);
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('new 6', 'n6') } }, 6));
+    paint();
+    expect(spoken(page), 'the successor did not apply cleanly').toEqual([
+      'new 1',
+      'new 2',
+      'new 3',
+      'new 4',
+      'new 5',
+      'new 6',
+    ]);
+    expect(connection.ranges, 'the outrun restarted snapshot opened a phantom ask').toEqual([]);
+    page.stop();
+  });
+
+  /**
+   * **A fresh adoption behind an anchor re-baselines the guard off the anchor.**
+   * The anchor leaves askedAt at 5; the restarted snapshot at 1 adopts fresh,
+   * so frames 1..5 must read as movement rather than a stale answer matching
+   * the anchor's baseline.
+   */
+  it('a fresh restarted adoption re-baselines the stale-answer guard against the anchor', () => {
+    const connection = drivable(false, false, true);
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'before' } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    for (let at = 1; at <= 5; at += 1) {
+      page.land(
+        frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke(`line ${at}`, `u${at}`) } }, at),
+      );
+    }
+    paint();
+    page.land({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
+    });
+    page.land(updateOf(occupant('occ')));
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
+        { epoch: 'occ', seq: 1 },
+        { restarted: true },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the restarted answer was not adopted').toBe('restarted');
+    for (let at = 1; at <= 5; at += 1) {
+      page.land(
+        frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke(`new ${at}`, `n${at}`) } }, at),
+      );
+    }
+    paint();
+    expect(spoken(page), 'precondition: the restarted frames drew').toEqual([
+      'new 1',
+      'new 2',
+      'new 3',
+      'new 4',
+      'new 5',
+    ]);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'stale-restart' } },
+        { epoch: 'occ', seq: 3 },
+        { restarted: true },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the stale restarted snapshot rewound the seat').toBe(
+      'restarted',
+    );
+    expect(spoken(page), 'the stale restarted snapshot replaced the conversation').toEqual([
+      'new 1',
+      'new 2',
+      'new 3',
+      'new 4',
+      'new 5',
+    ]);
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('new 6', 'n6') } }, 6));
+    paint();
+    expect(spoken(page), 'the successor did not apply cleanly').toEqual([
+      'new 1',
+      'new 2',
+      'new 3',
+      'new 4',
+      'new 5',
+      'new 6',
+    ]);
+    expect(connection.ranges, 'the stale restarted snapshot opened a phantom ask').toEqual([]);
+    page.stop();
+  });
+
+  /**
+   * **An ordinary snapshot adoption clears the parked seal's restart witness.**
+   * Otherwise a later same-epoch `restarted` snapshot the frames outran reads
+   * as fresh off the stale witness and rewinds the seat.
+   */
+  it('an ordinary snapshot adoption clears the restart witness', () => {
+    const connection = drivable(false, false, true);
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'start' } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    page.land(updateOf(occupant('occ')));
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'adopted' } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the ordinary snapshot was not adopted').toBe('adopted');
+    for (let at = 1; at <= 5; at += 1) {
+      page.land(
+        frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke(`line ${at}`, `u${at}`) } }, at),
+      );
+    }
+    paint();
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'stale-restart' } },
+        { epoch: 'occ', seq: 3 },
+        { restarted: true },
+      ),
+    );
+    paint();
+    expect(
+      page.read().wire?.work.branch,
+      'the lingering restart witness adopted an outrun snapshot',
+    ).toBe('adopted');
+    expect(connection.ranges, 'the outrun restarted snapshot opened a phantom ask').toEqual([]);
+    page.stop();
+  });
+
   it('an epoch-changing restarted snapshot stays fresh after frames were delivered', () => {
     const connection = drivable();
     const page = watch(connection);
