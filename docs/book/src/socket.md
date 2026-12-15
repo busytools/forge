@@ -1081,18 +1081,22 @@ command that is _not_ one of the ten refuses as an `error` like anything
 else the core declines, whether or not a reply was asked for.
 
 **`read_call_output` answers a call's own output**: the newest lines of
-the file the CLI streamed the task's output to, or a named reason there is
-none. **It answers while the task still runs as well as after it ends.**
-Until the ending frame arrives the path is composed from the task id the
-launch frame carries - `<base>/claude-<uid>/<slug>/<session-id>/tasks/<task-id>.output`,
-where `base` is the same `CLAUDE_CODE_TMPDIR` the child runs with and the
-slug is the seat's own cwd's project key, the same slug the transcript
-catalog uses. The file itself is there from launch, so a read taken
-between the launch and the command's first line comes back as an empty
-tail rather than as a path the read could not find; a path that resolves
-to nothing at all answers no-path. Once the task ends, the path its
-`task_notification` names is the one the read uses. Nothing is parsed out
-of prose on either side.
+the file the CLI streamed the task's output to, or a named reason there
+is none. **It answers while the task still runs as well as after it
+ends.** Until the ending frame arrives the path is composed from the
+fields the launch frame carries, at
+`<base>/claude-<uid>/<slug>/<session-id>/tasks/<task-id>.output`. `base`
+is the realpath of the `CLAUDE_CODE_TMPDIR` the CLI child runs with, else
+`/tmp`; `<session-id>` and `<task-id>` come from the launch frame; `<slug>`
+is the realpath (NFC-normalized) of the working directory the seat's CLI
+child runs in - the project root, or a thread's worktree - with every
+non-alphanumeric character replaced by `-`; that is the same slug the
+sessions catalog uses under `<config_dir>/projects/`. The file itself is
+there from launch, so a read taken between the launch and the command's
+first line comes back as an empty tail rather than as a path the read
+could not find; a path that resolves to nothing at all answers no-path.
+Once the task ends, the path its `task_notification` names is the one the
+read uses. Nothing is parsed out of prose on either side.
 
 ## What a client receives
 

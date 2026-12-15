@@ -6946,10 +6946,10 @@ async fn call_output(
     let logged_call = call_id.to_owned();
     let call_id = call_id.to_owned();
     let read = tokio::task::spawn_blocking(move || {
-        // **The conversation lock covers only the read of its own frames.**
-        // The target is taken out under it and the guard dropped before any
-        // filesystem I/O, so a poll cannot park the single stream fold on
-        // this seat (row d9f20f1d).
+        // **The held conversation's lock covers only reading its messages
+        // for the target.** The target is taken out under it and the guard
+        // dropped before any filesystem I/O, so a poll cannot park the
+        // single stream fold on this seat (row d9f20f1d).
         let target = {
             let Some(held) = conversations.get(&key) else {
                 return CallOutput::NoPath;
@@ -6960,6 +6960,8 @@ async fn call_output(
         let Some(target) = target else {
             return CallOutput::NoPath;
         };
+        #[cfg(test)]
+        call_output_hold::park_after_target(&key, &call_id);
         let cwd = match &target {
             forge_workspace::output_tail::CallOutputTarget::Task { .. } => {
                 surface.cwd_for_session(&key)
@@ -6971,8 +6973,6 @@ async fn call_output(
         else {
             return CallOutput::NoPath;
         };
-        #[cfg(test)]
-        call_output_hold::park_before_read();
         match forge_workspace::output_tail::read_output_file_tail(
             &path,
             forge_workspace::output_tail::CALL_OUTPUT_MAX_LINES,
@@ -7000,17 +7000,27 @@ async fn call_output(
     }
 }
 
-/// A test-only gate that parks the call-output read after it resolves its
-/// target and before it touches the file, so a test can prove the seat's
-/// conversation lock is not held across that I/O (row d9f20f1d).
+/// A test-only gate that parks the call-output read after it has read the
+/// target from the held conversation and before it composes the path, checks
+/// existence, or reads the file, so a test can prove the seat's conversation
+/// lock is not held across that work (row d9f20f1d).
 #[cfg(test)]
 mod call_output_hold {
-    use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+    use std::sync::{Arc, Mutex, PoisonError};
+    use std::time::Duration;
+
+    use forge_primitives::SessionSlot;
+
+    /// How long a parked reader waits for release before proceeding anyway,
+    /// so a lost token cannot leave the blocking pool parked forever.
+    const PARK_TIMEOUT: Duration = Duration::from_secs(20);
 
     pub struct Hold {
-        pub entered: tokio::sync::Notify,
+        entered: tokio::sync::Notify,
         sender: std::sync::mpsc::Sender<()>,
         release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+        seat: String,
+        call_id: String,
     }
 
     impl Hold {
@@ -7022,26 +7032,64 @@ mod call_output_hold {
             self.entered.notify_one();
             let rx = self.release.lock().unwrap_or_else(PoisonError::into_inner).take();
             if let Some(rx) = rx {
-                let _ = rx.recv();
+                let _ = rx.recv_timeout(PARK_TIMEOUT);
+            }
+        }
+
+        fn matches(&self, seat: &SessionSlot, call_id: &str) -> bool {
+            self.seat == seat.display() && self.call_id == call_id
+        }
+    }
+
+    static HOLD: Mutex<Option<Arc<Hold>>> = Mutex::new(None);
+
+    /// An armed hold, released and disarmed when dropped so an early
+    /// assertion panic unwinds cleanly and the runtime drop cannot hang.
+    pub struct HoldGuard {
+        hold: Arc<Hold>,
+    }
+
+    impl HoldGuard {
+        pub fn entered(&self) -> &tokio::sync::Notify {
+            &self.hold.entered
+        }
+
+        pub fn release(&self) {
+            self.hold.release();
+        }
+    }
+
+    impl Drop for HoldGuard {
+        fn drop(&mut self) {
+            self.hold.release();
+            let mut slot = HOLD.lock().unwrap_or_else(PoisonError::into_inner);
+            if slot.as_ref().is_some_and(|armed| Arc::ptr_eq(armed, &self.hold)) {
+                *slot = None;
             }
         }
     }
 
-    static HOLD: OnceLock<Arc<Hold>> = OnceLock::new();
-
-    pub fn arm() -> Arc<Hold> {
-        Arc::clone(HOLD.get_or_init(|| {
-            let (sender, rx) = std::sync::mpsc::channel();
-            Arc::new(Hold {
-                entered: tokio::sync::Notify::new(),
-                sender,
-                release: Mutex::new(Some(rx)),
-            })
-        }))
+    pub fn arm(seat: &SessionSlot, call_id: &str) -> HoldGuard {
+        let (sender, rx) = std::sync::mpsc::channel();
+        let hold = Arc::new(Hold {
+            entered: tokio::sync::Notify::new(),
+            sender,
+            release: Mutex::new(Some(rx)),
+            seat: seat.display(),
+            call_id: call_id.to_owned(),
+        });
+        *HOLD.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&hold));
+        HoldGuard { hold }
     }
 
-    pub fn park_before_read() {
-        if let Some(hold) = HOLD.get() {
+    pub fn park_after_target(seat: &SessionSlot, call_id: &str) {
+        let hold = HOLD
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .filter(|hold| hold.matches(seat, call_id))
+            .cloned();
+        if let Some(hold) = hold {
             hold.park();
         }
     }
@@ -7632,10 +7680,14 @@ mod tests {
     }
 
     /// **The conversation lock covers only reading the call's target.** A
-    /// call-output poll runs off the loop on the blocking pool, and resolving
-    /// or reading the file must not hold the seat's lock while it runs: the
-    /// fold of the seat's stream takes that lock to apply every frame, so a
-    /// parked read would stop every seat behind it (row d9f20f1d).
+    /// call-output poll runs off the loop on the blocking pool, and composing
+    /// the path or reading the file must not hold the seat's lock while it
+    /// runs: the fold of the seat's stream takes that lock to apply every
+    /// frame, so a parked read would stop every seat behind it (row d9f20f1d).
+    /// The read parks after reading the target and before composing the
+    /// path, checking existence, or reading the file; this proves the lock is
+    /// free across path composition and the file read (it times out if the
+    /// guard were still held).
     #[tokio::test]
     async fn a_call_output_read_holds_the_conversation_lock_only_for_its_target() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -7665,15 +7717,15 @@ mod tests {
             .conversations
             .apply(&SessionUpdate::ChatAppended { key: seat.clone(), msg, source: None }, Some(1));
 
-        let hold = super::call_output_hold::arm();
+        let hold = super::call_output_hold::arm(&seat, "tu-1");
         let reader = {
             let state = Arc::clone(&state);
             let seat = seat.clone();
             tokio::spawn(async move { super::call_output(&state, &seat, "tu-1").await })
         };
-        tokio::time::timeout(Duration::from_secs(10), hold.entered.notified())
+        tokio::time::timeout(Duration::from_secs(10), hold.entered().notified())
             .await
-            .expect("the read parked before the file read");
+            .expect("the read parked after reading the target and before path composition");
 
         let copy = state.conversations.get(&seat).expect("the seat is held");
         let locked = tokio::time::timeout(
@@ -7700,10 +7752,20 @@ mod tests {
         std::fs::remove_file(&path).expect("remove the output file");
     }
 
+    /// Restores the task-output base when the test that set it unwinds, so an
+    /// assertion panic does not leak the override into later tests.
+    struct TaskOutputBaseReset;
+    impl Drop for TaskOutputBaseReset {
+        fn drop(&mut self) {
+            forge_workspace::output_tail::set_task_output_base(None);
+        }
+    }
+
     /// **A still-running call's output is found under the seat's own cwd.**
-    /// The launch frame carries only the task id; the path is composed from
-    /// the seat's cwd the server supplies and the transcript catalog's
-    /// project-key rule, against a base the test plants its own tree under.
+    /// The launch frame carries no output path; the path is composed from its
+    /// `session_id` and `task_id`, the seat's cwd the server supplies, and
+    /// the sessions catalog's slug rule, against a base the test plants its
+    /// own tree under.
     #[tokio::test]
     async fn a_running_call_output_is_found_under_the_seats_cwd() {
         use std::os::unix::fs::MetadataExt as _;
@@ -7719,6 +7781,7 @@ mod tests {
 
         let base = tempfile::tempdir().expect("the task output base");
         forge_workspace::output_tail::set_task_output_base(Some(base.path().to_path_buf()));
+        let _base_reset = TaskOutputBaseReset;
         let cwd = state.surface.cwd_for_session(&seat).expect("the seat's cwd resolves");
         let slug = forge_workspace::userdata::catalog::scan::project_key_for_directory(Some(
             &cwd.to_string_lossy(),
@@ -7746,14 +7809,13 @@ mod tests {
         assert_eq!(
             call_output(&state, &seat, "tu-run").await,
             forge_primitives::CallOutput::Lines(vec!["planted".to_owned()]),
-            "the running call's output is composed under the seat's cwd's project key",
+            "the running call's output is composed under the seat's cwd's slug",
         );
         assert_eq!(
             call_output(&state, &seat, "tu-unknown").await,
             forge_primitives::CallOutput::NoPath,
             "a call with no frame is no-path",
         );
-        forge_workspace::output_tail::set_task_output_base(None);
     }
 
     /// **A panic in the encode answers the loop; a cancellation does not.** The

@@ -13,8 +13,9 @@
 //! and until then the path is composed from the task id the wire carries and
 //! the seat's own cwd (`compose_task_output_path`, under `task_output_base` -
 //! both crate-internal, so named rather than linked). The slug is the cwd's
-//! project key, the same rule the transcript catalog uses, so the lookup is
-//! one `is_file()` stat rather than a scan of every project under the base.
+//! slug in the sessions catalog (`catalog::scan::project_key_for_directory`),
+//! so the lookup is one `is_file()` stat rather than a scan of every project
+//! under the base.
 //! Neither reads the launch sentence: forge resolves the file structurally,
 //! never from prose.
 
@@ -36,7 +37,7 @@ pub const TAIL_WINDOW_BYTES: u64 = 64 * 1024;
 #[cfg(any(test, feature = "testing"))]
 static TEST_BASE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 
-/// Replace the base [`task_output_base`] answers with, for a test that plants
+/// Replace the base `task_output_base` answers with, for a test that plants
 /// a task tree of its own; `None` restores the child's own rule.
 #[cfg(any(test, feature = "testing"))]
 pub fn set_task_output_base(base: Option<PathBuf>) {
@@ -70,11 +71,11 @@ fn base_of(tmpdir: Option<OsString>) -> PathBuf {
 /// fields the wire carries rather than parsed out of prose:
 /// `<base>/claude-<uid>/<cwd-slug>/<session-id>/tasks/<task-id>.output`.
 ///
-/// **The slug is the seat's own cwd's project key**, the same rule the
-/// transcript catalog uses (`project_key_for_directory`), so the lookup is
-/// one `is_file()` stat rather than a scan of every project under the base.
-/// `None` when the file is absent; a target whose seat has no known cwd has
-/// no composed path at all (see [`CallOutputTarget::resolve_at`]).
+/// **The slug is the seat's own cwd's slug in the sessions catalog**
+/// (`project_key_for_directory`), so the lookup is one `is_file()` stat
+/// rather than a scan of every project under the base. `None` when the file
+/// is absent; a target whose seat has no known cwd has no composed path at
+/// all (see [`CallOutputTarget::resolve_at`]).
 pub(crate) fn compose_task_output_path(
     base: &Path,
     cwd: &Path,
@@ -271,11 +272,15 @@ pub fn call_output_target(
     Some(CallOutputTarget::Task { session_id, task_id })
 }
 
-/// The file a call's output went to, from the frames a conversation carries.
+/// Resolve an already-extracted [`CallOutputTarget`] to the file a call's
+/// output went to, against the task output base and a seat's own cwd. The
+/// frames are read by [`call_output_target`].
 ///
-/// `cwd` is the seat's own working directory, needed only to compose a
-/// running task's path; a running task with no known cwd answers `None`
-/// rather than guessing. See [`CallOutputTarget`] for the two sources.
+/// A [`CallOutputTarget::Named`] path is returned unchanged, with no
+/// existence check: a missing file is answered by the later read as
+/// `FileGone`. A [`CallOutputTarget::Task`] target needs the seat's `cwd`
+/// and an existing composed file, answering `None` for an absent file or a
+/// seat with no known cwd (`NoPath`).
 pub fn resolve_call_output_path(target: &CallOutputTarget, cwd: Option<&Path>) -> Option<PathBuf> {
     target.resolve_at(&task_output_base(), cwd)
 }
@@ -295,14 +300,15 @@ mod tests {
         base
     }
 
-    /// The project key the transcript catalog gives `cwd`: the slug a task's
-    /// output file sits under.
+    /// The slug the sessions catalog gives `cwd`: the slug a task's output
+    /// file sits under.
     fn slug_of(cwd: &Path) -> String {
         project_key_for_directory(Some(&cwd.to_string_lossy()))
     }
 
-    /// A scratch cwd under `base`, created so its project key canonicalises
-    /// the directory the way a real seat's own cwd does.
+    /// A scratch cwd under `base`, created on disk so
+    /// `project_key_for_directory` resolves the existing directory by realpath
+    /// the way a real seat's cwd is resolved.
     fn plant_cwd(base: &Path, tag: &str) -> PathBuf {
         let cwd = base.join(format!("cwd-{tag}"));
         std::fs::create_dir_all(&cwd).expect("create the scratch cwd");
@@ -378,18 +384,17 @@ mod tests {
         .expect("a task_notification frame")
     }
 
-    /// **The slug is the seat's own cwd's project key, and nothing else is
-    /// read.** The same task id under another cwd's slug is a different seat's
-    /// output; a wildcard lookup would either read the wrong file or scan
-    /// every project under the base.
+    /// **The slug is the seat's own cwd's slug, and nothing else is read.**
+    /// The same task id under another cwd's slug is a different seat's
+    /// output. Exactly one other slug holds the file here, so a wildcard
+    /// lookup that accepted its single match would return `Some` for `cwd_c`;
+    /// the read must answer `None` instead.
     #[test]
     fn the_cwds_slug_is_the_one_read() {
         let base = scratch_base("cwd-slug");
         let cwd_a = plant_cwd(&base, "a");
-        let cwd_b = plant_cwd(&base, "b");
         let cwd_c = plant_cwd(&base, "c");
         plant_file(&base, &slug_of(&cwd_a), "sess-1", "t-1", "from a\n");
-        plant_file(&base, &slug_of(&cwd_b), "sess-1", "t-1", "from b\n");
         let history = [task_started("t-1", "tu-1", "sess-1")];
         let expected = base
             .join(format!("claude-{}", rustix::process::getuid().as_raw()))
@@ -406,17 +411,20 @@ mod tests {
         assert_eq!(
             resolve_at(&history, "tu-1", &base, Some(&cwd_c)),
             None,
-            "another cwd's slug holding the file is not found: no wildcard scan",
+            "exactly one other slug holds the file and cwd_c still finds nothing: no wildcard scan",
         );
         let _ = std::fs::remove_dir_all(&base);
     }
 
     /// A running task's path is composed from the seat's cwd; with no cwd
     /// there is nothing to compose, and the read answers no-path rather than
-    /// guessing at a project.
+    /// guessing at a project. A file planted under the empty-slug path is not
+    /// found: a defaulting implementation like `cwd.unwrap_or("")` would
+    /// return it.
     #[test]
     fn a_task_target_without_a_cwd_answers_none() {
         let base = scratch_base("no-cwd");
+        plant_file(&base, "", "sess-1", "t-1", "under the empty slug\n");
         let history = [task_started("t-1", "tu-1", "sess-1")];
 
         assert_eq!(
