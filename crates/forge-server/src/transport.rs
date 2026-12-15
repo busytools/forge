@@ -794,55 +794,80 @@ async fn fold_the_stream(
         while state.conversations.fold_is_held() {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
-        let seq = frame.seq;
-        let update = frame.update;
-        // **One fill at a time per seat.** An encode's catch-up applies from
-        // the window when this loop cannot reach in time, and this loop
-        // receives those same frames afterwards: the seat's own lock is what
-        // makes the watermark check, the apply and the mark one step, so a
-        // frame crosses exactly once whichever path got there first.
-        let fill = update.slot().map(|slot| state.conversations.fill_lock(slot));
-        let filling = fill
-            .as_ref()
-            .map(|lock| lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-        // **A frame an encode has already folded into the copy is not folded
-        // again** - except a sealing one. A seal re-mints from 1, so its number
-        // can equal the first new frame's, and a watermark that has taken that
-        // frame must not take the seal's history away with it: the reseed it
-        // carries is the only path the new epoch's rows have into the copy.
-        let epoch_frame = matches!(
-            &*update,
-            crate::SessionUpdate::Connected { .. } | crate::SessionUpdate::SessionReplaced { .. }
-        );
-        if !epoch_frame
-            && let (Some(seq), Some(slot)) = (seq, update.slot())
-            && seq <= state.conversations.consumed_for(slot)
-        {
-            continue;
+        // **The blocking section runs on the blocking pool**, the same
+        // discipline as #3391's catch-up fill (#3398 path 1): every apply
+        // takes the seat's fold lock and a worker parked there is runtime
+        // capacity that is not replaced. A panicked closure drops its
+        // fill-lock guard on unwind, mutex poison is recovered everywhere, and
+        // the frame's watermark stays unmarked for the next read or fill to
+        // refill; stopping the one fold task would strand every seat.
+        let holder = Arc::clone(&state);
+        let folded = tokio::task::spawn_blocking(move || fold_one_frame(&holder, frame)).await;
+        match folded {
+            Ok(Some(update)) => request_context_usage(&state, &mut probes, &update),
+            Ok(None) => {}
+            Err(error) => tracing::error!(
+                event_name = "fold_frame_failed",
+                %error,
+                "the fold of one frame did not run; the stream continues with the next frame",
+            ),
         }
-        crate::live::Live::lock(&state.live).apply(&update);
-        state.conversations.apply(&update, seq);
-        // **The watermark an answer is measured against.** Marked after the
-        // apply, and only where there is a copy to take it: a seat nothing has
-        // connected on yet holds no frames, so a number marked there would say
-        // a copy has something it has not.
-        //
-        // **An epoch frame RESETS it instead of marking.** That frame is
-        // numbered on the run it ends and the next run counts from 1 again, so
-        // a watermark left standing would skip the new run's first frames -
-        // exactly the numbers it reuses.
-        if let Some(slot) = update.slot() {
-            if epoch_frame {
-                state.conversations.consumed(slot, 0);
-            } else if let Some(seq) = seq
-                && state.conversations.get(slot).is_some()
-            {
-                state.conversations.consumed(slot, seq);
-            }
-        }
-        drop(filling);
-        request_context_usage(&state, &mut probes, &update);
     }
+}
+
+/// Fold one stream frame into the live state and the conversations this
+/// transport holds, answering the update when it landed.
+///
+/// **The blocking half of [`fold_the_stream`]**, split out so it can run on
+/// the blocking pool rather than a runtime worker.
+fn fold_one_frame(state: &TransportState, frame: SeatUpdate) -> Option<Arc<SessionUpdate>> {
+    let seq = frame.seq;
+    let update = frame.update;
+    // **One fill at a time per seat.** An encode's catch-up applies from
+    // the window when this loop cannot reach in time, and this loop
+    // receives those same frames afterwards: the seat's own lock is what
+    // makes the watermark check, the apply and the mark one step, so a
+    // frame crosses exactly once whichever path got there first.
+    let fill = update.slot().map(|slot| state.conversations.fill_lock(slot));
+    let filling =
+        fill.as_ref().map(|lock| lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    // **A frame an encode has already folded into the copy is not folded
+    // again** - except a sealing one. A seal re-mints from 1, so its number
+    // can equal the first new frame's, and a watermark that has taken that
+    // frame must not take the seal's history away with it: the reseed it
+    // carries is the only path the new epoch's rows have into the copy.
+    let epoch_frame = matches!(
+        &*update,
+        crate::SessionUpdate::Connected { .. } | crate::SessionUpdate::SessionReplaced { .. }
+    );
+    if !epoch_frame
+        && let (Some(seq), Some(slot)) = (seq, update.slot())
+        && seq <= state.conversations.consumed_for(slot)
+    {
+        return None;
+    }
+    crate::live::Live::lock(&state.live).apply(&update);
+    state.conversations.apply(&update, seq);
+    // **The watermark an answer is measured against.** Marked after the
+    // apply, and only where there is a copy to take it: a seat nothing has
+    // connected on yet holds no frames, so a number marked there would say
+    // a copy has something it has not.
+    //
+    // **An epoch frame RESETS it instead of marking.** That frame is
+    // numbered on the run it ends and the next run counts from 1 again, so
+    // a watermark left standing would skip the new run's first frames -
+    // exactly the numbers it reuses.
+    if let Some(slot) = update.slot() {
+        if epoch_frame {
+            state.conversations.consumed(slot, 0);
+        } else if let Some(seq) = seq
+            && state.conversations.get(slot).is_some()
+        {
+            state.conversations.consumed(slot, seq);
+        }
+    }
+    drop(filling);
+    Some(update)
 }
 
 /// Why the socket owes the core a fresh context reading, which is what an
@@ -1075,5 +1100,51 @@ mod tests {
         tokio::time::advance(UPLOAD_SWEEP_EVERY).await;
         let ended = tokio::time::timeout(std::time::Duration::from_secs(10), task).await;
         assert!(matches!(ended, Ok(Ok(()))), "the task ends with the state");
+    }
+
+    /// **The stream fold's applies take no seat lock on a runtime worker.**
+    ///
+    /// `fold_the_stream` is one task folding every seat's stream, and each
+    /// apply takes the seat's fold lock; on a runtime worker a fold parked
+    /// there strands every seat (#3398 path 1). The fold runs on the blocking
+    /// pool now, and a test-only probe records where its apply landed. The
+    /// runtime is pinned to one thread, so the sampled `worker` is the
+    /// runtime's only one.
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_stream_fold_locks_no_seat_on_a_runtime_worker() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        state.conversations.insert(&seat, crate::transport::conversation::Conversation::empty());
+        let updates = fleet.workspace().subscribe_mirror();
+        let folding = tokio::spawn(fold_the_stream(Arc::clone(&state), updates));
+        let worker = std::thread::current().id();
+        let probe = crate::transport::conversation::lock_probe::arm();
+        let msg: Message = serde_json::from_value(serde_json::json!({
+            "type": "user", "uuid": "u-fold", "session_id": "s",
+            "message": {"role": "user", "content": "fold me"},
+        }))
+        .expect("a chat frame");
+        fleet.emit(SessionUpdate::ChatAppended { key: seat.clone(), msg, source: None });
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while state.conversations.consumed_for(&seat) < 1 {
+            assert!(tokio::time::Instant::now() < deadline, "the fold applied the frame");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let locks = crate::transport::conversation::lock_probe::take(&probe);
+        let held = state.conversations.get(&seat).expect("the seat is held");
+        let covered = std::ptr::from_ref(Arc::as_ref(&held)).addr();
+        let recorded: Vec<std::thread::ThreadId> = locks
+            .iter()
+            .filter(|(seat_ptr, _)| *seat_ptr == covered)
+            .map(|(_, thread)| *thread)
+            .collect();
+        assert!(!recorded.is_empty(), "the fold applied the frame through the seat's lock");
+        assert!(
+            recorded.iter().all(|thread| *thread != worker),
+            "the seat's lock was taken on the blocking pool, never the runtime worker: {recorded:?}",
+        );
+        folding.abort();
     }
 }
