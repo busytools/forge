@@ -826,6 +826,20 @@ describe('the stream gate', () => {
     expect(asked, 'the hole below the restarted frame is asked').toEqual([{ from: 6, to: 7 }]);
   });
 
+  it('an ordinary snapshot adoption clears the parked-seal witness', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(anchors('occ', 6));
+    gate.inbound(seqlessSeal('connected', 'occ'));
+    expect(gate.inbound(snap('occ', 7)), 'the ordinary snapshot passes through').toHaveLength(1);
+    expect(gate.inbound(update(7)), 'the adopted snapshot delivers its successor').toHaveLength(1);
+    expect(
+      gate.inbound(snap('occ', 6, { restarted: true })),
+      'the stale restarted answer passes through',
+    ).toHaveLength(1);
+    expect(gate.inbound(update(8)), 'the successor passes').toHaveLength(1);
+    expect(asked, 'the stale restarted answer opened a phantom ask').toEqual([]);
+  });
+
   it('a numbered seal then a restarted snapshot adopts the restarted count', () => {
     const { gate, asked } = aGate();
     gate.inbound(snap('occ', 1));

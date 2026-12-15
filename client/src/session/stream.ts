@@ -435,6 +435,7 @@ export class StreamGate {
             if (state.floor !== null && seq > state.floor) state.floor = seq;
             state.framesAtBaseline = state.framesSeen;
             state.rangeAskBaseline = this.baselineOf(subject.session);
+            state.restartSeen = false;
           }
         }
         // **The snapshot is the anchor**, set only after the adoption or
@@ -444,6 +445,7 @@ export class StreamGate {
         if (!wasAnchored) {
           state.framesAtBaseline = state.framesSeen;
           state.rangeAskBaseline = this.baselineOf(subject.session);
+          state.restartSeen = false;
         }
         state.anchored = true;
         return [message];
