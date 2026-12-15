@@ -5452,6 +5452,33 @@ describe('the seat sequence', () => {
   });
 
   /**
+   * **An epoch-changing anchor resets the seen high-water.** The previous
+   * occupant's numbers say nothing about the new stream; keeping them made a
+   * jump above the new epoch's anchor read as already seen, so the hole
+   * between was never asked for.
+   */
+  it('an epoch-changing anchor still detects holes in the new epoch', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'A', seq: 1 }));
+    for (let at = 1; at <= 10; at += 1) {
+      page.land(
+        frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke(`a ${at}`, `u${at}`) } }, at),
+      );
+    }
+    page.land({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 3 }],
+    });
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
+
+    expect(connection.ranges, 'the hole above the new anchor was not asked for').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'B', from: 3, to: 5 },
+    ]);
+    page.stop();
+  });
+
+  /**
    * **One refusal burst buys one whole read.** Several asks in flight across
    * one occupant change all come back refused for the same epoch; the read
    * already on its way answers for the new one.
