@@ -417,6 +417,12 @@ export class StreamGate {
           // seat's stream owes, one past the newest folded number - so a hold
           // in flight is not the truth any more and the next live frame
           // continues from here.
+          //
+          // **The held frames are discarded on purpose, not dropped by rule
+          // 25.** `clear` empties `waiting` and `repairs`: the shell folded
+          // those frames into the record the anchor names, and the catch-up
+          // snapshot rebuilds them, so releasing them here would draw the
+          // same rows twice.
           this.clear(state);
           state.anchored = true;
           state.epoch = anchor.session_id;
