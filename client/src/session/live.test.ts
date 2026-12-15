@@ -7096,8 +7096,10 @@ describe('the seat sequence', () => {
   /**
    * **A record-clearing refusal clears the parked seal's restart witness.**
    * The refusal retires the run the witness belonged to, so an outrun
-   * same-epoch `restarted` snapshot after it is dropped rather than admitted
-   * fresh off a lingering witness.
+   * same-epoch `restarted` snapshot after it is not admitted fresh off a
+   * lingering witness: with no record to replace and no floor to trip the
+   * stale-drop arm, it falls to the ordinary adoption tail, which takes its
+   * number without opening a phantom ask.
    */
   it('a record-clearing refusal clears the restart witness', () => {
     const connection = drivable(false, false, true);
@@ -7121,9 +7123,11 @@ describe('the seat sequence', () => {
     refuseSeat(connection);
     expect(page.read().refused, 'precondition: the refusal was published').toBe(NO_SESSION);
     expect(page.read().wire, 'precondition: the refusal cleared the record').toBeNull();
-    // An outrun same-epoch restarted snapshot is adopted fresh only if the
+    // An outrun same-epoch restarted snapshot is admitted fresh only if the
     // witness survived the refusal; adopting it rewinds the count and opens a
-    // phantom ask when the next frame lands.
+    // phantom ask when the next frame lands. With the witness gone the
+    // ordinary adoption tail takes the snapshot's number and leaves the
+    // refusal-cleared record alone.
     page.land(
       snapshotOf(
         ORCHESTRATOR,
@@ -7132,6 +7136,8 @@ describe('the seat sequence', () => {
         { restarted: true },
       ),
     );
+    paint();
+    expect(page.read().wire, 'the refusal-cleared record was replaced').toBeNull();
     page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('five', 'u5') } }, 5));
     expect(connection.ranges, 'the lingering restart witness adopted the outrun snapshot').toEqual(
       [],

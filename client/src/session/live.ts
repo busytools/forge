@@ -219,13 +219,16 @@ interface Seat {
    * Whether the read ask in flight was asked before an anchor or a numbered
    * seal reset the run.
    *
-   * **The stream gate's old-generation ask mark, mirrored on this seat.** An
-   * anchor or a numbered seal clears the gate's old ask marks to a new
-   * generation; a read already in flight when the run reset answers for the
-   * run before it, so its same-epoch `restarted` snapshot must not be adopted
-   * as fresh authority (an epoch change or the parked-seal witness still
-   * admit it). Cleared when the snapshot answer lands, and on every path that
-   * ends an ask without one.
+   * **Mirrors the stream gate's generation marker.** An anchor or a numbered
+   * seal does not erase the gate's pending ask marks: it bumps the gate's
+   * generation past them, leaving an ask already in flight old-generation
+   * and refused. This seat marks the same thing: a read in flight when the
+   * run reset answers for the run before it, so its same-epoch `restarted`
+   * snapshot must not be adopted as fresh authority (an epoch change or the
+   * parked-seal witness still admit it). A reconciled catch-up consumes no
+   * ask mark and leaves a pending ask awaited, so this stays set for that
+   * ask's later answer. Cleared when the snapshot answer lands, and on every
+   * path that ends an ask without one.
    */
   answerSpansReset: boolean;
   /**
@@ -2003,8 +2006,9 @@ function createSeat(
           // new-epoch frames wait for the fresh record. A numbered seal resets
           // the run separately in `applyFrame`.
           //
-          // **An ask already in flight predates this anchor.** Every anchor
-          // clears the stream gate's old-generation ask marks; mirror that so
+          // **An ask already in flight predates this anchor.** The stream
+          // gate bumps its generation past the pending ask marks, leaving an
+          // ask already in flight old-generation and refused; mirror that so
           // a pre-anchor answer is not adopted as restarted fresh authority.
           if (seat.asking) seat.answerSpansReset = true;
           const changed = anchor.session_id !== seat.epoch;
