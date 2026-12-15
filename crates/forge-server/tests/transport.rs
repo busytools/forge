@@ -3595,12 +3595,31 @@ async fn a_compaction_settling_inside_the_interval_still_asks() {
 /// as long as a test means to catch them.
 ///
 /// **A guard rather than the crate's `test_support::logged`, which runs a
-/// closure to completion on the caller's thread.** The record this exists for is
-/// emitted from the fold task `serve` spawns, and every test here is a
-/// current-thread `#[tokio::test]` - so that task is polled on this test's own
-/// thread, and the thread-local subscriber applies for as long as the guard is
-/// alive across the awaits.
+/// closure to completion on the caller's thread.** Every test here is a
+/// current-thread `#[tokio::test]`, so the server's connection tasks are polled
+/// on the test's own thread and the thread-local subscriber applies for as long
+/// as the guard is alive across the awaits. A record emitted from the fold's
+/// own OS thread is not on this thread; tests that catch those use
+/// [`catch_records_global`].
 fn catch_records() -> (Arc<Mutex<Vec<u8>>>, tracing::subscriber::DefaultGuard) {
+    let (written, subscriber) = record_sink();
+    (written, tracing::subscriber::set_default(subscriber))
+}
+
+/// [`catch_records`] for a record emitted on the fold's own OS thread: the
+/// subscriber is installed for the whole process instead of the test thread.
+///
+/// Only one test in a process may install a global subscriber; nextest runs one
+/// test per process, and under a same-process runner the other tests'
+/// thread-local `catch_records` guards still take precedence on their own
+/// threads.
+fn catch_records_global() -> Arc<Mutex<Vec<u8>>> {
+    let (written, subscriber) = record_sink();
+    tracing::subscriber::set_global_default(subscriber).expect("no other global subscriber");
+    written
+}
+
+fn record_sink() -> (Arc<Mutex<Vec<u8>>>, impl tracing::Subscriber + Send + Sync + 'static) {
     struct Sink(Arc<Mutex<Vec<u8>>>);
     impl std::io::Write for Sink {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -3619,7 +3638,7 @@ fn catch_records() -> (Arc<Mutex<Vec<u8>>>, tracing::subscriber::DefaultGuard) {
         .with_writer(move || Sink(Arc::clone(&sink)))
         .with_ansi(false)
         .finish();
-    (written, tracing::subscriber::set_default(subscriber))
+    (written, subscriber)
 }
 
 /// Everything caught so far, one JSON record per line.
@@ -3634,8 +3653,8 @@ fn caught(written: &Arc<Mutex<Vec<u8>>>) -> String {
 ///
 /// The record is the only product of that refusal - the fold holds no
 /// connection, so nothing can be drawn for it - and it is emitted from the fold
-/// task rather than from anything the test drives. That is why the capture is
-/// installed across the awaits rather than around a call.
+/// thread rather than from anything the test drives. That is why the capture is
+/// installed process-wide across the awaits rather than around a call.
 #[tokio::test]
 async fn a_seat_with_no_agent_has_the_refused_ask_recorded() {
     let (url, fleet) = a_server().await;
@@ -3645,7 +3664,7 @@ async fn a_seat_with_no_agent_has_the_refused_ask_recorded() {
         &orchestrator_seat(),
         ViewFacts { context: Some(a_small_reading()), ..ViewFacts::default() },
     );
-    let (written, _guard) = catch_records();
+    let written = catch_records_global();
     let _socket = a_page_on(&url, Subject::Session(orchestrator_seat())).await;
 
     fleet.emit(SessionUpdate::ChatAppended {

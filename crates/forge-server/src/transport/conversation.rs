@@ -680,6 +680,22 @@ impl Held {
         }
     }
 
+    /// Whether this copy is proven to belong to the seat's current occupant.
+    ///
+    /// **Stricter than [`Self::holds_occupant`]: both sides must name an
+    /// occupant and they must agree.** A copy with no recorded occupant
+    /// cannot prove its epoch's seal landed, so a pending seal-with-rows
+    /// still refuses rather than rebuilding a tail over history it cannot
+    /// carry.
+    pub fn sealed_for(&self, occupant: Option<&forge_primitives::SessionId>) -> bool {
+        // **Never the fold lock**, for the same reason as `holds_occupant`.
+        let held = self.occupant.read().unwrap_or_else(PoisonError::into_inner);
+        match (held.as_ref(), occupant) {
+            (Some(held), Some(current)) => held == current,
+            _ => false,
+        }
+    }
+
     /// Say which occupant this copy is for, **moving the lock-free mirror
     /// with the conversation it mirrors**.
     ///
@@ -993,6 +1009,81 @@ impl Drop for ReadGuard<'_> {
             *count = count.saturating_sub(1);
             if *count == 0 {
                 readers.remove(&self.slot);
+            }
+        }
+    }
+}
+
+/// Fold one frame that does not open an epoch into `conversation`, marking
+/// the number it was minted under when it carries one.
+///
+/// **A copy rebuilt from a window is built here before it is installed**, so
+/// a reader never sees an empty or partial replacement. Ring frames are never
+/// epoch frames: `Connected` and `SessionReplaced` are kept out of the ring
+/// and stay in [`Conversations::apply`].
+pub(crate) fn apply_frame_to(
+    conversation: &mut Conversation,
+    update: &SessionUpdate,
+    seq: Option<u64>,
+    slot: &SessionSlot,
+) {
+    match update {
+        // **A notice becomes a message of the conversation it is about.**
+        // It is still a statement about the moment a command ran - a new
+        // occupant seeds a new conversation and does not inherit it - but
+        // a page attaching after the frame now reads the line instead of
+        // drawing an answer to nothing. The id travels in the row so the
+        // live frame and this held copy are one item.
+        SessionUpdate::Notice { id, severity, text, .. } => {
+            conversation.append_forged(Message::System {
+                subtype: "forge_notice".to_owned(),
+                session_id: None,
+                data: serde_json::json!({
+                    "severity": severity,
+                    "text": text,
+                    "uuid": id,
+                }),
+            });
+            if let Some(seq) = seq {
+                conversation.set_watermark(seq);
+            }
+        }
+        SessionUpdate::ChatAppended { msg, .. } => {
+            // **A compaction boundary is a frame like any other.** It
+            // once dropped the seat so the next ask would reseed it, and
+            // that is the door this change closed everywhere else:
+            // replacing a copy the task did not produce is how a frame it
+            // never sees gets lost. The boundary is appended, the task
+            // counts it, and a reader keeps the history a compaction did
+            // not take away.
+            conversation.append(msg.clone());
+            if let Some(seq) = seq {
+                conversation.set_watermark(seq);
+            }
+        }
+        // The delivery-failure notice is a row a CONNECTION forges per
+        // client at send time, so it never arrives here as a
+        // `ChatAppended` - and a held copy that ignored it would lose the
+        // row while its ANSWER stayed, which is a reply to nothing.
+        // Forged once here, where the update arrives, rather than in each
+        // connection that sends it. Every other delivery's row is the
+        // session task's, drawn at the CLI's `started` and applied as the
+        // `ChatAppended` it is.
+        //
+        // **Every slotted update also moves the copy's watermark**, not
+        // only the ones that forge a row: a frame that draws nothing still
+        // covers its number, and an answer that left it out would
+        // under-claim.
+        _ => {
+            let forged = crate::delivery::delivery_turn(update, slot).map(|(msg, _)| msg);
+            if let Some(msg) = forged {
+                // Forged for display, and in no transcript: the seat has
+                // to know, so a walk below the floor never names one to
+                // the file as the row it stopped at.
+                conversation.append_forged(msg);
+            }
+            if let Some(seq) = seq {
+                conversation.set_watermark(seq);
             }
         }
     }
@@ -1476,6 +1567,28 @@ impl Conversations {
         held
     }
 
+    /// Drop a seat's held copy after a frame fold panicked on it, and reset
+    /// the watermark so the next read rebuilds or seeds the copy rather than
+    /// skipping the frame that failed.
+    ///
+    /// **The ring stays.** The seat is marked evicted so a fill may rebuild
+    /// from the window's front, and a later frame cannot advance the
+    /// watermark past the panicked one while no copy is held.
+    pub fn discard(&self, slot: &SessionSlot) {
+        let fill = self.fill_lock(slot);
+        let _filling = fill.lock().unwrap_or_else(PoisonError::into_inner);
+        let bytes = {
+            let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+            held.remove(slot).map(|evicted| evicted.bytes())
+        };
+        if let Some(bytes) = bytes {
+            self.subtract_total(bytes);
+        }
+        self.evicted.lock().unwrap_or_else(PoisonError::into_inner).insert(slot.clone());
+        self.consumed(slot, 0);
+        self.seeded.notify_waiters();
+    }
+
     /// A future that resolves when some seat's copy is first held or reseeded.
     ///
     /// **Enable it before looking the seat up**, or a seat seeded between the
@@ -1515,79 +1628,14 @@ impl Conversations {
             } => {
                 self.reseed(slot, history, *compaction_count, *dropped, Some(session_id));
             }
-            // **A notice becomes a message of the conversation it is about.**
-            // It is still a statement about the moment a command ran - a new
-            // occupant seeds a new conversation and does not inherit it - but
-            // a page attaching after the frame now reads the line instead of
-            // drawing an answer to nothing. The id travels in the row so the
-            // live frame and this held copy are one item.
-            SessionUpdate::Notice { id, severity, text, .. } => {
-                if let Some(held) = self.get(slot) {
-                    let mut conversation = held.lock();
-                    conversation.append_forged(Message::System {
-                        subtype: "forge_notice".to_owned(),
-                        session_id: None,
-                        data: serde_json::json!({
-                            "severity": severity,
-                            "text": text,
-                            "uuid": id,
-                        }),
-                    });
-                    if let Some(seq) = seq {
-                        conversation.set_watermark(seq);
-                    }
-                    delta = held.reweigh(&conversation);
-                }
-            }
-            SessionUpdate::ChatAppended { msg, .. } => {
-                // **A compaction boundary is a frame like any other.** It
-                // once dropped the seat so the next ask would reseed it, and
-                // that is the door this change closed everywhere else:
-                // replacing a copy the task did not produce is how a frame it
-                // never sees gets lost. The boundary is appended, the task
-                // counts it, and a reader keeps the history a compaction did
-                // not take away.
-                if let Some(held) = self.get(slot) {
-                    let mut conversation = held.lock();
-                    conversation.append(msg.clone());
-                    if let Some(seq) = seq {
-                        conversation.set_watermark(seq);
-                    }
-                    delta = held.reweigh(&conversation);
-                }
-            }
-            // The delivery-failure notice is a row a CONNECTION forges per
-            // client at send time, so it never arrives here as a
-            // `ChatAppended` - and a held copy that ignored it would lose the
-            // row while its ANSWER stayed, which is a reply to nothing.
-            // Forged once here, where the update arrives, rather than in each
-            // connection that sends it. Every other delivery's row is the
-            // session task's, drawn at the CLI's `started` and applied as the
-            // `ChatAppended` it is.
-            //
-            // **Every slotted update also moves the copy's watermark**, not
-            // only the ones that forge a row: a frame that draws nothing still
-            // covers its number, and an answer that left it out would
-            // under-claim. That is why this arm takes the seat's lock for
-            // every update on a live seat, and why `Held::lock` waits out a
-            // running fold.
+            // Every other slotted update folds into the copy the seat holds,
+            // or is dropped when it holds none.
             _ => {
                 let Some(held) = self.get(slot) else {
                     return;
                 };
-                // The parse and its failure log run before the seat's lock is
-                // taken; the lock below covers only the append and the mark.
-                let forged = crate::delivery::delivery_turn(update, slot).map(|(msg, _)| msg);
                 let mut conversation = held.lock();
-                if let Some(msg) = forged {
-                    // Forged for display, and in no transcript: the seat has
-                    // to know, so a walk below the floor never names one to
-                    // the file as the row it stopped at.
-                    conversation.append_forged(msg);
-                }
-                if let Some(seq) = seq {
-                    conversation.set_watermark(seq);
-                }
+                apply_frame_to(&mut conversation, update, seq, slot);
                 delta = held.reweigh(&conversation);
             }
         }

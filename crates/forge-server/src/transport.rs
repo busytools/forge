@@ -765,7 +765,18 @@ pub async fn serve(
     //
     // Observing: the fold renders no prompt, and the boot notice belongs to
     // the view that does.
-    tokio::spawn(fold_the_stream(Arc::clone(&state), updates));
+    //
+    // **The fold runs on its own dedicated OS thread**, neither a runtime
+    // task nor the shared blocking pool: every apply takes a seat's fold
+    // lock, so a saturated pool or a parked worker would stall the fold for
+    // every seat, and every frame would pay a task handoff.
+    if let Err(err) = spawn_fold_thread(Arc::clone(&state), updates) {
+        tracing::error!(
+            event_name = "fold_thread_spawn_failed",
+            %err,
+            "the fold thread could not start; no seat's stream will fold",
+        );
+    }
 
     let router = Router::new().route("/socket", get(connection::upgrade)).with_state(state);
     // Each connection carries the peer it was accepted from: the log names
@@ -773,6 +784,37 @@ pub async fn serve(
     axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>())
         .await?;
     Ok(())
+}
+
+/// Start the stream fold on its own dedicated OS thread.
+fn spawn_fold_thread(
+    state: Arc<TransportState>,
+    updates: tokio::sync::mpsc::UnboundedReceiver<SeatUpdate>,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("forge-fold".to_owned())
+        .spawn(move || fold_the_stream(state, updates))
+}
+
+/// A caught panic's payload as text for a log record.
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic with no message".to_owned())
+}
+
+/// The variant tag of a frame, for a log record that names what failed
+/// without formatting its payload.
+fn frame_kind(update: &SessionUpdate) -> &'static str {
+    match update {
+        SessionUpdate::Connected { .. } => "connected",
+        SessionUpdate::SessionReplaced { .. } => "session_replaced",
+        SessionUpdate::Notice { .. } => "notice",
+        SessionUpdate::ChatAppended { .. } => "chat_appended",
+        _ => "other",
+    }
 }
 
 /// Fold the core's stream into the live state and the conversations this
@@ -783,44 +825,90 @@ pub async fn serve(
 /// task in its own order, so a conversation and the frames that follow it
 /// have one producer. It attaches at boot, before any session spawns, which
 /// is what lets every seat's seal land on a copy.
-async fn fold_the_stream(
+///
+/// **Runs on its own dedicated OS thread**, never a runtime worker and never
+/// the shared blocking pool: every apply takes a seat's fold lock, so a
+/// blocked worker or a saturated pool would stall the fold for every seat.
+/// A panicked frame is caught here: its seat's held copy is discarded and
+/// its watermark reset, so the stream continues and the next read rebuilds
+/// the copy from the ring or seeds it from the transcript. Letting the panic
+/// reach the thread would stop the one fold and strand every seat.
+// The fold thread's own Arc to the transport; the loop only borrows it, and
+// clippy cannot see the ownership the thread was handed.
+#[allow(clippy::needless_pass_by_value)]
+fn fold_the_stream(
     state: Arc<TransportState>,
     mut updates: tokio::sync::mpsc::UnboundedReceiver<SeatUpdate>,
 ) {
     let mut probes = probe::ContextProbe::default();
-    while let Some(frame) = updates.recv().await {
+    while let Some(frame) = updates.blocking_recv() {
         // A test's hold, so an encode's catch-up is driven rather than raced.
         #[cfg(any(test, feature = "testing"))]
         while state.conversations.fold_is_held() {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            std::thread::sleep(Duration::from_millis(5));
         }
-        // **The blocking section runs on the blocking pool**, the same
-        // discipline as #3391's catch-up fill (#3398 path 1): every apply
-        // takes the seat's fold lock and a worker parked there is runtime
-        // capacity that is not replaced. A panicked closure drops its
-        // fill-lock guard on unwind, mutex poison is recovered everywhere, and
-        // the frame's watermark stays unmarked for the next read or fill to
-        // refill; stopping the one fold task would strand every seat.
-        let holder = Arc::clone(&state);
-        let folded = tokio::task::spawn_blocking(move || fold_one_frame(&holder, frame)).await;
+        let slot = frame.update.slot().cloned();
+        let seq = frame.seq;
+        let kind = frame_kind(&frame.update);
+        let folded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            fold_one_frame(&state, frame)
+        }));
         match folded {
             Ok(Some(update)) => request_context_usage(&state, &mut probes, &update),
             Ok(None) => {}
-            Err(error) => tracing::error!(
-                event_name = "fold_frame_failed",
-                %error,
-                "the fold of one frame did not run; the stream continues with the next frame",
-            ),
+            Err(payload) => {
+                let payload = panic_message(payload.as_ref());
+                let slot_text =
+                    slot.as_ref().map_or_else(|| "<none>".to_owned(), SessionSlot::display);
+                tracing::error!(
+                    event_name = "fold_frame_failed",
+                    slot = %slot_text,
+                    ?seq,
+                    frame = kind,
+                    payload = %payload,
+                    "the fold of one frame panicked; the frame's seat copy is discarded and the \
+                     stream continues",
+                );
+                if let Some(slot) = slot {
+                    state.conversations.discard(&slot);
+                }
+            }
         }
+    }
+}
+
+/// A test's armed panic for the next frame matching `(slot, seq)`: one-shot,
+/// taken when it matches. Drives the fold's panic recovery without a
+/// production fault.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) static PANIC_FOLD: std::sync::Mutex<Option<(SessionSlot, u64)>> =
+    std::sync::Mutex::new(None);
+
+/// Panic on this frame when a test armed [`PANIC_FOLD`] for it. Test-only.
+// The injected unwind is the recovery path under test, so the production ban
+// on `panic!` does not apply here.
+#[cfg(any(test, feature = "testing"))]
+#[allow(clippy::panic)]
+fn panic_if_armed(frame: &SeatUpdate) {
+    let mut armed = PANIC_FOLD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let inject = armed
+        .as_ref()
+        .is_some_and(|(slot, at)| frame.update.slot() == Some(slot) && frame.seq == Some(*at));
+    if inject {
+        *armed = None;
+        drop(armed);
+        panic!("injected fold panic");
     }
 }
 
 /// Fold one stream frame into the live state and the conversations this
 /// transport holds, answering the update when it landed.
 ///
-/// **The blocking half of [`fold_the_stream`]**, split out so it can run on
-/// the blocking pool rather than a runtime worker.
+/// Runs on the fold thread; split out so [`fold_the_stream`]'s panic
+/// containment wraps one frame.
 fn fold_one_frame(state: &TransportState, frame: SeatUpdate) -> Option<Arc<SessionUpdate>> {
+    #[cfg(any(test, feature = "testing"))]
+    panic_if_armed(&frame);
     let seq = frame.seq;
     let update = frame.update;
     // **One fill at a time per seat.** An encode's catch-up applies from
@@ -1102,14 +1190,38 @@ mod tests {
         assert!(matches!(ended, Ok(Ok(()))), "the task ends with the state");
     }
 
+    /// The words one user message carries, for a test that checks a rebuilt
+    /// copy holds a frame's message.
+    fn message_text(message: &Message) -> Option<String> {
+        let Message::User { message, .. } = message else {
+            return None;
+        };
+        message.content.iter().find_map(|block| match block {
+            forge_primitives::ContentBlock::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+    }
+
+    /// A chat frame for `slot` carrying one user message with `text`.
+    fn chat_update(slot: &SessionSlot, uuid: &str, text: &str) -> SessionUpdate {
+        let msg: Message = serde_json::from_value(serde_json::json!({
+            "type": "user", "uuid": uuid, "session_id": "s",
+            "message": {"role": "user", "content": text},
+        }))
+        .expect("a chat frame");
+        SessionUpdate::ChatAppended { key: slot.clone(), msg, source: None }
+    }
+
     /// **The stream fold's applies take no seat lock on a runtime worker.**
     ///
-    /// `fold_the_stream` is one task folding every seat's stream, and each
-    /// apply takes the seat's fold lock; on a runtime worker a fold parked
-    /// there strands every seat (#3398 path 1). The fold runs on the blocking
-    /// pool now, and a test-only probe records where its apply landed. The
-    /// runtime is pinned to one thread, so the sampled `worker` is the
-    /// runtime's only one.
+    /// `fold_the_stream` is one fold over every seat's stream, and each apply
+    /// takes the seat's fold lock; on a runtime worker a fold parked there
+    /// strands every seat (#3398 path 1). The fold runs on its own dedicated
+    /// thread (`forge-fold`), never a runtime worker, and a test-only probe
+    /// records where its apply landed. The runtime is pinned to one thread,
+    /// so the sampled `worker` is the runtime's only one; the fold's fill
+    /// lock and `Live::apply` execute on the same dedicated thread inside
+    /// `fold_one_frame`.
     #[tokio::test(flavor = "current_thread")]
     async fn the_stream_fold_locks_no_seat_on_a_runtime_worker() {
         let fleet =
@@ -1118,15 +1230,11 @@ mod tests {
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
         state.conversations.insert(&seat, crate::transport::conversation::Conversation::empty());
         let updates = fleet.workspace().subscribe_mirror();
-        let folding = tokio::spawn(fold_the_stream(Arc::clone(&state), updates));
+        let _folding =
+            spawn_fold_thread(Arc::clone(&state), updates).expect("the fold thread starts");
         let worker = std::thread::current().id();
         let probe = crate::transport::conversation::lock_probe::arm();
-        let msg: Message = serde_json::from_value(serde_json::json!({
-            "type": "user", "uuid": "u-fold", "session_id": "s",
-            "message": {"role": "user", "content": "fold me"},
-        }))
-        .expect("a chat frame");
-        fleet.emit(SessionUpdate::ChatAppended { key: seat.clone(), msg, source: None });
+        fleet.emit(chat_update(&seat, "u-fold", "fold me"));
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         while state.conversations.consumed_for(&seat) < 1 {
             assert!(tokio::time::Instant::now() < deadline, "the fold applied the frame");
@@ -1143,8 +1251,128 @@ mod tests {
         assert!(!recorded.is_empty(), "the fold applied the frame through the seat's lock");
         assert!(
             recorded.iter().all(|thread| *thread != worker),
-            "the seat's lock was taken on the blocking pool, never the runtime worker: {recorded:?}",
+            "the seat's lock was taken on the dedicated fold thread, never the runtime worker: \
+             {recorded:?}",
         );
-        folding.abort();
+    }
+
+    /// **A panicked frame discards its seat's copy and the fold continues.**
+    ///
+    /// The fold runs on one dedicated thread for every seat, so a panic that
+    /// reached it would stop every stream; and a frame marked consumed by a
+    /// later frame would skip the failed one. The panic is caught, the seat's
+    /// copy is discarded with its watermark reset, the other seat still folds,
+    /// and the next read rebuilds the panicked seat from its ring.
+    #[tokio::test]
+    async fn the_fold_survives_a_panicked_frame_and_recovers_the_seat() {
+        let fleet = crate::testing::Fleet::new(&[("TestOrg", &["proj", "other"])])
+            .expect("the fleet builds");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
+        fleet.start("TestOrg", "other").expect("a live orchestrator session");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat_a = SessionSlot::orchestrator("TestOrg", "proj");
+        let seat_b = SessionSlot::orchestrator("TestOrg", "other");
+        state.conversations.insert(&seat_a, crate::transport::conversation::Conversation::empty());
+        state.conversations.insert(&seat_b, crate::transport::conversation::Conversation::empty());
+        let updates = fleet.workspace().subscribe_mirror();
+        let _folding =
+            spawn_fold_thread(Arc::clone(&state), updates).expect("the fold thread starts");
+        *PANIC_FOLD.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((seat_a.clone(), 1));
+        fleet.emit(chat_update(&seat_a, "u-panic", "before the panic"));
+        fleet.emit(chat_update(&seat_b, "u-other", "another seat"));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while state.conversations.consumed_for(&seat_b) < 1 {
+            assert!(tokio::time::Instant::now() < deadline, "the fold continued after the panic");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(
+            state.conversations.get(&seat_a).is_none(),
+            "the panicked seat's copy is discarded"
+        );
+        assert!(state.conversations.was_evicted(&seat_a), "and the seat is marked for a rebuild");
+        assert_eq!(state.conversations.consumed_for(&seat_a), 0, "with its watermark reset");
+
+        crate::transport::wire::encode_subject(
+            &state,
+            &crate::transport::envelope::Subject::Session(seat_a.clone()),
+        )
+        .await
+        .expect("the seat's record rebuilds its copy from the window");
+        let held = state.conversations.get(&seat_a).expect("the seat holds a copy again");
+        let texts: Vec<String> = held.lock().messages().iter().filter_map(message_text).collect();
+        assert_eq!(
+            texts,
+            vec!["before the panic".to_owned()],
+            "the rebuilt copy carries the frame the fold panicked on",
+        );
+    }
+
+    /// **A panicked epoch frame resets the watermark too.**
+    ///
+    /// An epoch frame (`Connected`) resets the seat's watermark rather than
+    /// marking it; a panic before that reset would leave the old epoch's
+    /// number standing and skip the new epoch's first frames. The discard
+    /// resets it, and the fold continues on the next seat's frame.
+    #[tokio::test]
+    async fn the_fold_survives_a_panicked_epoch_frame() {
+        let fleet = crate::testing::Fleet::new(&[("TestOrg", &["epoch", "epoch_other"])])
+            .expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat_a = SessionSlot::orchestrator("TestOrg", "epoch");
+        let seat_b = SessionSlot::orchestrator("TestOrg", "epoch_other");
+        state.conversations.insert(&seat_a, crate::transport::conversation::Conversation::empty());
+        state.conversations.insert(&seat_b, crate::transport::conversation::Conversation::empty());
+        let updates = fleet.workspace().subscribe_mirror();
+        let _folding =
+            spawn_fold_thread(Arc::clone(&state), updates).expect("the fold thread starts");
+        // One ordinary frame first, so the old epoch's watermark stands at 1.
+        fleet.emit(chat_update(&seat_a, "u-before", "old epoch"));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while state.conversations.consumed_for(&seat_a) < 1 {
+            assert!(tokio::time::Instant::now() < deadline, "the fold applied the first frame");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // The epoch frame is numbered 2 on the run it ends, then panics.
+        *PANIC_FOLD.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((seat_a.clone(), 2));
+        fleet.emit(SessionUpdate::Connected {
+            key: seat_a.clone(),
+            session_id: forge_primitives::SessionId::from("5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45"),
+            cwd: "/tmp".to_owned(),
+            current_model: forge_primitives::runtime::CurrentModel {
+                requested_id: None,
+                resolved_id: "claude-opus-5".to_owned(),
+                display_name_short: "Opus".to_owned(),
+                display_name_long: "Opus 5".to_owned(),
+                catalog_id: None,
+                supports_effort: false,
+                supported_effort_levels: Vec::new(),
+                supports_auto_mode: None,
+                supports_adaptive_thinking: None,
+                is_authoritative: false,
+            },
+            available_models: Vec::new(),
+            mode: None,
+            history: Vec::new(),
+            dropped: 0,
+            compaction_count: 0,
+        });
+        fleet.emit(chat_update(&seat_b, "u-other", "another seat"));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while state.conversations.consumed_for(&seat_b) < 1 {
+            assert!(tokio::time::Instant::now() < deadline, "the fold continued after the panic");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(
+            state.conversations.get(&seat_a).is_none(),
+            "the panicked seat's copy is discarded"
+        );
+        assert!(state.conversations.was_evicted(&seat_a), "and the seat is marked for a rebuild");
+        assert_eq!(
+            state.conversations.consumed_for(&seat_a),
+            0,
+            "the old epoch's watermark is reset, not left to skip the new epoch",
+        );
     }
 }
