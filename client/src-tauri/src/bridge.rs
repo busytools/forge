@@ -302,9 +302,10 @@ struct State {
     /// where each seat's stream stands. Inner payload numbers - a voice
     /// clip's own `seq`, a snapshot's `data.header.seq` - stay as payload.
     parked: VecDeque<Value>,
-    /// Whether a numbered seat frame reached the parked ring or was withheld
-    /// since the bridge was last fresh. The resume anchors are owed once one
-    /// has, because the page's stream numbering skipped those numbers.
+    /// Whether a numbered seat frame, a `seat_frames` answer, or a held
+    /// seat's snapshot reached the parked ring or was withheld since the
+    /// bridge was last fresh. The resume anchors are owed once one has,
+    /// because the page's stream numbering skipped those numbers.
     stream_gap: bool,
     /// Held seat keys whose snapshot was withheld from a parked page since
     /// the record last handed the page a copy.
