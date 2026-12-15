@@ -267,10 +267,13 @@ export class StreamGate {
         // snapshot announcing a new occupant is still the answer to the ask
         // that produced it, while a mark from before an earlier seal is not.
         const askedIn = state.generation;
-        // **Every answer consumes one ask**, whether or not it is adopted:
-        // answers return in ask order, so the oldest mark is the one this
-        // one was sent in answer to.
-        const mark = state.askedAt.shift();
+        // **A reconciled catch-up consumes no ask mark**: it is the shell's
+        // own assembled record, not the answer to a connection ask, so a mark
+        // still pending for a real answer stays to judge that answer. Every
+        // other answer consumes one, whether or not it is adopted: answers
+        // return in ask order, so the oldest mark is the one it was sent in
+        // answer to.
+        const mark = message.reconciled === true ? undefined : state.askedAt.shift();
         if (fresh) {
           // **A fresh answer is authority for its whole epoch and count.**
           // The desktop shell marks its catch-up snapshot `reconciled`, and

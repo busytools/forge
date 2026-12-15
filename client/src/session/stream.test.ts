@@ -669,6 +669,22 @@ describe('the stream gate', () => {
     expect(asked, 'the fresh answer is authority, not a hole').toEqual([]);
   });
 
+  it('a reconciled catch-up consumes no ask mark', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    gate.inbound(update(2));
+    gate.askSent(ORCHESTRATOR);
+    // The shell's catch-up is not the answer to the ask: the mark stays.
+    gate.inbound(snap('occ', 1, { reconciled: true }));
+    gate.inbound(update(1));
+    // The real answer is still judged by that mark, whose generation predates
+    // the catch-up's reset, so it cannot rewind the count.
+    gate.inbound(snap('occ', 1));
+    expect(gate.inbound(update(2)), 'the judged answer held the restarted count').toHaveLength(1);
+    expect(asked, 'the stale answer opened a phantom ask').toEqual([]);
+  });
+
   it('a restarted snapshot after an anchor adopts the restarted count', () => {
     const { gate, asked } = aGate();
     gate.inbound(snap('occ', 1));
