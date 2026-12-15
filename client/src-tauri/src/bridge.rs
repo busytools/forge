@@ -2403,6 +2403,13 @@ impl Bridge {
                 // It was latched while the read ran, for an occupant that
                 // read's answer predates.
                 let deferred = state.deferred_replace.remove(&key);
+                // **The guard drops before the forward without opening a
+                // hole for a snapshot.** A resume anchor emitted in between is
+                // read from the record this fold already wrote, so a snapshot
+                // forwarded after it carries the same `header.seq` the anchor
+                // named; and a record whose count lowered or whose epoch
+                // changed is marked `restarted`, which the page's floor
+                // handles.
                 drop(state);
                 if let Some(occupant) = deferred {
                     self.replacement_read(&key, occupant.as_deref());
