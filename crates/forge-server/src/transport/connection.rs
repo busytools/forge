@@ -5050,10 +5050,15 @@ where
             }
         };
         // Both sides of the diff are projections: the base was stored as one,
-        // and the fresh record is one too. A field outside the projection can
-        // never be patched, so diffing it would only produce a frame the
-        // client could not use.
-        let mut projected = patch_projection(&subject, &new);
+        // and the fresh value is one too - a seat's patch encode already
+        // returns the projection, so only the other subjects project here. A
+        // field outside the projection can never be patched, so diffing it
+        // would only produce a frame the client could not use.
+        let mut projected = if matches!(subject, Subject::Session(_)) {
+            new
+        } else {
+            patch_projection(&subject, &new)
+        };
         // **The re-read did not check the base**, so it may not restate one:
         // the pair the connection already holds came from a read that did.
         carry_checked_base(&subject, &held.projection, &mut projected);
