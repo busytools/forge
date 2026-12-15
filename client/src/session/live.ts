@@ -99,9 +99,13 @@ interface Seat {
   /**
    * Whether `wire` still holds the previous occupant's record.
    *
-   * **An anchor can move the seat to another occupant before the new record
-   * lands.** Frames of the new epoch must not draw onto the old record; they
-   * wait for the fresh record, which clears this.
+   * **An anchor or a numbered seal can move the seat to another occupant
+   * before the new record lands.** While this is set, ordinary frames are
+   * not drawn onto the old record and do not advance its sequence;
+   * replacement frames still pass through; take frames are held in
+   * `heldTakes` and replayed on the fresh record; patches are dropped; and
+   * the fresh record, which includes the folded frames, clears the mark in
+   * `publish` (a refusal leaves it set).
    */
   wireStale: boolean;
   /**
