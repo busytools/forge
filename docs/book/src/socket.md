@@ -126,7 +126,7 @@ for anything:
 ```json
 {
   "kind": "greeting",
-  "version": 51,
+  "version": 52,
   "forge_version": "1.1.25 · abc1234",
   "forge_version_short": "1.1.25+abc1234",
   "settings": {

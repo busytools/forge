@@ -495,7 +495,7 @@ pub mod wire;
 /// shape change moves the number. `baselines/socket/51/` is the record a v51
 /// server emits.
 ///
-/// **v51 pushes a turn's settled rows as a delta.** A `TurnComplete` or
+/// **v52 pushes a turn's settled rows as a delta.** A `TurnComplete` or
 /// `TurnCancelled` update to a session subscriber is followed by
 /// `ServerMessage::SettledTurns { slot, turns, seq, reread }` when that turn
 /// end settled at least one rendered turn from a current held conversation,
@@ -518,17 +518,17 @@ pub mod wire;
 /// refused subscribe or a seatless refusal's ask, a trim or cut re-fetch, a
 /// refused page's retry, and a drawn-seat occupant swap's page ask. A
 /// subscribe snapshot may cross before a frame for the same turn end, and
-/// clients must not wait for one. A v50 client ignores the new frame and
+/// clients must not wait for one. A v51 client ignores the new frame and
 /// still pulls its page (the desktop client ignores the unknown frame - the
 /// shell forwards it and the page's receive returns on an unknown kind - and
-/// the web transport logs it as an unknown frame and draws nothing); a v51
-/// client reading a v50 server simply shows the live frames without a
-/// settle. `baselines/socket/51/` is the record a v51 server emits.
+/// the web transport logs it as an unknown frame and draws nothing); a v52
+/// client reading a v51 server simply shows the live frames without a
+/// settle. `baselines/socket/52/` is the record a v52 server emits.
 ///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 51;
+pub const PROTOCOL_VERSION: u32 = 52;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long
