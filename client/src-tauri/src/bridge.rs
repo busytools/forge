@@ -5843,7 +5843,7 @@ mod tests {
     /// removed, a numbered chat and the folded frames of a repair answer are
     /// withheld, and the records keep the numbers. The hidden beat flushes
     /// the stripped frame, and the visible return emits the resume anchors
-    /// first, then the stripped frame and the catch-up snapshot.
+    /// first, then the catch-up snapshot.
     #[tokio::test]
     async fn a_parked_numbered_update_crosses_without_its_number() {
         let (bridge, mut rx) = bridge();
