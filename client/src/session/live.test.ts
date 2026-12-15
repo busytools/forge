@@ -6668,9 +6668,12 @@ describe('the seat sequence', () => {
 
   /**
    * **A pre-reset restarted answer above the anchor floor is still not
-   * adopted.** A lowering anchor leaves the new run's answer carrying a
-   * higher number than the run before it, so the stale/floor drop alone
-   * would let it fall to ordinary adoption and hide the new run's frames.
+   * adopted.** On a fresh seat the anchor sets the floor at 6 and the
+   * pre-reset restarted answer carries seq 10 above it, ahead of the record's
+   * count of 5. The floor drop does not touch an answer at or above the
+   * floor and the stale check does not touch an answer above the record, so
+   * without the pre-reset drop it would fall to ordinary adoption and hide
+   * the new run's frames.
    */
   it('does not adopt a restarted snapshot above the anchor floor answering a pre-reset ask', () => {
     const connection = drivable();

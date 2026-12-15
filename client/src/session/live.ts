@@ -2232,8 +2232,9 @@ function createSeat(
         // below the record - a lowering anchor or a numbered seal can leave
         // the restarted run's answer carrying a higher number than the run
         // before it - adopting it would hide the frames the new run has
-        // already emitted. Drop it without touching the record or its
-        // counts.
+        // already emitted. It is not adopted and the counts do not move,
+        // while the four read-only slices are still absorbed when the record
+        // is same-epoch and not stale (`absorbReadOnly`).
         if (predates && message.restarted === true && reach.epoch === seat.epoch) {
           if (
             !seat.wireStale &&
