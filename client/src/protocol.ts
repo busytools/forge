@@ -253,10 +253,12 @@ export interface SeatFrame {
 }
 
 /**
- * One seat's anchor, as the desktop shell hands it back after a park.
+ * One seat's resume point: what the shell's copy of the seat record holds
+ * after a park.
  *
  * `seq` is the record's `header.seq`: the NEXT number the seat's stream owes
- * (one past the newest folded number), not the last delivered number.
+ * (one past the newest number the record includes), not the last delivered
+ * number.
  */
 export interface SeatAnchor {
   slot: SessionSlot;
@@ -621,11 +623,11 @@ export type ServerMessage =
    */
   | { kind: 'seat_frames'; slot: SessionSlot; epoch: string | null; frames: SeatFrame[] }
   /**
-   * The desktop shell's resume anchor: after a park, each held seat record's
+   * The desktop shell's resume anchors: after a park, each held seat's
    * `header.seq` - the NEXT number that seat's stream owes, one past the
-   * newest folded number - so the ordering gate and the seat's own hold
-   * resume without asking for the frames the shell withheld. The web build
-   * never sees it.
+   * newest number the shell's copy of the record includes - so the ordering
+   * gate and the seat's held frames resume without asking for the frames the
+   * shell withheld. The web build never sees it.
    */
   | { kind: 'seat_anchors'; seats: SeatAnchor[] }
   /**
