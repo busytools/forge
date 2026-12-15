@@ -345,6 +345,88 @@ describe('the stream gate', () => {
     expect(asked, 'and no phantom range').toEqual([]);
   });
 
+  it('a refused ask mark dropped with askLost lets a later retry admit a restarted snapshot', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(anchors('occ', 6));
+    // An ask goes out and gets no snapshot (a refused subscribe or a failed
+    // send): its mark stays pending though nothing will answer it.
+    gate.askSent(ORCHESTRATOR);
+    // A later reset bumps the generation past that orphan mark.
+    gate.inbound(anchors('occ', 6));
+    // The transport drops the refused ask's old-generation mark, and the
+    // retry's mark is current-generation at the current framesSeen.
+    gate.askLost(ORCHESTRATOR);
+    gate.askSent(ORCHESTRATOR);
+    expect(
+      gate.inbound(snap('occ', 1, { restarted: true })),
+      'the restarted answer passes through',
+    ).toHaveLength(1);
+    expect(gate.inbound(update(2)), 'a frame above the restarted count is held').toHaveLength(0);
+    expect(asked, 'the adopted count counts from one').toEqual([{ from: 1, to: 1 }]);
+  });
+
+  it('a refused ask mark left pending keeps a later restarted snapshot refused', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(anchors('occ', 6));
+    gate.askSent(ORCHESTRATOR);
+    gate.inbound(anchors('occ', 6));
+    gate.askSent(ORCHESTRATOR);
+    expect(
+      gate.inbound(snap('occ', 1, { restarted: true })),
+      'the restarted answer passes through',
+    ).toHaveLength(1);
+    // The old-generation mark at the head of the queue refused it fresh: the
+    // count stays at 6, so the frame at 2 is a repeat rather than a hole.
+    expect(gate.inbound(update(2)), 'the frame behind the old count passes').toHaveLength(1);
+    expect(asked, 'the restarted count was not adopted').toEqual([]);
+  });
+
+  it('asksLost clears every pending mark so a restart judges with no mark', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(anchors('occ', 6));
+    gate.askSent(ORCHESTRATOR);
+    gate.inbound(anchors('occ', 6));
+    // The socket dropped: no answer can arrive on it, so its marks go.
+    gate.asksLost();
+    expect(
+      gate.inbound(snap('occ', 1, { restarted: true })),
+      'the restarted answer passes through',
+    ).toHaveLength(1);
+    expect(gate.inbound(update(2)), 'a frame above the restarted count is held').toHaveLength(0);
+    expect(asked, 'the adopted count counts from one').toEqual([{ from: 1, to: 1 }]);
+  });
+
+  it('with every mark dropped a restarted snapshot needs the baseline unmoved', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(anchors('occ', 6));
+    gate.inbound(update(6));
+    gate.inbound(update(7));
+    gate.asksLost();
+    expect(
+      gate.inbound(snap('occ', 2, { restarted: true })),
+      'the restarted answer passes through',
+    ).toHaveLength(1);
+    expect(gate.inbound(update(8)), 'the successor passes').toHaveLength(1);
+    expect(asked, 'a restarted answer with frames moved stays stale').toEqual([]);
+  });
+
+  it('askLost with no pending mark leaves the queue and state alone', () => {
+    const { gate, asked } = aGate();
+    gate.askLost(ORCHESTRATOR);
+    gate.asksLost();
+    gate.inbound(anchors('occ', 6));
+    gate.askLost(ORCHESTRATOR);
+    gate.askSent(ORCHESTRATOR);
+    expect(
+      gate.inbound(snap('occ', 1, { restarted: true })),
+      'the restarted answer passes through',
+    ).toHaveLength(1);
+    expect(gate.inbound(update(2)), 'a frame above the restarted count is held').toHaveLength(0);
+    expect(asked, 'the mark pushed after the no-ops was consumed intact').toEqual([
+      { from: 1, to: 1 },
+    ]);
+  });
+
   it('an answer to a quiet ask still restarts the count', () => {
     const { gate, asked } = aGate();
     gate.inbound(snap('occ', 1));

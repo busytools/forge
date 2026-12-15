@@ -1549,6 +1549,59 @@ describe('the connection', () => {
   });
 
   /**
+   * **A refused seat ask will get no snapshot**, so its pending mark goes with
+   * it: left at the head of the queue, a pre-reset mark would judge a later
+   * answer. Here the ask is refused after an anchor bumped the generation and
+   * set the floor, and a same-epoch `restarted` snapshot below that floor is
+   * admitted fresh - its frames count from one and the hole it opens is asked
+   * for over the restarted count.
+   */
+  it('drops a refused seat ask mark so a later restarted snapshot adopts fresh', async () => {
+    const { server, conn } = await connected();
+    const seat: Subject = { session: ORCHESTRATOR };
+    const store = conn.subscribe(seat);
+    await until(() => server.received.length === 1, 'the seat subscribe');
+    // The anchor bumps the generation past the pending ask mark and sets the
+    // floor at 6.
+    server.send({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
+    });
+    // The refused subscribe is that pending ask's answer: its mark drops.
+    server.send({
+      kind: 'error',
+      what: 'subscribe',
+      why: 'forge holds no session for that seat',
+    });
+    await until(() => store.state().kind === 'refused', 'the refusal to land');
+    server.send({
+      kind: 'snapshot',
+      subject: seat,
+      restarted: true,
+      data: { header: { session_id: 'occ', seq: 1 } },
+    });
+    server.send({
+      kind: 'update',
+      seq: 2,
+      span: 1,
+      update: {
+        chat_appended: {
+          key: ORCHESTRATOR,
+          msg: { type: 'user', uuid: 'u2', message: { role: 'user', content: 'm2' } },
+        },
+      },
+    });
+    await until(
+      () => server.received.some((message) => message.kind === 'seat_range'),
+      'the restarted count range ask',
+    );
+    expect(
+      server.received.filter((message) => message.kind === 'seat_range'),
+      'the restarted snapshot was not adopted fresh',
+    ).toEqual([{ kind: 'seat_range', slot: ORCHESTRATOR, epoch: 'occ', from: 1, to: 1 }]);
+  });
+
+  /**
    * **A v8 server cannot read a `board` subscribe at all**, so it answers
    * `client_message` rather than a subscribe refusal. The refused
    * subscription is still the oldest ask, and the page is told which subject

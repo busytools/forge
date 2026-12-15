@@ -657,6 +657,9 @@ export class StreamGate {
    * **The mark a stale answer is judged against.** The answer can be encoded
    * before frames this gate has already delivered; where the stream stood
    * when the ask went out is what says whether anything arrived after it.
+   * Marks queue oldest first and each answer consumes the oldest one, so the
+   * queue stays aligned with the answers that come back in ask order. A mark
+   * stays across `clear`, which bumps `generation` past it.
    *
    * **The state is created here when it does not exist**, because an ask can
    * go out before the seat's first frame ever lands.
@@ -664,6 +667,28 @@ export class StreamGate {
   askSent(slot: SessionSlot): void {
     const state = stateOf(this.streams, subjectKey({ session: slot }));
     state.askedAt.push({ generation: state.generation, frames: state.framesSeen });
+  }
+
+  /**
+   * Drop the oldest pending mark for a seat whose ask will get no snapshot: a
+   * refused subscribe, a failed send, or an ask replaced by a newer one.
+   *
+   * **An orphan mark would misjudge the next answer.** A mark left at the
+   * head of the queue judges an answer to some later ask - possibly a
+   * pre-reset mark against a restarted snapshot that should adopt fresh. No
+   * state is created for a seat this gate has never seen.
+   */
+  askLost(slot: SessionSlot): void {
+    const state = this.streams.get(subjectKey({ session: slot }));
+    if (state !== undefined && state.askedAt.length > 0) state.askedAt.shift();
+  }
+
+  /**
+   * Drop every seat's pending marks: the socket dropped, so no answer to any
+   * outstanding ask can arrive on it.
+   */
+  asksLost(): void {
+    for (const state of this.streams.values()) state.askedAt.length = 0;
   }
 
   /** The shared range-ask count for `slot`, or `null` when the connection has none. */

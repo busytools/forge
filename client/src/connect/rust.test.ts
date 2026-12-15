@@ -1210,6 +1210,51 @@ describe('frames from the bridge', () => {
   });
 
   /**
+   * **A refused seat ask drops its pending mark**, so a later same-epoch
+   * restarted snapshot below the anchor floor is admitted fresh instead of
+   * refused by a pre-reset mark.
+   */
+  it('drops a refused seat ask mark so a later restarted snapshot adopts fresh', async () => {
+    const connection = await opened();
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    connection.subscribe(subject);
+    // The anchor bumps the generation past the pending ask mark and sets the
+    // floor at 6.
+    fire('client://inbound', {
+      kind: 'seat_anchors',
+      seats: [{ slot, session_id: 'occ', seq: 6 }],
+    });
+    // The refusal is the pending ask's answer: its mark drops.
+    fire('client://refused', { key: subjectKey(subject), why: 'no session there' });
+    expect(connection.store(subject)?.state()).toEqual({
+      kind: 'refused',
+      why: 'no session there',
+    });
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      restarted: true,
+      data: { header: { session_id: 'occ', seq: 1 } },
+    });
+    invoke.mockClear();
+    fire('client://inbound', {
+      kind: 'update',
+      seq: 2,
+      span: 1,
+      update: {
+        chat_appended: {
+          key: slot,
+          msg: { type: 'user', uuid: 'u2', message: { role: 'user', content: 'm2' } },
+        },
+      },
+    });
+    expect(
+      invoke.mock.calls.filter(([command]) => command === 'client_seat_range'),
+      'the restarted snapshot was not adopted fresh',
+    ).toEqual([['client_seat_range', { slot, epoch: 'occ', from: 1, to: 1 }]]);
+  });
+
+  /**
    * **The transport owns the shared range-ask epoch.** Every `seat_range`
    * frame that goes out - the ordering gate's own ask or a caller's direct
    * `seatRange` - advances `rangeAsks` once, and the gate judges a

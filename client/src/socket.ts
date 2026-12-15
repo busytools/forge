@@ -1036,6 +1036,12 @@ export function connect(
       report('the server refused a subscribe this client cannot account for', why);
       return null;
     }
+    const subject = subjectFromKey(key);
+    const seat = subject === null ? null : seatOfSubject(subject);
+    // **The refused ask will get no snapshot**, so its pending mark goes: an
+    // orphan mark left at the head of the queue would judge some later
+    // answer, including a restarted snapshot that should adopt fresh.
+    if (seat !== null) gate?.askLost(seat);
     const store = stores.byKey(key);
     if (store === undefined) {
       report(`the server refused ${key}, which this client no longer holds`, why);
@@ -1051,7 +1057,6 @@ export function connect(
       store.refuse(why);
       report(`the subscription to ${key} was refused`, why);
     }
-    const subject = subjectFromKey(key);
     // **A refused subject's gap ends with it.** Left behind, the entry says a
     // whole read is still in flight for a subject that will never answer, and
     // the next real gap's ask is swallowed for the connection's life.
@@ -1088,7 +1093,13 @@ export function connect(
     else noteAsk(subjectKey(what), ask);
     sendNow({ kind: 'subscribe', what, answering, review });
     const seat = seatOfSubject(what);
-    if (seat !== null) gate?.askSent(seat);
+    if (seat !== null) {
+      // A replacing ask supersedes the outstanding one: its mark is gone
+      // before the new mark is queued, so the answer to the new ask is judged
+      // by its own mark rather than by the superseded ask's.
+      if (replaces) gate?.askLost(seat);
+      gate?.askSent(seat);
+    }
     const key = subjectKey(what);
     awaiting.push(key);
     subscribed.set(key, (subscribed.get(key) ?? 0) + 1);
@@ -1536,7 +1547,10 @@ export function connect(
       // number; a probe must wait for the next server to say what it speaks.
       greeted = false;
       // A dropped socket's holds die with it: the reconnect's answer is the
-      // whole record, and the numbers start wherever it says.
+      // whole record, and the numbers start wherever it says. No answer to an
+      // outstanding ask can arrive on the dead socket, so its pending marks go
+      // with it.
+      opened.asksLost();
       opened.reset();
       if (status === 'closed') return;
       move('connecting');
@@ -2034,7 +2048,9 @@ export function connect(
       move('closed');
       clearLiveness();
       currentDrop = null;
-      // A closed connection has nothing to ask on.
+      // A closed connection has nothing to ask on: no pending ask mark can
+      // receive its snapshot.
+      gate?.asksLost();
       bounds.stop();
       if (retry !== null) clearTimeout(retry);
       retry = null;

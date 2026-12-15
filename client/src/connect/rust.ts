@@ -400,7 +400,12 @@ class RustConnection implements Connection {
   private refreshHeld(what: Subject): boolean {
     if (this.state !== 'open') return false;
     const seat = seatOfSubject(what);
-    if (seat !== null) this.gate.askSent(seat);
+    if (seat !== null) {
+      // The shell refreshes by unsubscribing first, so this replaces the
+      // outstanding read: drop its pending mark before queueing the new one.
+      this.gate.askLost(seat);
+      this.gate.askSent(seat);
+    }
     // **The bound's retry is its own ask** (#aa9ff6bf): without this the
     // seat's original `open`/`reread` stayed outstanding and the retry's
     // answer was logged under the wrong reason. The shell refreshes by
@@ -409,6 +414,8 @@ class RustConnection implements Connection {
     this.bounds.arm(what, this.boundMs);
     void invoke('client_refresh', { what, instance: this.socket }).catch((why: unknown) => {
       report('a refresh could not reach the shell', why);
+      // The ask never crossed: no snapshot will answer its mark.
+      if (seat !== null) this.gate.askLost(seat);
     });
     return true;
   }
@@ -597,6 +604,9 @@ class RustConnection implements Connection {
     if (connection !== null) this.connection = connection;
     if (replaced) {
       this.loseSeatWants();
+      // A replaced socket task carries no outstanding ask's answer, so the
+      // pending marks go with the wants they belonged to.
+      this.gate.asksLost();
       if (generation !== null) this.generation = generation;
       this.transition = false;
       this.move('connecting');
@@ -654,6 +664,9 @@ class RustConnection implements Connection {
       // outlives the connection it was waiting on.
       for (const refuse of [...this.crossing]) refuse('the connection is down');
       this.crossing.clear();
+      // No answer to an outstanding ask can arrive on a link that left open:
+      // every pending mark goes with the asks that produced them.
+      this.gate.asksLost();
       // **The drop took the seat subscriptions with it.** The shell's retry
       // keeps only the string subjects (`socket.rs` retains them and lets
       // every seat go with the socket that carried it), and the page is what
@@ -688,12 +701,17 @@ class RustConnection implements Connection {
   }
 
   private refuse(payload: DesktopRefusal): void {
+    const refused = subjectFromKey(payload.key);
+    const seat = refused === null ? null : seatOfSubject(refused);
+    // **The refused ask will get no snapshot**, so its pending mark goes: an
+    // orphan mark left at the head of the queue would judge some later
+    // answer, including a restarted snapshot that should adopt fresh.
+    if (seat !== null) this.gate.askLost(seat);
     const store = this.stores.byKey(payload.key);
     if (store === undefined) {
       report(`the server refused ${payload.key}, which this client no longer holds`, payload.why);
       return;
     }
-    const refused = subjectFromKey(payload.key);
     // A refusal is an answer: nothing is owed on that subject any more.
     this.bounds.clearKey(payload.key);
     store.refuse(payload.why);
@@ -712,7 +730,7 @@ class RustConnection implements Connection {
       kind: 'error',
       what: 'subscribe',
       why: payload.why,
-      seat: seatOfSubject(refused),
+      seat,
       subject: refused,
     });
   }
@@ -902,6 +920,9 @@ class RustConnection implements Connection {
           `a ${command === 'client_subscribe' ? 'subscribe' : 'relist'} could not reach the shell`,
           why,
         );
+        // The ask never crossed: no snapshot will answer its mark.
+        const seat = seatOfSubject(what);
+        if (seat !== null) this.gate.askLost(seat);
         this.held.delete(key);
         this.told(what, why);
       });
@@ -985,6 +1006,9 @@ class RustConnection implements Connection {
   private failBeforeDial(why: unknown): void {
     for (const entry of this.beforeDial.splice(0)) {
       if (entry.command !== 'client_subscribe' && entry.command !== 'client_relist') continue;
+      // The ask never crossed: no snapshot will answer its mark.
+      const seat = seatOfSubject(entry.what);
+      if (seat !== null) this.gate.askLost(seat);
       this.held.delete(entry.key);
       this.told(entry.what, why);
     }
@@ -1172,7 +1196,12 @@ class RustConnection implements Connection {
     // everything held, and that answer is fresher than this ask would be.
     if (this.state !== 'open') return false;
     const seat = seatOfSubject(what);
-    if (seat !== null) this.gate.askSent(seat);
+    if (seat !== null) {
+      // A refresh replaces the outstanding read: drop its pending mark before
+      // queueing the new one.
+      this.gate.askLost(seat);
+      this.gate.askSent(seat);
+    }
     // **A refresh unsubscribes and re-subscribes**, so it replaces the
     // outstanding read rather than queueing behind it.
     replaceAsk(subjectKey(what), options?.ask ?? 'refresh');
@@ -1194,6 +1223,8 @@ class RustConnection implements Connection {
         : { what, review: stated, instance: this.socket };
     void invoke('client_refresh', payload).catch((why: unknown) => {
       report('a refresh could not reach the shell', why);
+      // The ask never crossed: no snapshot will answer its mark.
+      if (seat !== null) this.gate.askLost(seat);
     });
     return true;
   }
