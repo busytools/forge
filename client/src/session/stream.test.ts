@@ -69,10 +69,15 @@ function repaired(...seqs: number[]): ServerMessage {
   } as unknown as ServerMessage;
 }
 
-function snap(occupant: string, seq: number): ServerMessage {
+function snap(
+  occupant: string,
+  seq: number,
+  flags: { reconciled?: boolean; restarted?: boolean } = {},
+): ServerMessage {
   return {
     kind: 'snapshot',
     subject: { session: ORCHESTRATOR },
+    ...flags,
     data: { header: { session_id: occupant, seq } },
   } as unknown as ServerMessage;
 }
@@ -643,5 +648,31 @@ describe('the stream gate', () => {
     gate.inbound(snap('occ', 8));
     expect(gate.inbound(update(8)), 'the anchored successor passes').toHaveLength(1);
     expect(asked, 'and asks nothing').toEqual([{ from: 2, to: 2 }]);
+  });
+
+  it('a reconciled snapshot after an anchor adopts the restarted count', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    gate.inbound(anchors('occ', 6));
+    expect(
+      gate.inbound(snap('occ', 1, { reconciled: true })),
+      'the fresh answer passes through',
+    ).toHaveLength(1);
+    expect(gate.inbound(update(1)), 'the restarted run counts from one').toHaveLength(1);
+    expect(asked, 'the fresh answer is authority, not a hole').toEqual([]);
+  });
+
+  it('a restarted snapshot after an anchor adopts the restarted count', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    gate.inbound(anchors('occ', 6));
+    expect(
+      gate.inbound(snap('occ', 1, { restarted: true })),
+      'the fresh answer passes through',
+    ).toHaveLength(1);
+    expect(gate.inbound(update(1)), 'the restarted run counts from one').toHaveLength(1);
+    expect(asked, 'the fresh answer is authority, not a hole').toEqual([]);
   });
 });

@@ -203,13 +203,16 @@ interface Seat {
    */
   lastSeq: number;
   /**
-   * The newest number a live anchor named for this epoch, or `null`.
+   * The lowest next-owed number (`header.seq` scale) an answer may name for
+   * this epoch, or `null` when no anchor or fresh answer established one.
    *
-   * **Answers behind the anchor floor predate the shell's folded record.**
-   * An answer below it is dropped instead of rewinding `lastSeq` or owing a
-   * range for numbers the anchor already accounts for.
+   * **A snapshot whose next-owed `seq` is below this predates the anchor**
+   * and is dropped rather than rewinding `lastSeq` or owing a range for
+   * numbers the anchor already accounts for. An anchor sets it to
+   * `anchor.seq`, the same next-owed scale the ordering gate's own `floor`
+   * holds.
    */
-  anchorAt: number | null;
+  floor: number | null;
   /**
    * The newest number this seat has SEEN, applied or held above a hole.
    *
@@ -640,7 +643,7 @@ function createSeat(
     refusedEpoch: false,
     epoch: null,
     lastSeq: 0,
-    anchorAt: null,
+    floor: null,
     seen: 0,
     askedAt: 0,
     owed: [],
@@ -1351,21 +1354,30 @@ function createSeat(
     // wire empties it; a seat's history arrives as a page, never as an update
     // payload) - so the new occupant's state is owed one whole read.
     if (name !== null && REPLACES.includes(name)) {
-      // **A new occupant is a new epoch, and the count starts again at 1.**
-      // Learned from the frame itself, so an answer still in flight from the
-      // old stream is refused by its epoch rather than adopted.
+      // **Any replacement frame clears the refusal mark**: an old epoch's
+      // refusal read cannot answer for the record that replaces it.
+      seat.refusedEpoch = false;
+      // **A live numbered seal restarts the count at 1**, whatever the
+      // occupant id says: the server resets its counter for every
+      // `Connected`/`SessionReplaced`, a same-occupant restart included, so
+      // the epoch and counts move with it. `spawning` names no occupant and
+      // resets nothing. A seq-less seal is one the desktop shell stripped
+      // while parked - its anchor and records already hold where the stream
+      // stands - so it passes through without resetting the run.
       const occupant = typeof payload['session_id'] === 'string' ? payload['session_id'] : null;
-      if (occupant !== null && occupant !== seat.epoch) {
+      if ((name === 'connected' || name === 'session_replaced') && typeof frame.seq === 'number') {
         seat.epoch = occupant;
         seat.lastSeq = 0;
         seat.seen = 0;
-        seat.anchorAt = null;
-        // A new epoch's refusals buy their own read: the previous occupant's
-        // refusal mark is not this one's.
-        seat.refusedEpoch = false;
-        // Frames held under the old epoch are not the new one's to draw.
+        seat.floor = null;
+        // Frames held under the old run are not the restarted one's to draw.
         seat.repairHeld.length = 0;
         seat.owed.length = 0;
+        // A record of another occupant is not the new run's to draw onto; the
+        // catch-up record replaces it.
+        if (seat.wire !== null && seat.wire.header.session_id !== occupant) {
+          seat.wireStale = true;
+        }
       }
       // **One replacement is one read.** The shell holds the socket and folds
       // every seat's record, so it answers a replacement itself (`acted`) and
@@ -1509,7 +1521,7 @@ function createSeat(
           seat.owed.length = 0;
           seat.repairHeld.length = 0;
           seat.epoch = anchor.session_id;
-          seat.anchorAt = anchor.seq - 1;
+          seat.floor = anchor.seq;
           seat.lastSeq = anchor.seq - 1;
           if (changed) {
             seat.seen = seat.lastSeq;
@@ -1571,7 +1583,7 @@ function createSeat(
           // just ended; the whole read that follows answers for the new one.
           seat.repairHeld.length = 0;
           seat.owed.length = 0;
-          seat.anchorAt = null;
+          seat.floor = null;
           // **One refusal burst buys one read.** Several asks in flight across
           // one occupant change all come back refused for the same epoch; the
           // read already on its way answers for the new one, and a latched
@@ -1628,6 +1640,23 @@ function createSeat(
         // the refusal burst's read has been answered for the epoch.
         seat.refusedEpoch = false;
         const reach = reachOf(message.data);
+        const fresh = message.reconciled === true || message.restarted === true;
+        if (fresh) {
+          // **A fresh answer is authority for its whole epoch and count.**
+          // The desktop shell's catch-up snapshot is marked `reconciled`, and
+          // a snapshot after its frozen record reset the seat counter (a new
+          // epoch or a lowered `header.seq`) is marked `restarted`. Either
+          // lands the record and its epoch and count as the truth, whatever
+          // this seat's frames have seen.
+          seat.epoch = reach.epoch;
+          seat.lastSeq = reach.seq === null ? 0 : reach.seq - 1;
+          seat.seen = seat.lastSeq;
+          seat.floor = reach.seq;
+          seat.owed.length = 0;
+          seat.repairHeld.length = 0;
+          answeredRead();
+          return;
+        }
         // **An occupant change is a wipe, not a merge.** A `/new` or a
         // `/resume` starts the seat's count again at 1, so a frame this record
         // holds numbers belongs to a stream that is gone - and the answer is
@@ -1636,7 +1665,7 @@ function createSeat(
           seat.epoch = reach.epoch;
           seat.lastSeq = reach.seq === null ? 0 : reach.seq - 1;
           seat.seen = seat.lastSeq;
-          seat.anchorAt = null;
+          seat.floor = null;
           // Old-epoch holds and holes answer for a stream that is gone.
           seat.owed.length = 0;
           seat.repairHeld.length = 0;
@@ -1661,7 +1690,7 @@ function createSeat(
           // held.** Taking it would rewind the count or owe a range for
           // numbers the anchor already accounts for; drop it and wait for the
           // catch-up record.
-          if ((seat.anchorAt !== null && reach.seq - 1 < seat.anchorAt) || seat.wireStale) {
+          if ((seat.floor !== null && reach.seq < seat.floor) || seat.wireStale) {
             if (
               !seat.wireStale &&
               seat.wire !== null &&
@@ -1699,7 +1728,7 @@ function createSeat(
         if (reach.seq !== null) {
           seat.lastSeq = reach.seq - 1;
           seat.seen = Math.max(seat.seen, seat.lastSeq);
-          seat.anchorAt = null;
+          if (seat.floor !== null && reach.seq > seat.floor) seat.floor = reach.seq;
           acceptCarry();
         }
         answeredRead();

@@ -249,11 +249,32 @@ export class StreamGate {
         const header = (message.data as { header?: { session_id?: unknown; seq?: unknown } } | null)
           ?.header;
         const occupant = typeof header?.session_id === 'string' ? header.session_id : null;
+        const seq = typeof header?.seq === 'number' ? header.seq : null;
+        const fresh = message.reconciled === true || message.restarted === true;
         // **The mark is judged against the generation this answer was asked
         // under**, taken before the reset the answer itself may report: a
         // snapshot announcing a new occupant is still the answer to the ask
         // that produced it, while a mark from before an earlier seal is not.
         const askedIn = state.generation;
+        // **Every answer consumes one ask**, whether or not it is adopted:
+        // answers return in ask order, so the oldest mark is the one this
+        // one was sent in answer to.
+        const mark = state.askedAt.shift();
+        if (fresh) {
+          // **A fresh answer is authority for its whole epoch and count.**
+          // The desktop shell marks its catch-up snapshot `reconciled`, and
+          // marks a snapshot `restarted` when its frozen record reset the
+          // seat's counter (a new epoch or a lowered `header.seq`). Whatever
+          // this gate has seen for the seat, the answer says where the stream
+          // stands now.
+          this.clear(state);
+          state.anchored = true;
+          state.epoch = occupant;
+          state.expecting = seq ?? 1;
+          state.seenThrough = (seq ?? 1) - 1;
+          state.floor = seq;
+          return [message];
+        }
         if (occupant !== null && occupant !== state.epoch) {
           // A new occupant counts from 1 again, hold and all.
           this.clear(state);
@@ -261,11 +282,7 @@ export class StreamGate {
           state.expecting = 1;
           state.seenThrough = 0;
         }
-        // **Every answer consumes one ask**, whether or not it is adopted:
-        // answers return in ask order, so the oldest mark is the one this
-        // one was sent in answer to.
-        const mark = state.askedAt.shift();
-        if (typeof header?.seq === 'number' && this.settled(state)) {
+        if (seq !== null && this.settled(state)) {
           // **The answer is the authority on where the stream stands**, the
           // same rule the store reads it by: a restart under the same
           // occupant counts from 1 again, and an answer that says so must
@@ -288,11 +305,10 @@ export class StreamGate {
             !wasAnchored ||
             mark === undefined ||
             (mark.generation === askedIn && mark.frames === state.framesSeen);
-          const behindAnchor =
-            mark === undefined && state.floor !== null && header.seq < state.floor;
+          const behindAnchor = mark === undefined && state.floor !== null && seq < state.floor;
           if (judged && !behindAnchor) {
-            state.expecting = header.seq;
-            state.seenThrough = header.seq - 1;
+            state.expecting = seq;
+            state.seenThrough = seq - 1;
           }
         }
         // **The snapshot is the anchor**, set only after the adoption or

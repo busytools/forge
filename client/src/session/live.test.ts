@@ -2170,10 +2170,13 @@ function snapshotOf(
   slot: SessionSlot,
   extra: Record<string, unknown> = {},
   reach: { epoch?: string | null; seq?: number } = {},
+  flags: { reconciled?: boolean; restarted?: boolean } = {},
 ): ServerMessage {
   return {
     kind: 'snapshot',
     subject: { session: slot },
+    ...(flags.reconciled === true ? { reconciled: true } : {}),
+    ...(flags.restarted === true ? { restarted: true } : {}),
     data: {
       slot,
       state: { scan_cwd: '/tmp' },
@@ -5719,6 +5722,146 @@ describe('the seat sequence', () => {
         connection.refreshes,
         `${name} left the old refusal mark suppressing the new epoch's read`,
       ).toHaveLength(2);
+      page.stop();
+    }
+  });
+
+  /**
+   * **A live numbered seal restarts the run, whatever the occupant id says.**
+   * The server resets its counter for every `Connected`/`SessionReplaced`, so
+   * a same-occupant restart after an anchor counts from 1 again and the lower
+   * snapshot is adopted instead of being read as stale.
+   */
+  it('a numbered seal restarts the run under the same occupant', () => {
+    for (const name of ['connected', 'session_replaced'] as const) {
+      const connection = drivable();
+      const page = watch(connection);
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'before' } },
+          { epoch: 'occ', seq: 1 },
+        ),
+      );
+      for (let at = 1; at <= 5; at += 1) {
+        page.land(
+          frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke(`line ${at}`, `u${at}`) } }, at),
+        );
+      }
+      paint();
+      page.land({
+        kind: 'seat_anchors',
+        seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
+      });
+
+      page.land(frameOf({ [name]: Object.values(occupant('occ'))[0] }, 6));
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
+          { epoch: 'occ', seq: 1 },
+        ),
+      );
+      paint();
+      expect(page.read().wire?.work.branch, `${name} did not adopt the restarted record`).toBe(
+        'restarted',
+      );
+      page.land(
+        frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('new first', 'n1') } }, 1),
+      );
+      paint();
+      expect(spoken(page), `${name} dropped a frame of the restarted run`).toEqual(['new first']);
+      expect(connection.ranges, `${name} opened a range ask for the restarted run`).toEqual([]);
+      page.stop();
+    }
+  });
+
+  /**
+   * **A seq-less seal is the parked shell copy, not a restart.** Its anchor
+   * and records already hold where the stream stands, so it resets no count
+   * and a low unmarked snapshot behind the anchor is still dropped.
+   */
+  it('a seq-less seal after an anchor does not reset the run', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'current' } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+    paint();
+    page.land({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
+    });
+
+    page.land(updateOf(occupant('occ')));
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'stale' } },
+        { epoch: 'occ', seq: 3 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the low snapshot rewound the anchored seat').toBe(
+      'current',
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
+    paint();
+    expect(spoken(page), 'the anchored successor did not apply').toContain('six');
+    expect(connection.ranges, 'the seq-less seal reset the count, opening an ask').toEqual([]);
+    page.stop();
+  });
+
+  /**
+   * **A fresh snapshot is authority for its epoch and count.** The shell marks
+   * its catch-up `reconciled` and a reset folded record `restarted`; either
+   * lowers the anchored count and lands the record.
+   */
+  it('a fresh snapshot after an anchor adopts a lowered count', () => {
+    for (const flag of ['reconciled', 'restarted'] as const) {
+      const flags = flag === 'reconciled' ? { reconciled: true } : { restarted: true };
+      const connection = drivable();
+      const page = watch(connection);
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'before' } },
+          { epoch: 'occ', seq: 1 },
+        ),
+      );
+      for (let at = 1; at <= 5; at += 1) {
+        page.land(
+          frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke(`line ${at}`, `u${at}`) } }, at),
+        );
+      }
+      paint();
+      page.land({
+        kind: 'seat_anchors',
+        seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
+      });
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: flag } },
+          { epoch: 'occ', seq: 1 },
+          flags,
+        ),
+      );
+      paint();
+      expect(page.read().wire?.work.branch, `${flag} fresh snapshot was not adopted`).toBe(flag);
+      page.land(
+        frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('new first', 'n1') } }, 1),
+      );
+      paint();
+      expect(spoken(page), `${flag} fresh snapshot left the restarted count wrong`).toEqual([
+        'new first',
+      ]);
+      expect(connection.ranges, `${flag} fresh snapshot opened a range ask`).toEqual([]);
       page.stop();
     }
   });

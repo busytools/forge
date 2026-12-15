@@ -588,12 +588,20 @@ export type ServerMessage =
    * holds have outrun it - a park can kill an ask while its "in flight"
    * bookkeeping survives, and an unmarked answer would be spliced as an older
    * page or dropped as stale. The web build never sees it.
+   *
+   * `restarted` is the desktop's own mark too: the shell's frozen record reset
+   * its seat counter (the epoch changed or `header.seq` lowered) while the
+   * page was parked, so this snapshot carries the restarted run's epoch and
+   * count as fresh authority. The ordering gate and the seat store treat
+   * either mark as fresh authority for the snapshot's epoch and count. The
+   * web build never sees it.
    */
   | {
       kind: 'snapshot';
       subject: Subject;
       version?: number;
       reconciled?: boolean;
+      restarted?: boolean;
       data: unknown;
     }
   /**
