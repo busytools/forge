@@ -2418,8 +2418,9 @@ pub async fn encode_subject(state: &TransportState, subject: &Subject) -> Result
 /// **A dirty seat patch carries only [`SEAT_PATCH_FIELDS`].** Encoding the
 /// whole record to project five fields built the conversation page, cut it
 /// at `first_frame_cap_kb` and capped every tool record in it, then threw
-/// the page away: 113 page cuts and 959 capped records in one locked spell.
-/// This reads the five fields' own sources and nothing of the conversation.
+/// the page away: in the 2026-12-15 lock window, seat-patch re-encodes
+/// accounted for 87 first-frame page cuts and 959 capped records. This reads
+/// the five fields' own sources and nothing of the conversation.
 pub async fn encode_seat_patch(state: &TransportState, slot: &SessionSlot) -> Result<Value> {
     let surface = &state.surface;
     let Some(cwd) = surface.roster().cwd_for(slot) else {
