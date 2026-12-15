@@ -678,9 +678,11 @@ const DEBUG_LEVEL: tauri_plugin_log::log::LevelFilter = tauri_plugin_log::log::L
 /// The targets kept at [`DEBUG_LEVEL`]: the mic's press line and the
 /// biometric gate's answers are a session's own work rather than forge's, and
 /// they are what a slow open and a gesture that could not land are answered
-/// from. The bridge's records are its parked-page diagnostics - anchor
-/// emission and the ring overflow's frame target - so what a park held or
-/// lost stays answerable from `forge.log`. On macOS a refusal the person can
+/// from. The bridge's target keeps its debug-level parked-page diagnostics
+/// readable - anchor emission, the released ask, and a refused catch-up read -
+/// so what a parked page was anchored to or told stays answerable from
+/// `forge.log`; the parked ring's overflow warning is a `warn` at the baseline
+/// level and does not need this target. On macOS a refusal the person can
 /// act on is raised to `Info` at the keychain's own status line, so the
 /// demotion here never hides one; the phone's gate logs no status line, so
 /// there it stays `debug`, which this target keeps readable.

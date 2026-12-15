@@ -35,8 +35,10 @@
 //! looking at (#2944). A `chat_appended` update, a held seat's `snapshot`,
 //! and the record-rebuilt frames of a `seat_frames` repair answer are
 //! withheld from the ring, because the record rebuilds them; the answer's
-//! other frames park as unnumbered `update` frames (an unreadable answer
-//! parks with its `seq` stripped), and a numbered `update` envelope is held
+//! other frames park as unnumbered `update` frames, while a `seat_frames`
+//! answer whose `frames` is not an array parks as itself with any stray
+//! top-level `seq` removed (the wire's answer carries none; this guards a
+//! malformed answer), and a numbered `update` envelope is held
 //! with its `seq` stripped: the first fresh beat after a park opens with
 //! `seat_anchors`, one watermark per held seat, so the page resumes without
 //! asking for the withheld stretch.
@@ -73,9 +75,12 @@ use crate::perf;
 use crate::records::{self, Records};
 use crate::socket::{Socket, SocketEvent, Status};
 
-/// The bridge's log target, kept at [`crate::DEBUG_LEVEL`]: its parked-page
-/// diagnostics ride this target, so [`crate::DEBUG_TARGETS`] keeps them
-/// readable in `forge.log`.
+/// The bridge's log target, kept at [`crate::DEBUG_LEVEL`]: the bridge's
+/// debug-level parked-page diagnostics ride this target - anchor emission,
+/// the released ask, and a refused catch-up read - so [`crate::DEBUG_TARGETS`]
+/// keeps them readable in `forge.log`. The parked ring's overflow warning is
+/// a `warn` at the baseline level, so it stays readable whatever this target
+/// is kept at.
 pub(crate) const LOG_TARGET: &str = module_path!();
 
 /// How long a page's heartbeat stays fresh. Past it the webview is presumed
@@ -86,10 +91,13 @@ const FRESH_MS: u64 = 15_000;
 
 /// How many frames a parked spell may hold for the page. Only frames the
 /// records do NOT rebuild are kept (the chat's own bulk is, in the record's
-/// conversation), and those are human-paced - a seat swap, a dock's ending,
-/// a dictation's close - so the ring is reached only by a park of hours. On
-/// the pathological overflow the OLDEST go, loudly: the newest are the ones
-/// whose effects a page would still be meeting.
+/// conversation), but a busy connection still streams non-chat numbered
+/// updates - `subagent_cards_changed`, `processes_changed`,
+/// `hook_observation` - so a hidden park can fill the ring within tens of
+/// minutes, not only after hours. What an overflow then costs (dropped patch
+/// frames and the whole subject re-reads they force) is a deferred item. On
+/// the overflow the OLDEST go, loudly: the newest are the ones whose effects
+/// a page would still be meeting.
 const PARKED_RING: usize = 1024;
 
 /// The most a seat's catch-up conversation may weigh before the hand-off
@@ -279,8 +287,9 @@ struct State {
     /// `chat_appended` update, a held seat's `snapshot`, and the
     /// record-rebuilt frames of a `seat_frames` repair answer are withheld
     /// from the ring: the record rebuilds them. The answer's other frames park
-    /// as unnumbered `update` frames, and an unreadable answer parks with its
-    /// `seq` stripped.
+    /// as unnumbered `update` frames, and an answer whose `frames` is not an
+    /// array parks as itself with any stray top-level `seq` removed (the
+    /// wire's answer carries no top-level `seq`; this guards a malformed one).
     last_beat: Option<Instant>,
     /// Whether the page's last beat said it was drawing.
     ///
@@ -1711,9 +1720,10 @@ impl Bridge {
     /// reconciled.
     ///
     /// **A visible beat that finds a stream gap opens with the resume
-    /// anchors.** When a numbered seat frame was parked or withheld since the
-    /// last fresh beat (`State::stream_gap`), the beat spends the flag and
-    /// emits `seat_anchors` under the same bridge lock, before reconcile, and
+    /// anchors.** When a numbered seat frame, a `seat_frames` answer, or a
+    /// withheld held-seat snapshot crossed the park since the last fresh beat
+    /// (`State::stream_gap`), the beat spends the flag and emits
+    /// `seat_anchors` under the same bridge lock, before reconcile, and
     /// forces reconcile even when the pulse is fresh and nothing was counted -
     /// a reconnect while hidden stamps the pulse, so a quick return can
     /// otherwise arrive before the spell is detected.
@@ -1890,17 +1900,18 @@ impl Bridge {
     /// is a non-blocking send, so holding the lock across it costs nothing.
     ///
     /// **A hidden page is owed this much and nothing else.** The ring holds
-    /// every frame the records do not rebuild (a seat's chat, a held seat's
-    /// snapshot, and the record-folded frames of a `seat_frames` repair
-    /// answer are withheld): stream-only frames (a released seat, a dock's
-    /// ending, a dictation's close), the repair answer's unfolded frames as
-    /// unnumbered updates, a non-seat snapshot, and a `voice_audio` update
-    /// like any other, with any numbered `update` envelope stripped of its
-    /// `seq`. It goes back on each hidden beat, which is the page's proof
-    /// that it runs, so a read-aloud behind a hidden window plays at the
-    /// beat's cadence rather than live - and the ring's cap drops the oldest
-    /// on overflow, so a long hidden spell can lose its first frames. What
-    /// waits for the return is the record hand-off and the resume anchors.
+    /// every frame the records do not rebuild, while a seat's chat, a held
+    /// seat's snapshot and the record-folded frames of a `seat_frames` repair
+    /// answer are withheld: what it does hold is stream-only frames (a
+    /// released seat, a dock's ending, a dictation's close), non-seat
+    /// snapshots, unsequenced updates (`voice_audio` and the like), the
+    /// repair answer's unfolded frames as unnumbered updates, and non-chat
+    /// numbered updates with their envelope `seq` stripped. It goes back on
+    /// each hidden beat, which is the page's proof that it runs, so a
+    /// read-aloud behind a hidden window plays at the beat's cadence rather
+    /// than live - and the ring's cap drops the oldest on overflow, so a long
+    /// hidden spell can lose its first frames. What waits for the return is
+    /// the record hand-off and the resume anchors.
     fn flush_parked(&self) {
         let mut state = self.lock();
         while let Some(message) = state.parked.pop_front() {
@@ -1913,10 +1924,12 @@ impl Bridge {
     /// **`flush_parked` goes first once reconcile runs**, and the frames it
     /// hands back are the ones no record rebuilds: stream-only frames (a
     /// released seat, a dock's ending, a dictation's close), non-seat
-    /// snapshots, and a repair answer's unfolded updates - see
-    /// [`Self::flush_parked`]. A reconcile without them would be the drop rule
-    /// 25 forbids. On a visible beat the resume anchors precede this call (see
-    /// [`Self::heartbeat`]).
+    /// snapshots, unsequenced updates parked in the ring (`voice_audio` like
+    /// any other), the repair answer's unfolded frames as unnumbered updates,
+    /// and non-chat numbered updates parked with their envelope `seq`
+    /// stripped - see [`Self::flush_parked`]. A reconcile without them would
+    /// be the drop rule 25 forbids. On a visible beat the resume anchors
+    /// precede this call (see [`Self::heartbeat`]).
     ///
     /// **Then the seat the page is drawing, and no other** (#2944). A seat's
     /// record is replayed as the snapshot the core would have carried, its
@@ -2245,7 +2258,9 @@ impl Bridge {
                 state.generation = state.generation.saturating_add(1);
                 // **The resume anchors go out ahead of the drained ring**: an
                 // open socket while the page is visible spends the park's
-                // stream gap, and no numbered frame may precede them.
+                // stream gap - a numbered seat frame, a `seat_frames` answer,
+                // or a withheld held-seat snapshot crossed it - and no
+                // numbered frame may precede them.
                 if state.visible && state.stream_gap {
                     state.stream_gap = false;
                     self.emit_anchors(&state);
@@ -2405,13 +2420,16 @@ impl Bridge {
                 let deferred = state.deferred_replace.remove(&key);
                 // **The guard drops before the forward without opening a
                 // hole for a snapshot.** A resume anchor emitted in between is
-                // read from the record this fold already wrote, so a snapshot
-                // forwarded after it carries the same `header.seq` the anchor
-                // named; a snapshot answering after an explicit run reset (a
-                // folded `connected`/`session_replaced` seal or a changed
-                // epoch) is marked `restarted`, which the page's floor
-                // handles. A lowered count with no pending seal is an outrun
-                // stale answer and is forwarded unmarked.
+                // read from the folded record this fold already wrote, so a
+                // snapshot forwarded after it carries the same `header.seq`
+                // the anchor named; a snapshot answering after an explicit run
+                // reset (a folded `connected`/`session_replaced` seal or a
+                // changed epoch) is marked `restarted`, which the page's floor
+                // handles. A visible snapshot can carry that reset marker
+                // too: the pending seal is spent by any snapshot answer, while
+                // a parked return's record hand-off also carries `reconciled`.
+                // A lowered count with no pending seal is an outrun stale
+                // answer and is forwarded unmarked.
                 drop(state);
                 if let Some(occupant) = deferred {
                     self.replacement_read(&key, occupant.as_deref());
@@ -2753,14 +2771,15 @@ impl Bridge {
 
     /// Park one held frame, dropping the oldest on overflow.
     ///
-    /// A ring this full is a park of hours with everything except the chat,
-    /// held-seat snapshots, and folded repair frames held; on the
-    /// pathological overflow the OLDEST goes, and the dropped frame is
-    /// answered back so the caller records it in its bounded drop account and
-    /// logs one warning for the whole answer rather than one under the lock
-    /// per dropped frame. The caller describes and drops each evicted value
-    /// as it goes, so a repair answer overflowing by thousands never holds
-    /// every evicted frame until the loop ends.
+    /// A ring this full holds everything except the chat, held-seat
+    /// snapshots, and folded repair frames; a busy connection's non-chat
+    /// numbered updates can fill it within tens of minutes hidden, not only
+    /// over a park of hours. On the overflow the OLDEST goes, and the dropped
+    /// frame is answered back so the caller records it in its bounded drop
+    /// account and logs one warning for the whole answer rather than one
+    /// under the lock per dropped frame. The caller describes and drops each
+    /// evicted value as it goes, so a repair answer overflowing by thousands
+    /// never holds every evicted frame until the loop ends.
     fn park_frame(state: &mut State, frame: Value) -> Option<Value> {
         let gone = if state.parked.len() >= PARKED_RING { state.parked.pop_front() } else { None };
         state.parked.push_back(frame);
@@ -2771,16 +2790,20 @@ impl Bridge {
     ///
     /// A parked spell's frames are not lost wholesale: the ones the records
     /// do not rebuild are HELD in the ring for the reconcile to flush - a
-    /// released seat, a dock's ending, a dictation's close and an error are
-    /// frames no record carries - while the ones they do rebuild (a seat's
-    /// `chat_appended` update, a held seat's `snapshot`, and the record-folded
-    /// frames of a `seat_frames` repair answer) are only counted; the repair
-    /// answer's other frames park as unnumbered updates. **No parked `update`
-    /// envelope carries its seat-stream `seq`**: a numbered `update` envelope
-    /// is parked with its envelope `seq` stripped, and the resume anchors
-    /// restore where the stream stands on return. Inner payload numbers - a
-    /// voice clip's own `seq`, a snapshot's `data.header.seq` - stay as
-    /// payload.
+    /// released seat, a dock's ending, a dictation's close, an error, a
+    /// non-chat numbered update with its envelope `seq` stripped, and a
+    /// `voice_audio` update like any other are frames no record carries -
+    /// while the ones they do rebuild (a seat's `chat_appended` update, a held
+    /// seat's `snapshot`, and the record-folded frames of a `seat_frames`
+    /// repair answer) are only counted; the repair answer's other frames park
+    /// as unnumbered updates, and an answer whose `frames` is not an array
+    /// parks as itself with any stray top-level `seq` removed (the wire's
+    /// `seat_frames` answer carries none; this guards a malformed one).
+    /// **No parked `update` envelope carries its seat-stream `seq`**: a
+    /// numbered `update` envelope is parked with its envelope `seq` stripped,
+    /// and the resume anchors restore where the stream stands on return.
+    /// Inner payload numbers - a voice clip's own `seq`, a snapshot's
+    /// `data.header.seq` - stay as payload.
     ///
     /// **A hidden page is parked whatever its pulse's age.** Opening a socket
     /// stamps the pulse, so a reconnect while the page is hidden would
@@ -2859,8 +2882,10 @@ impl Bridge {
                     drops.log();
                     return;
                 }
-                // A repair answer without readable frames still reaches the
-                // page, with any seat number removed.
+                // A `seat_frames` answer whose `frames` is not an array still
+                // reaches the page: it parks as itself, with any stray
+                // top-level `seq` removed (the wire's answer carries none; this
+                // guards a malformed one).
                 let mut parked = message;
                 if let Some(object) = parked.as_object_mut() {
                     object.remove("seq");
@@ -6568,11 +6593,12 @@ mod tests {
         assert!(flushed.iter().all(|frame| frame.get("seq").is_none()));
     }
 
-    /// **No anchors without a numbered frame.** A park that parked only an
-    /// unnumbered update owes the page no resume anchors; the stale beat
-    /// still reconciles the drawn seat.
+    /// **No anchors without a stream gap.** A park that held only an
+    /// unnumbered update crossed no numbered seat frame, `seat_frames` answer
+    /// or withheld held-seat snapshot, so the page owes no resume anchors;
+    /// the stale beat still reconciles the drawn seat.
     #[tokio::test]
-    async fn no_anchors_without_a_numbered_frame() {
+    async fn no_anchors_without_a_stream_gap() {
         let (bridge, mut rx) = bridge();
         let server = stub().await;
         bridge.connect(server.url.clone());

@@ -156,7 +156,9 @@ impl Records {
     /// outrun stale answer - frames folded by `reached` already passed its
     /// number - and the page's own floor and stale-answer logic handles it.
     /// The first snapshot for a seat, a non-seat subject and a normal
-    /// advance are not restarts either.
+    /// advance are not restarts either. The bridge forwards a fresh snapshot
+    /// carrying the reset marker as a desktop-only top-level `restarted: true`
+    /// field, and a visible snapshot can carry it as well as a catch-up.
     pub fn snapshot_reset(&mut self, subject: &Value, data: Value) -> (bool, bool) {
         let key = subject_key(subject);
         if key.is_empty() || (subject.get("session").is_none() && key != "home") {
