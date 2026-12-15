@@ -5755,8 +5755,10 @@ describe('the seat sequence', () => {
 
   /**
    * **The transport is the single owner of the ask epoch.** One seat-store
-   * range ask advances the shared epoch by exactly one; noting it twice above
-   * the transport would still compare equal against a captured baseline.
+   * range ask advances the shared epoch by exactly one; an extra note would
+   * advance it by two, which an equality guard against a captured baseline
+   * cannot distinguish from one, so this test asserts the delta of one
+   * directly.
    */
   it('one seat-store range ask advances the shared ask epoch by exactly one', () => {
     const connection = drivable();
@@ -7952,10 +7954,11 @@ describe('the seat sequence', () => {
   });
 
   /**
-   * **A same-epoch `restarted` snapshot clears held moments.** The restarted
-   * run does not inherit moments tagged with the epoch it restarted.
+   * **A FRESH same-epoch `restarted` snapshot clears held moments.** The
+   * restarted run does not inherit moments tagged with the epoch it
+   * restarted; a stale outrun answer does not clear them.
    */
-  it('clears held moments when a same-epoch restarted snapshot is fresh', () => {
+  it('clears held moments when a fresh same-epoch restarted snapshot lands', () => {
     const connection = drivable();
     const page = watch(connection);
     page.land(

@@ -324,16 +324,21 @@ interface Seat {
    * after the ask - the answer was encoded before them, and asking again
    * converges on one encoded after. When NO frame arrived since the ask, the
    * same shape means the seat's stream restarted under it (a resume, a server
-   * restart: the same occupant, the count from 1 again) - and that answer is
+   * restart: the same occupant, the count from 1 again), and that answer is
    * the truth about where the stream stands, so re-asking would never
-   * converge on anything else.
+   * converge on anything else - except when the ask was already in flight
+   * through an anchor or numbered seal that reset the run
+   * (`answerSpansReset`): it predates the restart it would be judged by.
    *
-   * **Re-baselined on every adoption.** Every branch that sets the stream's
-   * standing - a numbered seal (count 0), an anchor, a fresh snapshot, a
-   * stale-wire catch-up, an epoch wipe and an ordinary snapshot adoption -
-   * moves `askedAt` to `seen`, because that answer is the baseline later
-   * answers are judged against; without it an adopted lower count leaves
-   * `askedAt` above `seen` and frames arriving afterward read as no movement.
+   * **Re-baselined by read asks and run adoptions.** An `open` or `reread`
+   * ask sets it to `seen` as it goes out; a numbered seal (count 0), an
+   * anchor and a snapshot adoption (a fresh one, a stale-wire catch-up, an
+   * epoch wipe and an ordinary adoption) move it to `seen`, because that
+   * answer is the baseline later answers are judged against; without it an
+   * adopted lower count leaves `askedAt` above `seen` and frames arriving
+   * afterward read as no movement. The swap's outrun take (`takeOutrun`)
+   * keeps `askedAt` so the outrun stays visible, and a range ask does not
+   * move it.
    */
   askedAt: number;
   /**
@@ -344,10 +349,12 @@ interface Seat {
    * adopted as fresh even when frames moved the stream after the anchor.
    * Cleared by a numbered seal, an anchor, fresh admission (a same-epoch
    * reconciled snapshot included; the fresh branch clears it regardless of
-   * `restarted` or an epoch change), an occupant wipe, a refusal, a release,
-   * a non-fresh snapshot adoption (the stale-wire catch-up, epoch wipe and
-   * ordinary adoption paths), and `publish` only when the record is adopted
-   * (a read-only absorb keeps the witness).
+   * `restarted` or an epoch change), an occupant wipe, a record-clearing
+   * refusal published with no record (`publish(null, ...)`) - an
+   * `error seat_range` refusal does not clear it - a release, a non-fresh
+   * snapshot adoption (the stale-wire catch-up, epoch wipe and ordinary
+   * adoption paths), and `publish` only when the record is adopted (a
+   * read-only absorb keeps the witness).
    */
   restartSeen: boolean;
   /**
