@@ -6051,6 +6051,147 @@ mod tests {
         assert_eq!(inbound[2]["reconciled"], json!(true));
     }
 
+    /// **Every held seat with a numbered record is anchored; non-seats and
+    /// seq-less records are skipped.** `session_id` is null when the record's
+    /// header has none.
+    #[tokio::test]
+    async fn seat_anchors_carry_every_numbered_held_seat_and_skip_the_rest() {
+        let (bridge, mut rx) = bridge();
+        let other =
+            json!({ "session": { "org": "Busytools", "project": "forge", "label": "other" } });
+        let bare =
+            json!({ "session": { "org": "Busytools", "project": "forge", "label": "bare" } });
+        bridge.heartbeat(Some(true));
+        bridge.subscribe(seat(), true, false);
+        bridge.subscribe(other.clone(), true, false);
+        bridge.subscribe(json!("home"), true, false);
+        bridge.subscribe(bare.clone(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": {
+                    "session_id": "occ-a",
+                    "seq": 5,
+                    "context": { "percent": 0.1 },
+                },
+                "conversation": { "turns": [] },
+            })),
+        );
+        sent(
+            &bridge,
+            json!({
+                "kind": "snapshot",
+                "subject": other,
+                "data": {
+                    "header": { "seq": 9 },
+                    "conversation": { "turns": [] },
+                },
+            }),
+        );
+        sent(&bridge, home_snapshot(json!({ "boot_id": "run-1", "agents": [] })));
+        sent(
+            &bridge,
+            json!({
+                "kind": "snapshot",
+                "subject": bare,
+                "data": { "header": { "seq": null }, "conversation": { "turns": [] } },
+            }),
+        );
+        drain(&mut rx);
+
+        park(&bridge);
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 5,
+                "span": 1,
+                "update": {
+                    "context_usage_snapshot": { "percentage": 0.25, "key": seat()["session"] },
+                },
+            }),
+        );
+        bridge.heartbeat(Some(true));
+        let inbound = inbound_frames(&mut rx);
+        let anchors = inbound
+            .iter()
+            .find(|frame| frame["kind"] == json!("seat_anchors"))
+            .expect("the park owed anchors");
+        let seats = anchors["seats"].as_array().expect("the anchors carry seats");
+        assert_eq!(seats.len(), 2, "only the two numbered seats anchor: {anchors}");
+        assert_eq!(
+            seats[0],
+            json!({ "slot": slot(), "session_id": "occ-a", "seq": 6 }),
+            "the first seat carries its record's session_id and folded seq",
+        );
+        assert_eq!(
+            seats[1],
+            json!({ "slot": other["session"], "session_id": null, "seq": 9 }),
+            "a header with no session_id anchors null",
+        );
+    }
+
+    /// **The gap is spent by the first return.** A second visible heartbeat
+    /// after anchors and catch-up emits neither a second anchors frame nor a
+    /// second snapshot.
+    #[tokio::test]
+    async fn a_second_visible_beat_spends_the_gap_without_another_hand_off() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": {
+                    "session_id": "occ",
+                    "seq": 1,
+                    "context": { "percent": 0.1 },
+                },
+                "conversation": { "turns": [] },
+            })),
+        );
+        drain(&mut rx);
+
+        park(&bridge);
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 1,
+                "span": 1,
+                "update": {
+                    "context_usage_snapshot": { "percentage": 0.5, "key": seat()["session"] },
+                },
+            }),
+        );
+        bridge.heartbeat(Some(true));
+        let first = inbound_frames(&mut rx);
+        let kinds: Vec<Value> = first.iter().map(|frame| frame["kind"].clone()).collect();
+        assert_eq!(
+            kinds.first().map(Value::clone),
+            Some(json!("seat_anchors")),
+            "the return opens with anchors: {first:?}",
+        );
+        assert!(
+            first.iter().any(|frame| frame["kind"] == json!("snapshot")),
+            "and hands the drawn seat its catch-up: {first:?}",
+        );
+        assert!(!bridge.lock().stream_gap, "the return spent the gap");
+
+        bridge.heartbeat(Some(true));
+        let second = inbound_frames(&mut rx);
+        assert!(
+            second.iter().all(|frame| frame["kind"] != json!("seat_anchors")),
+            "a second beat emits no second anchors: {second:?}",
+        );
+        assert!(
+            second.iter().all(|frame| frame["kind"] != json!("snapshot")),
+            "and no second catch-up snapshot: {second:?}",
+        );
+    }
+
     /// **A hidden reconnect then a quick return still reconciles.** The open
     /// stamps the pulse and clears `suppressed`, so a visible beat inside
     /// `FRESH_MS` sees neither a spell nor a wake's count; the parked stream
