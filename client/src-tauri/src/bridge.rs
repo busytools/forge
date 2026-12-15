@@ -8217,6 +8217,46 @@ mod tests {
         );
     }
 
+    /// **The drop account is bounded in itself**, not only the line it logs:
+    /// recording more than three drops keeps the total and the first three
+    /// described targets, so an answer overflowing by thousands holds a few
+    /// strings rather than every evicted value until the loop ends. It calls
+    /// the bounded account directly, which the old unbounded drop list could
+    /// not satisfy.
+    #[test]
+    fn parked_drops_keeps_a_bounded_sample() {
+        let mut drops = ParkedDrops::new();
+        for at in 0..10 {
+            drops.record(&json!({
+                "kind": "update",
+                "update": { "notice": {
+                    "key": { "org": "Busytools", "project": "forge", "label": format!("s{at}") },
+                    "id": format!("n{at}"),
+                    "severity": "info",
+                    "text": "a line",
+                } },
+            }));
+        }
+        assert_eq!(drops.count, 10, "every drop is counted");
+        assert_eq!(drops.sample.len(), 3, "the sample is capped at three");
+        assert_eq!(drops.sample.len(), ParkedDrops::NAMED, "at its named bound");
+        assert!(
+            drops.sample[0].contains("slot Busytools/forge/s0"),
+            "the first drop is kept: {:?}",
+            drops.sample,
+        );
+        assert!(
+            drops.sample[2].contains("slot Busytools/forge/s2"),
+            "the third drop is kept: {:?}",
+            drops.sample,
+        );
+        assert!(
+            drops.sample.iter().all(|target| !target.contains("/s3")),
+            "drops past the bound are counted, not kept: {:?}",
+            drops.sample,
+        );
+    }
+
     /// Answer one attach the stub heard, as the server's `ok` reply naming
     /// the profile and tab it attached (tab 1 when the request named none).
     async fn answer_attach(server: &mut crate::socket::tests::Stub) {
