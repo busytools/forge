@@ -113,7 +113,7 @@ interface StreamState {
    * even when frames moved the stream after the anchor. Set by a seq-less
    * `connected`/`session_replaced` seal; cleared by `clear` (a numbered seal,
    * a seat anchor, a fresh admission, an occupant wipe, a refusal or a
-   * release), and by a non-fresh snapshot adoption or a first anchoring.
+   * release), and by a non-fresh snapshot adoption.
    */
   restartSeen: boolean;
   /**
@@ -442,7 +442,6 @@ export class StreamGate {
         if (!wasAnchored) {
           state.framesAtBaseline = state.framesSeen;
           state.rangeAskBaseline = this.baselineOf(subject.session);
-          state.restartSeen = false;
         }
         state.anchored = true;
         return [message];
