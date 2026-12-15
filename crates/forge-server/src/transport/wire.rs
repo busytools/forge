@@ -6626,14 +6626,16 @@ mod tests {
             "the patch encode walked the file index",
         );
         assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(250), pass.notified())
-                .await
-                .is_err(),
-            "the patch encode marked the record read and started the held watch's first pass",
+            !workspace.watch_record_read_marked(&fixture_seat()),
+            "the patch encode marked the record read for the held watch",
         );
 
         // Positive control: the full record encode takes every one of them.
         let _ = encode_subject(&state, &Subject::Session(fixture_seat())).await.expect("encode");
+        assert!(
+            workspace.watch_record_read_marked(&fixture_seat()),
+            "the full record encode takes the record-read mark",
+        );
         let mut asked = Vec::new();
         while let Ok(command) = commands.try_recv() {
             asked.push(command);
