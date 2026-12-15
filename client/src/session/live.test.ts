@@ -6666,6 +6666,69 @@ describe('the seat sequence', () => {
     page.stop();
   });
 
+  /**
+   * **A pre-reset restarted answer above the anchor floor is still not
+   * adopted.** A lowering anchor leaves the new run's answer carrying a
+   * higher number than the run before it, so the stale/floor drop alone
+   * would let it fall to ordinary adoption and hide the new run's frames.
+   */
+  it('does not adopt a restarted snapshot above the anchor floor answering a pre-reset ask', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    // The subscribe ask is in flight: the seat is asking.
+    page.land({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
+    });
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
+        { epoch: 'occ', seq: 10 },
+        { restarted: true },
+      ),
+    );
+    expect(page.read().wire, 'the pre-reset answer was adopted as a record').toBeNull();
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
+    expect(connection.ranges, 'the successor above the anchor opened a hole').toEqual([]);
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('eleven', 'u11') } }, 11));
+    expect(connection.ranges, 'the dropped answer hid the hole above the anchor').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'occ', from: 7, to: 10 },
+    ]);
+    page.stop();
+  });
+
+  /**
+   * **A pre-reset restarted answer after a numbered seal is not adopted.**
+   * The seal restarts the run at 1 with no floor; a same-epoch restarted
+   * answer carrying a higher number than the old run must not skip the new
+   * run's first frames.
+   */
+  it('does not adopt a restarted snapshot above the seal count answering a pre-reset ask', () => {
+    for (const name of ['connected', 'session_replaced'] as const) {
+      const connection = drivable();
+      const page = watch(connection);
+      // The subscribe ask is in flight: the seat is asking.
+      page.land(frameOf({ [name]: Object.values(occupant('occ'))[0] }, 1));
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
+          { epoch: 'occ', seq: 10 },
+          { restarted: true },
+        ),
+      );
+      expect(page.read().wire, `${name}: the pre-reset answer was adopted`).toBeNull();
+      page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+      expect(connection.ranges, `${name}: the new run's first frame opened a hole`).toEqual([]);
+      page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('ten', 'u10') } }, 10));
+      expect(connection.ranges, `${name}: the pre-reset answer hid the new run's hole`).toEqual([
+        { slot: ORCHESTRATOR, epoch: 'occ', from: 2, to: 9 },
+      ]);
+      page.stop();
+    }
+  });
+
   it('a numbered seal then a restarted snapshot adopts the restarted run', () => {
     const connection = drivable();
     const page = watch(connection);

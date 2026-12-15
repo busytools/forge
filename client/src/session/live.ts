@@ -2168,6 +2168,24 @@ function createSeat(
           answeredRead();
           return;
         }
+        // **An answer to an ask that predates an anchor or a numbered seal
+        // is not the restarted run's authority.** Even when its `seq` is not
+        // below the record - a lowering anchor or a numbered seal can leave
+        // the restarted run's answer carrying a higher number than the run
+        // before it - adopting it would hide the frames the new run has
+        // already emitted. Drop it without touching the record or its
+        // counts.
+        if (predates && message.restarted === true && reach.epoch === seat.epoch) {
+          if (
+            !seat.wireStale &&
+            seat.wire !== null &&
+            seat.wire.header.session_id === reach.epoch
+          ) {
+            absorbReadOnly();
+          }
+          serveWanted();
+          return;
+        }
         // **A snapshot naming another occupant than the active anchor or a
         // stale record is not this epoch's.** The anchor moved the seat to
         // the new epoch, so an answer for another occupant cannot revert it;
