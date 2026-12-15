@@ -1447,6 +1447,7 @@ function createSeat(
           // **The record carries the parked stretch.** The shell folded it;
           // a repair owed before the park answers a stream that has moved on.
           const changed = anchor.session_id !== seat.epoch;
+          if (changed) seat.refusedEpoch = false;
           seat.owed.length = 0;
           seat.repairHeld.length = 0;
           seat.epoch = anchor.session_id;

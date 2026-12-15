@@ -5479,6 +5479,37 @@ describe('the seat sequence', () => {
   });
 
   /**
+   * **An epoch-changing anchor clears the refusal mark.** A refusal already
+   * bought a read for the old epoch; the new epoch's first refusal must buy
+   * its own read rather than be suppressed by the old mark.
+   */
+  it('an epoch-changing anchor clears the refusal mark for the new epoch', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'A', seq: 1 }));
+    const refusal = (): ServerMessage => ({
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed since those numbers were minted",
+      seat: ORCHESTRATOR,
+    });
+    page.land(refusal());
+    expect(connection.refreshes, 'precondition: the refusal bought a read').toHaveLength(1);
+    page.land({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }],
+    });
+    page.land(refusal());
+    // The read in flight answers, and serves the want the new refusal latched.
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'B', seq: 5 }));
+    expect(
+      connection.refreshes,
+      'the old epoch refusal mark suppressed the new epoch read',
+    ).toHaveLength(2);
+    page.stop();
+  });
+
+  /**
    * **One refusal burst buys one whole read.** Several asks in flight across
    * one occupant change all come back refused for the same epoch; the read
    * already on its way answers for the new one.
