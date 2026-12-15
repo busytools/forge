@@ -1185,13 +1185,17 @@ async fn a_takes_start_overtakes_seat_bulk_queued_ahead_of_it() {
     for update in heavy {
         fleet.emit(update);
     }
+    // The batch's own window is 16 ms with a 100 ms ceiling. Let the heavy
+    // batch reach the writer's flush, which blocks on the unread socket,
+    // before emitting the marker: the marker's frame then queues behind the
+    // blocked flush rather than sharing its sink buffer, which is what puts
+    // the marker in the writer's bulk queue ahead of the take.
+    tokio::time::sleep(Duration::from_millis(50)).await;
     fleet.emit(SessionUpdate::ChatAppended {
         key: orchestrator_seat(),
         source: None,
         msg: a_said_frame("the marker"),
     });
-    // The batch's own window is 16 ms with a 100 ms ceiling; the marker is
-    // queued on the seat's FIFO well before the take is pressed.
     tokio::time::sleep(Duration::from_millis(50)).await;
 
     send(
