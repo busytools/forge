@@ -252,7 +252,12 @@ export interface SeatFrame {
   update: SessionUpdate;
 }
 
-/** One seat's folded record watermark, as the desktop shell hands it back after a park. */
+/**
+ * One seat's anchor, as the desktop shell hands it back after a park.
+ *
+ * `seq` is the record's `header.seq`: the NEXT number the seat's stream owes
+ * (one past the newest folded number), not the last delivered number.
+ */
 export interface SeatAnchor {
   slot: SessionSlot;
   session_id: string | null;
@@ -614,10 +619,11 @@ export type ServerMessage =
    */
   | { kind: 'seat_frames'; slot: SessionSlot; epoch: string | null; frames: SeatFrame[] }
   /**
-   * The desktop shell's resume anchor: after a park, the number each held
-   * seat's folded record stands at, so the ordering gate and the seat's own
-   * hold resume without asking for the frames the shell withheld. The web
-   * build never sees it.
+   * The desktop shell's resume anchor: after a park, each held seat record's
+   * `header.seq` - the NEXT number that seat's stream owes, one past the
+   * newest folded number - so the ordering gate and the seat's own hold
+   * resume without asking for the frames the shell withheld. The web build
+   * never sees it.
    */
   | { kind: 'seat_anchors'; seats: SeatAnchor[] }
   /**

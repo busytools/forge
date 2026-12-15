@@ -413,8 +413,10 @@ export class StreamGate {
           const state = stateOf(this.streams, subjectKey({ session: anchor.slot }));
           // **A parked stream starts over from the shell's folded record.**
           // The shell folded every number the page did not see while parked;
-          // the anchor is where the record stands, so a hold in flight is not
-          // the truth any more and the next live frame continues from here.
+          // `anchor.seq` is that record's `header.seq` - the NEXT number the
+          // seat's stream owes, one past the newest folded number - so a hold
+          // in flight is not the truth any more and the next live frame
+          // continues from here.
           this.clear(state);
           state.anchored = true;
           state.epoch = anchor.session_id;

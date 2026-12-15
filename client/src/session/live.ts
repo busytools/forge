@@ -1473,6 +1473,11 @@ function createSeat(
           }
           // **The record carries the parked stretch.** The shell folded it;
           // a repair owed before the park answers a stream that has moved on.
+          //
+          // **`anchor.seq` is the shell record's `header.seq`**: the NEXT
+          // number the seat's stream owes (one past the newest folded number),
+          // not the last delivered one - so the newest folded number, and the
+          // record's new `lastSeq`, is `anchor.seq - 1`.
           const changed = anchor.session_id !== seat.epoch;
           if (changed) {
             seat.refusedEpoch = false;
