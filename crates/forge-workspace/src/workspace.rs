@@ -2044,6 +2044,10 @@ impl crate::ConversationEvictor for WorkspaceRingEvictor {
     fn ring_bytes(&self, slot: &forge_primitives::SessionSlot) -> usize {
         self.update_tx.ring_bytes(slot)
     }
+
+    fn epoch_opened_with_rows(&self, slot: &forge_primitives::SessionSlot) -> bool {
+        self.update_tx.epoch_opened_with_rows(slot)
+    }
 }
 
 /// One boot line when the built-in engine's binary is nowhere on the
@@ -6318,6 +6322,10 @@ impl Workspace {
 
     /// The fill window for `key` ending at `want`, measured in one snapshot
     /// of the seat's retained frames.
+    ///
+    /// `None` is returned only when `First` finds no usable front; every other
+    /// `front` answers a window, and callers must compare `frames.len()`
+    /// against `needed` to refuse a short range.
     pub fn seat_fill_window(
         &self,
         key: &SessionSlot,

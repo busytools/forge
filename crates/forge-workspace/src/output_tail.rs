@@ -10,16 +10,17 @@
 //!
 //! Two ways a path is found, and the ending frame's own word wins when both
 //! exist: `task_notification.output_file` names the file when the task ends,
-//! and until then the path is composed from the task id the wire carries and
-//! the seat's own cwd (`compose_task_output_path`, under `task_output_base` -
-//! both crate-internal, so named rather than linked). The slug is the cwd's
-//! slug in the sessions catalog (`catalog::scan::project_key_for_directory`),
-//! so the lookup is one `is_file()` stat rather than a scan of every project
-//! under the base.
+//! and until then the path is composed from the launch frame's
+//! `(session_id, task_id)` and the seat's own cwd (the template also needs the
+//! cwd's slug): `<base>/claude-<uid>/<cwd-slug>/<session-id>/tasks/<task-id>.output`
+//! (`compose_task_output_path`, under `task_output_base` - both crate-internal,
+//! so named rather than linked). The slug is the cwd's slug in the sessions
+//! catalog (`catalog::scan::project_key_for_directory`), so the lookup is one
+//! `is_file()` stat rather than a scan of every project under the base.
 //! Neither reads the launch sentence: forge resolves the file structurally,
 //! never from prose.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
@@ -44,17 +45,24 @@ pub fn set_task_output_base(base: Option<PathBuf>) {
     *TEST_BASE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = base;
 }
 
+/// The production base, resolved once for the process: the child's
+/// environment does not change, so the base realpath is resolved once.
+static BASE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 /// The base directory the CLI keeps its per-session task files under:
 /// `realpath($CLAUDE_CODE_TMPDIR ?? /tmp)`, read from the same environment
 /// the spawned child runs with (forge sets none of its own). Rule 14: never
 /// forge's own cwd.
+///
+/// The child's environment does not change, so the production base realpath is
+/// resolved once per process rather than re-canonicalised on every poll.
 pub(crate) fn task_output_base() -> PathBuf {
     #[cfg(any(test, feature = "testing"))]
     if let Some(base) = TEST_BASE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     {
         return base;
     }
-    base_of(std::env::var_os("CLAUDE_CODE_TMPDIR"))
+    BASE.get_or_init(|| base_of(std::env::var_os("CLAUDE_CODE_TMPDIR"))).clone()
 }
 
 /// [`task_output_base`]'s own rule, split out so it can be tested without
@@ -67,22 +75,46 @@ fn base_of(tmpdir: Option<OsString>) -> PathBuf {
     std::fs::canonicalize(&raw).unwrap_or(raw)
 }
 
+/// The sessions-catalog slug for `cwd`, cached per cwd string for the process:
+/// a poll runs every second per open call and the seat's cwd does not move
+/// under it, so resolving the directory's realpath each tick is work whose
+/// answer never changes. A cwd that does not exist yet is not cached - it may
+/// appear later and canonicalise differently.
+fn cwd_slug(cwd: &Path) -> String {
+    let key = cwd.to_string_lossy().into_owned();
+    let cache = CWD_SLUGS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    if let Some(slug) = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key) {
+        return slug.clone();
+    }
+    let slug = project_key_for_directory(Some(&key));
+    if cwd.is_dir() {
+        cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, slug.clone());
+    }
+    slug
+}
+
+/// The process-wide cwd-slug cache [`cwd_slug`] reads.
+static CWD_SLUGS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, String>>> =
+    std::sync::OnceLock::new();
+
 /// The path a running task's own output file sits at, composed from the
 /// fields the wire carries rather than parsed out of prose:
 /// `<base>/claude-<uid>/<cwd-slug>/<session-id>/tasks/<task-id>.output`.
 ///
 /// **The slug is the seat's own cwd's slug in the sessions catalog**
 /// (`project_key_for_directory`), so the lookup is one `is_file()` stat
-/// rather than a scan of every project under the base. `None` when the file
-/// is absent; a target whose seat has no known cwd has no composed path at
-/// all (see [`CallOutputTarget::resolve_at`]).
+/// rather than a scan of every project under the base. The slug is cached per
+/// cwd string ([`cwd_slug`]): a poll runs every second per open call and the
+/// seat's cwd does not move under it. `None` when the file is absent; a target
+/// whose seat has no known cwd has no composed path at all (see
+/// [`CallOutputTarget::resolve_at`]).
 pub(crate) fn compose_task_output_path(
     base: &Path,
     cwd: &Path,
     session_id: &str,
     task_id: &str,
 ) -> Option<PathBuf> {
-    let slug = project_key_for_directory(Some(&cwd.to_string_lossy()));
+    let slug = cwd_slug(cwd);
     let candidate = base
         .join(format!("claude-{}", rustix::process::getuid().as_raw()))
         .join(slug)
@@ -245,31 +277,37 @@ impl CallOutputTarget {
 /// The ending frame's own path wins over the composed one: `task_notification`
 /// is the CLI's word for where the output went, and a composed path is this
 /// build's reading of a layout the CLI never promised.
+///
+/// Walks newest first so a live or recently ended call is answered without
+/// walking the whole transcript, in one pass. Records the first (newest)
+/// `TaskStarted` seen and keeps scanning, because a named ending path wins
+/// over a started task regardless of frame order.
 pub fn call_output_target(
     history: &[forge_primitives::Message],
     call_id: &str,
 ) -> Option<CallOutputTarget> {
-    let named = history.iter().find_map(|message| match message {
-        forge_primitives::Message::TaskNotification {
-            tool_use_id: Some(id), output_file, ..
-        } if id == call_id && !output_file.is_empty() => {
-            Some(CallOutputTarget::Named(PathBuf::from(output_file)))
+    let mut started: Option<(String, String)> = None;
+    for message in history.iter().rev() {
+        match message {
+            forge_primitives::Message::TaskNotification {
+                tool_use_id: Some(id),
+                output_file,
+                ..
+            } if id == call_id && !output_file.is_empty() => {
+                return Some(CallOutputTarget::Named(PathBuf::from(output_file)));
+            }
+            forge_primitives::Message::TaskStarted {
+                task_id,
+                tool_use_id: Some(id),
+                session_id,
+                ..
+            } if id == call_id && started.is_none() => {
+                started = Some((session_id.clone(), task_id.clone()));
+            }
+            _ => {}
         }
-        _ => None,
-    });
-    if named.is_some() {
-        return named;
     }
-    let (session_id, task_id) = history.iter().find_map(|message| match message {
-        forge_primitives::Message::TaskStarted {
-            task_id,
-            tool_use_id: Some(id),
-            session_id,
-            ..
-        } if id == call_id => Some((session_id.clone(), task_id.clone())),
-        _ => None,
-    })?;
-    Some(CallOutputTarget::Task { session_id, task_id })
+    started.map(|(session_id, task_id)| CallOutputTarget::Task { session_id, task_id })
 }
 
 /// Resolve an already-extracted [`CallOutputTarget`] to the file a call's
@@ -460,6 +498,41 @@ mod tests {
             resolve_at(&[started, ended], "tu-live", &base, Some(&cwd)),
             Some(named),
             "and once the ending frame lands, its own path overrides the composition",
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// **A named ending path wins regardless of frame order.** The reverse
+    /// scan records the newest launch it saw and keeps going, so a
+    /// notification older than the launch frame is still the answer.
+    #[test]
+    fn an_ending_frame_older_than_the_launch_still_wins() {
+        let started = task_started("t-late", "tu-late", "sess-late");
+        let ended = task_notification("t-late", "tu-late", "sess-late", "/named/output.log");
+        assert_eq!(
+            call_output_target(&[ended, started], "tu-late"),
+            Some(CallOutputTarget::Named(PathBuf::from("/named/output.log"))),
+            "a named ending path wins even when it sits before the launch frame",
+        );
+    }
+
+    /// **A cwd that does not exist yet is not cached.** A dangling symlink
+    /// resolves to its raw path while absent and to its target once the target
+    /// exists, so a cached miss would keep serving the absent answer after the
+    /// directory appeared.
+    #[test]
+    fn an_absent_cwd_is_not_cached_until_it_exists() {
+        let base = scratch_base("cache-absent");
+        let target = base.join("target");
+        let alias = base.join("alias");
+        std::os::unix::fs::symlink(&target, &alias).expect("plant the dangling symlink");
+        let while_missing = cwd_slug(&alias);
+        std::fs::create_dir_all(&target).expect("create the target");
+        let once_present = cwd_slug(&alias);
+        assert_eq!(once_present, slug_of(&alias), "the existing target's slug is resolved");
+        assert_ne!(
+            once_present, while_missing,
+            "the absent lookup was not cached: the directory appearing resolved a new slug",
         );
         let _ = std::fs::remove_dir_all(&base);
     }
