@@ -23,18 +23,21 @@
 //! backlog. **A hidden page is away too**: its beat says so, and while it is
 //! hidden it may not refresh the pulse, so it stays parked rather than
 //! answering a spell it cannot draw - the beat that carries the return is the
-//! one answered. Nothing is lost with it: **every suppressed frame except a
-//! seat's chat is HELD in a bounded ring** - a released seat, a dock's
-//! ending, a dictation's close, a prompt's queued row, an error - and the
-//! first heartbeat after the spell answers with the ring
-//! itself, in order, and then with the seat the page is DRAWING: its record
-//! as the snapshot it is, and its newest page, which is the answer its `more`
-//! with no `before` would have carried. **Every other held seat is marked,
-//! not replayed**, and is handed the same two the moment `showing` names it:
-//! a reconcile that folded all of them at once is what froze a page holding
-//! fourteen seats nobody was looking at (#2944). Only `chat_appended`
-//! updates are left out of the ring, because the record's conversation
-//! rebuilds those. **Nothing is re-read on a return**: every subject's
+//! one answered. Nothing is lost with it: **every frame the records do not
+//! rebuild is HELD in a bounded ring** - a released seat, a dock's ending, a
+//! dictation's close, a prompt's queued row, an error - and the first
+//! heartbeat after the spell answers with the ring itself, in order, and then
+//! with the seat the page is DRAWING: its record as the snapshot it is, and
+//! its newest page, which is the answer its `more` with no `before` would
+//! have carried. **Every other held seat is marked, not replayed**, and is
+//! handed the same two the moment `showing` names it: a reconcile that folded
+//! all of them at once is what froze a page holding fourteen seats nobody was
+//! looking at (#2944). A `chat_appended` update and a `seat_frames` repair
+//! answer are left out of the ring, because the record rebuilds both, and a
+//! numbered `update` envelope is held with its `seq` stripped: the first
+//! fresh beat after a park opens with `seat_anchors`, one watermark per held
+//! seat, so the page resumes without asking for the withheld stretch.
+//! **Nothing is re-read on a return**: every subject's
 //! changes arrived as frames while the socket stayed open, so the ring and
 //! the drawn seat's own record are the whole of what a park held back (rule
 //! 32). The home roster is still copied here for the ask rule's own fold,
@@ -262,12 +265,13 @@ struct State {
     generation: u64,
     greeting: Option<Value>,
     /// When the page last heartbeated, and how many frames went unforwarded
-    /// while it was presumed parked. **Every suppressed frame except a
-    /// seat's chat is HELD, not dropped** (rule 25): the ring carries a
-    /// released seat, a dock's ending, a dictation's close, a prompt's
-    /// queued row and an error across the spell, and the
-    /// reconcile flushes it first. Only `chat_appended` updates are left
-    /// out, because the record's conversation rebuilds those.
+    /// while it was presumed parked. **Every frame the records do not rebuild
+    /// is HELD, not dropped** (rule 25): the ring carries a released seat, a
+    /// dock's ending, a dictation's close, a prompt's queued row and an error
+    /// across the spell, and the reconcile flushes it first. A seat's
+    /// `chat_appended` update and a `seat_frames` repair answer are left out:
+    /// the record's conversation rebuilds the chat, and the record the shell
+    /// folded rebuilds the repair.
     last_beat: Option<Instant>,
     /// Whether the page's last beat said it was drawing.
     ///
@@ -278,7 +282,18 @@ struct State {
     /// this beside the pulse's age.
     visible: bool,
     suppressed: u64,
+    /// Frames the records do not rebuild, held for the reconcile to flush.
+    ///
+    /// **Nothing in the ring carries a seat number.** A numbered `update`
+    /// envelope is parked with its `seq` removed, because the page's ordering
+    /// layers would read the gap over the withheld chat frames as a hole and
+    /// ask to repair it; the records kept the count, and the resume anchors
+    /// restore where each seat's stream stands.
     parked: VecDeque<Value>,
+    /// Whether a numbered seat frame reached the parked ring or was withheld
+    /// since the bridge was last fresh. The resume anchors are owed once one
+    /// has, because the page's stream numbering skipped those numbers.
+    stream_gap: bool,
     /// Seats with a fresh read in flight that no snapshot has answered yet.
     ///
     /// **Two kinds of read hold it**: a REPLACES frame's, and an over-bound
@@ -508,6 +523,7 @@ impl Bridge {
                 visible: true,
                 suppressed: 0,
                 parked: VecDeque::new(),
+                stream_gap: false,
                 refreshing: HashSet::new(),
                 page_asks: HashMap::new(),
                 catch_up_failed: HashSet::new(),
@@ -996,6 +1012,8 @@ impl Bridge {
             state.greeting = None;
             state.last_beat = Some(Instant::now());
             state.suppressed = 0;
+            // A new page instance has no stream state to re-anchor.
+            state.stream_gap = false;
             state.refreshing.clear();
             state.page_asks.clear();
             state.catch_up_failed.clear();
@@ -1676,7 +1694,7 @@ impl Bridge {
     /// an explicit `true` does.
     pub fn heartbeat(&self, visible: Option<bool>) {
         let visible = visible.unwrap_or(true);
-        let (spell, woke, suppressed) = {
+        let (spell, owed) = {
             let mut state = self.lock();
             let idle =
                 state.last_beat.is_some_and(|at| at.elapsed() >= Duration::from_millis(FRESH_MS));
@@ -1685,6 +1703,7 @@ impl Bridge {
             let woke = visible && !state.visible;
             let suppressed = state.suppressed;
             state.visible = visible;
+            let mut gap = false;
             // **Freshness is what `forward` asks to emit a frame live.** A
             // hidden page must not be fresh: it would be handed every frame
             // to fold while it draws none. `forward` reads `visible` too, so
@@ -1693,8 +1712,17 @@ impl Bridge {
             if visible {
                 state.last_beat = Some(Instant::now());
                 state.suppressed = 0;
+                if state.stream_gap {
+                    state.stream_gap = false;
+                    gap = true;
+                    self.emit_anchors(&state);
+                }
             }
-            (idle, woke, suppressed)
+            // **A stream gap forces the reconcile too**: a hidden reconnect
+            // stamps the pulse and clears `suppressed`, so a quick return can
+            // arrive before `idle` is true, and the shown seat still needs
+            // its catch-up record.
+            (idle, visible && (idle || (woke && suppressed > 0) || gap))
         };
         if !visible {
             // **The ring and no more.** A hidden page is not drawing, so the
@@ -1713,7 +1741,6 @@ impl Bridge {
         // its pulse fresh - the frames the park took would wait for a spell
         // that never comes. Any frame counted during the hide is answered
         // here instead.
-        let owed = spell || (woke && suppressed > 0);
         if owed {
             self.reconcile();
             return;
@@ -1723,6 +1750,28 @@ impl Bridge {
         // conversation; nothing else asks again until the seat is left and
         // re-shown.
         self.retry_catch_up();
+    }
+
+    /// Tell the page where each held seat's folded record stands, so its
+    /// ordering layers resume without asking for the frames a park withheld.
+    ///
+    /// **Emitted under the bridge lock that flips the bridge fresh**, so a
+    /// socket-task `forward` cannot send a numbered frame ahead of it.
+    fn emit_anchors(&self, state: &State) {
+        let mut seats = Vec::new();
+        for key in &state.order {
+            let Some(watch) = state.held.get(key) else { continue };
+            let Some(slot) = watch.what.get("session") else { continue };
+            let Some(Ok(record)) = state.records.read(key) else { continue };
+            let Some(header) = record.get("header") else { continue };
+            let Some(seq) = header.get("seq").and_then(Value::as_u64) else { continue };
+            let session_id = header.get("session_id").cloned().unwrap_or(Value::Null);
+            seats.push(json!({ "slot": slot, "session_id": session_id, "seq": seq }));
+        }
+        if seats.is_empty() {
+            return;
+        }
+        self.emit(ClientEvent::Inbound(json!({ "kind": "seat_anchors", "seats": seats })));
     }
 
     /// Ask the drawn seat for its catch-up again when its read was refused.
@@ -1750,14 +1799,16 @@ impl Bridge {
     /// is a non-blocking send, so holding the lock across it costs nothing.
     ///
     /// **A hidden page is owed this much and nothing else.** The ring holds
-    /// every frame except a seat's chat: stream-only frames (a released seat,
-    /// a dock's ending, a dictation's close), a seat's snapshot, and a
-    /// `voice_audio` update like any other. It goes back on each hidden beat,
-    /// which is the page's proof that it runs, so a read-aloud behind a
+    /// every frame the records do not rebuild (a seat's chat and a
+    /// `seat_frames` repair answer are withheld): stream-only frames (a
+    /// released seat, a dock's ending, a dictation's close), a seat's
+    /// snapshot, and a `voice_audio` update like any other, with any numbered
+    /// `update` envelope stripped of its `seq`. It goes back on each hidden
+    /// beat, which is the page's proof that it runs, so a read-aloud behind a
     /// hidden window plays at the beat's cadence rather than live - and the
     /// ring's cap drops the oldest on overflow, so a long hidden spell can
     /// lose its first frames. What waits for the return is the record
-    /// hand-off.
+    /// hand-off and the resume anchors.
     fn flush_parked(&self) {
         let mut state = self.lock();
         while let Some(message) = state.parked.pop_front() {
@@ -2093,6 +2144,13 @@ impl Bridge {
                 // compares: see the field's own comment for why a greeting
                 // cannot stand in for it.
                 state.generation = state.generation.saturating_add(1);
+                // **The resume anchors go out ahead of the drained ring**: an
+                // open socket while the page is visible spends the park's
+                // stream gap, and no numbered frame may precede them.
+                if state.visible && state.stream_gap {
+                    state.stream_gap = false;
+                    self.emit_anchors(&state);
+                }
                 // A fresh connection's frames are forwarded at once: the page
                 // is there (it just asked to connect), and the first
                 // heartbeat carries the proof rather than the promise. The
@@ -2577,10 +2635,13 @@ impl Bridge {
     /// Hand the page one frame, unless it is presumed parked.
     ///
     /// A parked spell's frames are not lost wholesale: the ones the records
-    /// rebuild (a seat's chat, in the record's conversation) are only
-    /// counted, and every other frame is HELD in the ring for the reconcile
-    /// to flush - a released seat, a dock's ending, a dictation's close and
-    /// an error are frames no record carries.
+    /// do not rebuild are HELD in the ring for the reconcile to flush - a
+    /// released seat, a dock's ending, a dictation's close and an error are
+    /// frames no record carries - while the ones they do rebuild (a seat's
+    /// `chat_appended` update and a `seat_frames` repair answer) are only
+    /// counted. **Nothing that reaches a parked page carries a seat number**:
+    /// a numbered `update` envelope is parked with its `seq` stripped, and
+    /// the resume anchors restore where the stream stands on return.
     ///
     /// **A hidden page is parked whatever its pulse's age.** Opening a socket
     /// stamps the pulse, so a reconnect while the page is hidden would
@@ -2593,20 +2654,37 @@ impl Bridge {
             && state.last_beat.is_some_and(|at| at.elapsed() < Duration::from_millis(FRESH_MS));
         if !fresh {
             state.suppressed += 1;
-            if !rebuilt_by_records(message) {
-                // A ring this full is a park of hours with everything but a
-                // seat's chat held; on the pathological overflow the OLDEST
-                // goes, and the line names what went.
-                if state.parked.len() >= PARKED_RING
-                    && let Some(gone) = state.parked.pop_front()
-                {
-                    tauri_plugin_log::log::warn!(
-                        "bridge_parked_ring_full ({PARKED_RING}); dropping the oldest: {}",
-                        describe(&gone)
-                    );
-                }
-                state.parked.push_back(message.clone());
+            let kind = message.get("kind").and_then(Value::as_str).unwrap_or_default();
+            let numbered = kind == "update" && message.get("seq").and_then(Value::as_u64).is_some();
+            if numbered || kind == "seat_frames" {
+                state.stream_gap = true;
             }
+            // The chat is rebuilt from the record's conversation; a repair
+            // answer is rebuilt from the record the shell folded it into.
+            // Neither is parked.
+            if kind == "seat_frames" || rebuilt_by_records(message) {
+                return;
+            }
+            // **Nothing that reaches a parked page carries a seat number.**
+            // The page's ordering layers would read the gap over the withheld
+            // frames as a hole and ask for it. The records kept the number;
+            // the resume anchors restore where the stream stands.
+            let mut parked = message.clone();
+            if numbered && let Some(object) = parked.as_object_mut() {
+                object.remove("seq");
+            }
+            // A ring this full is a park of hours with everything but a
+            // seat's chat held; on the pathological overflow the OLDEST
+            // goes, and the line names what went.
+            if state.parked.len() >= PARKED_RING
+                && let Some(gone) = state.parked.pop_front()
+            {
+                tauri_plugin_log::log::warn!(
+                    "bridge_parked_ring_full ({PARKED_RING}); dropping the oldest: {}",
+                    describe(&gone)
+                );
+            }
+            state.parked.push_back(parked);
             return;
         }
         drop(state);
@@ -5250,6 +5328,397 @@ mod tests {
             "the ring goes back to a hidden page"
         );
         assert!(replayed(&mut rx).is_empty(), "and no record comes with it");
+    }
+
+    /// Every inbound frame queued so far, in emission order. The bridge emits
+    /// synchronously, so a burst is already queued when the call returns.
+    fn inbound_frames(rx: &mut mpsc::UnboundedReceiver<ClientEvent>) -> Vec<Value> {
+        let mut frames = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if let ClientEvent::Inbound(message) = event {
+                frames.push(message);
+            }
+        }
+        frames
+    }
+
+    /// **Nothing that reaches a parked page carries a seat number.** A
+    /// numbered non-chat update crosses the park with its envelope `seq`
+    /// removed, a numbered chat and a repair answer are withheld, and the
+    /// records keep the numbers. The hidden beat flushes the stripped frame,
+    /// and the visible return emits the resume anchors first, then the
+    /// stripped frame and the catch-up snapshot.
+    #[tokio::test]
+    async fn a_parked_numbered_update_crosses_without_its_number() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        );
+        drain(&mut rx);
+
+        park(&bridge);
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 5,
+                "span": 1,
+                "update": {
+                    "context_usage_snapshot": { "percentage": 0.5, "key": seat()["session"] },
+                },
+            }),
+        );
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 6,
+                "span": 1,
+                "update": {
+                    "chat_appended": {
+                        "msg": { "type": "user", "uuid": "u6" },
+                        "key": seat()["session"],
+                    },
+                },
+            }),
+        );
+        sent(
+            &bridge,
+            json!({
+                "kind": "seat_frames",
+                "slot": slot(),
+                "epoch": "occ",
+                "frames": [{
+                    "seq": 4,
+                    "update": {
+                        "chat_appended": {
+                            "msg": { "type": "user", "uuid": "u4" },
+                            "key": seat()["session"],
+                        },
+                    },
+                }],
+            }),
+        );
+        assert!(rx.try_recv().is_err(), "nothing reaches a parked page");
+        {
+            let state = bridge.lock();
+            assert_eq!(state.parked.len(), 1, "only the non-chat update is parked");
+            assert!(
+                state.parked[0]["update"].get("context_usage_snapshot").is_some(),
+                "the parked frame is the non-chat update: {:?}",
+                state.parked[0],
+            );
+            assert!(
+                state.parked[0].get("seq").is_none(),
+                "the parked frame carries no seat number: {:?}",
+                state.parked[0],
+            );
+            let record = state
+                .records
+                .read("session:Busytools\u{0}forge\u{0}orchestrator")
+                .expect("the seat's record is held")
+                .expect("the record was seeded");
+            assert_eq!(
+                record["header"]["seq"],
+                json!(7),
+                "the records folded every parked and withheld number: {record}",
+            );
+            assert!(state.stream_gap, "a numbered frame crossed the park, so anchors are owed");
+        }
+
+        bridge.heartbeat(Some(false));
+        let ClientEvent::Inbound(flushed) = event(&mut rx, is_inbound()).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert!(flushed.get("seq").is_none(), "the hidden-beat flush carries no number: {flushed}");
+        assert_eq!(
+            flushed["update"]["context_usage_snapshot"]["percentage"],
+            json!(0.5),
+            "the non-chat update crosses the hidden beat: {flushed}",
+        );
+
+        bridge.heartbeat(Some(true));
+        let inbound = inbound_frames(&mut rx);
+        assert_eq!(
+            inbound.first().map(|frame| frame["kind"].clone()),
+            Some(json!("seat_anchors")),
+            "the first inbound frame is the resume anchors: {inbound:?}",
+        );
+        let seats = inbound[0]["seats"].as_array().expect("the anchors carry seats");
+        assert_eq!(seats.len(), 1, "one held seat is anchored: {inbound:?}");
+        assert_eq!(seats[0]["slot"], slot());
+        assert_eq!(seats[0]["session_id"], json!("occ"));
+        assert_eq!(seats[0]["seq"], json!(7));
+        let at = inbound
+            .iter()
+            .position(|frame| frame["kind"] == json!("snapshot"))
+            .expect("the reconciled snapshot follows the anchors");
+        assert_eq!(inbound[at]["subject"], seat());
+        assert_eq!(inbound[at]["reconciled"], json!(true));
+        for frame in &inbound[1..at] {
+            assert!(
+                frame.get("seq").and_then(Value::as_u64).is_none(),
+                "no frame between the anchors and the snapshot carries a number: {frame}",
+            );
+        }
+    }
+
+    /// **An unnumbered update is parked as it is.** A voice clip and a take
+    /// frame carry no seat number to strip, so the hidden beat flushes them
+    /// with their payloads intact and the park owes no anchors.
+    #[tokio::test]
+    async fn a_parked_voice_and_take_update_is_parked_as_it_is() {
+        let (bridge, mut rx) = bridge();
+        park(&bridge);
+        let voice = json!({
+            "kind": "update",
+            "update": {
+                "voice_audio": {
+                    "key": seat()["session"],
+                    "seq": 7,
+                    "sample_rate": 24_000,
+                    "pcm": [1, 2],
+                },
+            },
+        });
+        let take = json!({
+            "kind": "update",
+            "update": {
+                "dictate_ended": {
+                    "key": seat()["session"],
+                    "outcome": "cancelled",
+                    "generation": 3,
+                },
+            },
+        });
+        sent(&bridge, voice.clone());
+        sent(&bridge, take.clone());
+        {
+            let state = bridge.lock();
+            assert_eq!(state.parked.len(), 2, "both unnumbered frames are parked");
+            assert_eq!(state.parked[0], voice, "the voice clip is parked unchanged");
+            assert_eq!(state.parked[1], take, "the take update is parked unchanged");
+            assert!(state.parked[0].get("seq").is_none(), "no envelope number is added");
+            assert!(state.parked[1].get("seq").is_none(), "no envelope number is added");
+            assert!(!state.stream_gap, "no numbered frame, so no gap is owed");
+        }
+
+        bridge.heartbeat(Some(false));
+        let ClientEvent::Inbound(first) = event(&mut rx, is_inbound()).await else {
+            unreachable!("filtered to inbound");
+        };
+        let ClientEvent::Inbound(second) = event(&mut rx, is_inbound()).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(first, voice, "the hidden beat flushes the voice clip intact");
+        assert_eq!(second, take, "and the take update intact");
+        assert_eq!(bridge.lock().parked.len(), 0, "the hidden beat drained the ring");
+    }
+
+    /// **No anchors without a numbered frame.** A park that parked only an
+    /// unnumbered update owes the page no resume anchors; the stale beat
+    /// still reconciles the drawn seat.
+    #[tokio::test]
+    async fn no_anchors_without_a_numbered_frame() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        );
+        drain(&mut rx);
+
+        park(&bridge);
+        sent(&bridge, context_usage(0.5));
+        assert!(!bridge.lock().stream_gap, "an unnumbered update opens no gap");
+        bridge.heartbeat(Some(true));
+        let inbound = inbound_frames(&mut rx);
+        assert!(
+            inbound.iter().all(|frame| frame["kind"] != json!("seat_anchors")),
+            "nothing numbered was parked, so no anchors are owed: {inbound:?}",
+        );
+        let caught = inbound
+            .iter()
+            .find(|frame| frame["kind"] == json!("snapshot"))
+            .expect("the stale beat still catches the drawn seat up");
+        assert_eq!(caught["subject"], seat());
+        assert_eq!(caught["reconciled"], json!(true));
+    }
+
+    /// **An open socket while visible emits the anchors a park owed.** A
+    /// socket opening replays the ring without a visible heartbeat in
+    /// between, so the anchors go ahead of the drained frames; and a fresh
+    /// page instance (`connect`) owes no anchor for the old page's gap.
+    #[tokio::test]
+    async fn an_open_socket_while_visible_emits_the_anchors_a_park_owed() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        );
+        drain(&mut rx);
+
+        bridge.lock().stream_gap = true;
+        let id = bridge.lock().socket_id;
+        bridge.socket_event(id, SocketEvent::Status(Status::Open));
+        let inbound = inbound_frames(&mut rx);
+        let anchors = inbound
+            .iter()
+            .find(|frame| frame["kind"] == json!("seat_anchors"))
+            .expect("an open socket while visible emits the owed anchors");
+        let seats = anchors["seats"].as_array().expect("the anchors carry seats");
+        assert_eq!(seats.len(), 1, "one held seat is anchored: {inbound:?}");
+        assert_eq!(seats[0]["slot"], slot());
+        assert_eq!(seats[0]["session_id"], json!("occ"));
+        assert_eq!(seats[0]["seq"], json!(1));
+        assert!(!bridge.lock().stream_gap, "the anchors spend the gap");
+
+        bridge.lock().stream_gap = true;
+        bridge.connect(server.url.clone());
+        assert!(
+            !bridge.lock().stream_gap,
+            "a new page instance owes no anchor for the old page's gap",
+        );
+    }
+
+    /// **The anchors go out before the parked ring and the catch-up.** A
+    /// direct visible beat after a park emits `seat_anchors`, then the
+    /// stripped parked frame, then the reconciled snapshot.
+    #[tokio::test]
+    async fn anchors_go_out_before_the_parked_ring_and_the_catch_up() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        );
+        drain(&mut rx);
+
+        park(&bridge);
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 2,
+                "span": 1,
+                "update": {
+                    "context_usage_snapshot": { "percentage": 0.25, "key": seat()["session"] },
+                },
+            }),
+        );
+        bridge.heartbeat(Some(true));
+        let inbound = inbound_frames(&mut rx);
+        let kinds: Vec<Value> = inbound.iter().map(|frame| frame["kind"].clone()).collect();
+        assert_eq!(
+            kinds,
+            vec![json!("seat_anchors"), json!("update"), json!("snapshot")],
+            "anchors, the stripped frame, then the catch-up: {inbound:?}",
+        );
+        let seats = inbound[0]["seats"].as_array().expect("the anchors carry seats");
+        assert_eq!(seats.len(), 1);
+        assert_eq!(seats[0]["session_id"], json!("occ"));
+        assert_eq!(seats[0]["seq"], json!(3), "the record folded the seq 2 frame");
+        assert!(inbound[1].get("seq").is_none(), "the flushed frame carries no number");
+        assert_eq!(inbound[1]["update"]["context_usage_snapshot"]["percentage"], json!(0.25));
+        assert_eq!(inbound[2]["reconciled"], json!(true));
+    }
+
+    /// **A hidden reconnect then a quick return still reconciles.** The open
+    /// stamps the pulse and clears `suppressed`, so a visible beat inside
+    /// `FRESH_MS` sees neither a spell nor a wake's count; the parked stream
+    /// gap alone forces the anchors and the catch-up snapshot.
+    #[tokio::test]
+    async fn a_hidden_reconnect_then_a_quick_return_still_reconciles() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        );
+        drain(&mut rx);
+
+        park(&bridge);
+        bridge.heartbeat(Some(false));
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 2,
+                "span": 1,
+                "update": {
+                    "context_usage_snapshot": { "percentage": 0.25, "key": seat()["session"] },
+                },
+            }),
+        );
+        assert!(bridge.lock().stream_gap, "the parked number set the gap");
+        let id = bridge.lock().socket_id;
+        bridge.socket_event(id, SocketEvent::Status(Status::Open));
+        {
+            let state = bridge.lock();
+            assert!(state.stream_gap, "a hidden open leaves the gap for the return");
+            assert_eq!(state.suppressed, 0, "the open cleared the count");
+            assert!(
+                state.last_beat.is_some_and(|at| at.elapsed() < Duration::from_millis(FRESH_MS)),
+                "the open stamped the pulse, so the beat is not a spell",
+            );
+        }
+        drain(&mut rx);
+
+        bridge.heartbeat(Some(true));
+        let inbound = inbound_frames(&mut rx);
+        assert_eq!(
+            inbound.first().map(|frame| frame["kind"].clone()),
+            Some(json!("seat_anchors")),
+            "the gap still emits the anchors: {inbound:?}",
+        );
+        let seats = inbound[0]["seats"].as_array().expect("the anchors carry seats");
+        assert_eq!(seats.len(), 1);
+        assert_eq!(seats[0]["session_id"], json!("occ"));
+        assert_eq!(seats[0]["seq"], json!(3));
+        let caught = inbound
+            .iter()
+            .find(|frame| frame["kind"] == json!("snapshot"))
+            .expect("the gap forces the reconciled snapshot after the anchors");
+        assert_eq!(caught["subject"], seat());
+        assert_eq!(caught["reconciled"], json!(true));
     }
 
     /// **An older page's beat still reconciles.** The visibility flag is new,
