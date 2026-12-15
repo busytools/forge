@@ -629,8 +629,8 @@ impl UpdateFanout {
         // is never ringed, and its history makes that the one serialisation
         // worth skipping. **An unsequenced frame is never ringed either** -
         // `numbered` returns it unnumbered and drops the charge - a take's
-        // meter emits at 20 Hz, and a voice clip carries megabytes of PCM, so
-        // weighing either would be a serialisation on the hot path for
+        // meter emits at 20 Hz, and a voice clip carries large PCM buffers,
+        // so weighing either would be a serialisation on the hot path for
         // nothing.
         let charge =
             if ringed(&update) && !update.is_unsequenced() { frame_bytes(&update) } else { 0 };
