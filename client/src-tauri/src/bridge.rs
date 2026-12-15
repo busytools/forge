@@ -2656,8 +2656,21 @@ impl Bridge {
             state.suppressed += 1;
             let kind = message.get("kind").and_then(Value::as_str).unwrap_or_default();
             let numbered = kind == "update" && message.get("seq").and_then(Value::as_u64).is_some();
-            if numbered || kind == "seat_frames" {
+            // **A held seat's snapshot is rebuilt by its folded record and the
+            // catch-up.** Parking it would flush a pre-resume record after the
+            // resume anchors; withholding it forces the anchors and lets the
+            // catch-up hand the record to the shown seat.
+            let seat_snapshot = kind == "snapshot"
+                && message
+                    .get("subject")
+                    .filter(|subject| subject.get("session").is_some())
+                    .map(records::subject_key)
+                    .is_some_and(|key| state.held.contains_key(&key));
+            if numbered || kind == "seat_frames" || seat_snapshot {
                 state.stream_gap = true;
+            }
+            if seat_snapshot {
+                return;
             }
             // The chat is rebuilt from the record's conversation; a repair
             // answer is rebuilt from the record the shell folded it into.
@@ -5522,6 +5535,89 @@ mod tests {
         assert_eq!(first, voice, "the hidden beat flushes the voice clip intact");
         assert_eq!(second, take, "and the take update intact");
         assert_eq!(bridge.lock().parked.len(), 0, "the hidden beat drained the ring");
+    }
+
+    /// **A parked seat's snapshot is withheld, not parked.** The shell's
+    /// folded record already holds it and the catch-up hands it to the shown
+    /// seat; flushing the snapshot after the resume anchors would land a
+    /// pre-resume record after the anchor.
+    #[tokio::test]
+    async fn a_parked_seat_snapshot_is_withheld_and_the_catch_up_carries_it() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1, "context": { "percent": 0.1 } },
+                "conversation": { "turns": [] },
+            })),
+        );
+        drain(&mut rx);
+
+        park(&bridge);
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 4, "context": { "percent": 0.9 } },
+                "conversation": { "turns": [] },
+            })),
+        );
+        assert!(inbound_frames(&mut rx).is_empty(), "a parked seat snapshot is not emitted");
+        {
+            let state = bridge.lock();
+            assert_eq!(state.suppressed, 1, "the parked snapshot was counted");
+            assert!(state.parked.is_empty(), "the seat snapshot is withheld, not parked");
+            assert!(state.stream_gap, "the withheld snapshot owes resume anchors");
+        }
+
+        bridge.heartbeat(Some(true));
+        let inbound = inbound_frames(&mut rx);
+        assert_eq!(
+            inbound.iter().map(|frame| frame["kind"].clone()).collect::<Vec<_>>(),
+            vec![json!("seat_anchors"), json!("snapshot")],
+            "anchors then the catch-up, with the withheld snapshot not flushed: {inbound:?}",
+        );
+        let seats = inbound[0]["seats"].as_array().expect("the anchors carry seats");
+        assert_eq!(seats.len(), 1);
+        assert_eq!(seats[0]["session_id"], json!("occ"));
+        assert_eq!(seats[0]["seq"], json!(4), "the folded record carries the withheld snapshot");
+        assert_eq!(inbound[1]["subject"], seat());
+        assert_eq!(inbound[1]["reconciled"], json!(true));
+        assert_eq!(
+            inbound[1]["data"]["header"]["context"]["percent"],
+            json!(0.9),
+            "the catch-up carries the record the withheld snapshot seeded: {inbound:?}",
+        );
+    }
+
+    /// **A non-seat snapshot still parks.** Home, board and unheld subjects
+    /// are not rebuilt by a held seat record, so a snapshot for one keeps
+    /// ringing for the return.
+    #[tokio::test]
+    async fn a_parked_non_seat_snapshot_still_flushes() {
+        let (bridge, mut rx) = bridge();
+        bridge.subscribe(json!("home"), true, false);
+        bridge.showing(Some(slot()));
+
+        park(&bridge);
+        sent(&bridge, home_snapshot(json!({ "boot_id": "run-2", "agents": [] })));
+        assert!(inbound_frames(&mut rx).is_empty(), "a parked home snapshot is not emitted live");
+        {
+            let state = bridge.lock();
+            assert_eq!(state.parked.len(), 1, "the non-seat snapshot parks as before");
+            assert_eq!(state.parked[0]["subject"], json!("home"));
+            assert!(!state.stream_gap, "a non-seat snapshot is not a seat gap");
+        }
+        bridge.heartbeat(Some(true));
+        let inbound = inbound_frames(&mut rx);
+        assert_eq!(
+            inbound.first().map(|frame| frame["subject"].clone()),
+            Some(json!("home")),
+            "the parked home snapshot goes back on return: {inbound:?}",
+        );
+        assert_eq!(inbound[0]["data"]["boot_id"], json!("run-2"));
     }
 
     /// **No anchors without a numbered frame.** A park that parked only an
