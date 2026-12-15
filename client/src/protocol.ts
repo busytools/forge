@@ -404,8 +404,9 @@ export type ClientMessage =
   /**
    * Ask for the frames a seat's stream emitted between two numbers.
    *
-   * **Every frame the workspace emits for a seat is numbered on that seat's
-   * own counter**, so a client that reads 5 and then 7 knows exactly one frame
+   * **Every numbered frame the workspace emits for a seat is numbered on that
+   * seat's own counter** (the `Dictate*` take family and `VoiceAudio` cross
+   * unsequenced), so a client that reads 5 and then 7 knows exactly one frame
    * went missing. `epoch` is the occupant those numbers belong to: a seat
    * whose occupant has changed has started counting again at 1, and a repair
    * across the two is refused rather than answered - so an `error` naming
@@ -606,10 +607,11 @@ export type ServerMessage =
    * many of the seat's numbers the frame stands for: a run of token appends
    * crosses as the single frame they draw as, and counting only its oldest
    * would leave the client asking for numbers it had already drawn. `seq` is
-   * absent from a frame belonging to no seat, and `span` is 0 only on the
-   * turn the batch forges from a delivery - a frame with no number - and 1
-   * everywhere else, the out-of-band `read_call_output` answer included.
-   * Both are absent from a server older than the fields.
+   * absent or null for an unsequenced frame - the `Dictate*` take family,
+   * `VoiceAudio` - and for a frame belonging to no seat, and `span` is 0 only
+   * on the turn the batch forges from a delivery - a frame with no number -
+   * and 1 everywhere else, the out-of-band `read_call_output` answer
+   * included. Both are absent from a server older than the fields.
    */
   | { kind: 'update'; update: SessionUpdate; seq?: number | null; span?: number }
   /**

@@ -182,10 +182,11 @@ interface Seat {
    * The occupant whose frames this seat's record is built from: the epoch its
    * sequence belongs to.
    *
-   * **Every frame of a seat's stream is numbered on that seat's own counter,
-   * and an occupant change starts the count again at 1.** So the id is what
-   * tells a frame from another epoch - which the client must wipe rather than
-   * merge - from a gap in this one, which is repair it can ask for.
+   * **Every numbered frame of a seat's stream is numbered on that seat's own
+   * counter, and an occupant change starts the count again at 1** (the
+   * `Dictate*` take family and `VoiceAudio` cross unsequenced). So the id is
+   * what tells a frame from another epoch - which the client must wipe rather
+   * than merge - from a gap in this one, which is repair it can ask for.
    */
   epoch: string | null;
   /**
@@ -1329,8 +1330,9 @@ function createSeat(
   /**
    * One frame of the seat's stream, live or repaired: the sequence decides.
    *
-   * **Every frame the workspace emits for a seat is numbered on that seat's
-   * own counter**, and the number is what says what the frame IS to this
+   * **Every numbered frame the workspace emits for a seat is numbered on that
+   * seat's own counter** - the `Dictate*` take family and `VoiceAudio` cross
+   * unsequenced - and the number is what says what the frame IS to this
    * record: the successor of what it holds applies, one ahead of it is a gap
    * to ask for, and one behind it is a frame already drawn - a replay, a
    * repeat, or a reorder, none of which is a hole. A frame that carries no

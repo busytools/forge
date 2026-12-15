@@ -4914,12 +4914,13 @@ describe('the read, and the answer a frame has outrun', () => {
 /**
  * **The seat's frames are numbered, and the numbers are the rule.**
  *
- * Every frame the workspace emits for a seat is numbered on that seat's own
- * counter, and the number is what says what a frame IS to the record: the
- * successor of what it holds applies, one ahead of it is a hole to ask for,
- * and one behind it is a frame already drawn. A hole is repaired silently -
- * the reader keeps reading what arrived while the answer is on its way, and
- * the repaired frames fold through the same path a live frame does.
+ * Every numbered frame the workspace emits for a seat is numbered on that
+ * seat's own counter (the `Dictate*` take family and `VoiceAudio` cross
+ * unsequenced), and the number is what says what a frame IS to the record:
+ * the successor of what it holds applies, one ahead of it is a hole to ask
+ * for, and one behind it is a frame already drawn. A hole is repaired
+ * silently - the reader keeps reading what arrived while the answer is on its
+ * way, and the repaired frames fold through the same path a live frame does.
  */
 describe('the seat sequence', () => {
   /**
