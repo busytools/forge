@@ -1463,7 +1463,14 @@ function createSeat(
     stopMessages = connection.onMessage((message) => {
       if (message.kind === 'seat_anchors') {
         for (const anchor of message.seats) {
-          if (subjectKey({ session: anchor.slot }) !== key) continue;
+          if (
+            held === null ||
+            anchor.slot.org !== held.org ||
+            anchor.slot.project !== held.project ||
+            anchor.slot.label !== held.label
+          ) {
+            continue;
+          }
           // **The record carries the parked stretch.** The shell folded it;
           // a repair owed before the park answers a stream that has moved on.
           const changed = anchor.session_id !== seat.epoch;
@@ -1487,6 +1494,7 @@ function createSeat(
           } else {
             seat.seen = Math.max(seat.seen, seat.lastSeq);
           }
+          break;
         }
         return;
       }
