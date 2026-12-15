@@ -5391,6 +5391,96 @@ describe('the seat sequence', () => {
     expect(connection.reads(), 'the whole record is asked for again').toBeGreaterThan(reads);
     page.stop();
   });
+
+  /**
+   * **A live anchor clears the seat owe and applies the next frame in order.**
+   * The desktop shell folded the parked stretch; once its anchor names where
+   * the record stands, the seat resumes from there with no range ask.
+   */
+  it('a live anchor clears the seat owe and applies the next frame in order', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 1 }));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    expect(connection.ranges, 'precondition: the hole is asked for once').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'occ', from: 2, to: 2 },
+    ]);
+
+    page.land({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
+    });
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
+    paint();
+
+    expect(connection.ranges, 'the anchor opened a new ask').toHaveLength(1);
+    expect(spoken(page), 'the anchored frame was not applied').toContain('six');
+    page.stop();
+  });
+
+  /**
+   * **A stale snapshot behind an anchor does not rewind the seat.** The
+   * answer was encoded before the park; the anchor names where the record
+   * stands now, so the answer is dropped instead of walking the count back.
+   */
+  it('a stale snapshot behind an anchor does not rewind the seat', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 1 }));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    expect(connection.ranges, 'precondition: one ask went out').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'occ', from: 2, to: 2 },
+    ]);
+    page.land({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
+    });
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 3 }));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
+    paint();
+
+    expect(
+      connection.ranges,
+      'the stale answer asked for a range or rewound the seat',
+    ).toHaveLength(1);
+    expect(spoken(page), 'the anchored frame did not apply after the stale answer').toContain(
+      'six',
+    );
+    page.stop();
+  });
+
+  /**
+   * **One refusal burst buys one whole read.** Several asks in flight across
+   * one occupant change all come back refused for the same epoch; the read
+   * already on its way answers for the new one.
+   */
+  it('a burst of seat_range refusals buys one whole read', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 1 }));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+
+    const refusal = (): ServerMessage => ({
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed since those numbers were minted",
+      seat: ORCHESTRATOR,
+    });
+    page.land(refusal());
+    page.land(refusal());
+    expect(connection.refreshes, 'one refusal burst bought more than one read').toHaveLength(1);
+
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'next', seq: 1 }));
+    expect(
+      connection.refreshes,
+      'the snapshot served a latched want as a second read',
+    ).toHaveLength(1);
+    page.land(refusal());
+    expect(connection.refreshes, 'the mark did not clear after the snapshot').toHaveLength(2);
+    page.stop();
+  });
 });
 
 describe('the review read', () => {

@@ -252,6 +252,13 @@ export interface SeatFrame {
   update: SessionUpdate;
 }
 
+/** One seat's folded record watermark, as the desktop shell hands it back after a park. */
+export interface SeatAnchor {
+  slot: SessionSlot;
+  session_id: string | null;
+  seq: number;
+}
+
 /**
  * The seat an update is addressed to, or `null` for one addressed to no seat.
  *
@@ -606,6 +613,13 @@ export type ServerMessage =
    * and the update in the same shape a live `update` carries.
    */
   | { kind: 'seat_frames'; slot: SessionSlot; epoch: string | null; frames: SeatFrame[] }
+  /**
+   * The desktop shell's resume anchor: after a park, the number each held
+   * seat's folded record stands at, so the ordering gate and the seat's own
+   * hold resume without asking for the frames the shell withheld. The web
+   * build never sees it.
+   */
+  | { kind: 'seat_anchors'; seats: SeatAnchor[] }
   /**
    * A page of one conversation, in answer to `more`, with the cursor for the
    * next.

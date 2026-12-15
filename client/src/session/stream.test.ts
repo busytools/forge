@@ -58,6 +58,13 @@ function snap(occupant: string, seq: number): ServerMessage {
   } as unknown as ServerMessage;
 }
 
+function anchors(sessionId: string | null, seq: number): ServerMessage {
+  return {
+    kind: 'seat_anchors',
+    seats: [{ slot: ORCHESTRATOR, session_id: sessionId, seq }],
+  };
+}
+
 function aGate(): {
   gate: StreamGate;
   asked: { from: number; to: number }[];
@@ -485,5 +492,72 @@ describe('the stream gate', () => {
     expect(gate.inbound(update(20)), 'a hole in the re-anchored seat is held').toHaveLength(0);
     expect(asked.at(-1), 'and asked for').toEqual({ from: 9, to: 19 });
     expect(epochs.at(-1), 'the ask carries no occupant, not the released one').toBeNull();
+  });
+
+  it('an anchor resumes a followed seat without asking for the parked stretch', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    expect(gate.inbound(anchors('occ', 6)), 'the anchor passes through').toHaveLength(1);
+    expect(gate.inbound(update(6))).toHaveLength(1);
+    expect(asked, 'nothing is asked for the parked stretch').toEqual([]);
+  });
+
+  it('an anchor clears an open hold and lets the next number continue', () => {
+    const { gate, asked, emitted } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    expect(gate.inbound(update(3)), 'the frame above the hole is held').toHaveLength(0);
+    expect(asked, 'precondition: the hole is asked for').toEqual([{ from: 2, to: 2 }]);
+    expect(gate.inbound(anchors('occ', 6)), 'the anchor passes at once').toHaveLength(1);
+    expect(emitted, 'the held frame was dropped, not released').toHaveLength(0);
+    expect(gate.inbound(update(6))).toHaveLength(1);
+    expect(asked, 'only the pre-anchor ask went out').toEqual([{ from: 2, to: 2 }]);
+  });
+
+  it('a stale snapshot answer behind an anchor does not adopt a lower number', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    gate.askSent(ORCHESTRATOR);
+    gate.inbound(anchors('occ', 10));
+    gate.inbound(snap('occ', 3));
+    expect(gate.inbound(update(10)), 'the anchored number still passes').toHaveLength(1);
+    expect(asked, 'the stale answer rewound the count').toEqual([]);
+  });
+
+  it('an anchor for an unfollowed seat leaves it unsequenced', () => {
+    const asked: { from: number; to: number }[] = [];
+    const gate = new StreamGate({
+      ask: (_slot, _epoch, from, to) => {
+        asked.push({ from, to });
+        return true;
+      },
+      emit: () => {},
+      follows: () => false,
+    });
+    expect(gate.inbound(anchors('occ', 6)), 'the anchor still passes through').toHaveLength(1);
+    expect(gate.inbound(update(20)), 'the unfollowed seat passes through').toHaveLength(1);
+    expect(asked, 'nothing is sequenced, nothing is asked').toEqual([]);
+  });
+
+  it('a seat_range refusal leaves the seat unanchored until a snapshot', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    expect(gate.inbound(update(3)), 'the frame above the hole is held').toHaveLength(0);
+    expect(asked, 'precondition: the hole is asked for').toEqual([{ from: 2, to: 2 }]);
+    const refusal = {
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed",
+      seat: ORCHESTRATOR,
+    } as unknown as ServerMessage;
+    expect(gate.inbound(refusal)).toHaveLength(1);
+    expect(gate.inbound(update(5)), 'an unanchored frame passes through').toHaveLength(1);
+    expect(asked, 'and opens no ask').toEqual([{ from: 2, to: 2 }]);
+    gate.inbound(snap('occ', 8));
+    expect(gate.inbound(update(8)), 'the anchored successor passes').toHaveLength(1);
+    expect(asked, 'and asks nothing').toEqual([{ from: 2, to: 2 }]);
   });
 });

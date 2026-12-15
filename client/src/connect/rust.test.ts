@@ -1207,6 +1207,62 @@ describe('frames from the bridge', () => {
     ).toHaveLength(1);
   });
 
+  describe('the parked stream resumed with anchors', () => {
+    const answer = (seq: number): void => {
+      fire('client://inbound', {
+        kind: 'snapshot',
+        subject,
+        data: { header: { session_id: 'occ', seq } },
+      });
+    };
+    const chat = (seq: number): void => {
+      fire('client://inbound', {
+        kind: 'update',
+        seq,
+        span: 1,
+        update: {
+          chat_appended: {
+            key: slot,
+            msg: { type: 'user', uuid: `u${seq}`, message: { role: 'user', content: `m${seq}` } },
+          },
+        },
+      });
+    };
+    const rangeCalls = (): unknown[] =>
+      invoke.mock.calls.filter(([command]) => command === 'client_seat_range');
+
+    it('a parked stream resumed with anchors sends no seat_range ask', async () => {
+      const connection = await opened();
+      connection.subscribe(subject);
+      answer(1);
+      chat(1);
+      invoke.mockClear();
+      // a parked non-chat update crosses sequence-free (the shell stripped seq)
+      fire('client://inbound', {
+        kind: 'update',
+        update: { context_usage_snapshot: { percentage: 0.5, key: slot } },
+      });
+      fire('client://inbound', {
+        kind: 'seat_anchors',
+        seats: [{ slot, session_id: 'occ', seq: 6 }],
+      });
+      chat(6);
+      expect(rangeCalls(), 'anchors leave nothing to ask').toEqual([]);
+      const tail = connection.store(subject)?.updates() ?? [];
+      expect(JSON.stringify(tail)).toContain('m6');
+    });
+
+    it('without the anchor the parked jump asks for the missing stretch', async () => {
+      const connection = await opened();
+      connection.subscribe(subject);
+      answer(1);
+      chat(1);
+      invoke.mockClear();
+      chat(6);
+      expect(rangeCalls()).toEqual([['client_seat_range', { slot, epoch: 'occ', from: 2, to: 5 }]]);
+    });
+  });
+
   it('a snapshot seeds its store, and a refusal lands in it and reaches the page', async () => {
     const connection = await opened();
     const store = connection.subscribe(subject);

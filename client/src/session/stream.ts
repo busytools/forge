@@ -392,14 +392,33 @@ export class StreamGate {
         this.arm(state);
         return out;
       }
+      case 'seat_anchors': {
+        for (const anchor of message.seats) {
+          if (!this.deps.follows(anchor.slot)) continue;
+          const state = stateOf(this.streams, subjectKey({ session: anchor.slot }));
+          // **A parked stream starts over from the shell's folded record.**
+          // The shell folded every number the page did not see while parked;
+          // the anchor is where the record stands, so a hold in flight is not
+          // the truth any more and the next live frame continues from here.
+          this.clear(state);
+          state.anchored = true;
+          state.epoch = anchor.session_id;
+          state.expecting = anchor.seq;
+          state.seenThrough = anchor.seq - 1;
+        }
+        return [message];
+      }
       case 'error': {
         if (message.what === 'seat_range' && message.seat != null) {
           const key = subjectKey({ session: message.seat });
           const state = this.streams.get(key);
           if (state !== undefined) {
-            // The numbers the client held came from an epoch that has moved
-            // on; the readers re-read the seat, which answers for the new one.
+            // The numbers came from an epoch that moved on; the readers
+            // re-read the seat. **Stop sequencing until a snapshot anchors
+            // it** - expecting a fresh run from 1 would open a phantom
+            // 1..seq-1 ask on the first frame before that answer lands.
             this.clear(state);
+            state.anchored = false;
             state.expecting = 1;
             state.seenThrough = 0;
           }

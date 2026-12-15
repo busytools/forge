@@ -164,6 +164,13 @@ interface Seat {
    */
   asking: boolean;
   /**
+   * Whether a whole read has already been asked for after a `seat_range`
+   * refusal for the current epoch: a burst of refusals for one occupant
+   * change buys one read, not one per refusal. Cleared by a snapshot answer
+   * or an occupant-change frame.
+   */
+  refusedEpoch: boolean;
+  /**
    * The occupant whose frames this seat's record is built from: the epoch its
    * sequence belongs to.
    *
@@ -609,6 +616,7 @@ function createSeat(
     wanted: null,
     replaceFor: undefined,
     asking: false,
+    refusedEpoch: false,
     epoch: null,
     lastSeq: 0,
     seen: 0,
@@ -1325,6 +1333,7 @@ function createSeat(
         seat.epoch = occupant;
         seat.lastSeq = 0;
         seat.seen = 0;
+        seat.refusedEpoch = false;
         // Frames held under the old epoch are not the new one's to draw.
         seat.repairHeld.length = 0;
         seat.owed.length = 0;
@@ -1430,6 +1439,19 @@ function createSeat(
 
   function watch(): void {
     stopMessages = connection.onMessage((message) => {
+      if (message.kind === 'seat_anchors') {
+        for (const anchor of message.seats) {
+          if (subjectKey({ session: anchor.slot }) !== key) continue;
+          // **The record carries the parked stretch.** The shell folded it;
+          // a repair owed before the park answers a stream that has moved on.
+          seat.owed.length = 0;
+          seat.repairHeld.length = 0;
+          seat.epoch = anchor.session_id;
+          seat.lastSeq = anchor.seq - 1;
+          seat.seen = Math.max(seat.seen, seat.lastSeq);
+        }
+        return;
+      }
       if (message.kind === 'error') {
         // **A refused subscribe is this seat's own answer only when the socket
         // says so.** The socket hangs a refusal on the ask it answers and
@@ -1481,6 +1503,12 @@ function createSeat(
           // just ended; the whole read that follows answers for the new one.
           seat.repairHeld.length = 0;
           seat.owed.length = 0;
+          // **One refusal burst buys one read.** Several asks in flight across
+          // one occupant change all come back refused for the same epoch; the
+          // read already on its way answers for the new one, and a latched
+          // want per refusal would buy a second whole encode when it lands.
+          if (seat.refusedEpoch) return;
+          seat.refusedEpoch = true;
           reread();
         }
         return;
@@ -1525,6 +1553,7 @@ function createSeat(
         // thing, so `===` never matches it.
         if (subjectKey(message.subject) !== key) return;
         seat.asking = false;
+        seat.refusedEpoch = false;
         const reach = reachOf(message.data);
         // **An occupant change is a wipe, not a merge.** A `/new` or a
         // `/resume` starts the seat's count again at 1, so a frame this record
