@@ -7727,7 +7727,7 @@ describe('the seat sequence', () => {
     }
   });
 
-  it('advances the repository watermark by a frozen frame span', () => {
+  it('skips a duplicate numbered repository event inside a noted span', () => {
     const connection = drivable();
     git.show(ORCHESTRATOR);
     const page = watch(connection);
@@ -7753,7 +7753,7 @@ describe('the seat sequence', () => {
         },
       },
     };
-    // seq 5 with span 2 covers 5 and 6, moving the watermark to 6.
+    // seq 5 with span 2 covers 5 and 6, recording the span.
     page.land(frameOf(commit, 5, 2));
     expect(note, 'the spanned frozen event was not noted').toHaveBeenCalledTimes(1);
     expect(git.noteNow()?.line, 'the spanned event did not reach the strip').toBe(
@@ -7762,7 +7762,7 @@ describe('the seat sequence', () => {
     // A following seq 6 duplicate of the same range is skipped.
     page.land(frameOf(commit, 6));
     expect(note, 'a duplicate inside the spanned range was noted again').toHaveBeenCalledTimes(1);
-    // A seq 7 event is past the watermark and notes.
+    // A seq 7 event is past the noted span and notes.
     const push: SessionUpdate = {
       chat_appended: {
         key: ORCHESTRATOR,
@@ -7776,8 +7776,243 @@ describe('the seat sequence', () => {
       },
     };
     page.land(frameOf(push, 7));
-    expect(note, 'the event past the watermark was not noted').toHaveBeenCalledTimes(2);
-    expect(git.noteNow()?.line, 'the event past the watermark did not reach the strip').toBe(
+    expect(note, 'the event past the noted span was not noted').toHaveBeenCalledTimes(2);
+    expect(git.noteNow()?.line, 'the event past the noted span did not reach the strip').toBe(
+      'pushed main',
+    );
+    note.mockRestore();
+    page.stop();
+  });
+
+  /**
+   * **An ordinary numbered chat row does not suppress a repository event.**
+   * Only repository events join the noted spans; a frozen ordinary row at a
+   * higher number must not swallow a lower-numbered event that was never
+   * noted.
+   */
+  it('an ordinary numbered chat row does not suppress a lower repository event', () => {
+    const connection = drivable();
+    git.show(ORCHESTRATOR);
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'old' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    paint();
+    page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }] });
+    const note = vi.spyOn(git, 'note');
+    // A frozen ordinary chat row at a higher number: no repository note.
+    page.land(
+      frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('ordinary row', 'u7') } }, 7),
+    );
+    expect(note, 'an ordinary chat row noted the strip').not.toHaveBeenCalled();
+    // The catch-up record for the same epoch lands at the anchor floor.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'new' } },
+        { epoch: 'B', seq: 5 },
+      ),
+    );
+    paint();
+    const commit: SessionUpdate = {
+      chat_appended: {
+        key: ORCHESTRATOR,
+        msg: {
+          type: 'system',
+          subtype: 'vcs_state_changed',
+          kind: 'commit',
+          branch: 'main',
+          uuid: 'v1',
+        },
+      },
+    };
+    // The repair fills the hole with a repository event at the lower number.
+    page.land(
+      repairOf(ORCHESTRATOR, [
+        {
+          seq: 5,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: spoke('row five', 'u5') } },
+        },
+        { seq: 6, update: commit },
+      ]),
+    );
+    expect(
+      note,
+      'the lower repository event was suppressed by the ordinary row',
+    ).toHaveBeenCalledTimes(1);
+    expect(git.noteNow()?.line, 'the repaired repository event missed the strip').toBe(
+      'committed on main',
+    );
+    note.mockRestore();
+    page.stop();
+  });
+
+  /**
+   * **A lower-numbered repository event notes after higher frames drew.** A
+   * hold-cap release draws frames past their numbers unordered; the later
+   * repair for the hole is not suppressed by the higher numbers already
+   * noted.
+   */
+  it('notes a lower repository event repaired after higher frames drew', () => {
+    const connection = drivable();
+    git.show(ORCHESTRATOR);
+    const page = watch(connection);
+    page.land(snapshotOf(ORCHESTRATOR, {}, { seq: 1 }));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+    const repairEvent: SessionUpdate = {
+      chat_appended: {
+        key: ORCHESTRATOR,
+        msg: {
+          type: 'system',
+          subtype: 'vcs_state_changed',
+          kind: 'push',
+          branch: 'main',
+          uuid: 'v2',
+        },
+      },
+    };
+    // Two ahead opens the hole [2,2]; the frame waits above it.
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    const note = vi.spyOn(git, 'note');
+    // Enough frames above the hole to trip the hold cap, one a repository
+    // event at a higher number.
+    for (let at = 4; at <= 4 + 300; at += 1) {
+      const update: SessionUpdate =
+        at === 10
+          ? {
+              chat_appended: {
+                key: ORCHESTRATOR,
+                msg: {
+                  type: 'system',
+                  subtype: 'vcs_state_changed',
+                  kind: 'commit',
+                  branch: 'main',
+                  uuid: 'v1',
+                },
+              },
+            }
+          : { chat_appended: { key: ORCHESTRATOR, msg: spoke(`row ${at}`, `u${at}`) } };
+      page.land(frameOf(update, at));
+    }
+    paint();
+    expect(note, 'the higher repository event did not note').toHaveBeenCalledTimes(1);
+    page.land(repairOf(ORCHESTRATOR, [{ seq: 2, update: repairEvent }]));
+    paint();
+    expect(note, 'the lower repaired repository event was suppressed').toHaveBeenCalledTimes(2);
+    expect(git.noteNow()?.line, 'the repaired event did not reach the strip').toBe('pushed main');
+    note.mockRestore();
+    page.stop();
+  });
+
+  /**
+   * **A continuing run keeps its noted repository events.** A continuing
+   * anchor, a reconciled snapshot that does not rewind and an ordinary
+   * adoption are not run restarts, so a repository event overlapping one
+   * already noted in the run is still skipped.
+   */
+  it('keeps noted repository events across continuing anchors and non-restart snapshots', () => {
+    const commit: SessionUpdate = {
+      chat_appended: {
+        key: ORCHESTRATOR,
+        msg: {
+          type: 'system',
+          subtype: 'vcs_state_changed',
+          kind: 'commit',
+          branch: 'main',
+          uuid: 'v1',
+        },
+      },
+    };
+    for (const step of ['continuing anchor', 'reconciled snapshot', 'ordinary adoption'] as const) {
+      const connection = drivable();
+      git.show(ORCHESTRATOR);
+      const page = watch(connection);
+      page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 1 }));
+      const note = vi.spyOn(git, 'note');
+      // seq 1 with span 3 covers 1..3; the event is noted once.
+      page.land(frameOf(commit, 1, 3));
+      expect(note, `${step}: precondition: the spanned event noted`).toHaveBeenCalledTimes(1);
+      if (step === 'continuing anchor') {
+        page.land({
+          kind: 'seat_anchors',
+          seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 4 }],
+        });
+      } else {
+        page.land(
+          snapshotOf(
+            ORCHESTRATOR,
+            { conversation: { turns: [], compaction_count: 0 }, work: { branch: step } },
+            { epoch: 'occ', seq: 4 },
+            step === 'reconciled snapshot' ? { reconciled: true } : {},
+          ),
+        );
+      }
+      paint();
+      // A numbered event whose span overlaps 1..3 is a duplicate.
+      page.land(frameOf(commit, 3, 2));
+      expect(note, `${step}: the overlapping event noted again`).toHaveBeenCalledTimes(1);
+      note.mockRestore();
+      page.stop();
+    }
+  });
+
+  /**
+   * **A reconciled catch-up that rewinds the count is a run restart.** The
+   * run's noted repository events belong to the run it replaced, so a
+   * repository event in the restarted numbering notes again.
+   */
+  it('resets noted repository events when a reconciled snapshot rewinds the count', () => {
+    const connection = drivable();
+    git.show(ORCHESTRATOR);
+    const page = watch(connection);
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 1 }));
+    const note = vi.spyOn(git, 'note');
+    const commit: SessionUpdate = {
+      chat_appended: {
+        key: ORCHESTRATOR,
+        msg: {
+          type: 'system',
+          subtype: 'vcs_state_changed',
+          kind: 'commit',
+          branch: 'main',
+          uuid: 'v1',
+        },
+      },
+    };
+    // The first run notes a repository event across 1..7.
+    page.land(frameOf(commit, 1, 7));
+    expect(note, 'precondition: the first run event did not note').toHaveBeenCalledTimes(1);
+    // The shell's catch-up rewinds the count to the start of a new run.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'rewound' } },
+        { epoch: 'occ', seq: 1 },
+        { reconciled: true },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the reconciled rewind was not adopted').toBe('rewound');
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+    const push: SessionUpdate = {
+      chat_appended: {
+        key: ORCHESTRATOR,
+        msg: {
+          type: 'system',
+          subtype: 'vcs_state_changed',
+          kind: 'push',
+          branch: 'main',
+          uuid: 'v2',
+        },
+      },
+    };
+    page.land(frameOf(push, 2));
+    expect(note, 'the restarted run repository event was suppressed').toHaveBeenCalledTimes(2);
+    expect(git.noteNow()?.line, 'the restarted run event did not reach the strip').toBe(
       'pushed main',
     );
     note.mockRestore();

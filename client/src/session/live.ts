@@ -302,20 +302,22 @@ interface Seat {
    */
   seen: number;
   /**
-   * The highest numbered `chat_appended` already noted on the repository
-   * strip in the current numbering run.
+   * The numbered repository events already noted on the strip in the current
+   * numbering run, as sorted, merged spans.
    *
-   * **While `wireStale`, record-backed `chat_appended` frames are frozen and
-   * never reach the normal `reach <= seat.lastSeq` guard**, so a duplicate
-   * numbered answer would note the strip twice for one event; this watermark
-   * notes each numbered event once, while unnumbered events still note. It
-   * also keeps a repair from re-noting an event already noted while stale:
-   * numbering continues within a run, so only a real run restart or a new
-   * epoch resets it downward (a numbered seal, a restarting anchor, an epoch
-   * wipe or a restarted/epoch-changing fresh snapshot); every other adoption
-   * and anchor keeps the higher of the watermark and `seen`.
+   * **Only frames carrying `vcs_state_changed` or `code_change_published`
+   * are recorded**; ordinary chat rows never touch the list. A numbered
+   * repository event is a duplicate when its span overlaps one already
+   * noted, so a frozen duplicate while `wireStale`, a repair or a hold-cap
+   * release cannot note the same event twice, while a lower-numbered event
+   * delivered out of order still notes. **Bounded:** the oldest span is
+   * dropped past `NOTED_REPO_EVENTS_CAP`. Unnumbered events note directly
+   * without being recorded. Cleared only on a real run restart or a new
+   * epoch: a numbered seal, an epoch-changing or lowering same-epoch anchor,
+   * an epoch wipe, a restarted or epoch-changing fresh snapshot, and a fresh
+   * reconciled snapshot that rewinds the count.
    */
-  repoEventThrough: number;
+  notedRepoEvents: Range[];
   /**
    * `seen` as it stood when the ask in flight went out.
    *
@@ -478,6 +480,16 @@ const REFUSED_RETRY_MS = 2_000;
 const REPAIR_HELD_CAP = 256;
 
 /**
+ * How many noted repository-event spans one seat keeps before dropping the
+ * oldest.
+ *
+ * A bounded record only: a run that notes far past this many distinct events
+ * forgets its oldest spans, which at worst lets an ancient replay note once
+ * more rather than growing the list without limit.
+ */
+const NOTED_REPO_EVENTS_CAP = 256;
+
+/**
  * How many take lifecycles one stale seat holds before dropping the oldest.
  *
  * **Whole lifecycles, not frames.** A take is coalesced to its transitions
@@ -617,6 +629,37 @@ function noteRepositoryEvent(update: SessionUpdate, slot: SessionSlot): void {
       ),
     );
   }
+}
+
+/** Whether an update is a chat row carrying a repository event the strip notes. */
+function isRepositoryEvent(update: SessionUpdate): boolean {
+  const [name, payload] = variantOf(update);
+  if (name !== 'chat_appended') return false;
+  const msg = payload['msg'];
+  if (msg === null || typeof msg !== 'object') return false;
+  const held = msg as { type?: unknown; subtype?: unknown };
+  if (held.type !== 'system') return false;
+  return held.subtype === 'vcs_state_changed' || held.subtype === 'code_change_published';
+}
+
+/**
+ * Note a numbered repository event once per span in the current run.
+ *
+ * `from..to` is the frame's span; an overlapping span is a duplicate and is
+ * skipped without noting. Ordinary chat rows record nothing.
+ */
+function noteNumberedRepositoryEvent(
+  seat: Seat,
+  update: SessionUpdate,
+  from: number,
+  to: number,
+  slot: SessionSlot,
+): void {
+  if (!isRepositoryEvent(update)) return;
+  if (overlaps(seat.notedRepoEvents, from, to)) return;
+  coverRanges(seat.notedRepoEvents, { from, to });
+  while (seat.notedRepoEvents.length > NOTED_REPO_EVENTS_CAP) seat.notedRepoEvents.shift();
+  noteRepositoryEvent(update, slot);
 }
 
 /**
@@ -882,7 +925,7 @@ function createSeat(
     seen: 0,
     askedAt: 0,
     restartSeen: false,
-    repoEventThrough: 0,
+    notedRepoEvents: [],
     owed: [],
     repairHeld: [],
     end,
@@ -1156,7 +1199,6 @@ function createSeat(
       // run it belonged to has been answered for.
       if (adopted) {
         seat.restartSeen = false;
-        seat.repoEventThrough = Math.max(seat.repoEventThrough, seat.seen);
       }
       if (stale) {
         // **The takes and moments held while the record was stale replay
@@ -1523,7 +1565,7 @@ function createSeat(
     seat.owed.length = 0;
     for (const frame of waiting) {
       seat.lastSeq = Math.max(seat.lastSeq, frame.seq + frame.span - 1);
-      draw(frame.update, { reach: frame.seq + frame.span - 1 });
+      draw(frame.update, { seq: frame.seq, reach: frame.seq + frame.span - 1 });
     }
   }
 
@@ -1548,7 +1590,7 @@ function createSeat(
     seat.repairHeld = inside;
     for (const frame of above.sort((a, b) => a.seq - b.seq)) {
       seat.lastSeq = Math.max(seat.lastSeq, frame.seq + frame.span - 1);
-      draw(frame.update, { reach: frame.seq + frame.span - 1 });
+      draw(frame.update, { seq: frame.seq, reach: frame.seq + frame.span - 1 });
     }
   }
 
@@ -1615,20 +1657,18 @@ function createSeat(
    *
    * Nothing reaches a seat whose first read has not landed: the read answers
    * the frames to come as well, and drawing before it would double every row
-   * it carries. A numbered frame also obeys the repository watermark: a
-   * repair for an event already noted while stale must not note it again, so
-   * only a number above `repoEventThrough` reaches the strip.
+   * it carries. A numbered repository event is noted through the seat's
+   * `notedRepoEvents` spans: a range overlapping one already noted in this
+   * run is a duplicate and notes nothing, while ordinary chat rows record
+   * nothing at all.
    */
-  function draw(update: SessionUpdate, numbered?: { reach: number }): void {
+  function draw(update: SessionUpdate, numbered?: { seq: number; reach: number }): void {
     if (seat.wire === null || seat.wireStale) return;
     if (held !== null) {
       if (numbered === undefined) {
         noteRepositoryEvent(update, held);
-      } else if (variantOf(update)[0] === 'chat_appended') {
-        if (numbered.reach > seat.repoEventThrough) {
-          seat.repoEventThrough = numbered.reach;
-          noteRepositoryEvent(update, held);
-        }
+      } else {
+        noteNumberedRepositoryEvent(seat, update, numbered.seq, numbered.reach, held);
       }
     }
     const next = applyUpdate(seat.wire, update);
@@ -1760,7 +1800,7 @@ function createSeat(
         seat.restartSeen = false;
         // A read in flight when the seal lands answers for the run it ended.
         if (seat.asking) seat.answerSpansReset = true;
-        seat.repoEventThrough = 0;
+        seat.notedRepoEvents.length = 0;
         seat.floor = null;
         seat.rangeAskBaseline = baseRangeAsks();
         // Frames held under the old run are not the restarted one's to draw.
@@ -1813,9 +1853,10 @@ function createSeat(
     // fanout independently, so nothing is dropped for them. Only
     // non-record-backed moments (`mcp_operation_error`) and variants this
     // client does not know are held for replay in `publish` (rule 25).
-    // A numbered frozen `chat_appended` notes the repository strip at most
-    // once, through the per-seat `repoEventThrough` watermark. Replacement
-    // frames were handled above.
+    // A numbered frozen `chat_appended` carrying a repository event notes
+    // the strip at most once per range, through the seat's `notedRepoEvents`
+    // spans; ordinary chat rows record nothing. Replacement frames were
+    // handled above.
     const seq = typeof frame.seq === 'number' ? frame.seq : null;
     if (seat.wireStale) {
       if (name !== null && RECORD_BACKED.has(name)) {
@@ -1824,11 +1865,7 @@ function createSeat(
             noteRepositoryEvent(frame.update, held);
           } else {
             const eventSpan = typeof frame.span === 'number' && frame.span > 0 ? frame.span : 1;
-            const reach = seq + eventSpan - 1;
-            if (reach > seat.repoEventThrough) {
-              seat.repoEventThrough = reach;
-              noteRepositoryEvent(frame.update, held);
-            }
+            noteNumberedRepositoryEvent(seat, frame.update, seq, seq + eventSpan - 1, held);
           }
         }
         return;
@@ -1879,7 +1916,7 @@ function createSeat(
         // Nothing is coming, so nothing waits: this frame draws unordered,
         // the fallback a closed socket has always had.
         seat.lastSeq = Math.max(seat.lastSeq, reach);
-        draw(frame.update, { reach });
+        draw(frame.update, { seq, reach });
         drain();
         return;
       }
@@ -1900,7 +1937,7 @@ function createSeat(
       }
       seat.lastSeq = Math.max(seat.lastSeq, reach);
       fillRanges(seat.owed, seq, reach);
-      draw(frame.update, { reach });
+      draw(frame.update, { seq, reach });
       drain();
       return;
     }
@@ -1998,10 +2035,9 @@ function createSeat(
           // The anchor is the baseline the next answer is judged against:
           // frames before it are not news the answer was outrun by.
           seat.askedAt = seat.seen;
-          // A restart re-baselines the repository watermark to the new run;
-          // a continuing run keeps any higher number already noted.
-          seat.repoEventThrough =
-            changed || lowered ? seat.seen : Math.max(seat.repoEventThrough, seat.seen);
+          // A restart starts the noted repository events fresh; a continuing
+          // anchor keeps the spans already noted in this run.
+          if (changed || lowered) seat.notedRepoEvents.length = 0;
           break;
         }
         return;
@@ -2163,14 +2199,25 @@ function createSeat(
           // between snapshots) is marked `restarted`. A restarted snapshot
           // the frames outran since the ask or the anchor is stale and falls
           // through to the stale-answer handling below.
-          const restart = message.restarted === true || reach.epoch !== seat.epoch;
-          if (restart) clearHeld();
+          const previousLastSeq = seat.lastSeq;
+          const nextLastSeq = reach.seq === null ? 0 : reach.seq - 1;
+          // **A fresh snapshot that restarts the run or changes the epoch is
+          // a new run, and so is a reconciled catch-up that rewinds the
+          // count.** The run's held frames and noted repository events belong
+          // to the run it replaced.
+          const restart =
+            message.restarted === true ||
+            reach.epoch !== seat.epoch ||
+            (reach.seq !== null && nextLastSeq < previousLastSeq);
+          if (restart) {
+            clearHeld();
+            seat.notedRepoEvents.length = 0;
+          }
           seat.restartSeen = false;
           seat.epoch = reach.epoch;
-          seat.lastSeq = reach.seq === null ? 0 : reach.seq - 1;
+          seat.lastSeq = nextLastSeq;
           seat.seen = seat.lastSeq;
           seat.askedAt = seat.seen;
-          seat.repoEventThrough = restart ? seat.seen : Math.max(seat.repoEventThrough, seat.seen);
           seat.floor = reach.seq;
           seat.rangeAskBaseline = baseRangeAsks();
           seat.owed.length = 0;
@@ -2226,7 +2273,6 @@ function createSeat(
             }
             seat.restartSeen = false;
             seat.askedAt = seat.seen;
-            seat.repoEventThrough = Math.max(seat.repoEventThrough, seat.seen);
             seat.rangeAskBaseline = baseRangeAsks();
             seat.owed.length = 0;
             seat.repairHeld.length = 0;
@@ -2245,7 +2291,7 @@ function createSeat(
           seat.lastSeq = reach.seq === null ? 0 : reach.seq - 1;
           seat.seen = seat.lastSeq;
           seat.askedAt = seat.seen;
-          seat.repoEventThrough = seat.seen;
+          seat.notedRepoEvents.length = 0;
           seat.floor = null;
           seat.rangeAskBaseline = baseRangeAsks();
           // Old-epoch holds and holes answer for a stream that is gone.
@@ -2314,7 +2360,6 @@ function createSeat(
         }
         seat.restartSeen = false;
         seat.askedAt = seat.seen;
-        seat.repoEventThrough = Math.max(seat.repoEventThrough, seat.seen);
         answeredRead();
         return;
       }
