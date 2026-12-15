@@ -2263,13 +2263,14 @@ pub enum SessionUpdate {
     /// composer resets on its own generation only.
     ///
     /// `initiator` names the connection the take belongs to, as its
-    /// `dictate_stream` carried it: every `Dictate*` update about a take
-    /// goes to that connection alone, so no other subscriber draws its
-    /// meter, its phases or its words. `None` is this process's own
-    /// take.
+    /// `dictate_stream` carried it: every take frame about it goes to that
+    /// connection alone, so no other subscriber draws its meter, its phases
+    /// or its words. `None` is this process's own take.
     ///
-    /// **The family rides the connection's `dictate` subject, not `key`'s
-    /// seat.** `key` names the seat the take records for - its landed words
+    /// **The take family (`DictateStarted`, `DictateLevel`,
+    /// `DictateTranscribing`, `DictateProgress`, `DictateEnded`) rides the
+    /// connection's `dictate` subject, not `key`'s seat.** `key` names the
+    /// seat the take records for - its landed words
     /// are that seat's conversation - but the frames cross on one
     /// subscription per client, taken when it opens, and the connection's
     /// writer serves them ahead of the seat's bulk. A seat subscription does
@@ -2561,12 +2562,20 @@ impl SessionUpdate {
     /// The initiator a take's frame is gated on, or `None` for any other
     /// update.
     ///
-    /// **The `Dictate*` family is named once, here.** Every `Dictate*`
-    /// variant rides the connection's `dictate` subject rather than a seat's,
-    /// and every reader that has to tell them apart asks this: the routing
-    /// classification (`is_take`) and the per-connection gate that keeps one
-    /// client's take off another's connection. A variant added to the family
-    /// is therefore routed and gated by one edit. Which seat-bearing frames
+    /// **The take family is named once, here**: `DictateStarted`,
+    /// `DictateLevel`, `DictateTranscribing`, `DictateProgress` and
+    /// `DictateEnded`. These five alone ride the connection's `dictate`
+    /// subject (`Subject::Dictate`) and are unsequenced, and every reader
+    /// that has to tell them apart asks this: the routing classification
+    /// (`is_take`) and the per-connection gate that keeps one client's take
+    /// off another's connection. A variant added to the family is therefore
+    /// routed and gated by one edit.
+    ///
+    /// **Not every `Dictate*` variant is a take.** `DictateOverrides` is
+    /// slot-bearing: it stays on `Subject::Session`, is numbered on the
+    /// seat's counter and can be ringed. `DictateAvailability` and
+    /// `DictateModelsChanged` ride `Subject::DictateModels` and are
+    /// unnumbered only because they name no seat. Which seat-bearing frames
     /// the fanout leaves unnumbered is [`Self::is_unsequenced`]'s list, not
     /// this family's - a frame can be unsequenced without being a take. The
     /// one remaining spelling is [`Self::slot`], which must name every
@@ -2597,8 +2606,9 @@ impl SessionUpdate {
     }
 
     /// Whether the frame is a seat-bearing frame outside a seat's numbered
-    /// record stream: the `Dictate*` take family (which rides the
-    /// connection's `dictate` subject) and `VoiceAudio` (which rides the
+    /// record stream: the take family (`DictateStarted`, `DictateLevel`,
+    /// `DictateTranscribing`, `DictateProgress`, `DictateEnded`, which rides
+    /// the connection's `dictate` subject) and `VoiceAudio` (which rides the
     /// seat's subject).
     ///
     /// **A slotless update is not this predicate's.** `ServiceStatus`,
@@ -2609,7 +2619,7 @@ impl SessionUpdate {
     /// **The numbering list for seat-bearing frames is named once, here.** A
     /// new seat-bearing unsequenced frame is added to this predicate, not to
     /// [`Self::take_initiator`] unless it belongs to a take; that method owns
-    /// the `Dictate*` family and the routing, this one owns the seat-bearing
+    /// the take family and the routing, this one owns the seat-bearing
     /// frames the fanout leaves unnumbered.
     ///
     /// **An unsequenced frame never consumes a seat number and never enters

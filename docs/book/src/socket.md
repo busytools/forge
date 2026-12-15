@@ -684,8 +684,11 @@ schedule registered without one. The same field rides the session snapshot's
 **`seat_range {slot, epoch, from, to}`** - the frames a seat's stream emitted
 between two numbers, for a client that read a gap in them. Every numbered
 frame the workspace emits for a seat is numbered on that seat's own counter
-(the `voice_audio` clip and the `dictate_*` take family are unsequenced and
-carry no seat number), so a client that reads 5 and then 7 knows exactly one
+(the `voice_audio` clip and the five take frames - `dictate_started`,
+`dictate_level`, `dictate_transcribing`, `dictate_progress` and
+`dictate_ended`, the take family below - are unsequenced and carry no seat
+number; `dictate_overrides` is a seat frame and is numbered like the rest), so
+a client that reads 5 and then 7 knows exactly one
 frame went missing; the seat's `header.seq` says where the stream stands and
 the occupant's session id beside it is the epoch those numbers belong to. The
 answer is `seat_frames`, and a range the seat's own window no longer holds is
@@ -979,10 +982,12 @@ record's notice, and another page places nothing. A server-side take
 records from forge's machine, and its axes are the session's stored
 overrides.
 
-**A take belongs to the connection that started it.** Every `dictate_*`
-update about it - the start, the levels, the phases, the end - goes back to
-that connection alone: no other subscriber to the seat draws its meter, its
-phases or its words, and the seat's record carries no take at all. A second
+**A take belongs to the connection that started it.** Every take frame
+about it - `dictate_started`, `dictate_level`, `dictate_transcribing`,
+`dictate_progress` and `dictate_ended`, the start, the levels, the phases
+and the end - goes back to that connection alone: no other subscriber to
+the seat draws its meter, its phases or its words, and the seat's record
+carries no take at all. A second
 `dictate_stream` for a seat whose take is live is refused with a sentence
 naming the reason, and only the refused connection hears it. A connection
 that goes away drops a take still CAPTURING - its audio feed went with the
@@ -997,7 +1002,7 @@ document and share pages a re-hand for a box the page no longer holds is
 dropped rather than placed in another box; the composer is the exception,
 and re-places its own carried landing after a remount. **The landing proof
 is spent by a send.** The composer keeps the seat's landed take number -
-the take's `generation`, which every `dictate_*` frame for that take and
+the take's `generation`, which every take frame for that take and
 the record's notice carry, and which an older server omits - in its own
 storage (the webview's, on the app): one entry per seat for the landing
 it has taken, and a separate one for a take still in flight, so a later
@@ -1048,8 +1053,9 @@ rather than as the reader's turn.
 seat's speech, mono 16-bit samples at `sample_rate`. Clips arrive in `seq`
 order, numbered per seat in render order; the inner `seq` orders the clips
 only, and the update carrying a clip rides the seat's stream unnumbered
-(`seq: null`, `span: 1`). The `dictate_*` take family is unnumbered too, on
-the connection's `dictate` subject rather than the seat's. Every connection
+(`seq: null`, `span: 1`). The five take frames are unnumbered too, on
+the connection's `dictate` subject rather than the seat's; `dictate_overrides`
+is numbered like any other seat frame. Every connection
 subscribed to that seat receives the clips, and a client plays them only
 while its own voice is on. **`voice_mode_state {key, listeners}`** carries how many clients
 have voice on for that seat, so a control shows the room rather than only
@@ -1172,7 +1178,9 @@ of prose on either side.
 
   **`seq` and `span` are the frame's place in its seat's own sequence.**
   Every numbered frame the workspace emits for a seat is numbered on that
-  seat's counter (the `voice_audio` clip and the `dictate_*` take family are
+  seat's counter (the `voice_audio` clip and the five take frames -
+  `dictate_started`, `dictate_level`, `dictate_transcribing`,
+  `dictate_progress` and `dictate_ended` - are
   the unsequenced exceptions named below), and the number is what lets a
   client see what it missed: a client that reads 5 and then 7 knows exactly
   one frame went missing and asks for it (`seat_range`), where a snapshot's
@@ -1180,9 +1188,13 @@ of prose on either side.
   frame's OLDEST update was minted under and `span` how many of the seat's
   numbers it stands for - 1 for a frame that is one update, and n for a run
   of token appends the batch folded into the one frame they draw as. **`seq`
-  is `null` for a frame belonging to no seat, for a take's frame, and for a
-  `voice_audio` clip.** The `dictate_*` take family rides the connection's
-  `dictate` subject and is never numbered on the seat it names. A
+  is `null` for a frame belonging to no seat, for a take frame, and for a
+  `voice_audio` clip.** The take family rides the connection's
+  `dictate` subject and is never numbered on the seat it names.
+  `dictate_overrides` is not a take frame: it names a seat, rides that
+  seat's subject, carries a seat `seq` and can be ringed.
+  `dictate_availability` and `dictate_models_changed` name no seat, ride
+  `dictate_models` and are unnumbered for that reason. A
   `voice_audio` clip rides the seat's own subject, but its order is its own
   inner clip `seq` rather than the seat's counter: its update crosses with
   `seq: null` and `span: 1`, consumes no seat number and never enters the
@@ -1369,7 +1381,7 @@ conversation, and what the composer is doing.
 | Field                         | What it is                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `slot`                        | The seat itself.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `header`                      | The occupant's session id - the one a copy control hands out, and `null` when there is no occupant to name (nothing started, nothing connected yet, or one dropped after a sign-in or a failed connection) - the resolved model and the catalogue a picker draws from, the non-default engine the seat's last launch resolved - `cli` when the seat runs the CLI - and `null` for the built-in engine or when the seat holds no launch record (the seat's own last launch, never the project's configured engine, written when a launch stamps it), the effort level, the permission mode, context usage, asked for on the reads that encode a subject when the seat has none, again when a turn finishes on a seat a page shows, and again when a compaction settles, a page or not (the socket issues the ask whether or not an agent is behind the seat, so where there is none it is refused and nothing reaches the CLI; the answer lands as a `context_usage_snapshot` update only where there is one) and whether a turn is in flight. `seq` is the number the seat's next numbered frame will carry (the `voice_audio` clip and the `dictate_*` take family are unsequenced and do not advance it), and the occupant's session id beside it is the epoch that number belongs to: a client that attaches mid-stream reads where the stream stands, so the numbered frames it hears from here continue the count it holds rather than looking like a gap.                                                   |
+| `header`                      | The occupant's session id - the one a copy control hands out, and `null` when there is no occupant to name (nothing started, nothing connected yet, or one dropped after a sign-in or a failed connection) - the resolved model and the catalogue a picker draws from, the non-default engine the seat's last launch resolved - `cli` when the seat runs the CLI - and `null` for the built-in engine or when the seat holds no launch record (the seat's own last launch, never the project's configured engine, written when a launch stamps it), the effort level, the permission mode, context usage, asked for on the reads that encode a subject when the seat has none, again when a turn finishes on a seat a page shows, and again when a compaction settles, a page or not (the socket issues the ask whether or not an agent is behind the seat, so where there is none it is refused and nothing reaches the CLI; the answer lands as a `context_usage_snapshot` update only where there is one) and whether a turn is in flight. `seq` is the number the seat's next numbered frame will carry (the `voice_audio` clip and the five take frames `dictate_started`, `dictate_level`, `dictate_transcribing`, `dictate_progress` and `dictate_ended` are unsequenced and do not advance it; `dictate_overrides` is a numbered seat frame and does), and the occupant's session id beside it is the epoch that number belongs to: a client that attaches mid-stream reads where the stream stands, so the numbered frames it hears from here continue the count it holds rather than looking like a gap.                                                   |
 | `conversation`                | The NEWEST turns, in order, with the compaction count and the cursor above them (`cursor`, the same handle a `more` answers with) - up to twenty of them, the same page a `more` answers with, so a client seeds its conversation from this answer and asks for what is above it rather than for the page again. A fired prompt's frame in a turn's `messages` carries its own `cron` block, the schedule the dispatch recorded. **An older server's record omits `cursor`**: the page still seeds, and the client asks for the newest page rather than reading the history above as the end - a `more` answer names the window's floor, and the field is additive, so a client never refuses a snapshot that lacks it. (Fewer than twenty when the held window's 64 MiB byte ceiling has dropped messages off its front, or when `[server] first_frame_cap_kb` holds the page below that many turns: the newest are kept, a turn over the budget is served in pieces of its own, and the front of what it keeps is where the walk below the floor begins.) Each turn carries `key` and `messages`, the frames the turn ran as. The live `update` stream carries those too, and both paths fold thinking-token appends into ONE frame per dispatch carrying the summed `estimated_tokens_delta` - the stream by its flush, a page by the frames it serves (a piece of an over-budget turn folds its own counters and no others) - except the whole leading run of counters when the piece opens on one (the window's front cut can land inside a running turn, and a budget cut can too; a client pairs such a page with the copy it holds by the run's own stamps, so the run is served as itself). A page's frame adds `folded_from` and `folded_frames`: the range's first stamp and how many frames the one stands for, so a client landing it knows which counters the frame already covers. **A page also serves only the latest copy of each frame a turn repeats** - a call's `tool_progress` heartbeats, a hook run's progress, a sub-agent task's progress - and one handshake, status line, background-task list, command list and VCS state per page. Each of those draws no row of its own on either path, and its latest copy says everything the earlier ones did, so the page's fold pays for them once: the Playground orchestrator seat's open turn measured 1,669 counter frames and 65 progress ticks among 1,934 frames of one turn. **A workflow's `task_progress` tick is exempt and served every time**, because the chat fold draws each tick's phase tree as its own row and the read and the live path must show the same rows; every lifecycle frame (`task_started`, `task_updated`, `task_notification`, the hook pair) is served every time for the same reason. The `tool_progress` heartbeat is the one stated asymmetry: its live row is the fold's provisional fallback rather than a face, and a beat is an elapsed-time snapshot, so a page shows the last beat where a live reader sees each - the live stream still crosses every one. The two differ elsewhere: a forged frame carries the id its prompt or delivery was minted under, which is the id the read's copy of the same row carries - the two pair on it - while a frame the CLI sent carries the CLI's own. A page differs the other way as well - it carries an ending for a backgrounded task's call as a frame of its own, which the stream never sends - so read these as the ones this row states rather than as the whole list. **Every path to a client carries the same bound on a frame's structured record**: a `tool_use_result` over `[server] tool_record_cap_kb` is reduced to the keys a client draws (a mutation's patch and outside-edit mark, a question's answers and notes), and arrives as a `{omitted, bytes}` marker only when that reduction is still over the cap. The transcript keeps the record whole. |
 | `work`                        | The working tree as state: branch, how much changed, and whether git runs here.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `git`                         | The tree behind the row's depth: `default_branch` (which branch the tree is measured against), `worktree` (the uncommitted files, each with its path, added and removed counts and its `status` - `modified` / `added` / `deleted` / `renamed` / `copied` / `typechange` / `unmerged` / `untracked`) and `ahead` (the branch's `commit_count`, the chain itself - each commit a short `sha`, `subject`, its own `stats` and the instant it was committed in unix seconds - and the range's own `stats`) all come from one scan, and `base` is what the last read that measured it found for the base `ahead` is read against - `local`, `current` or `unverified` from this server, `behind` as a value a client still draws, `null` until a read has measured one. A scan only kicks a refresh for a remote-tracking default and never waits for it, so `base` is what the last completed refresh measured - a watch pass's kick, or a review page's own read (the one that waits when the seat has no session) - and `local` arrives from a review read's own probe of a base with no remote-tracking ref; `base` may be older than the scan beside it, because it is carried across scans that do not refresh. Beside it sits `base_error` - git's own first line for a refresh that could not run, `null` when it ran or no measurement has landed - carried with the state so a page that hears the row names the reason rather than only that the base could not be checked. Every `stats` block carries the full totals and the busiest files up to the scan's cap of seven, each classified with the same statuses the uncommitted layer speaks; the chain is capped at the scan's walk. `null` layers are nothing to state - a clean tree, an unscanned one - and it moves with `work_changed` frames like the row above it. **`base` is what makes a base-only move news**: an upstream advance the branch does not contain moves `origin/main` while the branch's own count and chain stay exactly as they were, so that field is the one that changes. **A completed check is itself news**: a refresh that landed after the row was taken is pushed on the seat's next watch pass whenever its state or its `base_error` differs from what the row already states, because a page that drew the base unchecked is waiting for that check; a check that found exactly the same thing again is not news. |
@@ -1529,11 +1541,13 @@ one on screen.
 belongs to the connection rather than to a seat: a client takes it when the
 socket opens and re-takes it after a reconnect, and every take that
 connection starts rides it. It has no read state - the snapshot answer
-carries `null` - and it hears the `Dictate*` family and nothing else:
+carries `null` - and it hears the take family and nothing else:
 `dictate_started`, `dictate_level`, `dictate_transcribing`,
-`dictate_progress` and `dictate_ended`.
+`dictate_progress` and `dictate_ended`. `dictate_overrides` is not a take
+frame and stays on the seat's subject; `dictate_availability` and
+`dictate_models_changed` ride `dictate_models`.
 
-The family used to ride the seat's subscription and no longer does (protocol
+The take family used to ride the seat's subscription and no longer does (protocol
 34): a take's frames are written ahead of the seat's bulk, so a heavy seat's
 snapshot or a run of seat frames cannot hold a take's meter or its end behind
 them. **A take never overtakes a seal**: a `Spawning`, `Connected` or

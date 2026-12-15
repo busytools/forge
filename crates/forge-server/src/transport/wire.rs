@@ -665,9 +665,12 @@ pub struct SessionHeaderWire {
     /// the numbered frames it hears from here continue the count it holds
     /// rather than looking like a gap. It is the successor - never 0, never
     /// the last number minted. The `voice_audio` clip is the one unsequenced
-    /// frame on the seat's stream and carries no seat number; the `Dictate*`
-    /// take family is unsequenced too, on the connection's `dictate` subject
-    /// and never a seat subscription.
+    /// frame on the seat's stream and carries no seat number; the five take
+    /// frames (`dictate_started`, `dictate_level`, `dictate_transcribing`,
+    /// `dictate_progress`, `dictate_ended`) are unsequenced too, on the
+    /// connection's `dictate` subject and never a seat subscription.
+    /// `dictate_overrides` is a seat frame and takes a seat number like any
+    /// other.
     pub seq: u64,
     pub model: Option<Value>,
     pub effort: Value,

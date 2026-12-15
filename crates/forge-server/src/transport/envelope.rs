@@ -83,8 +83,11 @@ pub enum Subject {
     /// dictate subscription does not, because a take belongs to the
     /// connection rather than to the seat it records for. It carries no read
     /// state - a subscribe is answered with a `null` snapshot - and hears
-    /// only the `Dictate*` family, still gated on the take's initiator so a
-    /// second client cannot hear a take it did not start.
+    /// only the five take frames (`DictateStarted`, `DictateLevel`,
+    /// `DictateTranscribing`, `DictateProgress`, `DictateEnded`), still gated
+    /// on the take's initiator so a second client cannot hear a take it did
+    /// not start. `DictateOverrides` stays on the seat's subject, and
+    /// `DictateAvailability` and `DictateModelsChanged` ride `DictateModels`.
     ///
     /// It exists so a take's phases do not queue behind a seat's bulk: the
     /// connection's writer serves this subject's frames ahead of seat frames,
@@ -177,14 +180,16 @@ impl Subject {
             // scan, and a transcript's tokens moving is not an update any
             // variant announces.
             Self::Archived | Self::Usage => false,
-            // **A take is not the seat's.** The `Dictate*` family names the
-            // seat it records for, so the slot test alone would keep carrying
-            // it here; it belongs to the connection's dictate subscription,
-            // where the take can be served ahead of the seat's bulk.
+            // **A take is not the seat's.** The take family (`DictateStarted`,
+            // `DictateLevel`, `DictateTranscribing`, `DictateProgress`,
+            // `DictateEnded`) names the seat it records for, so the slot test
+            // alone would keep carrying it here; it belongs to the
+            // connection's dictate subscription, where the take can be served
+            // ahead of the seat's bulk. `DictateOverrides` is not a take frame
+            // and stays on the seat.
             Self::Session(seat) => update.slot() == Some(seat) && !is_dictate(update),
-            // The whole `Dictate*` family, gated on its initiator by the
-            // connection's own routing: another client's take is not this
-            // subscription's.
+            // The take family, gated on its initiator by the connection's own
+            // routing: another client's take is not this subscription's.
             Self::Dictate => is_dictate(update),
             // The check's own landing, and the load's signal: a page open
             // during a first 3 GB download hears models finished loading
@@ -627,7 +632,7 @@ pub enum ServerMessage {
     Update {
         update: Box<SessionUpdate>,
         /// The number the frame's oldest update was minted under, `None` for
-        /// a frame belonging to no seat, for a take's frame, and for a
+        /// a frame belonging to no seat, for a take frame, and for a
         /// `VoiceAudio` clip.
         ///
         /// **A client reads the numbers to see what it missed.** Every
@@ -635,12 +640,22 @@ pub enum ServerMessage {
         /// seat's counter, so a client that reads 5 and then 7 knows exactly
         /// one frame went missing and asks the seat for it (`seat_range`);
         /// the snapshot's `header.seq` says where a fresh reader joins. The
-        /// unsequenced frames are the `voice_audio` clip and the `dictate_*`
-        /// take family, described below.
+        /// unsequenced seat-bearing frames are the `voice_audio` clip and the
+        /// five take frames, whose wire names are `dictate_started`,
+        /// `dictate_level`, `dictate_transcribing`, `dictate_progress` and
+        /// `dictate_ended` - not every `dictate_*` frame: `dictate_overrides`
+        /// carries a seat `key` and a seat `seq`, while `dictate_availability`
+        /// and `dictate_models_changed` name no seat at all.
         ///
-        /// **A take names a seat and is still `None`.** The `Dictate*` family
-        /// rides the connection's `dictate` subject rather than the seat's,
-        /// so it is never numbered and never enters the seat's ring.
+        /// **A take frame names a seat and is still `None`.** The take family
+        /// (`DictateStarted`, `DictateLevel`, `DictateTranscribing`,
+        /// `DictateProgress`, `DictateEnded`) rides the connection's `dictate`
+        /// subject rather than the seat's, so it is never numbered and never
+        /// enters the seat's ring. `DictateOverrides` is not a take frame: it
+        /// names a seat, stays on `Subject::Session`, is numbered on the
+        /// seat's counter and can be ringed. `DictateAvailability` and
+        /// `DictateModelsChanged` ride `Subject::DictateModels` and are
+        /// unnumbered only because they name no seat.
         ///
         /// **A voice clip names its seat and is still `None`.** It rides the
         /// seat's own subject, but its order is its own inner clip `seq`, so
