@@ -589,6 +589,24 @@ describe('the stream gate', () => {
     expect(asked, 'nothing is sequenced, nothing is asked').toEqual([]);
   });
 
+  it('a refusal voids the old ask marks so the next snapshot anchors freely', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    gate.askSent(ORCHESTRATOR);
+    const refusal = {
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed",
+      seat: ORCHESTRATOR,
+    } as unknown as ServerMessage;
+    gate.inbound(refusal);
+    gate.inbound(snap('occ', 8));
+    expect(gate.inbound(update(8)), 'the fresh snapshot anchored the seat at 8').toHaveLength(1);
+    expect(gate.inbound(update(10)), 'the frame above the anchored count is held').toHaveLength(0);
+    expect(asked, 'the old ask mark made the snapshot anchor at one').toEqual([{ from: 9, to: 9 }]);
+  });
+
   it('a seat_range refusal leaves the seat unanchored until a snapshot', () => {
     const { gate, asked } = aGate();
     gate.inbound(snap('occ', 1));

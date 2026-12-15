@@ -245,10 +245,7 @@ export class StreamGate {
         if (!this.deps.follows(subject.session)) return [message];
         const key = subjectKey({ session: subject.session });
         const state = stateOf(this.streams, key);
-        // **The snapshot is the anchor.** It is the one message that says
-        // where this seat's stream stands for THIS connection, so a seat is
-        // sequenced only once one has landed for it.
-        state.anchored = true;
+        const wasAnchored = state.anchored;
         const header = (message.data as { header?: { session_id?: unknown; seq?: unknown } } | null)
           ?.header;
         const occupant = typeof header?.session_id === 'string' ? header.session_id : null;
@@ -285,11 +282,12 @@ export class StreamGate {
           // the ask went out: its low answer is refused, and its frames read
           // as already drawn.
           //
-          // **An answer with no ask behind it is the first anchor**, and the
-          // one case that adopts unjudged: nothing here has drawn a number
-          // for it to contradict.
+          // **An unanchored seat, or an answer with no ask behind it, adopts
+          // unjudged**: nothing here has drawn a number for it to contradict.
           const judged =
-            mark === undefined || (mark.generation === askedIn && mark.frames === state.framesSeen);
+            !wasAnchored ||
+            mark === undefined ||
+            (mark.generation === askedIn && mark.frames === state.framesSeen);
           const behindAnchor =
             mark === undefined && state.floor !== null && header.seq < state.floor;
           if (judged && !behindAnchor) {
@@ -297,6 +295,11 @@ export class StreamGate {
             state.seenThrough = header.seq - 1;
           }
         }
+        // **The snapshot is the anchor**, set only after the adoption or
+        // wipe decision above: an answer refused by its ask mark must not
+        // leave the seat anchored at expecting 1, which would open a phantom
+        // 1..seq-1 ask on the next frame.
+        state.anchored = true;
         return [message];
       }
       case 'update': {
@@ -431,6 +434,9 @@ export class StreamGate {
             // it** - expecting a fresh run from 1 would open a phantom
             // 1..seq-1 ask on the first frame before that answer lands.
             this.clear(state);
+            // Marks from before the refusal belong to the refused epoch and
+            // are void; the next snapshot is the first anchor of the new one.
+            state.askedAt.length = 0;
             state.anchored = false;
             state.expecting = 1;
             state.seenThrough = 0;
