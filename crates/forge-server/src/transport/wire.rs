@@ -6585,6 +6585,85 @@ mod tests {
         assert_eq!(keys, expected, "the patch carries exactly the seat patch fields");
     }
 
+    /// **A seat patch skips the record-open side effects.** Opening the full
+    /// record asks the agent for context usage and an MCP snapshot when the
+    /// seat reports none, marks the record read for the held watch, and reads
+    /// the file index; the patch encode does none of those.
+    #[tokio::test]
+    async fn a_seat_patch_leaves_the_record_open_side_effects_untaken() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        fleet.start("TestOrg", "proj").expect("the project starts");
+        let mut commands = fleet.install_agent("TestOrg", "proj", "orchestrator");
+        fleet.seed_view_facts(
+            &fixture_seat(),
+            ViewFacts {
+                session_id: Some(forge_primitives::SessionId::new("d4f70669-1f2a")),
+                ..ViewFacts::default()
+            },
+        );
+        let state = TransportState {
+            surface: fleet.surface(),
+            work: Arc::new(WorkCache::new()),
+            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
+            live: Mutex::new(crate::live::Live::new()),
+            conversation_reads: TransportState::reads_for(fleet.workspace()),
+            uploads: TransportState::no_uploads(),
+            settings: crate::transport::settings_channel(),
+            browser_host: None,
+            heartbeat: Heartbeat::default(),
+        };
+        let workspace = fleet.workspace();
+        state.surface.hold_seat(&fixture_seat());
+        let pass = workspace
+            .watch_pass_done_for_test(&fixture_seat())
+            .expect("the held seat's watch");
+
+        let _ = encode_seat_patch(&state, &fixture_seat()).await.expect("patch");
+
+        assert!(
+            commands.try_recv().is_err(),
+            "the patch encode asked the agent for context usage or an MCP snapshot",
+        );
+        assert!(
+            state.surface.file_index(&fixture_seat()).is_none(),
+            "the patch encode walked the file index",
+        );
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(250), pass.notified())
+                .await
+                .is_err(),
+            "the patch encode marked the record read and started the held watch's first pass",
+        );
+
+        // Positive control: the full record encode takes every one of them.
+        let _ =
+            encode_subject(&state, &Subject::Session(fixture_seat())).await.expect("encode");
+        let mut asked = Vec::new();
+        while let Ok(command) = commands.try_recv() {
+            asked.push(command);
+        }
+        assert!(
+            asked
+                .iter()
+                .any(|command| matches!(command, forge_primitives::AgentCommand::GetContextUsage { .. })),
+            "the full record encode asks for context usage: {asked:?}",
+        );
+        assert!(
+            asked
+                .iter()
+                .any(|command| matches!(command, forge_primitives::AgentCommand::GetMcpSnapshot { .. })),
+            "and for an MCP snapshot: {asked:?}",
+        );
+        assert!(
+            state.surface.file_index(&fixture_seat()).is_some(),
+            "and walks and stores the file index",
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(10), pass.notified())
+            .await
+            .expect("the full record encode marks the record read and starts the watch's first pass");
+    }
+
     /// **A board that could not load its durable table refuses its read.**
     /// The in-memory set is empty while the rows are on disk; drawing a
     /// healthy empty board would tell the page there is no work when there
