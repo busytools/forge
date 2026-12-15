@@ -2462,7 +2462,7 @@ pub async fn encode_seat_patch(state: &TransportState, slot: &SessionSlot) -> Re
                     event_name = "tree_reviews_read_failed",
                     %error,
                     slot = %slot.display(),
-                    "the seat-tree review read did not finish; the record answers the failure",
+                    "the seat-tree review read did not finish; the patch carries the failure",
                 );
                 let why = "the seat tree's reviews could not be read".to_owned();
                 crate::surface::reviews::TreeReviewsView {
