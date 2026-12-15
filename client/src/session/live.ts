@@ -1880,18 +1880,25 @@ function createSeat(
           // seen, so the hole between was never asked for.
           //
           // **What an anchor clears and keeps.** `owed` and `repairHeld` are
-          // cleared; `asking` and `wanted` stay, since a read in flight is
-          // answered by the catch-up snapshot. An epoch change also clears
-          // `refusedEpoch`, and a record whose header occupant differs from
-          // the anchor's - a `null` anchor occupant included, and a previous
-          // occupant's record after an epoch change - is marked stale
-          // (`wireStale`) so new-epoch frames wait for the fresh record. A
-          // numbered seal resets the run separately in `applyFrame`.
+          // cleared, and held takes and moments are cleared on an epoch
+          // change or a lowering same-epoch anchor (a run restart); `asking`
+          // and `wanted` stay, since a read in flight is answered by the
+          // catch-up snapshot. An epoch change also clears `refusedEpoch`, and
+          // a record whose header occupant differs from the anchor's - a
+          // `null` anchor occupant included, and a previous occupant's record
+          // after an epoch change - is marked stale (`wireStale`) so
+          // new-epoch frames wait for the fresh record. A numbered seal resets
+          // the run separately in `applyFrame`.
           const changed = anchor.session_id !== seat.epoch;
-          if (changed) {
-            // A new epoch's refusals buy their own read.
-            seat.refusedEpoch = false;
-            // Held takes and moments belonged to the old occupant's run.
+          // A lowering same-epoch anchor is a run restart: the next owed
+          // number dropped at or below the newest one already applied.
+          const lowered = anchor.seq <= seat.lastSeq;
+          if (changed || lowered) {
+            if (changed) {
+              // A new epoch's refusals buy their own read.
+              seat.refusedEpoch = false;
+            }
+            // Held takes and moments belonged to the previous run.
             clearHeld();
           }
           // A record of another occupant - `null` included - is stale until

@@ -7590,6 +7590,46 @@ describe('the seat sequence', () => {
     page.stop();
   });
 
+  /**
+   * **A lowering same-epoch anchor is a run restart too.** Held takes and
+   * moments tagged with that same epoch belonged to the run that restarted,
+   * so they are cleared rather than replayed onto its fresh record.
+   */
+  it('drops held moments when a same-epoch lowering anchor restarts the run', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'A' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 10 }] });
+    page.land(
+      updateOf({
+        mcp_operation_error: {
+          key: ORCHESTRATOR,
+          error: { server_name: 'github', operation: 'mcp_status', message: 'pre-restart moment' },
+        },
+      }),
+    );
+    // The same epoch comes back lowered: a run restart, not a high-water mark.
+    page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 4 }] });
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'B' } },
+        { epoch: 'B', seq: 4 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.header.session_id, 'the fresh B record did not land').toBe('B');
+    expect(page.read().wire?.work.branch).toBe('B');
+    expect(page.read().wire?.mcp_operation_error, 'a pre-restart moment replayed').toBeNull();
+    page.stop();
+  });
+
   it('replays held page-only moments for a same-epoch stale fresh record', () => {
     const connection = drivable();
     const page = watch(connection);
