@@ -70,6 +70,11 @@ use crate::perf;
 use crate::records::{self, Records};
 use crate::socket::{Socket, SocketEvent, Status};
 
+/// The bridge's log target, kept at [`crate::DEBUG_LEVEL`]: its parked-page
+/// diagnostics ride this target, so [`crate::DEBUG_TARGETS`] keeps them
+/// readable in `forge.log`.
+pub(crate) const LOG_TARGET: &str = module_path!();
+
 /// How long a page's heartbeat stays fresh. Past it the webview is presumed
 /// parked - a suspended page's timers stop, so its heartbeat stops with them -
 /// and raw frames are counted rather than emitted. Bounds the backlog a park
