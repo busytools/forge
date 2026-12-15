@@ -694,14 +694,15 @@
    * holds - and the answer comes back as a `call_output` update this
    * conversation folds into the store the row reads.
    *
-   * The ask goes out only when `outputs.ask` grants it. The outstanding mark
-   * is cleared by `outputs.post` when the answer lands, by `outputs.release`
-   * when the send fails or throws, or when the ask is older than
-   * `ASK_STALE_MS`; the settle ask passes `final = true` and supersedes a
-   * pending mark.
+   * The ask goes out only when `outputs.ask` grants it. The outstanding grant
+   * is retired by `outputs.post` when the answer lands, removed by
+   * `outputs.release` when the send fails or throws, and an ask at or past
+   * `ASK_STALE_MS` is treated as stale and replaced by the next ask. The
+   * settle ask passes `final = true` and supersedes a fresh non-final tick
+   * ask (never a fresh final one).
    */
   function readOutput(callId: string, final = false): void {
-    readCallOutput(outputs, connection, seat, slot, callId, final);
+    readCallOutput(outputs, connection, slot, callId, final);
   }
   /**
    * Every seat's conversation, kept for the life of the connection.

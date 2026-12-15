@@ -414,14 +414,15 @@
    * the call still runs, and once when it settles.
    *
    * **A running call's file is there from launch** - the CLI streams the
-   * command's output to it and the path composes from the task id the launch
-   * frame carries, no prose read - so a row open on a run in flight follows
-   * the command as it writes. The settle ends the tick and asks once more,
-   * for the tail's final state: the tick's last answer is the file as it
-   * stood a moment before the end.
+   * command's output to it and the path composes from the launch frame's
+   * session and task ids and the seat's cwd slug, no prose read - so a row
+   * open on a run in flight follows the command as it writes. The settle ends
+   * the tick and asks once more, for the tail's final state: the tick's last
+   * answer is the file as it stood a moment before the end.
    *
-   * **The settle ask is final**: it supersedes a read the column still has
-   * outstanding, so a delayed tick cannot swallow the ending tail.
+   * **The settle ask is final**: it supersedes a fresh non-final read the
+   * column still has outstanding (never a fresh final one), so a delayed tick
+   * cannot swallow the ending tail.
    *
    * **Not once per re-fold.** The fold hands this row a NEW object on every
    * frame its turn appends, so an effect that depended on the call would ask
@@ -431,6 +432,11 @@
    * id asked in this open is remembered for the settled ask. Closing the row
    * forgets it, so a re-open asks again, which is what heals a file that went
    * away between visits.
+   *
+   * **The ask runs untracked.** The callback touches the outputs store's
+   * bookkeeping and the column's `readOutput` reads props, and an effect that
+   * tracked those reads would be invalidated by every posted answer, re-arming
+   * the tick at once and turning the one-second cadence into a poll per answer.
    */
   let asked: string | null = null;
 
@@ -441,14 +447,15 @@
     }
     if (!backgrounded || onreadoutput === null) return;
     const id = untrack(() => call.id);
+    const ask = onreadoutput;
     if (!running) {
       if (asked === id) return;
       asked = id;
-      onreadoutput(id, true);
+      untrack(() => ask(id, true));
       return;
     }
-    onreadoutput(id);
-    const tick = setInterval(() => onreadoutput(id), LIVE_TAIL_MS);
+    untrack(() => ask(id));
+    const tick = setInterval(() => untrack(() => ask(id)), LIVE_TAIL_MS);
     return () => clearInterval(tick);
   });
 
@@ -833,9 +840,10 @@
             <div class="sg-pr">the output file is gone</div>
           {:else if readback.kind === 'no_path'}
             {#if liveTail}
-              <!-- The path composes from the task id, so while the call runs
-                   an answer with nothing on it is a file the composition has
-                   not found yet - and the settled wording, no file was ever
+              <!-- The path composes from the launch frame's session and task
+                   ids and the seat's cwd slug, so while the call runs an
+                   answer with nothing on it is a file the composition has not
+                   found yet - and the settled wording, no file was ever
                    recorded, is a claim the row cannot make. -->
               <div class="sg-pr">the output has not appeared yet</div>
             {:else}

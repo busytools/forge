@@ -3,9 +3,13 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import Call from './Call.svelte';
+import { readCallOutput } from './call-read';
 import type { ToolLeaf } from './leaves';
 import { outputs } from './outputs.svelte';
 import Refold from './testing/call-refold.svelte';
+import { subjectKey } from '../protocol';
+import type { Connection } from '../socket';
+import type { SessionSlot } from '../wire/types';
 
 /** The live tail's cadence, pinned here as its value so a change to it is a red test. */
 const TICK_MS = 1000;
@@ -120,9 +124,10 @@ describe('the call row, mounted', () => {
 
   /**
    * **A running row reads on a tick.** The file the CLI streams a backgrounded
-   * call's output to is there from launch - its path is composed from the task
-   * id the launch frame carries - so while the row is open and the call still
-   * runs the ask repeats, and the box follows the command as it writes.
+   * call's output to is there from launch - its path composes from the launch
+   * frame's session and task ids and the seat's cwd slug - so while the row is
+   * open and the call still runs the ask repeats, and the box follows the
+   * command as it writes.
    *
    * The settle ends the tick, and asks once more for the tail's final state:
    * the last tick's answer is the file as it stood a moment before the end.
@@ -286,6 +291,55 @@ describe('the call row, mounted', () => {
       vi.advanceTimersByTime(TICK_MS * 5);
       expect(asked.length, 'nothing ticks after the row is gone').toBe(askedWhileMounted);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /**
+   * **A posted answer must not re-arm the tick.** The column's real callback
+   * touches the outputs store's ask bookkeeping, and an effect that tracked
+   * those reads would be invalidated by every answer posted - re-running the
+   * effect, asking again, and turning the one-second tick into a poll per
+   * answer. The ask runs untracked and the bookkeeping is a plain Map, so an
+   * answer leaves the tick's phase alone until its own second passes.
+   */
+  it('a posted answer does not re-dispatch the live tail until the tick', () => {
+    vi.useFakeTimers();
+    const slot: SessionSlot = { org: 'org', project: 'proj', label: 'seat' };
+    const seat = subjectKey({ session: slot });
+    const calls: unknown[] = [];
+    const connection: Pick<Connection, 'dispatch'> = {
+      dispatch: (command) => {
+        calls.push(command);
+        return Promise.resolve(null);
+      },
+    };
+    try {
+      const app = mount(Call, {
+        target: document.body,
+        props: {
+          k: 'f-wire',
+          call: { ...backgrounded, status: 'in_progress' as const },
+          open: true,
+          onreadoutput: (id: string, final?: boolean) => {
+            readCallOutput(outputs, connection, slot, id, final);
+          },
+        },
+      });
+      try {
+        flushSync();
+        expect(calls, 'the open asks once').toHaveLength(1);
+        outputs.post(seat, 'toolu_bgwatch', { kind: 'no_path' });
+        flushSync();
+        expect(calls, 'the posted answer asks nothing more before the tick').toHaveLength(1);
+        vi.advanceTimersByTime(TICK_MS);
+        flushSync();
+        expect(calls, 'the next tick asks again').toHaveLength(2);
+      } finally {
+        void unmount(app);
+      }
+    } finally {
+      outputs.clear(seat);
       vi.useRealTimers();
     }
   });
