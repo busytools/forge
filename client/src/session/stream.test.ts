@@ -70,7 +70,7 @@ function repaired(...seqs: number[]): ServerMessage {
 }
 
 function snap(
-  occupant: string,
+  occupant: string | null,
   seq: number,
   flags: { reconciled?: boolean; restarted?: boolean } = {},
 ): ServerMessage {
@@ -923,6 +923,28 @@ describe('the stream gate', () => {
     expect(gate.inbound(update(5)), 'the null anchor kept its count').toHaveLength(1);
     expect(gate.inbound(update(7)), 'a hole above the anchor is held').toHaveLength(0);
     expect(asked, 'the stale snapshot opened an ask').toEqual([{ from: 6, to: 6 }]);
+    expect(epochs, 'the ask carries the null epoch').toEqual([null]);
+  });
+
+  it('a null-epoch snapshot behind a named anchor keeps the anchor epoch', () => {
+    const { gate, asked, epochs } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    gate.inbound(anchors('occ', 6));
+    expect(gate.inbound(snap(null, 2)), 'the stale snapshot passes through').toHaveLength(1);
+    expect(gate.inbound(update(6)), 'the anchor kept its count and epoch').toHaveLength(1);
+    expect(gate.inbound(update(8)), 'a hole above the anchor is held').toHaveLength(0);
+    expect(asked, 'the null-epoch snapshot opened a phantom ask').toEqual([{ from: 7, to: 7 }]);
+    expect(epochs, 'the null-epoch snapshot reverted the epoch').toEqual(['occ']);
+  });
+
+  it('a null-epoch snapshot behind a null anchor floor is dropped', () => {
+    const { gate, asked, epochs } = aGate();
+    gate.inbound(anchors(null, 5));
+    expect(gate.inbound(snap(null, 2)), 'the below-floor snapshot passes through').toHaveLength(1);
+    expect(gate.inbound(update(5)), 'the anchor kept its count').toHaveLength(1);
+    expect(gate.inbound(update(7)), 'a hole above the anchor is held').toHaveLength(0);
+    expect(asked, 'the below-floor snapshot opened a phantom ask').toEqual([{ from: 6, to: 6 }]);
     expect(epochs, 'the ask carries the null epoch').toEqual([null]);
   });
 });

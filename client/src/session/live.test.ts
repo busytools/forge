@@ -6898,6 +6898,90 @@ describe('the seat sequence', () => {
     );
     page.stop();
   });
+
+  /**
+   * **A null-epoch snapshot behind a named anchor cannot revert it.**
+   * The anchor names the occupant whose stream the record stands on; an
+   * unmarked null-occupant answer behind it is stale and dropped.
+   */
+  it('a null-epoch snapshot behind a named anchor keeps the epoch', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'occ-branch' } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+    paint();
+    page.land({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
+    });
+
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'null-stale' } },
+        { epoch: null, seq: 2 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the null-epoch snapshot was adopted').toBe('occ-branch');
+    expect(page.read().wire?.header.session_id, 'the null-epoch snapshot reverted the epoch').toBe(
+      'occ',
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('eight', 'u8') } }, 8));
+    paint();
+    expect(spoken(page), 'the anchor kept its count').toEqual(['one', 'six']);
+    expect(connection.ranges, 'the null-epoch snapshot opened a phantom ask').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'occ', from: 7, to: 7 },
+    ]);
+    page.stop();
+  });
+
+  /**
+   * **A null-epoch snapshot behind a null anchor floor is dropped.** The
+   * anchor names the record at 5; an answer at 2 predates it and must not
+   * rewind the count or open a phantom ask.
+   */
+  it('a null-epoch snapshot behind a null anchor floor is dropped', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'null-start' } },
+        { epoch: null, seq: 1 },
+      ),
+    );
+    paint();
+    page.land({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: null, seq: 5 }],
+    });
+
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'below-floor' } },
+        { epoch: null, seq: 2 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the below-floor snapshot was adopted').toBe(
+      'null-start',
+    );
+
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('five', 'u5') } }, 5));
+    paint();
+    expect(spoken(page), 'the anchored count did not continue').toEqual(['five']);
+    expect(connection.ranges, 'the below-floor snapshot opened a phantom ask').toEqual([]);
+    page.stop();
+  });
 });
 
 describe('the review read', () => {
