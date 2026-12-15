@@ -2396,7 +2396,7 @@ fn slice_ms(at: std::time::Instant) -> f64 {
     at.elapsed().as_secs_f64() * 1000.0
 }
 
-/// A subject's wire form. The ONE place it is produced.
+/// A subject's wire form. The ONE place a full subject record is produced.
 ///
 /// Async because a session's git section is a filesystem read, so the
 /// working tree's state is awaited rather than guessed at.
@@ -2421,7 +2421,22 @@ pub async fn encode_subject(state: &TransportState, subject: &Subject) -> Result
 /// the page away: in the 2026-12-15 lock window, seat-patch re-encodes
 /// accounted for 87 first-frame page cuts and 959 capped records. This reads
 /// the five fields' own sources and nothing of the conversation.
-pub async fn encode_seat_patch(state: &TransportState, slot: &SessionSlot) -> Result<Value> {
+///
+/// **The answer is the patch projection, not a full record.** It carries
+/// exactly the fields in [`SEAT_PATCH_FIELDS`] and cannot stand in for
+/// [`encode_subject`]'s answer.
+///
+/// **It skips the record-open side effects.** A full record read asks for a
+/// context-usage reading and an MCP snapshot when the seat reports none
+/// (`request_context_usage_if_unreported`,
+/// `request_mcp_snapshot_if_unreported`), marks the seat's record read
+/// (`note_record_read`) for its watch, and reads the seat's file index and
+/// process store; this encode does none of those, leaving them to the record
+/// open.
+pub(crate) async fn encode_seat_patch(
+    state: &TransportState,
+    slot: &SessionSlot,
+) -> Result<Value> {
     let surface = &state.surface;
     let Some(cwd) = surface.roster().cwd_for(slot) else {
         anyhow::bail!("forge holds no session for {}", slot.display());
