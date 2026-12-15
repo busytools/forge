@@ -6729,6 +6729,80 @@ describe('the seat sequence', () => {
     }
   });
 
+  /**
+   * **A numbered seal marks an ask already in flight as pre-reset.** The
+   * same-epoch `restarted` answer to that ask was encoded for the run the
+   * seal ended, so it is not adopted fresh over the restarted run.
+   */
+  it('a numbered seal refuses a restarted answer to an ask already in flight', () => {
+    for (const name of ['connected', 'session_replaced'] as const) {
+      const connection = drivable();
+      const page = watch(connection);
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'before' } },
+          { epoch: 'occ', seq: 1 },
+        ),
+      );
+      paint();
+      // A read goes out, then the seal restarts the run under it.
+      rereadSeat(connection, ORCHESTRATOR);
+      page.land(frameOf({ [name]: Object.values(occupant('occ'))[0] }, 2));
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
+          { epoch: 'occ', seq: 1 },
+          { restarted: true },
+        ),
+      );
+      paint();
+      expect(page.read().wire?.work.branch, `${name}: the pre-reset answer was adopted`).toBe(
+        'before',
+      );
+      page.stop();
+    }
+  });
+
+  /**
+   * **An ask-ending refusal clears a stale pre-reset flag.** The anchor
+   * marked the subscribe ask as pre-reset; the refusal ended that ask, so a
+   * later same-epoch `restarted` answer is judged normally and admitted
+   * fresh rather than treated as predating a reset.
+   */
+  it('a refusal ends the pre-reset ask so a later restarted answer is admitted', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    // The subscribe ask is in flight when the anchor resets the run.
+    page.land({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
+    });
+    // The refusal ends that ask without an answer.
+    refuseSeat(connection);
+    expect(page.read().refused, 'precondition: the refusal was published').toBe(NO_SESSION);
+    connection.ready();
+    // A same-epoch restarted answer is admitted fresh: the stale pre-reset
+    // flag did not survive the refusal.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
+        { epoch: 'occ', seq: 1 },
+        { restarted: true },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the restarted answer was refused as pre-reset').toBe(
+      'restarted',
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('new first', 'n1') } }, 1));
+    paint();
+    expect(spoken(page), 'the restarted run dropped its first frame').toEqual(['new first']);
+    page.stop();
+  });
+
   it('a numbered seal then a restarted snapshot adopts the restarted run', () => {
     const connection = drivable();
     const page = watch(connection);
@@ -8014,6 +8088,87 @@ describe('the seat sequence', () => {
     expect(note, 'the restarted run repository event was suppressed').toHaveBeenCalledTimes(2);
     expect(git.noteNow()?.line, 'the restarted run event did not reach the strip').toBe(
       'pushed main',
+    );
+    note.mockRestore();
+    page.stop();
+  });
+
+  /**
+   * **A hold-cap release records the repository events it draws.** A
+   * numbered repository event drawn to the strip from the release notes once
+   * per span, so a second event inside the same span is not noted again.
+   */
+  it('dedupes a numbered repository event drawn from a hold-cap release', () => {
+    const connection = drivable();
+    git.show(ORCHESTRATOR);
+    const page = watch(connection);
+    page.land(snapshotOf(ORCHESTRATOR, {}, { seq: 1 }));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+    const note = vi.spyOn(git, 'note');
+    const event = (kind: string, uuid: string): SessionUpdate => ({
+      chat_appended: {
+        key: ORCHESTRATOR,
+        msg: { type: 'system', subtype: 'vcs_state_changed', kind, branch: 'main', uuid },
+      },
+    });
+    // A jump past the drawn run opens hole [2,2]; the frame waits above it
+    // and spans 3..5.
+    page.land(frameOf(event('commit', 'v1'), 3, 3));
+    expect(connection.ranges, 'precondition: the hole was asked for').toEqual([
+      { slot: ORCHESTRATOR, epoch: null, from: 2, to: 2 },
+    ]);
+    // A second repository event inside the first's span, also held.
+    page.land(frameOf(event('push', 'v2'), 4));
+    // Enough frames above the hole to trip the hold cap: the release draws
+    // them unordered, in number order.
+    for (let at = 5; at <= 5 + 300; at += 1) {
+      page.land(
+        frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke(`row ${at}`, `u${at}`) } }, at),
+      );
+    }
+    paint();
+    expect(note, 'the spanned release event was not noted').toHaveBeenCalledTimes(1);
+    expect(git.noteNow()?.line, 'the duplicate in the span reached the strip').toBe(
+      'committed on main',
+    );
+    note.mockRestore();
+    page.stop();
+  });
+
+  /**
+   * **A closed-socket release records the repository events it draws.** The
+   * fallback draws the held frames unordered; numbered repository events in
+   * that release obey the same noted-span duplicate guard.
+   */
+  it('dedupes a numbered repository event drawn from a closed-socket release', () => {
+    const connection = drivable();
+    git.show(ORCHESTRATOR);
+    const page = watch(connection);
+    page.land(snapshotOf(ORCHESTRATOR, {}, { seq: 1 }));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+    const note = vi.spyOn(git, 'note');
+    const event = (kind: string, uuid: string): SessionUpdate => ({
+      chat_appended: {
+        key: ORCHESTRATOR,
+        msg: { type: 'system', subtype: 'vcs_state_changed', kind, branch: 'main', uuid },
+      },
+    });
+    // A jump past the drawn run opens hole [2,2]; the frame waits above it
+    // and spans 3..5.
+    page.land(frameOf(event('commit', 'v1'), 3, 3));
+    expect(connection.ranges, 'precondition: the hole was asked for').toEqual([
+      { slot: ORCHESTRATOR, epoch: null, from: 2, to: 2 },
+    ]);
+    // A second repository event inside the first's span, also held.
+    page.land(frameOf(event('push', 'v2'), 4));
+    // The socket closes before the next hole's ask can go out: the hold is
+    // released unasked.
+    connection.failRanges();
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('far', 'uf') } }, 7));
+    paint();
+    expect(note, 'the spanned release event was not noted').toHaveBeenCalledTimes(1);
+    expect(git.noteNow()?.line, 'the duplicate in the span reached the strip').toBe(
+      'committed on main',
     );
     note.mockRestore();
     page.stop();
