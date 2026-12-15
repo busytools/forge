@@ -224,6 +224,16 @@ interface Seat {
    */
   floor: number | null;
   /**
+   * Whether a range ask has gone out since the anchor or fresh answer that
+   * set `floor`.
+   *
+   * **A `seat_range` refusal arriving before any post-anchor ask answers an
+   * ask from before the anchor** and is spent: it must not clear the floor,
+   * the owed ranges or the refusal mark, nor buy a read. Reset whenever the
+   * floor is set anew or cleared.
+   */
+  rangeAskedSinceAnchor: boolean;
+  /**
    * The newest number this seat has SEEN, applied or held above a hole.
    *
    * **What tells an answer the stream has outrun.** A frame held above a hole
@@ -666,6 +676,7 @@ function createSeat(
     epoch: null,
     lastSeq: 0,
     floor: null,
+    rangeAskedSinceAnchor: false,
     seen: 0,
     askedAt: 0,
     owed: [],
@@ -1196,7 +1207,9 @@ function createSeat(
    */
   function askRange(from: number, to: number): boolean {
     if (to < from || held === null) return false;
-    return connection.seatRange(held, seat.epoch, from, to);
+    const asked = connection.seatRange(held, seat.epoch, from, to);
+    if (asked) seat.rangeAskedSinceAnchor = true;
+    return asked;
   }
 
   /**
@@ -1411,6 +1424,7 @@ function createSeat(
         seat.lastSeq = 0;
         seat.seen = 0;
         seat.floor = null;
+        seat.rangeAskedSinceAnchor = false;
         // Frames held under the old run are not the restarted one's to draw.
         seat.repairHeld.length = 0;
         seat.owed.length = 0;
@@ -1570,6 +1584,7 @@ function createSeat(
           seat.repairHeld.length = 0;
           seat.epoch = anchor.session_id;
           seat.floor = anchor.seq;
+          seat.rangeAskedSinceAnchor = false;
           seat.lastSeq = anchor.seq - 1;
           seat.seen = seat.lastSeq;
           break;
@@ -1623,11 +1638,17 @@ function createSeat(
         // tells it where the new one stands.
         if (message.what === 'seat_range' && message.seat != null) {
           if (subjectKey({ session: message.seat }) !== key) return;
+          // **A refusal that answers an ask from before the anchor is
+          // spent.** No range ask has gone out since the anchor, so the
+          // refusal does not clear the floor, the holds or the refusal mark,
+          // and buys no read.
+          if (seat.floor !== null && !seat.rangeAskedSinceAnchor) return;
           // The frames held above the hole belong to the epoch the refusal
           // just ended; the whole read that follows answers for the new one.
           seat.repairHeld.length = 0;
           seat.owed.length = 0;
           seat.floor = null;
+          seat.rangeAskedSinceAnchor = false;
           // **One refusal burst buys one read.** Several asks in flight across
           // one occupant change all come back refused for the same epoch; the
           // read already on its way answers for the new one, and a latched
@@ -1700,6 +1721,7 @@ function createSeat(
           seat.lastSeq = reach.seq === null ? 0 : reach.seq - 1;
           seat.seen = seat.lastSeq;
           seat.floor = reach.seq;
+          seat.rangeAskedSinceAnchor = false;
           seat.owed.length = 0;
           seat.repairHeld.length = 0;
           answeredRead();
@@ -1732,6 +1754,7 @@ function createSeat(
               seat.seen = seat.lastSeq;
               seat.floor = reach.seq;
             }
+            seat.rangeAskedSinceAnchor = false;
             seat.owed.length = 0;
             seat.repairHeld.length = 0;
             answeredRead();
@@ -1747,6 +1770,7 @@ function createSeat(
           seat.lastSeq = reach.seq === null ? 0 : reach.seq - 1;
           seat.seen = seat.lastSeq;
           seat.floor = null;
+          seat.rangeAskedSinceAnchor = false;
           // Old-epoch holds and holes answer for a stream that is gone.
           seat.owed.length = 0;
           seat.repairHeld.length = 0;

@@ -98,6 +98,14 @@ interface StreamState {
    * rewind the anchored expectation when no ask mark judges it.
    */
   floor: number | null;
+  /**
+   * Whether a range ask has gone out since the anchor that set `floor`.
+   *
+   * **A refusal arriving before any post-anchor ask answers an ask from
+   * before the anchor** and is spent: it must not clear the floor or unanchor
+   * the seat. `clear` resets it, so an anchor, seal or refusal starts false.
+   */
+  askedSinceAnchor: boolean;
   /** Ranges seen as holes and not yet filled, sorted and merged. */
   missing: Range[];
   /** The ranges an ask has already gone out for. */
@@ -160,6 +168,7 @@ function stateOf(streams: Map<string, StreamState>, key: string): StreamState {
       expecting: 1,
       seenThrough: 0,
       floor: null,
+      askedSinceAnchor: false,
       missing: [],
       asked: [],
       askedAt: [],
@@ -460,7 +469,10 @@ export class StreamGate {
         if (message.what === 'seat_range' && message.seat != null) {
           const key = subjectKey({ session: message.seat });
           const state = this.streams.get(key);
-          if (state !== undefined) {
+          // **A refusal that answers an ask from before the anchor is spent.**
+          // No range ask has gone out since the anchor, so the refusal cannot
+          // be about this run: ignore it and keep the anchor and its floor.
+          if (state !== undefined && !(state.anchored && !state.askedSinceAnchor)) {
             // The numbers came from an epoch that moved on; the readers
             // re-read the seat. **Stop sequencing until a snapshot anchors
             // it** - expecting a fresh run from 1 would open a phantom
@@ -547,6 +559,8 @@ export class StreamGate {
     if (!this.deps.ask(slot, state.epoch, range.from, range.to)) {
       // No socket is open, so no answer is coming: nothing waits for one.
       this.release(state);
+    } else {
+      state.askedSinceAnchor = true;
     }
   }
 
@@ -663,6 +677,7 @@ export class StreamGate {
     state.missing.length = 0;
     state.asked.length = 0;
     state.floor = null;
+    state.askedSinceAnchor = false;
     // **The marks stay, and the generation moves past them.** An answer to
     // an ask sent before the reset is still on the wire, and it must be
     // refused rather than taken for the first anchor.

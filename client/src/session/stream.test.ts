@@ -616,7 +616,10 @@ describe('the stream gate', () => {
     const { gate, asked } = aGate();
     gate.inbound(snap('occ', 1));
     gate.inbound(update(1));
+    expect(gate.inbound(update(3)), 'the frame above the hole is held').toHaveLength(0);
+    expect(asked, 'precondition: the hole was asked for').toEqual([{ from: 2, to: 2 }]);
     gate.askSent(ORCHESTRATOR);
+    gate.inbound(update(4));
     const refusal = {
       kind: 'error',
       what: 'seat_range',
@@ -627,7 +630,10 @@ describe('the stream gate', () => {
     gate.inbound(snap('occ', 8));
     expect(gate.inbound(update(8)), 'the fresh snapshot anchored the seat at 8').toHaveLength(1);
     expect(gate.inbound(update(10)), 'the frame above the anchored count is held').toHaveLength(0);
-    expect(asked, 'the old ask mark made the snapshot anchor at one').toEqual([{ from: 9, to: 9 }]);
+    expect(asked, 'the old ask mark made the snapshot anchor at one').toEqual([
+      { from: 2, to: 2 },
+      { from: 9, to: 9 },
+    ]);
   });
 
   it('a seat_range refusal leaves the seat unanchored until a snapshot', () => {
@@ -687,5 +693,40 @@ describe('the stream gate', () => {
     expect(gate.inbound(update(7)), 'a hole above the anchor is held').toHaveLength(0);
     expect(asked, 'the hole is asked for under the anchored epoch').toEqual([{ from: 6, to: 6 }]);
     expect(epochs, 'the ask carries the anchor occupant').toEqual(['B']);
+  });
+
+  it('a seat_range refusal that predates the anchor keeps its floor', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    gate.inbound(anchors('occ', 6));
+    const refusal = {
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed",
+      seat: ORCHESTRATOR,
+    } as unknown as ServerMessage;
+    expect(gate.inbound(refusal), 'the refusal still passes through').toHaveLength(1);
+    gate.inbound(snap('occ', 2));
+    expect(gate.inbound(update(6)), 'the anchor kept its count').toHaveLength(1);
+    expect(asked, 'the stale refusal and snapshot opened a phantom ask').toEqual([]);
+  });
+
+  it('a refusal after a post-anchor range ask still unanchors the seat', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    gate.inbound(anchors('occ', 6));
+    expect(gate.inbound(update(9)), 'the frame above the anchor is held').toHaveLength(0);
+    expect(asked, 'precondition: the hole was asked for').toEqual([{ from: 6, to: 8 }]);
+    const refusal = {
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed",
+      seat: ORCHESTRATOR,
+    } as unknown as ServerMessage;
+    gate.inbound(refusal);
+    expect(gate.inbound(update(10)), 'the refusal cleared the anchor').toHaveLength(1);
+    expect(asked, 'the refusal opened a new ask').toEqual([{ from: 6, to: 8 }]);
   });
 });

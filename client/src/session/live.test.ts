@@ -5488,8 +5488,9 @@ describe('the seat sequence', () => {
 
   /**
    * **An epoch-changing anchor clears the refusal mark.** A refusal already
-   * bought a read for the old epoch; the new epoch's first refusal must buy
-   * its own read rather than be suppressed by the old mark.
+   * bought a read for the old epoch; once the new epoch's record lands and a
+   * real range ask goes out, the new epoch's own refusal buys its own read
+   * rather than being suppressed by the old mark.
    */
   it('an epoch-changing anchor clears the refusal mark for the new epoch', () => {
     const connection = drivable();
@@ -5507,13 +5508,98 @@ describe('the seat sequence', () => {
       kind: 'seat_anchors',
       seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }],
     });
-    page.land(refusal());
-    // The read in flight answers, and serves the want the new refusal latched.
+    // The catch-up record lands and a real range ask goes out in the new epoch.
     page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'B', seq: 5 }));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('seven', 'u7') } }, 7));
+    expect(connection.ranges, 'precondition: the new epoch asked for its hole').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'B', from: 5, to: 6 },
+    ]);
+    page.land(refusal());
     expect(
       connection.refreshes,
       'the old epoch refusal mark suppressed the new epoch read',
     ).toHaveLength(2);
+    page.stop();
+  });
+
+  /**
+   * **A seat_range refusal that predates the anchor is spent.** No range ask
+   * has gone out since the anchor, so the refusal does not clear the floor or
+   * buy a read; a low unmarked snapshot behind the anchor is still dropped
+   * and the anchored successor applies.
+   */
+  it('ignores a seat_range refusal that predates the anchor', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'before' } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    page.land({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
+    });
+    const refreshes = connection.refreshes.length;
+    page.land({
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed since those numbers were minted",
+      seat: ORCHESTRATOR,
+    });
+    expect(connection.refreshes, 'a pre-anchor refusal bought a read').toHaveLength(refreshes);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'stale' } },
+        { epoch: 'occ', seq: 2 },
+      ),
+    );
+    expect(page.read().wire?.work.branch, 'the stale snapshot rewound the anchored seat').toBe(
+      'before',
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
+    paint();
+    expect(spoken(page), 'the anchored frame did not apply').toContain('six');
+    expect(connection.ranges, 'the stale refusal or snapshot opened a range ask').toEqual([]);
+    page.stop();
+  });
+
+  /**
+   * **A refusal after a real post-anchor range ask still resets the seat.**
+   * Once a range ask has gone out since the anchor, a seat_range refusal is
+   * about this epoch and buys a whole read.
+   */
+  it('a refusal after a post-anchor range ask still rereads the seat', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    page.land({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
+    });
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('nine', 'u9') } }, 9));
+    expect(connection.ranges, 'precondition: the hole above the anchor was asked for').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'occ', from: 6, to: 8 },
+    ]);
+    const refreshes = connection.refreshes.length;
+    page.land({
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed since those numbers were minted",
+      seat: ORCHESTRATOR,
+    });
+    expect(connection.refreshes, 'the post-anchor refusal did not reread the seat').toHaveLength(
+      refreshes + 1,
+    );
     page.stop();
   });
 
