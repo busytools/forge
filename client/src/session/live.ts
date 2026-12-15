@@ -1479,7 +1479,9 @@ function createSeat(
           // **`anchor.seq` is the shell record's `header.seq`**: the NEXT
           // number the seat's stream owes (one past the newest folded number),
           // not the last delivered one - so the newest folded number, and the
-          // record's new `lastSeq`, is `anchor.seq - 1`.
+          // record's new `lastSeq`, is `anchor.seq - 1`. `session_id: null`
+          // means the header names no occupant yet; it is adopted as the
+          // epoch all the same.
           const changed = anchor.session_id !== seat.epoch;
           if (changed) {
             seat.refusedEpoch = false;

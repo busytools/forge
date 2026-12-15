@@ -259,6 +259,10 @@ export interface SeatFrame {
  * `seq` is the record's `header.seq`: the NEXT number the seat's stream owes
  * (one past the newest number the record includes), not the last delivered
  * number.
+ *
+ * `session_id` is the occupant the record's header names, or `null` when it
+ * names no occupant yet; consumers adopt it as the epoch (`null` included)
+ * while still adopting `seq`.
  */
 export interface SeatAnchor {
   slot: SessionSlot;

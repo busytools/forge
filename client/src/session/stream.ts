@@ -416,7 +416,8 @@ export class StreamGate {
           // `anchor.seq` is that record's `header.seq` - the NEXT number the
           // seat's stream owes, one past the newest folded number - so a hold
           // in flight is not the truth any more and the next live frame
-          // continues from here.
+          // continues from here. `session_id: null` names no occupant yet and
+          // is adopted as the epoch all the same.
           //
           // **The held frames are discarded on purpose, not dropped by rule
           // 25.** `clear` empties `waiting` and `repairs`: the shell folded
