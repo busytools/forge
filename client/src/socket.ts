@@ -16,6 +16,7 @@ import { noteRangeAsk, rangeAsks as connectionRangeAsks } from './session/rangeA
 import { StreamGate } from './session/stream';
 import {
   MORE_TURNS,
+  RELEASED_BEFORE_ANSWER,
   VAULT_ENROLMENT_CLAIM_PROTOCOL,
   seatOfSubject,
   skewOf,
@@ -1215,6 +1216,14 @@ export function connect(
           // here can tell the two apart from the frame alone, so the version
           // skew is where it stops; a probe sent only to a server that can
           // answer it is the fix, not this arm.
+          //
+          // **The released-before-answer sentence is bookkeeping, not a
+          // refusal.** The server sends it when a refresh or an unsubscribe
+          // cancels the superseded read; the shell filters the same sentence.
+          // The new ask is still owed its answer, so nothing is refused, no
+          // ask leaves the queue, and no pending mark is dropped. The frame
+          // still reaches listeners through the normal fanout.
+          if (message.why === RELEASED_BEFORE_ANSWER) return;
           const refused = refuse(message.why);
           if (refused !== null) message.subject = refused;
         } else {
@@ -1548,9 +1557,8 @@ export function connect(
       greeted = false;
       // A dropped socket's holds die with it: the reconnect's answer is the
       // whole record, and the numbers start wherever it says. No answer to an
-      // outstanding ask can arrive on the dead socket, so its pending marks go
-      // with it.
-      opened.asksLost();
+      // outstanding ask can arrive on the dead socket, so `reset` discards
+      // every stream and its pending ask marks with it.
       opened.reset();
       if (status === 'closed') return;
       move('connecting');

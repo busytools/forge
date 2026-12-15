@@ -37,6 +37,18 @@ export const PROTOCOL_VERSION = 50;
 export const VAULT_ENROLMENT_CLAIM_PROTOCOL = 40;
 
 /**
+ * The server's bookkeeping error for a read cancelled by an unsubscribe,
+ * matching `crates/forge-primitives/src/wire.rs`'s own constant.
+ *
+ * A refresh or an unsubscribe releases the ask already outstanding, and the
+ * server answers that superseded read with this sentence. It is bookkeeping
+ * rather than a fault of the subject: never a refusal of the seat the read
+ * was for, and the subject's own answer may still be on its way. The shell
+ * filters the same sentence from its own refusal path.
+ */
+export const RELEASED_BEFORE_ANSWER = 'the seat was released before its read answered';
+
+/**
  * The release this client was built from, baked in by the build.
  *
  * `client/src-tauri/Cargo.toml` is where `just release` sets it, and this

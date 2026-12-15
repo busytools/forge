@@ -26,6 +26,7 @@ import {
 import { onRefusal, type Refusal } from './refusals';
 import {
   PROTOCOL_VERSION,
+  RELEASED_BEFORE_ANSWER,
   slotOf,
   subjectKey,
   type ClientMessage,
@@ -1599,6 +1600,96 @@ describe('the connection', () => {
       server.received.filter((message) => message.kind === 'seat_range'),
       'the restarted snapshot was not adopted fresh',
     ).toEqual([{ kind: 'seat_range', slot: ORCHESTRATOR, epoch: 'occ', from: 1, to: 1 }]);
+  });
+
+  /**
+   * **A released read's sentence is bookkeeping, not the seat's refusal.** A
+   * page refresh replaces the read outstanding on a seat, and the server
+   * answers the superseded read with the released-before-answer sentence
+   * while the fresh read's answer is still on its way. Treating that sentence
+   * as a refusal would flip the store and drop the new ask's pending mark a
+   * second time, leaving the answer that follows refused as pre-reset.
+   */
+  it('treats a released-before-answer error as bookkeeping, not a seat refusal', async () => {
+    const { server, conn } = await connected();
+    const seat: Subject = { session: ORCHESTRATOR };
+    const store = conn.subscribe(seat);
+    await until(() => server.received.length === 1, 'the seat subscribe');
+    // The anchor and one numbered frame move the stream off its baseline while
+    // the seat's first read is still in flight.
+    server.send({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 5 }],
+    });
+    server.send({
+      kind: 'update',
+      seq: 5,
+      span: 1,
+      update: {
+        chat_appended: {
+          key: ORCHESTRATOR,
+          msg: { type: 'user', uuid: 'u5', message: { role: 'user', content: 'm5' } },
+        },
+      },
+    });
+    await until(() => store.updates().length === 1, 'the anchor and its frame to fold');
+
+    // The page refreshes: unsubscribe + subscribe replaces the ask in flight
+    // with a fresh mark at the current count.
+    conn.refresh(seat);
+    await until(() => server.received.length === 3, 'the refresh pair');
+    expect(peekAsk(subjectKey(seat)), 'the refresh noted its ask once').toBe('refresh');
+
+    // The server answers the superseded read with the released sentence: the
+    // page's store stays loading and the refresh's ask keeps its mark.
+    let stateAtReleased: string | null = null;
+    conn.onMessage((message) => {
+      if (message.kind === 'error' && message.why === RELEASED_BEFORE_ANSWER) {
+        stateAtReleased = store.state().kind;
+      }
+    });
+    server.send({
+      kind: 'error',
+      what: 'subscribe',
+      why: RELEASED_BEFORE_ANSWER,
+      seat: ORCHESTRATOR,
+    });
+    await until(() => stateAtReleased !== null, 'the released error to reach the page');
+    expect(stateAtReleased, 'the released error refused the seat').toBe('loading');
+
+    // The snapshot answering the refresh lands, and the mark it consumes is
+    // the refresh's current-generation one: the same-epoch restarted answer is
+    // admitted fresh, counting from one rather than refused as pre-reset.
+    server.send({
+      kind: 'snapshot',
+      subject: seat,
+      restarted: true,
+      data: { header: { session_id: 'occ', seq: 1 } },
+    });
+    await until(() => store.state().kind === 'ready', 'the refresh answer to land');
+    expect(store.snapshot(), 'the new answer landed').toEqual({
+      header: { session_id: 'occ', seq: 1 },
+    });
+    server.send({
+      kind: 'update',
+      seq: 2,
+      span: 1,
+      update: {
+        chat_appended: {
+          key: ORCHESTRATOR,
+          msg: { type: 'user', uuid: 'u2', message: { role: 'user', content: 'm2' } },
+        },
+      },
+    });
+    await until(
+      () => server.received.some((message) => message.kind === 'seat_range'),
+      'the restarted count range ask',
+    );
+    expect(
+      server.received.filter((message) => message.kind === 'seat_range'),
+      'the restarted snapshot was not adopted fresh',
+    ).toEqual([{ kind: 'seat_range', slot: ORCHESTRATOR, epoch: 'occ', from: 1, to: 1 }]);
+    expect(rangeAsks(conn, ORCHESTRATOR), 'the range ask noted the shared epoch once').toBe(1);
   });
 
   /**
