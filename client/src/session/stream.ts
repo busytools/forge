@@ -313,14 +313,18 @@ export class StreamGate {
         // through the `seq === null` path below: the server leaves the family
         // unnumbered on purpose, which is what lets it ride the connection's
         // `dictate` subject without leaving a hole in the seat's run.
+        const seq = typeof message.seq === 'number' ? message.seq : null;
         const seal = replacer(message.update);
-        if (seal !== null) {
-          // **Every seal restarts the count, not only a new occupant.** The
-          // server resets its counter for every `Connected`/`SessionReplaced`
+        if (seal !== null && seq !== null) {
+          // **Every numbered seal restarts the count, not only a new occupant.**
+          // The server resets its counter for every `Connected`/`SessionReplaced`
           // whatever the id says (a restart under the same occupant counts
           // from 1 again), so this expects 1 after one - holding only on an
           // id change would read the restarted run's frames as already drawn
-          // and never hold a hole in it.
+          // and never hold a hole in it. A seq-less seal is one the desktop
+          // shell stripped while parked: the anchor or the records already
+          // hold where the stream stands, so it passes through unnumbered
+          // without restarting the counter or moving the epoch.
           const occupant = seal['session_id'];
           this.clear(state);
           state.expecting = 1;
@@ -330,7 +334,6 @@ export class StreamGate {
           return [message];
         }
 
-        const seq = typeof message.seq === 'number' ? message.seq : null;
         if (seq === null) return [message];
         const span = typeof message.span === 'number' && message.span > 0 ? message.span : 1;
         const reach = seq + span - 1;

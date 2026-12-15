@@ -41,6 +41,25 @@ function seal(occupant: string, seq: number): ServerMessage {
   } as unknown as ServerMessage;
 }
 
+function seqlessSeal(name: 'connected' | 'session_replaced', occupant: string): ServerMessage {
+  return {
+    kind: 'update',
+    update: {
+      [name]: {
+        key: ORCHESTRATOR,
+        session_id: occupant,
+        cwd: '/tmp',
+        current_model: null,
+        available_models: [],
+        mode: null,
+        history: [],
+        dropped: 0,
+        compaction_count: 0,
+      },
+    },
+  } as unknown as ServerMessage;
+}
+
 function repaired(...seqs: number[]): ServerMessage {
   return {
     kind: 'seat_frames',
@@ -536,6 +555,23 @@ describe('the stream gate', () => {
     gate.inbound(snap('occ', 3));
     expect(gate.inbound(update(10)), 'the anchored number still passes').toHaveLength(1);
     expect(asked, 'the stale answer rewound the count').toEqual([]);
+  });
+
+  it('a seq-less seal passes through without restarting an anchored count', () => {
+    for (const name of ['session_replaced', 'connected'] as const) {
+      const { gate, asked, epochs } = aGate();
+      gate.inbound(snap('occ', 1));
+      gate.inbound(update(1));
+      gate.inbound(anchors('occ', 7));
+      expect(
+        gate.inbound(seqlessSeal(name, 'new')),
+        'the unnumbered seal passes through',
+      ).toHaveLength(1);
+      expect(gate.inbound(update(7)), 'the anchored successor still applies').toHaveLength(1);
+      expect(gate.inbound(update(9)), 'a hole after the anchored frame is held').toHaveLength(0);
+      expect(asked, 'the seq-less seal reset the count').toEqual([{ from: 8, to: 8 }]);
+      expect(epochs, 'the seq-less seal changed the epoch').toEqual(['occ']);
+    }
   });
 
   it('an anchor for an unfollowed seat leaves it unsequenced', () => {
