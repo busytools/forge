@@ -119,8 +119,10 @@ interface Seat {
    * replayed the tail onto a record with no take to fold it onto. Repeated
    * level frames per take keep only the newest, and the cap drops the oldest
    * whole take lifecycle. Each lifecycle is tagged with the `epoch` current
-   * when it was buffered; `publish` replays only the ones whose tag matches
-   * the fresh record's occupant, dropping the rest.
+   * when it was buffered, and each frame carries the per-seat arrival order
+   * that puts it beside `heldMoments` in `publish`: the replay is a merge of
+   * both kinds in arrival order, and only entries whose tag matches the fresh
+   * record's occupant replay.
    */
   heldTakes: HeldTake[];
   /**
@@ -129,10 +131,11 @@ interface Seat {
    *
    * **The record does not rebuild these** - `mcp_operation_error`, the
    * page-only variants other listeners fold and variants this client does
-   * not know - so they replay in `publish`. Record-ignored variants and
-   * `voice_audio` are not held. Each is tagged with the `epoch` current when
-   * it was buffered; `publish` replays only the ones whose tag matches the
-   * fresh record's occupant, dropping the rest. **Bounded:** past
+   * not know - so they replay in `publish`, merged with the held takes in
+   * arrival order. Record-ignored variants and `voice_audio` are not held.
+   * Each is tagged with the `epoch` current when it was buffered and the
+   * per-seat arrival order; `publish` replays only the ones whose epoch tag
+   * matches the fresh record's occupant, dropping the rest. **Bounded:** past
    * `HELD_MOMENTS_CAP` the oldest entry is evicted and reported rather than
    * dropped in silence.
    */
@@ -345,6 +348,13 @@ interface Seat {
   paint: () => void;
 }
 
+/** One take frame held while the record is stale, with its arrival order. */
+interface HeldFrame {
+  /** The per-seat arrival order shared with `heldMoments` for replay merge. */
+  order: number;
+  update: SessionUpdate;
+}
+
 /** One take's held frames while the record is stale, in arrival order. */
 interface HeldTake {
   /** The `seat.epoch` current when this lifecycle was buffered. */
@@ -355,13 +365,15 @@ interface HeldTake {
    * take).
    */
   generation: unknown;
-  frames: SessionUpdate[];
+  frames: HeldFrame[];
 }
 
 /** One non-record-backed update held while the record is stale. */
 interface HeldMoment {
   /** The `seat.epoch` current when this update was buffered. */
   epoch: string | null;
+  /** The per-seat arrival order shared with held take frames for replay merge. */
+  order: number;
   update: SessionUpdate;
 }
 
@@ -850,6 +862,12 @@ function createSeat(
   };
 
   /**
+   * The next arrival order for a take frame or moment held while the record
+   * is stale, so `publish` replays both kinds in the order they arrived.
+   */
+  let holdOrder = 0;
+
+  /**
    * The frame a publish is waiting for, or `null`.
    *
    * **Applying an update is immediate and only the redraw waits.** A frame is
@@ -1097,20 +1115,29 @@ function createSeat(
       if (adopted) seat.restartSeen = false;
       if (stale) {
         // **The takes and moments held while the record was stale replay
-        // onto the fresh record**, in arrival order: the take is this
-        // connection's own live state and a page-only moment is a frame the
-        // record does not rebuild. **Only entries tagged with the fresh
-        // record's occupant replay**: a moment or take buffered for another
-        // epoch (or a reset run) is not this record's to draw, so it is
-        // dropped with the rest.
+        // onto the fresh record in arrival order across both kinds.** Each
+        // buffered frame carries one per-seat order, so a page-only moment
+        // that arrived between two take frames replays between them, while a
+        // repeated `dictate_level` still holds only the newest frame of its
+        // take (tagged with that newest frame's arrival order). **Only
+        // entries tagged with the fresh record's occupant replay**: a moment
+        // or take buffered for another epoch (or a reset run) is not this
+        // record's to draw, so it is dropped with the rest.
         const epoch = record.header.session_id;
+        const replay: { order: number; take: boolean; update: SessionUpdate }[] = [];
         for (const take of seat.heldTakes) {
           if (take.epoch !== epoch) continue;
-          for (const frame of take.frames) record = applyTake(record, frame);
+          for (const frame of take.frames) {
+            replay.push({ order: frame.order, take: true, update: frame.update });
+          }
         }
         for (const moment of seat.heldMoments) {
           if (moment.epoch !== epoch) continue;
-          record = applyUpdate(record, moment.update);
+          replay.push({ order: moment.order, take: false, update: moment.update });
+        }
+        replay.sort((a, b) => a.order - b.order);
+        for (const held of replay) {
+          record = held.take ? applyTake(record, held.update) : applyUpdate(record, held.update);
         }
         clearHeld();
       }
@@ -1583,11 +1610,14 @@ function createSeat(
    * take to fold it onto. Frames group by generation (`apply.ts`'s
    * `ofThisTake`: an absent generation is the live take), repeated level
    * frames keep only the newest, and past the cap the oldest whole take
-   * lifecycle goes.
+   * lifecycle goes. Every frame carries the seat's arrival order so `publish`
+   * replays it in sequence with the held moments.
    */
   function holdTake(update: SessionUpdate): void {
     const [name, payload] = variantOf(update);
     if (name === null) return;
+    const order = holdOrder;
+    holdOrder += 1;
     const generation = payload['generation'];
     let lifecycle: HeldTake | undefined;
     if (generation !== undefined) {
@@ -1610,13 +1640,13 @@ function createSeat(
     if (name === 'dictate_level') {
       for (let at = lifecycle.frames.length - 1; at >= 0; at -= 1) {
         const frame = lifecycle.frames[at];
-        if (frame !== undefined && variantOf(frame)[0] === 'dictate_level') {
-          lifecycle.frames[at] = update;
+        if (frame !== undefined && variantOf(frame.update)[0] === 'dictate_level') {
+          lifecycle.frames[at] = { order, update };
           return;
         }
       }
     }
-    lifecycle.frames.push(update);
+    lifecycle.frames.push({ order, update });
   }
 
   /**
@@ -1721,7 +1751,8 @@ function createSeat(
       ) {
         return;
       }
-      seat.heldMoments.push({ epoch: seat.epoch, update: frame.update });
+      seat.heldMoments.push({ epoch: seat.epoch, order: holdOrder, update: frame.update });
+      holdOrder += 1;
       if (seat.heldMoments.length > HELD_MOMENTS_CAP) {
         seat.heldMoments.shift();
         report('a stale seat dropped its oldest held moment past the cap', HELD_MOMENTS_CAP);

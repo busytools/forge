@@ -47,6 +47,7 @@ import { noteRangeAsk, rangeAsks } from './rangeAsk';
 import Session from './Session.svelte';
 import { StreamGate } from './stream';
 import Routes from './testing/Routes.svelte';
+import type { SessionRecord } from './wire';
 
 // This is the one page mounted over a REAL connection, so it drives the
 // column's store and status branches too - and its record is frozen where the
@@ -62,6 +63,33 @@ vi.mock('../chat/conversation', async (importOriginal) => {
 vi.mock('virtua/svelte', async () => {
   const { default: List } = await import('../chat/testing/List.svelte');
   return { VList: List };
+});
+
+/**
+ * **The replay order is observable only through the fold calls.** A
+ * page-only moment and a take frame touch disjoint record fields, so the
+ * final record looks the same whichever order they replay in; this records
+ * the order for the one case that asserts arrival-order replay.
+ */
+const applyOrder = vi.hoisted(() => ({ recording: false, calls: [] as string[] }));
+
+vi.mock('./apply', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./apply')>();
+  return {
+    ...actual,
+    applyUpdate: (held: SessionRecord, update: SessionUpdate) => {
+      if (applyOrder.recording) {
+        applyOrder.calls.push(`moment:${actual.variantOf(update)[0] ?? '?'}`);
+      }
+      return actual.applyUpdate(held, update);
+    },
+    applyTake: (held: SessionRecord, update: SessionUpdate) => {
+      if (applyOrder.recording) {
+        applyOrder.calls.push(`take:${actual.variantOf(update)[0] ?? '?'}`);
+      }
+      return actual.applyTake(held, update);
+    },
+  };
 });
 
 /**
@@ -7266,6 +7294,73 @@ describe('the seat sequence', () => {
         surface: 'review',
       },
     );
+    page.stop();
+  });
+
+  /**
+   * **Held takes and moments replay in arrival order across both kinds.** A
+   * page-only moment that arrived between take frames replays between them
+   * rather than after the whole take, while repeated `dictate_level` frames
+   * still coalesce to the newest of its take.
+   */
+  it('replays held takes and moments in arrival order', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'old' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }] });
+    page.land(updateOf({ dictate_started: { key: ORCHESTRATOR, floor_db: -50, generation: 1 } }));
+    page.land(updateOf({ dictate_level: { key: ORCHESTRATOR, peak_db: -45, generation: 1 } }));
+    page.land(
+      updateOf({
+        mcp_operation_error: {
+          key: ORCHESTRATOR,
+          error: { server_name: 'github', operation: 'mcp_status', message: 'mid-take' },
+        },
+      }),
+    );
+    page.land(updateOf({ dictate_level: { key: ORCHESTRATOR, peak_db: -40, generation: 1 } }));
+    page.land(
+      updateOf({
+        dictate_ended: {
+          key: ORCHESTRATOR,
+          outcome: { landed: { text: 'the words', truncated: false } },
+          generation: 1,
+          surface: 'review',
+        },
+      }),
+    );
+    applyOrder.calls.length = 0;
+    applyOrder.recording = true;
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'new' } },
+        { epoch: 'B', seq: 5 },
+      ),
+    );
+    applyOrder.recording = false;
+    paint();
+    expect(page.read().wire?.work.branch, 'the fresh record did not land').toBe('new');
+    expect(
+      applyOrder.calls,
+      'the replay did not follow arrival order across takes and moments',
+    ).toEqual([
+      'take:dictate_started',
+      'moment:mcp_operation_error',
+      'take:dictate_level',
+      'take:dictate_ended',
+    ]);
+    expect(page.read().wire?.mcp_operation_error, 'the mid-take moment did not land').toEqual({
+      server_name: 'github',
+      operation: 'mcp_status',
+      message: 'mid-take',
+    });
     page.stop();
   });
 
