@@ -1045,6 +1045,19 @@ describe('the stream gate', () => {
     expect(epochs, 'the null-epoch snapshot reverted the epoch').toEqual(['occ']);
   });
 
+  it('a null-epoch snapshot at or above a named anchor floor is dropped', () => {
+    const { gate, asked, epochs } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    gate.inbound(anchors('occ', 6));
+    expect(gate.inbound(snap(null, 8)), 'the stale snapshot passes through').toHaveLength(1);
+    expect(gate.inbound(update(8)), 'the anchor count is kept').toHaveLength(0);
+    expect(asked, 'the hole above the anchor is asked under the anchor epoch').toEqual([
+      { from: 6, to: 7 },
+    ]);
+    expect(epochs, 'the anchor epoch is kept').toEqual(['occ']);
+  });
+
   it('a null-epoch snapshot behind a null anchor floor is dropped', () => {
     const { gate, asked, epochs } = aGate();
     gate.inbound(anchors(null, 5));
