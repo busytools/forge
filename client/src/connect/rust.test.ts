@@ -46,6 +46,7 @@ vi.mock('../perf', async (importOriginal) => {
 import { clearAsks, noteSnapshot, noteSubscribeWritten, peekAsk } from '../perf';
 import { subjectKey, type Command, type ServerMessage, type Subject } from '../protocol';
 import { onRefusal, type Refusal } from '../refusals';
+import { variantOf } from '../session/apply';
 import { SILENCE_MS, silenceOf } from '../silence';
 import { ANSWERS_THROUGH_A_REPLY, type BrowserFrame, type Connection } from '../socket';
 import { DEFAULT_SETTINGS, type SessionSlot } from '../wire/types';
@@ -1249,7 +1250,16 @@ describe('frames from the bridge', () => {
       chat(6);
       expect(rangeCalls(), 'anchors leave nothing to ask').toEqual([]);
       const tail = connection.store(subject)?.updates() ?? [];
-      expect(JSON.stringify(tail)).toContain('m6');
+      const delivered = tail.map((update) => {
+        const [name, payload] = variantOf(update);
+        if (name !== 'chat_appended') return name;
+        const msg = payload['msg'] as { uuid?: string } | undefined;
+        return `chat ${msg?.uuid ?? ''}`;
+      });
+      expect(
+        delivered,
+        'the parked update must arrive between the two chat frames, before the anchored one',
+      ).toEqual(['chat u1', 'context_usage_snapshot', 'chat u6']);
     });
 
     it('without the anchor the parked jump asks for the missing stretch', async () => {
