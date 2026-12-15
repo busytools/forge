@@ -632,20 +632,27 @@ pub enum ServerMessage {
     Update {
         update: Box<SessionUpdate>,
         /// The number the frame's oldest update was minted under, `None` for
-        /// a frame belonging to no seat, for a take frame, and for a
-        /// `VoiceAudio` clip.
+        /// a frame belonging to no seat, for a take frame, for a
+        /// `VoiceAudio` clip, for the out-of-band `call_output` answer
+        /// (`seq: null`, `span: 1`), and for the forged delivery turn
+        /// (`chat_appended`, `seq: null`, `span: 0`).
         ///
         /// **A client reads the numbers to see what it missed.** Every
         /// numbered frame the workspace emits for a seat is numbered on that
         /// seat's counter, so a client that reads 5 and then 7 knows exactly
         /// one frame went missing and asks the seat for it (`seat_range`);
         /// the snapshot's `header.seq` says where a fresh reader joins. The
-        /// unsequenced seat-bearing frames are the `voice_audio` clip and the
-        /// five take frames, whose wire names are `dictate_started`,
-        /// `dictate_level`, `dictate_transcribing`, `dictate_progress` and
-        /// `dictate_ended` - not every `dictate_*` frame: `dictate_overrides`
-        /// carries a seat `key` and a seat `seq`, while `dictate_availability`
-        /// and `dictate_models_changed` name no seat at all.
+        /// unsequenced seat-bearing frames the workspace fanout emits are the
+        /// `voice_audio` clip and the five take frames, whose wire names are
+        /// `dictate_started`, `dictate_level`, `dictate_transcribing`,
+        /// `dictate_progress` and `dictate_ended` - not every `dictate_*`
+        /// frame: `dictate_overrides` carries a seat `key` and a seat `seq`,
+        /// while `dictate_availability` and `dictate_models_changed` name no
+        /// seat at all. Two further seat-bearing `None` frames are built on
+        /// the connection rather than emitted by the fanout: the out-of-band
+        /// `read_call_output` answer (`call_output`, `seq: null`,
+        /// `span: 1`) and the forged delivery turn (`chat_appended`,
+        /// `seq: null`, `span: 0`).
         ///
         /// **A take frame names a seat and is still `None`.** The take family
         /// (`DictateStarted`, `DictateLevel`, `DictateTranscribing`,
