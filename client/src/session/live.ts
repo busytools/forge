@@ -186,8 +186,9 @@ interface Seat {
    * one read, not one per refusal.
    *
    * Cleared by a snapshot answer (a dropped stale answer included, since the
-   * clear runs before any staleness check), by an occupant-change REPLACES
-   * frame, and by an epoch-changing `seat_anchors` entry.
+   * clear runs before any staleness check), by any REPLACES frame (a numbered
+   * seal restarts the run and a seq-less parked seal clears it all the same),
+   * and by an epoch-changing `seat_anchors` entry.
    */
   refusedEpoch: boolean;
   /**

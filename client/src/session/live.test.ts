@@ -5722,6 +5722,36 @@ describe('the seat sequence', () => {
   });
 
   /**
+   * **A same-occupant numbered seal clears the refusal mark.** The old run's
+   * refusal read cannot answer for the restarted run, so the next refusal
+   * must buy its own whole read rather than be suppressed by the last mark.
+   */
+  it('a same-occupant numbered seal clears the refusal mark', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 1 }));
+    const refusal = (): ServerMessage => ({
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed since those numbers were minted",
+      seat: ORCHESTRATOR,
+    });
+    page.land(refusal());
+    expect(connection.refreshes, 'precondition: the refusal bought a read').toHaveLength(1);
+
+    // The same occupant restarts its count from one with a numbered seal.
+    page.land(frameOf(occupant('occ'), 6));
+    page.land(refusal());
+    // The read in flight answers, and serves the want the new refusal latched.
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 1 }));
+    expect(
+      connection.refreshes,
+      'the old refusal mark suppressed the restarted run read',
+    ).toHaveLength(2);
+    page.stop();
+  });
+
+  /**
    * **A live numbered seal restarts the run, whatever the occupant id says.**
    * The server resets its counter for every `Connected`/`SessionReplaced`, so
    * a same-occupant restart after an anchor counts from 1 again and the lower
