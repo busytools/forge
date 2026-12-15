@@ -1487,6 +1487,13 @@ function createSeat(
           // record's new `lastSeq`, is `anchor.seq - 1`. `session_id: null`
           // means the header names no occupant yet; it is adopted as the
           // epoch all the same.
+          //
+          // **An anchor's `seq` is monotone for a same-epoch record**, so an
+          // unchanged occupant keeps `seen` as the high-water mark; on an
+          // epoch change `seen` resets to `lastSeq` instead, because the old
+          // epoch's numbers say nothing about the new one. Only `owed` and
+          // `repairHeld` are cleared here: `asking` and `wanted` stay, since a
+          // read in flight is answered by the catch-up snapshot.
           const changed = anchor.session_id !== seat.epoch;
           if (changed) {
             // A new epoch's refusals buy their own read.
