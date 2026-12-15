@@ -5416,6 +5416,17 @@ describe('the seat sequence', () => {
 
     expect(connection.ranges, 'the anchor opened a new ask').toHaveLength(1);
     expect(spoken(page), 'the anchored frame was not applied').toContain('six');
+    expect(spoken(page), 'a pre-anchor held frame was drawn after the anchor').not.toContain(
+      'three',
+    );
+    // A late repair for the pre-park owed range arrives after the anchor:
+    // the anchor already folded that stretch into the record, so it is not
+    // drawn a second time.
+    page.land(repaired({ seq: 2, text: 'two' }));
+    paint();
+    expect(spoken(page), 'a late repair inside the anchored-away range was drawn').not.toContain(
+      'two',
+    );
     page.stop();
   });
 
@@ -5666,6 +5677,49 @@ describe('the seat sequence', () => {
     page.land(refusal());
     expect(connection.refreshes, 'the mark did not clear after the snapshot').toHaveLength(2);
     page.stop();
+  });
+
+  /**
+   * **An occupant-change frame clears the refusal mark.** The old epoch's
+   * refusal read cannot answer for the new occupant, so the new epoch's own
+   * refusal must buy a read rather than be suppressed by the mark.
+   */
+  it('an occupant-change frame clears the refusal mark for the new epoch', () => {
+    const names = ['connected', 'session_replaced'] as const;
+    for (const name of names) {
+      const connection = drivable(false, false, true);
+      const page = watch(connection);
+      page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'A', seq: 1 }));
+      const refusal = (): ServerMessage => ({
+        kind: 'error',
+        what: 'seat_range',
+        why: "the seat's occupant has changed since those numbers were minted",
+        seat: ORCHESTRATOR,
+      });
+      page.land(refusal());
+      expect(connection.refreshes, 'precondition: the first refusal bought a read').toHaveLength(1);
+      const changed: SessionUpdate = {
+        [name]: {
+          key: ORCHESTRATOR,
+          session_id: 'B',
+          cwd: '/tmp',
+          current_model: null,
+          available_models: [],
+          mode: null,
+          history: [],
+          compaction_count: 0,
+        },
+      };
+      page.land(updateOf(changed));
+      page.land(refusal());
+      // The read in flight answers, and serves the want the new refusal latched.
+      page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'B', seq: 1 }));
+      expect(
+        connection.refreshes,
+        `${name} left the old refusal mark suppressing the new epoch's read`,
+      ).toHaveLength(2);
+      page.stop();
+    }
   });
 });
 
