@@ -112,8 +112,8 @@ interface StreamState {
    * a same-epoch `restarted` snapshot behind the old anchor is still fresh
    * even when frames moved the stream after the anchor. Set by a seq-less
    * `connected`/`session_replaced` seal; cleared by `clear` (a numbered seal,
-   * a seat anchor, a fresh adoption, an occupant wipe, a refusal or a
-   * release).
+   * a seat anchor, a fresh admission, an occupant wipe, a refusal or a
+   * release), and by a non-fresh snapshot adoption or a first anchoring.
    */
   restartSeen: boolean;
   /**
@@ -135,9 +135,9 @@ interface StreamState {
    * **Both ordering layers ask on the same connection**, so a refusal that
    * answers an ask from either of them is told from a pre-anchor one by the
    * one count (`session/rangeAsk`). Captured by the fresh answer, numbered
-   * seal, seat anchor, occupant wipe and an adopting or anchoring snapshot,
-   * and reset by `clear`. A raised floor keeps the baseline; clearing or
-   * re-establishing the floor captures it anew.
+   * seal, seat anchor, occupant wipe and every adopting or anchoring
+   * snapshot, including one that raises the floor; reset to `null` by
+   * `clear`, whose callers capture it anew when they set the run.
    */
   rangeAskBaseline: number | null;
   /** Ranges seen as holes and not yet filled, sorted and merged. */
@@ -426,8 +426,8 @@ export class StreamGate {
           const judged = !wasAnchored || markCurrent;
           const behindAnchor = mark === undefined && state.floor !== null && seq < state.floor;
           // **A restarted snapshot the frames outran yields to the stale
-          // judgement** instead of rewinding the count: the same
-          // baseline-relative outrun the fresh test uses.
+          // judgement** instead of rewinding the count: the baseline-relative
+          // outrun kept for this guard.
           const restartedOutrun = restarted && outrun;
           if (judged && !behindAnchor && !restartedOutrun) {
             state.expecting = seq;
