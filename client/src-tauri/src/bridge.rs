@@ -282,13 +282,16 @@ struct State {
     /// this beside the pulse's age.
     visible: bool,
     suppressed: u64,
-    /// Frames the records do not rebuild, held for the reconcile to flush.
+    /// Frames the records do not rebuild, held while the page is parked.
     ///
-    /// **Nothing in the ring carries a seat number.** A numbered `update`
-    /// envelope is parked with its `seq` removed, because the page's ordering
-    /// layers would read the gap over the withheld chat frames as a hole and
-    /// ask to repair it; the records kept the count, and the resume anchors
-    /// restore where each seat's stream stands.
+    /// **Drained by a hidden beat's flush, the reconcile on return, a
+    /// `Status::Open`, or a fresh `connect`.** No parked `update` envelope
+    /// carries its seat-stream `seq`: a numbered `update` envelope is parked
+    /// with its envelope `seq` removed, because the page's ordering layers
+    /// would read the gap over the withheld chat frames as a hole and ask to
+    /// repair it; the records kept the count, and the resume anchors restore
+    /// where each seat's stream stands. Inner payload numbers - a voice
+    /// clip's own `seq`, a snapshot's `data.header.seq` - stay as payload.
     parked: VecDeque<Value>,
     /// Whether a numbered seat frame reached the parked ring or was withheld
     /// since the bridge was last fresh. The resume anchors are owed once one
@@ -1820,16 +1823,17 @@ impl Bridge {
     /// is a non-blocking send, so holding the lock across it costs nothing.
     ///
     /// **A hidden page is owed this much and nothing else.** The ring holds
-    /// every frame the records do not rebuild (a seat's chat and a
-    /// `seat_frames` repair answer are withheld): stream-only frames (a
-    /// released seat, a dock's ending, a dictation's close), a seat's
-    /// snapshot, and a `voice_audio` update like any other, with any numbered
-    /// `update` envelope stripped of its `seq`. It goes back on each hidden
-    /// beat, which is the page's proof that it runs, so a read-aloud behind a
-    /// hidden window plays at the beat's cadence rather than live - and the
-    /// ring's cap drops the oldest on overflow, so a long hidden spell can
-    /// lose its first frames. What waits for the return is the record
-    /// hand-off and the resume anchors.
+    /// every frame the records do not rebuild (a seat's chat, a held seat's
+    /// snapshot, and the record-folded frames of a `seat_frames` repair
+    /// answer are withheld): stream-only frames (a released seat, a dock's
+    /// ending, a dictation's close), the repair answer's unfolded frames as
+    /// unnumbered updates, a non-seat snapshot, and a `voice_audio` update
+    /// like any other, with any numbered `update` envelope stripped of its
+    /// `seq`. It goes back on each hidden beat, which is the page's proof
+    /// that it runs, so a read-aloud behind a hidden window plays at the
+    /// beat's cadence rather than live - and the ring's cap drops the oldest
+    /// on overflow, so a long hidden spell can lose its first frames. What
+    /// waits for the return is the record hand-off and the resume anchors.
     fn flush_parked(&self) {
         let mut state = self.lock();
         while let Some(message) = state.parked.pop_front() {
@@ -2682,10 +2686,14 @@ impl Bridge {
     /// do not rebuild are HELD in the ring for the reconcile to flush - a
     /// released seat, a dock's ending, a dictation's close and an error are
     /// frames no record carries - while the ones they do rebuild (a seat's
-    /// `chat_appended` update and a `seat_frames` repair answer) are only
-    /// counted. **Nothing that reaches a parked page carries a seat number**:
-    /// a numbered `update` envelope is parked with its `seq` stripped, and
-    /// the resume anchors restore where the stream stands on return.
+    /// `chat_appended` update, a held seat's `snapshot`, and the record-folded
+    /// frames of a `seat_frames` repair answer) are only counted; the repair
+    /// answer's other frames park as unnumbered updates. **No parked `update`
+    /// envelope carries its seat-stream `seq`**: a numbered `update` envelope
+    /// is parked with its envelope `seq` stripped, and the resume anchors
+    /// restore where the stream stands on return. Inner payload numbers - a
+    /// voice clip's own `seq`, a snapshot's `data.header.seq` - stay as
+    /// payload.
     ///
     /// **A hidden page is parked whatever its pulse's age.** Opening a socket
     /// stamps the pulse, so a reconnect while the page is hidden would
@@ -2757,10 +2765,12 @@ impl Bridge {
             if rebuilt_by_records(message) {
                 return;
             }
-            // **Nothing that reaches a parked page carries a seat number.**
+            // **No parked `update` envelope carries its seat-stream `seq`.**
             // The page's ordering layers would read the gap over the withheld
             // frames as a hole and ask for it. The records kept the number;
-            // the resume anchors restore where the stream stands.
+            // the resume anchors restore where the stream stands. Inner
+            // payload numbers (a voice clip's `seq`, a snapshot's header)
+            // stay as payload.
             let mut parked = message.clone();
             if numbered && let Some(object) = parked.as_object_mut() {
                 object.remove("seq");
@@ -5510,12 +5520,12 @@ mod tests {
         frames
     }
 
-    /// **Nothing that reaches a parked page carries a seat number.** A
+    /// **No parked `update` envelope carries its seat-stream `seq`.** A
     /// numbered non-chat update crosses the park with its envelope `seq`
-    /// removed, a numbered chat and a repair answer are withheld, and the
-    /// records keep the numbers. The hidden beat flushes the stripped frame,
-    /// and the visible return emits the resume anchors first, then the
-    /// stripped frame and the catch-up snapshot.
+    /// removed, a numbered chat and the folded frames of a repair answer are
+    /// withheld, and the records keep the numbers. The hidden beat flushes
+    /// the stripped frame, and the visible return emits the resume anchors
+    /// first, then the stripped frame and the catch-up snapshot.
     #[tokio::test]
     async fn a_parked_numbered_update_crosses_without_its_number() {
         let (bridge, mut rx) = bridge();
