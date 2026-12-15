@@ -36,7 +36,7 @@ use forge_workspace::env::git_diff::resolver::{
 };
 use forge_workspace::env::processes::ProcessSnapshot;
 use forge_workspace::install::{ActivateState, InstallState, InstalledModel};
-use forge_workspace::{McpServers, ProjectView, TtsView};
+use forge_workspace::{McpServers, ProjectView, SeatWindowFront, TtsView};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -44,7 +44,7 @@ use crate::file_index::FileIndex;
 use crate::surface::{AgentRow, PendingAsk, ViewSurface};
 use crate::transcript::{Rendered, TaskEnding, TurnSpan};
 use crate::transport::TransportState;
-use crate::transport::conversation::{Conversation, Conversations, Held};
+use crate::transport::conversation::{Conversation, Conversations, Held, apply_frame_to};
 use crate::transport::envelope::Subject;
 use crate::work::{WorkState, git_work_view, work_from_scan};
 
@@ -2918,51 +2918,40 @@ fn fill_seat(
     // the read seeds from the transcript instead.
     let occupant = surface.header(slot).session_id;
     let existing = conversations.get(slot).filter(|held| held.holds_occupant(occupant.as_ref()));
-    let front = surface.seat_oldest_kept_seq(slot);
-    let mut from = match (&existing, conversations.was_evicted(slot)) {
+    // **One snapshot of the window, not a read per fact.** A concurrent emit
+    // trimming the ring at its cap between reading the front and reading the
+    // frames would pair an old front with a trimmed ring and refuse a fill
+    // the ring actually covers.
+    let base_from = conversations.consumed_for(slot).saturating_add(1);
+    let front_use = if existing.is_some() {
+        // A held copy that fell behind the window's reach rebuilds from the
+        // window's front, the same contract an evicted seat uses: the rows
+        // below the front are old and the transcript answers them. It falls
+        // back to the front only when the range above its watermark is short.
+        SeatWindowFront::WhenShort
+    } else if conversations.was_evicted(slot) {
         // **A dropped seat rebuilds from its window's own front.** The rows
         // below it are old, and the transcript answers for them; the front is
         // a window cut, not a hole. With nothing left in the window there is
         // nothing to rebuild from, and the read seeds from the transcript.
-        (None, true) => match front {
-            Some(front) if front <= want => front,
-            _ => return Ok(()),
-        },
-        // A copy that exists is behind by the stretch above its watermark, and
-        // the retry below recovers it from the window's front; a seat with no
-        // copy and no drop behind it must reach back to its first frame, and
-        // the window check below refuses it otherwise.
-        _ => conversations.consumed_for(slot).saturating_add(1),
+        SeatWindowFront::First
+    } else {
+        // A seat with no copy and no drop behind it must reach back to its
+        // first frame, and the coverage check below refuses it otherwise.
+        SeatWindowFront::Never
     };
+    let Some(window) = surface.seat_fill_window(slot, want, base_from, front_use) else {
+        return Ok(());
+    };
+    let from = window.from;
+    let frames = window.frames;
+    let needed = window.needed;
     // **A stretch holding only a seal is not a stretch the copy is behind on.**
     // The frames that close an epoch are numbered but never ringed, so no
     // window can serve them however far back it reaches - and counting them as
     // missing would refuse a seat whose newest frame is a release, which is
-    // every seat a client reconnects to after it went to sleep.
-    let coverage = |from: u64| {
-        let frames = surface.seat_frames_between(slot, from, want);
-        let needed = want
-            .saturating_sub(from)
-            .saturating_add(1)
-            .saturating_sub(surface.seat_unringed_between(slot, from, want));
-        (frames, needed)
-    };
-    let (mut frames, mut needed) = coverage(from);
-    // **A held copy that fell behind the window's reach rebuilds from the
-    // window's front**, the same contract an evicted seat uses: the rows
-    // below the front are old and the transcript answers them. A seat with
-    // no copy and no eviction behind it is not rebuilt this way - nothing
-    // says its missing front is old.
-    let mut rebuild = false;
-    if existing.is_some()
-        && u64::try_from(frames.len()).unwrap_or(u64::MAX) < needed
-        && let Some(kept) = front
-        && kept <= want
-    {
-        from = kept;
-        rebuild = true;
-        (frames, needed) = coverage(from);
-    }
+    // every seat a client reconnects to after it went to sleep. The snapshot
+    // already leaves them out of `needed`.
     if u64::try_from(frames.len()).unwrap_or(u64::MAX) < needed {
         tracing::error!(
             event_name = "seat_copy_behind",
@@ -2974,6 +2963,12 @@ fn fill_seat(
         );
         return Err(NotReady::Behind);
     }
+    // **A held copy that fell behind the window's reach rebuilds from the
+    // window's front**, the same contract an evicted seat uses: the rows
+    // below the front are old and the transcript answers them. A seat with
+    // no copy and no eviction behind it is not rebuilt this way - nothing
+    // says its missing front is old.
+    let rebuild = existing.is_some() && from > base_from;
     // **A seat with no copy gets one from the frames themselves, and a copy of
     // another occupant is no copy.** The fold holds nothing for a seat nothing
     // has connected on, and a seal the fold has not applied yet leaves the
@@ -2988,11 +2983,12 @@ fn fill_seat(
     // epoch's number without them, and the occupant check cannot catch it:
     // the synthetic copy carries the header's own occupant (#2446). Refused
     // rather than synthesised; the fold's apply of the seal is what makes the
-    // read answer. **The guard is for a seat with no copy only**: a held copy
-    // filtered by `holds_occupant` has already had its epoch's seal applied,
-    // so its tail rebuild from the ring is sound, while the no-copy path has
-    // no such proof.
-    if existing.is_none() && surface.seat_epoch_opened_with_rows(slot) {
+    // read answer. **A held copy kept by the `holds_occupant` check is rebuilt
+    // as a tail only when its epoch's seal is not owed**: a copy with no
+    // recorded occupant cannot prove its seal landed, so a pending
+    // seal-with-rows still refuses `AwaitsSeal`.
+    let sealed = existing.as_ref().is_some_and(|held| held.sealed_for(occupant.as_ref()));
+    if (existing.is_none() || rebuild) && !sealed && surface.seat_epoch_opened_with_rows(slot) {
         tracing::error!(
             event_name = "seat_copy_awaits_seal",
             slot = %slot.display(),
@@ -3018,7 +3014,29 @@ fn fill_seat(
         // window's own boundaries through `Conversation::push`, so seeding
         // with the running total would count them twice.
         conversation.set_compaction_count(surface.seat_compaction_count_before(slot, from));
+        // **The replacement is whole before it is installed.** Ring frames are
+        // applied to the local copy, never through the held map, so a
+        // concurrent read cannot see an empty or partial replacement. Ring
+        // frames are never epoch frames: seals are kept out of the ring.
+        for frame in &frames {
+            apply_frame_to(&mut conversation, &frame.update, frame.seq, slot);
+        }
+        if existing.is_some() && rebuild {
+            tracing::warn!(
+                event_name = "seat_copy_rebuilt",
+                slot = %slot.display(),
+                want,
+                prior = conversations.consumed_for(slot),
+                from,
+                got = frames.len(),
+                dropped = conversation.dropped(),
+                "the seat's copy fell behind the window's reach and was rebuilt as a tail from \
+                 the window's front",
+            );
+        }
         conversations.replace(slot, conversation);
+        conversations.consumed(slot, want);
+        return Ok(());
     }
     for frame in &frames {
         conversations.apply(&frame.update, frame.seq);
@@ -10082,26 +10100,78 @@ mode = \"toggle\"
         );
     }
 
-    /// **A held copy the ring still reaches fills without a tail.** Nothing
-    /// behind the copy's watermark fell off the window, so the fill applies
-    /// the ring's frames onto the copy it holds and leaves its front at the
-    /// conversation's own start.
+    /// **A held copy the ring still reaches fills without a tail.** The ring
+    /// has already shed the front of the seat's stream, yet the range above
+    /// the copy's watermark is still fully in the window: the fill applies
+    /// those frames onto the copy it holds and leaves its own rows and its
+    /// front alone. Rebuilding unconditionally from the ring's front would
+    /// drop the rows the copy already holds and mark it a tail.
     #[tokio::test]
     async fn a_present_copy_the_ring_still_reaches_fills_without_a_tail() {
         let fleet =
             crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
         let state = a_budgeted_transport(&fleet, usize::MAX);
+        forge_workspace::set_seat_ring_cap(&fleet.workspace(), 3);
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
-        state.conversations.insert(&seat, crate::transport::conversation::Conversation::empty());
-        for at in 0..3u32 {
+        state.conversations.insert(
+            &seat,
+            crate::transport::conversation::Conversation::new(
+                vec![opens_turn_at(0), opens_turn_at(1), opens_turn_at(2)],
+                0,
+                0,
+            ),
+        );
+        state.conversations.consumed(&seat, 3);
+        for at in 0..6u32 {
             fleet.emit(a_chat(&seat, opens_turn_at(at)));
         }
         let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
-        assert_eq!(want, 3, "the seat minted three numbered frames");
+        assert_eq!(want, 6, "the seat minted six numbered frames");
+        assert_eq!(
+            state.surface.seat_oldest_kept_seq(&seat),
+            Some(4),
+            "the ring has shed the seat's first three frames, so its front is past the range",
+        );
         super::catch_up(&state, &seat, want).await.expect("the held copy fills");
         let held = state.conversations.get(&seat).expect("the copy is held");
-        assert_eq!(held.lock().messages().len(), 3, "the copy holds all three turns");
+        let texts: Vec<String> = held.lock().messages().iter().map(text_of).collect();
+        assert_eq!(
+            texts,
+            (0..6).map(|at| format!("turn {at}")).collect::<Vec<_>>(),
+            "the copy keeps its original three rows and appends the three new ones",
+        );
         assert_eq!(held.lock().dropped(), 0, "and its front is the conversation's own start");
+    }
+
+    /// **A copy with no recorded occupant cannot prove its seal landed.** An
+    /// occupant-less held copy matches a header naming a new session through
+    /// `holds_occupant`, so the seal guard must check the strict occupant
+    /// mirror instead: a pending seal that carried rows refuses the rebuild
+    /// rather than replacing the copy with a tail missing that history.
+    #[tokio::test]
+    async fn an_occupant_less_copy_cannot_prove_its_seal_landed() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = a_budgeted_transport(&fleet, usize::MAX);
+        forge_workspace::set_seat_ring_cap(&fleet.workspace(), 1);
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        state.conversations.insert(&seat, crate::transport::conversation::Conversation::empty());
+        fleet.emit(a_connect_for(&seat, vec![opens_turn_at(0)]));
+        for at in 1..=3u32 {
+            fleet.emit(a_chat(&seat, opens_turn_at(at)));
+        }
+        assert!(
+            state.surface.seat_epoch_opened_with_rows(&seat),
+            "the seal opened its epoch on a row the ring cannot carry",
+        );
+        let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
+        assert_eq!(want, 3, "the seat minted three frames in the new epoch");
+        match super::catch_up(&state, &seat, want).await {
+            Err(super::NotReady::AwaitsSeal) => {}
+            other => {
+                panic!("expected the pending seal to refuse the rebuild, got {other:?}");
+            }
+        }
     }
 
     /// **A rebuilt window taller than one page walks to its front.** The cut's
@@ -10259,41 +10329,29 @@ mode = \"toggle\"
 
     /// **The catch-up fill's applies take no seat lock on a runtime worker.**
     ///
-    /// The fill rebuilds a seat's copy under its fill lock and applies the
-    /// window's frames, each taking the seat's fold lock; inside the encode's
-    /// poll that is one parked runtime worker per frame (#3391). The fill runs
-    /// on the blocking pool now, and a test-only probe records where its
-    /// applies landed. The runtime is pinned to one thread, so the sampled
-    /// `worker` is the runtime's only one.
+    /// The fill applies the window's frames through the seat's fold lock;
+    /// inside the encode's poll that is one parked runtime worker per frame
+    /// (#3391). The fill runs on the blocking pool now, and a test-only probe
+    /// records where its applies landed. The runtime is pinned to one thread,
+    /// so the sampled `worker` is the runtime's only one.
     #[tokio::test(flavor = "current_thread")]
     async fn the_catch_up_fill_locks_no_seat_on_a_runtime_worker() {
-        let (fleet, _dir, state, seat, other, filler) = an_evictable_seat();
-        // The orchestrator's copy goes with the budget, and the frame minted
-        // afterwards only rings, so the fill is what takes the seat's lock.
-        mint(&state, &fleet, &a_chat(&seat, opens_turn_at(1)));
-        drive(&state, &fleet, &a_connect_for(&other, filler));
-        assert!(state.conversations.get(&seat).is_none(), "the seat was evicted");
-        drive(
-            &state,
-            &fleet,
-            &a_chat(
-                &seat,
-                a_frame(
-                    "{\"type\":\"user\",\"uuid\":\"after\",\"session_id\":\"s\",\
-                     \"message\":{\"role\":\"user\",\"content\":\
-                     [{\"type\":\"text\",\"text\":\"after the eviction\"}]}}",
-                ),
-            ),
-        );
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = a_budgeted_transport(&fleet, usize::MAX);
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        // A held copy the ring still reaches: the fill applies the window's
+        // frame through the seat's lock rather than installing a replacement.
+        state.conversations.insert(&seat, crate::transport::conversation::Conversation::empty());
+        fleet.emit(a_chat(&seat, opens_turn_at(1)));
         let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
+        assert_eq!(want, 1, "the seat minted one numbered frame");
 
         let worker = std::thread::current().id();
         let probe_window = crate::transport::conversation::lock_probe::arm();
         super::catch_up(&state, &seat, want).await.expect("the read settles");
         let locks = crate::transport::conversation::lock_probe::take(&probe_window);
-        // The fill materialises the seat's copy, so the seat is looked up
-        // after it runs: this is the Held whose lock the applies took.
-        let held = state.conversations.get(&seat).expect("the fill rebuilt the seat's copy");
+        let held = state.conversations.get(&seat).expect("the seat's copy is held");
         let covered = std::ptr::from_ref(Arc::as_ref(&held)).addr();
 
         assert_eq!(

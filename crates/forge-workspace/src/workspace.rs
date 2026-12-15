@@ -321,7 +321,9 @@ use crate::protocol::{Command, DispatchError, NoticeSeverity, PromptSource, Sess
 use crate::session_task::SessionTask;
 use crate::spawn;
 use crate::target::{ProjectKey, SessionSlot, SessionTarget};
-use crate::update_fanout::{SeatUpdate, SubscriberRole, UpdateFanout};
+use crate::update_fanout::{
+    SeatFillWindow, SeatUpdate, SeatWindowFront, SubscriberRole, UpdateFanout,
+};
 use crate::views::{AccountLoadingRow, ProjectView, SessionView};
 
 #[cfg(test)]
@@ -6312,6 +6314,18 @@ impl Workspace {
     /// out of what it must account for.
     pub fn seat_unringed_between(&self, key: &SessionSlot, from: u64, to: u64) -> u64 {
         self.update_tx.unringed_between(key, from, to)
+    }
+
+    /// The fill window for `key` ending at `want`, measured in one snapshot
+    /// of the seat's retained frames.
+    pub fn seat_fill_window(
+        &self,
+        key: &SessionSlot,
+        want: u64,
+        base_from: u64,
+        front: SeatWindowFront,
+    ) -> Option<SeatFillWindow> {
+        self.update_tx.fill_window(key, want, base_from, front)
     }
 
     /// Whether `key`'s latest epoch-opening seal carried rows, which no ring
