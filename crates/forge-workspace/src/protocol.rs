@@ -2561,13 +2561,15 @@ impl SessionUpdate {
     /// The initiator a take's frame is gated on, or `None` for any other
     /// update.
     ///
-    /// **The family is named once, here.** Every `Dictate*` variant rides the
-    /// connection's `dictate` subject rather than a seat's, and every reader
-    /// that has to tell them apart asks this: the routing classification
-    /// (`is_take`), the fanout's numbering, and the per-connection gate that
-    /// keeps one client's take off another's connection. A variant added to
-    /// the family is therefore routed, numbered and gated by one edit. The
-    /// one remaining spelling is [`Self::slot`], which must name every
+    /// **The `Dictate*` family is named once, here.** Every `Dictate*`
+    /// variant rides the connection's `dictate` subject rather than a seat's,
+    /// and every reader that has to tell them apart asks this: the routing
+    /// classification (`is_take`) and the per-connection gate that keeps one
+    /// client's take off another's connection. A variant added to the family
+    /// is therefore routed and gated by one edit. Which frames the fanout
+    /// leaves unnumbered is [`Self::is_unsequenced`]'s list, not this
+    /// family's - a frame can be unsequenced without being a take. The one
+    /// remaining spelling is [`Self::slot`], which must name every
     /// slot-bearing variant whether or not it is a take.
     ///
     /// `Some(None)` is an in-process take, which belongs to no connection.
@@ -2594,8 +2596,14 @@ impl SessionUpdate {
         self.take_initiator().is_some()
     }
 
-    /// Whether the frame rides a seat's subject outside its numbered record
-    /// stream: the `Dictate*` take family and `VoiceAudio` clips.
+    /// Whether the frame is outside a seat's numbered record stream: the
+    /// `Dictate*` take family (which rides the connection's `dictate`
+    /// subject) and `VoiceAudio` (which rides the seat's subject).
+    ///
+    /// **The numbering list is named once, here.** A new unsequenced frame
+    /// is added to this predicate, not to [`Self::take_initiator`] unless it
+    /// belongs to a take; that method owns the `Dictate*` family and the
+    /// routing, this one owns what the fanout leaves unnumbered.
     ///
     /// **An unsequenced frame never consumes a seat number and never enters
     /// its ring.** A take rides the connection's `dictate` subject, so no
