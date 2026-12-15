@@ -329,21 +329,25 @@ pub(crate) fn variant_name(update: &Value) -> Option<&str> {
 
 /// Whether `seat_update` folds this update's variant into its seat record.
 ///
-/// **The set is the fold's own match arms and nothing else.** A parked
-/// `seat_frames` answer withholds exactly these frames; any other variant
-/// still reaches the page through the parked ring, so a page-level event is
-/// never lost (rule 25).
+/// **The set is the record-rebuildable fold arms, except the page-only
+/// moments named here.** A parked `seat_frames` answer withholds exactly
+/// these frames; any other variant still reaches the page through the parked
+/// ring, so a page-level event is never lost (rule 25).
+///
+/// **Two folded arms are deliberately excluded.** `connection_failed` folds
+/// the queue empty here, but the page-only `queue_ended` ending line it draws
+/// is not rebuilt by the snapshot; `mcp_operation_error` is a moment the page
+/// folds from the frame itself, and a snapshot resets it to null. Both park
+/// unnumbered and reach the page.
 pub(crate) fn rebuilt_by_record(update: &Value) -> bool {
     matches!(
         variant_name(update),
         Some(
-            "connection_failed"
-                | "machine_turn"
+            "machine_turn"
                 | "chat_appended"
                 | "hook_observation"
                 | "context_usage_snapshot"
                 | "mcp_snapshot"
-                | "mcp_operation_error"
                 | "work_changed"
                 | "monitors_changed"
                 | "background_tasks_changed"
@@ -1906,9 +1910,11 @@ mod tests {
         assert_eq!(held(&records)["pending_asks"], json!([]), "and its own id clears it");
     }
 
-    /// **The record-rebuilt set is the fold's own match arms.** A parked
-    /// `seat_frames` answer withholds exactly the updates `seat_update` folds;
-    /// every other variant still reaches the page through the ring.
+    /// **The record-rebuilt set is the fold's match arms except the page-only
+    /// moments.** A parked `seat_frames` answer withholds exactly the updates
+    /// `seat_update` rebuilds, save the two arms whose page effect the record
+    /// does not rebuild; every other variant still reaches the page through
+    /// the ring.
     #[test]
     fn rebuilt_by_record_matches_the_fold_arms() {
         for variant in [
@@ -1916,7 +1922,6 @@ mod tests {
             "hook_observation",
             "context_usage_snapshot",
             "mcp_snapshot",
-            "mcp_operation_error",
             "work_changed",
             "monitors_changed",
             "background_tasks_changed",
@@ -1947,7 +1952,6 @@ mod tests {
             "turn_complete",
             "turn_cancelled",
             "turn_error",
-            "connection_failed",
             "machine_turn",
         ] {
             let update = seated(variant, json!({}));
@@ -1977,6 +1981,13 @@ mod tests {
         ] {
             let update = seated(variant, json!({}));
             assert!(!rebuilt_by_record(&update), "{variant} is not folded by seat_update");
+        }
+        for variant in ["connection_failed", "mcp_operation_error"] {
+            let update = seated(variant, json!({}));
+            assert!(
+                !rebuilt_by_record(&update),
+                "{variant} folds the record, but its page effect is not rebuilt by a snapshot",
+            );
         }
         assert!(!rebuilt_by_record(&json!(null)), "a non-update folds nothing");
     }

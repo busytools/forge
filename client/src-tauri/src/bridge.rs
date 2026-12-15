@@ -6058,6 +6058,103 @@ mod tests {
         assert_eq!(inbound[2]["data"]["header"]["seq"], json!(4));
     }
 
+    /// **Two folded arms are page-only moments and still reach a parked
+    /// page.** `connection_failed` folds the queue empty but its page-only
+    /// ending line is not rebuilt by the snapshot; `mcp_operation_error` is
+    /// folded from the frame and reset to null by a snapshot. Both park as
+    /// unnumbered updates while a record-rebuilt frame in the same repair
+    /// answer is withheld.
+    #[tokio::test]
+    async fn a_parked_repair_keeps_the_page_only_folded_frames() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1, "context": { "percent": 0.1 } },
+                "conversation": { "turns": [] },
+                "state": { "queue": [{ "uuid": "p1", "source": "you", "text": "one" }] },
+            })),
+        );
+        drain(&mut rx);
+
+        let failed = json!({
+            "connection_failed": { "key": seat()["session"], "message": "gone" },
+        });
+        let mcp = json!({
+            "mcp_operation_error": {
+                "key": seat()["session"],
+                "error": { "server_name": "srv", "operation": "status", "message": "timed out" },
+            },
+        });
+        park(&bridge);
+        sent(
+            &bridge,
+            json!({
+                "kind": "seat_frames",
+                "slot": slot(),
+                "epoch": "occ",
+                "frames": [
+                    { "seq": 2, "update": failed.clone() },
+                    { "seq": 3, "update": mcp.clone() },
+                    {
+                        "seq": 4,
+                        "update": {
+                            "context_usage_snapshot": {
+                                "percentage": 0.5,
+                                "key": seat()["session"],
+                            },
+                        },
+                    },
+                ],
+            }),
+        );
+        let key = records::subject_key(&seat());
+        {
+            let state = bridge.lock();
+            assert_eq!(
+                state.parked.len(),
+                2,
+                "the two page-only folded frames park: {:?}",
+                state.parked,
+            );
+            assert_eq!(state.parked[0], json!({ "kind": "update", "update": failed.clone() }));
+            assert_eq!(state.parked[1], json!({ "kind": "update", "update": mcp.clone() }));
+            for frame in &state.parked {
+                assert!(
+                    frame.get("seq").is_none(),
+                    "a parked update carries no envelope seq: {frame}",
+                );
+            }
+            let record = state.records.read(&key).expect("held").expect("seeded");
+            assert_eq!(
+                record["state"]["queue"],
+                json!([]),
+                "connection_failed still folded the queue: {record}",
+            );
+            assert_eq!(
+                record["mcp_operation_error"]["server_name"],
+                json!("srv"),
+                "mcp_operation_error still landed: {record}",
+            );
+            assert_eq!(
+                record["header"]["context"]["percent"],
+                json!(0.5),
+                "the record-rebuilt frame folded too: {record}",
+            );
+            assert_eq!(record["header"]["seq"], json!(5), "every repair number folded: {record}");
+        }
+        assert!(inbound_frames(&mut rx).is_empty(), "nothing reaches a parked page live");
+
+        bridge.heartbeat(Some(false));
+        let flushed = inbound_frames(&mut rx);
+        assert_eq!(flushed.len(), 2, "the hidden beat hands both page-only frames over: {flushed:?}");
+        assert_eq!(flushed[0], json!({ "kind": "update", "update": failed.clone() }));
+        assert_eq!(flushed[1], json!({ "kind": "update", "update": mcp.clone() }));
+    }
+
     /// **A repair answer carrying only unfolded frames still gaps and parks
     /// them all unnumbered.** The record rebuilds none of them, so the page
     /// must get every one back on return.
