@@ -664,9 +664,10 @@ pub struct SessionHeaderWire {
     /// A client that attaches mid-stream reads where the stream stands, so
     /// the numbered frames it hears from here continue the count it holds
     /// rather than looking like a gap. It is the successor - never 0, never
-    /// the last number minted. Two kinds of frame on the seat's stream are
-    /// unsequenced and carry no seat number: the `voice_audio` clip and the
-    /// `dictate_*` take family.
+    /// the last number minted. The `voice_audio` clip is the one unsequenced
+    /// frame on the seat's stream and carries no seat number; the `Dictate*`
+    /// take family is unsequenced too, on the connection's `dictate` subject
+    /// and never a seat subscription.
     pub seq: u64,
     pub model: Option<Value>,
     pub effort: Value,

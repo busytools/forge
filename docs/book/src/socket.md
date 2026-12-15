@@ -1048,9 +1048,10 @@ rather than as the reader's turn.
 seat's speech, mono 16-bit samples at `sample_rate`. Clips arrive in `seq`
 order, numbered per seat in render order; the inner `seq` orders the clips
 only, and the update carrying a clip rides the seat's stream unnumbered
-(`seq: null`, `span: 1`), like a take frame. Every connection subscribed
-to that seat receives the clips, and a client plays them only while its own
-voice is on. **`voice_mode_state {key, listeners}`** carries how many clients
+(`seq: null`, `span: 1`). The `dictate_*` take family is unnumbered too, on
+the connection's `dictate` subject rather than the seat's. Every connection
+subscribed to that seat receives the clips, and a client plays them only
+while its own voice is on. **`voice_mode_state {key, listeners}`** carries how many clients
 have voice on for that seat, so a control shows the room rather than only
 itself.
 
