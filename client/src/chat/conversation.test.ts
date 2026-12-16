@@ -11730,7 +11730,24 @@ describe('a conversation reopened after eviction', () => {
       conversation: ORCHESTRATOR,
       before: null,
     });
+    server.send(page([turn('t2', 'fresh')], null));
+    expect(newestReads(server), 'the landing asks no second newest page').toBe(1);
     stop();
+
+    const closed = fakeConnection(
+      seededStore({
+        header: { session_id: 's' },
+        conversation: { turns: [], cursor: null },
+      }),
+    );
+    closed.refuseAsks();
+    const failed = new Chat(closed.connection, ORCHESTRATOR, true);
+    const stopFailed = failed.start();
+    expect(closed.more(), 'a closed socket takes no seed ask').toHaveLength(0);
+    closed.allowAsks();
+    closed.send(page([turn('t2', 'fresh')], null));
+    expect(newestReads(closed), 'the failed seed ask leaves no catch-up owed').toBe(0);
+    stopFailed();
   });
 
   it('a refused store on a reopened return asks one recovery page', () => {
@@ -11743,7 +11760,19 @@ describe('a conversation reopened after eviction', () => {
       conversation: ORCHESTRATOR,
       before: null,
     });
+    server.send(page([turn('t1', 'recovered')], null));
+    expect(newestReads(server), 'the recovery landing asks no second newest page').toBe(1);
     stop();
+
+    const closed = fakeConnection(seededStore(null, 'refused'));
+    closed.refuseAsks();
+    const failed = new Chat(closed.connection, ORCHESTRATOR, true);
+    const stopFailed = failed.start();
+    expect(closed.more(), 'a closed socket takes no recovery ask').toHaveLength(0);
+    closed.allowAsks();
+    closed.send(page([turn('t1', 'recovered')], null));
+    expect(newestReads(closed), 'the failed recovery ask leaves no catch-up owed').toBe(0);
+    stopFailed();
   });
 
   it('a reopened seed defers its catch-up behind a fresh-fill ask', () => {
