@@ -1,0 +1,274 @@
+//! Repetition-loop detection and collapse for raw recognition output.
+//!
+//! The recognition runtime's token-level guard stops a decode when a block
+//! repeats verbatim many times (eight copies for a block of twenty-odd
+//! tokens, with an exact periodic tail). Shorter loops can reach
+//! end-of-stream and return clean text; the normalizer cannot repair a
+//! looped input and falls back to the raw chunk. This module is the text
+//! complement: find a consecutive repeated block in raw recognition output,
+//! collapse it to its first copy, and report its evidence so the engine can
+//! retry that window in smaller pieces before accepting the collapse.
+
+/// Total words in the repeated span a multi-word loop needs.
+const MIN_REPEATED_WORDS: usize = 24;
+/// Fewest copies a multi-word loop needs, whatever its span.
+const MIN_COPIES: usize = 3;
+/// Longest block looked for, in words.
+const MAX_BLOCK_WORDS: usize = 64;
+/// A short block needs this many copies: "no, no, no" is emphasis, eight
+/// copies of the same short block are a stuck decoder.
+const SHORT_BLOCK_WORDS: usize = 3;
+const SHORT_BLOCK_COPIES: usize = 8;
+/// Fewest leading words of a trailing partial copy that mark it as part of
+/// the loop rather than a deliberately repeated fragment.
+const PARTIAL_MIN_WORDS: usize = 4;
+/// Collapse passes are bounded so pathological text cannot loop forever.
+const MAX_COLLAPSE_PASSES: usize = 4;
+
+/// What collapsing a loop produced and the evidence it found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Collapse {
+    pub(crate) text: String,
+    pub(crate) block_words: usize,
+    pub(crate) copies: usize,
+}
+
+#[derive(Debug)]
+struct Token {
+    end: usize,
+    key: String,
+}
+
+#[derive(Debug)]
+struct LoopSpan {
+    first_end: usize,
+    drop_end: usize,
+    block_words: usize,
+    copies: usize,
+}
+
+/// Collapse every consecutive repetition loop in `text`, returning `None`
+/// when the text has none.
+pub(crate) fn collapse_loops(text: &str) -> Option<Collapse> {
+    let mut current = text.to_owned();
+    let mut evidence: Option<(usize, usize)> = None;
+    for _ in 0..MAX_COLLAPSE_PASSES {
+        let tokens = tokenize(&current);
+        let Some(span) = find_loop(&tokens) else { break };
+        evidence = Some((span.block_words, span.copies));
+        current = splice(&current, &span);
+    }
+    evidence.map(|(block_words, copies)| Collapse { text: current, block_words, copies })
+}
+
+fn find_loop(tokens: &[Token]) -> Option<LoopSpan> {
+    for start in 0..tokens.len() {
+        let max_block = MAX_BLOCK_WORDS.min((tokens.len() - start) / 2);
+        for block in 1..=max_block {
+            let first = &tokens[start..start + block];
+            if !same_block(first, &tokens[start + block..start + 2 * block]) {
+                continue;
+            }
+            let mut copies = 2;
+            while start + (copies + 1) * block <= tokens.len()
+                && same_block(first, &tokens[start + copies * block..start + (copies + 1) * block])
+            {
+                copies += 1;
+            }
+            if !is_loop(block, copies) {
+                continue;
+            }
+            let mut partial = 0;
+            while partial < block
+                && start + copies * block + partial < tokens.len()
+                && first[partial].key == tokens[start + copies * block + partial].key
+            {
+                partial += 1;
+            }
+            let drops_partial = partial >= (block / 2).max(PARTIAL_MIN_WORDS);
+            let dropped_through = if drops_partial {
+                start + copies * block + partial
+            } else {
+                start + copies * block
+            };
+            return Some(LoopSpan {
+                first_end: tokens[start + block - 1].end,
+                drop_end: tokens[dropped_through - 1].end,
+                block_words: block,
+                copies,
+            });
+        }
+    }
+    None
+}
+
+fn same_block(a: &[Token], b: &[Token]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(left, right)| left.key == right.key)
+}
+
+fn is_loop(block_words: usize, copies: usize) -> bool {
+    (copies >= MIN_COPIES && block_words.saturating_mul(copies) >= MIN_REPEATED_WORDS)
+        || (block_words <= SHORT_BLOCK_WORDS && copies >= SHORT_BLOCK_COPIES)
+}
+
+fn splice(text: &str, span: &LoopSpan) -> String {
+    let mut out = String::with_capacity(text.len());
+    out.push_str(&text[..span.first_end]);
+    let rest = &text[span.drop_end..];
+    if !rest.trim().is_empty() {
+        let glue = !out.chars().last().is_some_and(char::is_whitespace)
+            && !rest.chars().next().is_some_and(char::is_whitespace);
+        if glue {
+            out.push(' ');
+        }
+        out.push_str(rest);
+    }
+    out.trim_end().to_owned()
+}
+
+fn tokenize(text: &str) -> Vec<Token> {
+    let mut tokens = Vec::new();
+    let mut start: Option<usize> = None;
+    for (index, ch) in text.char_indices() {
+        if ch.is_whitespace() {
+            if let Some(token_start) = start.take() {
+                push_token(text, token_start, index, &mut tokens);
+            }
+        } else if start.is_none() {
+            start = Some(index);
+        }
+    }
+    if let Some(token_start) = start {
+        push_token(text, token_start, text.len(), &mut tokens);
+    }
+    tokens
+}
+
+fn push_token(text: &str, start: usize, end: usize, out: &mut Vec<Token>) {
+    let key: String = text[start..end]
+        .chars()
+        .filter(|ch| ch.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    if !key.is_empty() {
+        out.push(Token { end, key });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn looped_sentence() -> String {
+        // 8-word block, 5 copies, 4-word partial tail.
+        format!(
+            "{} {}",
+            ["alpha beta gamma delta epsilon zeta eta theta."; 5].join(" "),
+            "alpha beta gamma delta"
+        )
+    }
+
+    #[test]
+    fn a_looped_sentence_collapses_to_one_copy_and_drops_a_partial_tail() {
+        let collapsed = collapse_loops(&looped_sentence()).expect("a loop must be detected");
+        assert_eq!(collapsed.text, "alpha beta gamma delta epsilon zeta eta theta.");
+        assert_eq!((collapsed.block_words, collapsed.copies), (8, 5));
+    }
+
+    #[test]
+    fn clean_text_and_human_repetition_survive() {
+        assert_eq!(collapse_loops("A plain sentence with nothing repeated."), None);
+        assert_eq!(collapse_loops("no, no, no."), None);
+        assert_eq!(collapse_loops("I don't know, I don't know, I don't know."), None);
+        assert_eq!(
+            collapse_loops(
+                "one two three four five six seven eight. one two three four five six seven eight."
+            ),
+            None
+        );
+        assert_eq!(
+            collapse_loops("in in in in in in in"),
+            None,
+            "seven short copies is below the short-block bar"
+        );
+    }
+
+    #[test]
+    fn a_short_block_eight_times_is_a_loop() {
+        let text = "in ".repeat(8);
+        let collapsed = collapse_loops(&text).expect("eight short copies must be detected");
+        assert_eq!(collapsed.text, "in");
+        assert_eq!((collapsed.block_words, collapsed.copies), (1, 8));
+    }
+
+    #[test]
+    fn a_long_block_three_times_is_a_loop() {
+        let block = "one two three four five six seven eight.";
+        let text = format!("{block} {block} {block}");
+        let collapsed =
+            collapse_loops(&text).expect("three copies of eight words must be detected");
+        assert_eq!(collapsed.text, block);
+        assert_eq!((collapsed.block_words, collapsed.copies), (8, 3));
+    }
+
+    #[test]
+    fn a_mid_text_loop_keeps_the_words_after_it() {
+        let block = "alpha beta gamma delta epsilon zeta eta theta.";
+        let text = format!("Before. {} After.", [block; 4].join(" "));
+        let collapsed = collapse_loops(&text).expect("a mid-text loop must be detected");
+        assert_eq!(collapsed.text, format!("Before. {block} After."));
+    }
+
+    #[test]
+    fn two_loops_collapse_in_one_call() {
+        let one = "alpha beta gamma delta epsilon zeta eta theta.";
+        let two = "one two three four five six seven eight.";
+        let text = format!("{} and {}", [one; 4].join(" "), [two; 4].join(" "));
+        let collapsed = collapse_loops(&text).expect("both loops must be detected");
+        assert_eq!(collapsed.text, format!("{one} and {two}"));
+    }
+
+    #[test]
+    fn collapse_is_a_fixed_point() {
+        let collapsed = collapse_loops(&format!("{} trailing words", looped_sentence()))
+            .expect("the loop must be detected");
+        assert_eq!(
+            collapse_loops(&collapsed.text),
+            None,
+            "a collapsed result must have no qualifying run left"
+        );
+    }
+
+    #[test]
+    fn case_and_punctuation_differences_still_match_but_the_first_copy_is_kept() {
+        let text = "Alpha beta gamma delta epsilon zeta eta theta. alpha beta gamma delta epsilon zeta eta theta. Alpha beta gamma delta epsilon zeta eta theta. ALPHA BETA GAMMA DELTA EPSILON ZETA ETA THETA.";
+        let collapsed = collapse_loops(text).expect("case differences must not hide a loop");
+        assert_eq!(collapsed.text, "Alpha beta gamma delta epsilon zeta eta theta.");
+    }
+
+    #[test]
+    fn a_trailing_fragment_below_the_partial_bar_is_kept() {
+        let block = "alpha beta gamma delta epsilon zeta eta theta.";
+        let text = format!("{} alpha beta", [block; 4].join(" "));
+        let collapsed = collapse_loops(&text).expect("the four copies are a loop");
+        assert_eq!(collapsed.text, format!("{block} alpha beta"));
+    }
+
+    #[test]
+    fn the_block_cap_is_a_boundary() {
+        let words = |count: usize| {
+            (0..count).map(|index| format!("w{index}")).collect::<Vec<_>>().join(" ")
+        };
+        let at_cap = words(64);
+        let text = format!("{at_cap} {at_cap} {at_cap}");
+        let collapsed = collapse_loops(&text).expect("a 64-word block three times qualifies");
+        assert_eq!(collapsed.text, at_cap);
+        let over_cap = words(65);
+        let text = format!("{over_cap} {over_cap} {over_cap}");
+        assert_eq!(
+            collapse_loops(&text),
+            None,
+            "blocks longer than the 64-word cap are not searched"
+        );
+    }
+}

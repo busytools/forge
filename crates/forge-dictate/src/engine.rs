@@ -284,6 +284,27 @@ fn quietest_frame(pcm: &[f32]) -> usize {
     if quietest == usize::MAX { 0 } else { quietest * ENERGY_FRAME }
 }
 
+/// Shortest piece split recovery may make. A looping window is retried split
+/// at its quietest central pause, recursively, until a piece cannot split
+/// again; this floor keeps a piece long enough to decode.
+const RETRY_MIN_PIECE: usize = 8 * SAMPLE_RATE as usize;
+
+/// Where a looping window's retry cuts: the quietest 20 ms frame in the
+/// window's central third, clamped so both sides are at least
+/// [`RETRY_MIN_PIECE`]. `None` when the window is too short to split in two.
+fn retry_split(pcm: &[f32]) -> Option<usize> {
+    if pcm.len() < 2 * RETRY_MIN_PIECE {
+        return None;
+    }
+    let lo = (pcm.len() / 3).max(RETRY_MIN_PIECE);
+    let hi = ((pcm.len() * 2) / 3).min(pcm.len() - RETRY_MIN_PIECE);
+    if hi < lo {
+        return None;
+    }
+    let offset = if hi > lo { quietest_frame(&pcm[lo..hi]) } else { 0 };
+    Some(lo + offset)
+}
+
 /// The store entry a job's answer earns: `None` keeps nothing.
 ///
 /// An abandoned take (the user's own cancel) and a take the silence
@@ -1101,19 +1122,26 @@ enum WindowAction {
     Failed { message: String },
 }
 
-fn window_action(
-    result: Result<transcribe_cpp::Transcript, transcribe_cpp::Error>,
-    has_prior_text: bool,
-) -> WindowAction {
-    match result {
-        Ok(out) => WindowAction::Continue(out.text),
-        Err(transcribe_cpp::Error::Aborted { .. }) => WindowAction::Cancelled,
-        Err(
-            transcribe_cpp::Error::OutputTruncated { partial: Some(partial), .. }
-            | transcribe_cpp::Error::OutputRepetition { partial: Some(partial), .. },
-        ) => WindowAction::Truncated(partial.text),
-        Err(source) => {
-            let message = source.to_string();
+/// What one window's recognition came to, after repetition recovery.
+#[derive(Debug, PartialEq)]
+enum PieceOutcome {
+    /// Clean text, or text recovered whole by a split retry.
+    Complete(String),
+    /// Text kept while the take is truncated: a collapsed unsplittable loop
+    /// or a budget-stopped partial.
+    Truncated(String),
+    /// The user cancelled the take.
+    Cancelled,
+    /// A non-loop failure, carrying its message.
+    Error(String),
+}
+
+fn window_action(outcome: PieceOutcome, has_prior_text: bool) -> WindowAction {
+    match outcome {
+        PieceOutcome::Complete(text) => WindowAction::Continue(text),
+        PieceOutcome::Truncated(text) => WindowAction::Truncated(text),
+        PieceOutcome::Cancelled => WindowAction::Cancelled,
+        PieceOutcome::Error(message) => {
             if has_prior_text {
                 WindowAction::FinalizeWithError { message }
             } else {
@@ -1121,6 +1149,109 @@ fn window_action(
             }
         }
     }
+}
+
+fn add_timings(stages: &mut Stages, out: &transcribe_cpp::Transcript) {
+    stages.mel =
+        stages.mel.saturating_add(Duration::from_secs_f64(f64::from(out.timings.mel_ms) / 1000.0));
+    stages.encode = stages
+        .encode
+        .saturating_add(Duration::from_secs_f64(f64::from(out.timings.encode_ms) / 1000.0));
+    stages.decode = stages
+        .decode
+        .saturating_add(Duration::from_secs_f64(f64::from(out.timings.decode_ms) / 1000.0));
+}
+
+/// Recognize one window and make a repetition loop either recover or flag.
+///
+/// A loop that reaches `Ok`, or a native `OutputRepetition` stop with a
+/// partial, is retried split at its quietest central pause, recursively,
+/// until each piece decodes clean. A piece that still loops when it cannot
+/// split keeps its first copy and marks the take truncated. Splitting is
+/// only attempted after a loop is found, so a clean window runs exactly once.
+fn transcribe_piece(
+    pcm: &[f32],
+    run: &mut impl FnMut(&[f32]) -> Result<transcribe_cpp::Transcript, transcribe_cpp::Error>,
+    cancel: &CancelToken,
+    stages: &mut Stages,
+    take: Option<u128>,
+) -> PieceOutcome {
+    if cancel.is_cancelled() {
+        return PieceOutcome::Cancelled;
+    }
+    let result = run(pcm);
+    if let Ok(out) = &result {
+        add_timings(stages, out);
+    }
+    match result {
+        Ok(out) => match crate::repetition::collapse_loops(&out.text) {
+            Some(loop_) => recover_looped(pcm, loop_.text, &mut *run, cancel, stages, take),
+            None => PieceOutcome::Complete(out.text),
+        },
+        Err(transcribe_cpp::Error::Aborted { .. }) => PieceOutcome::Cancelled,
+        Err(transcribe_cpp::Error::OutputRepetition { partial: Some(partial), .. }) => {
+            let collapsed = crate::repetition::collapse_loops(&partial.text)
+                .map_or_else(|| partial.text.clone(), |loop_| loop_.text);
+            recover_looped(pcm, collapsed, &mut *run, cancel, stages, take)
+        }
+        Err(transcribe_cpp::Error::OutputTruncated { partial: Some(partial), .. }) => {
+            PieceOutcome::Truncated(partial.text)
+        }
+        Err(source) => PieceOutcome::Error(source.to_string()),
+    }
+}
+
+/// Retry a looped window split in two, or settle for its collapsed text.
+///
+/// A sub-piece failure that is not a cancel abandons recovery and keeps the
+/// collapsed whole-window text marked truncated: recovery is best effort and
+/// never fails or drops the words the window already produced. A cancel wins
+/// over everything.
+fn recover_looped(
+    pcm: &[f32],
+    collapsed: String,
+    run: &mut impl FnMut(&[f32]) -> Result<transcribe_cpp::Transcript, transcribe_cpp::Error>,
+    cancel: &CancelToken,
+    stages: &mut Stages,
+    take: Option<u128>,
+) -> PieceOutcome {
+    let Some(split) = retry_split(pcm) else {
+        tracing::warn!(
+            event_name = "dictate_window_repetition",
+            take = take.unwrap_or(0),
+            action = "collapse",
+            "recognition output looped and cannot be split further; repeats collapsed and take marked truncated"
+        );
+        return PieceOutcome::Truncated(collapsed);
+    };
+    tracing::warn!(
+        event_name = "dictate_window_repetition",
+        take = take.unwrap_or(0),
+        action = "split",
+        split_ms = u64::try_from(audio_duration(split).as_millis()).unwrap_or(u64::MAX),
+        "recognition output looped; retrying the window split at its quietest central pause"
+    );
+    let (left_text, left_truncated) =
+        match transcribe_piece(&pcm[..split], &mut *run, cancel, stages, take) {
+            PieceOutcome::Complete(text) => (text, false),
+            PieceOutcome::Truncated(text) => (text, true),
+            PieceOutcome::Cancelled => return PieceOutcome::Cancelled,
+            PieceOutcome::Error(_) => return PieceOutcome::Truncated(collapsed),
+        };
+    let (right_text, right_truncated) =
+        match transcribe_piece(&pcm[split..], &mut *run, cancel, stages, take) {
+            PieceOutcome::Complete(text) => (text, false),
+            PieceOutcome::Truncated(text) => (text, true),
+            PieceOutcome::Cancelled => return PieceOutcome::Cancelled,
+            PieceOutcome::Error(_) => return PieceOutcome::Truncated(collapsed),
+        };
+    let mut text = join_window_texts(&[left_text, right_text]);
+    let mut truncated = left_truncated || right_truncated;
+    if let Some(loop_) = crate::repetition::collapse_loops(&text) {
+        text = loop_.text;
+        truncated = true;
+    }
+    if truncated { PieceOutcome::Truncated(text) } else { PieceOutcome::Complete(text) }
 }
 
 /// The failure a job answers with, decided before its answer is built.
@@ -1405,19 +1536,15 @@ fn worker(
             state.asr_parts.push(raw);
         } else {
             let windows = window_bounds(&job.pcm);
+            let mut run = |samples: &[f32]| session.run(samples, &options);
             for (k, &(start, end)) in windows.iter().enumerate() {
-                let result = session.run(&job.pcm[start..end], &options);
-                if let Ok(out) = &result {
-                    stages.mel = stages.mel.saturating_add(Duration::from_secs_f64(
-                        f64::from(out.timings.mel_ms) / 1000.0,
-                    ));
-                    stages.encode = stages.encode.saturating_add(Duration::from_secs_f64(
-                        f64::from(out.timings.encode_ms) / 1000.0,
-                    ));
-                    stages.decode = stages.decode.saturating_add(Duration::from_secs_f64(
-                        f64::from(out.timings.decode_ms) / 1000.0,
-                    ));
-                }
+                let outcome = transcribe_piece(
+                    &job.pcm[start..end],
+                    &mut run,
+                    &job.cancel,
+                    &mut stages,
+                    job.take_id,
+                );
                 // Discriminated on the ERROR VARIANT rather than on
                 // `was_aborted`/`was_truncated`. Those report "the most
                 // recent run", and `run` has early returns that never reach
@@ -1425,7 +1552,7 @@ fn worker(
                 // oversized buffer, a busy session - on which the flags still
                 // hold the PREVIOUS job's value. Per-error state cannot go
                 // stale.
-                let action = window_action(result, state.has_prior_text());
+                let action = window_action(outcome, state.has_prior_text());
                 if !state.apply(action, k, window_ms(start), window_ms(end)) {
                     break;
                 }
@@ -3490,13 +3617,27 @@ mod tests_window_outcomes {
         transcribe_cpp::Error::Other("decode failed".to_owned())
     }
 
+    fn short_pcm() -> Vec<f32> {
+        vec![0.1; SAMPLE_RATE as usize]
+    }
+
+    fn piece_on(
+        pcm: &[f32],
+        run: &mut impl FnMut(&[f32]) -> Result<transcribe_cpp::Transcript, transcribe_cpp::Error>,
+    ) -> PieceOutcome {
+        let cancel = CancelToken::new();
+        let mut stages = Stages::default();
+        transcribe_piece(pcm, run, &cancel, &mut stages, None)
+    }
+
     /// A repetition stop still carries the words the recognizer kept. Dropping
     /// them into the generic error arm fails the whole take and loses every
     /// window already transcribed.
     #[test]
     fn an_output_repetition_with_a_partial_keeps_the_text() {
+        let mut run = |_: &[f32]| Err(repetition("the words so far"));
         assert_eq!(
-            window_action(Err(repetition("the words so far")), false),
+            window_action(piece_on(&short_pcm(), &mut run), false),
             WindowAction::Truncated("the words so far".to_owned()),
             "repetition with a partial must keep the text and mark the take truncated, not fail it"
         );
@@ -3506,8 +3647,9 @@ mod tests_window_outcomes {
     /// discard them: the take finalizes what it has and carries the error.
     #[test]
     fn a_generic_error_after_good_windows_keeps_the_prior_text() {
+        let mut run = |_: &[f32]| Err(failure());
         assert_eq!(
-            window_action(Err(failure()), true),
+            window_action(piece_on(&short_pcm(), &mut run), true),
             WindowAction::FinalizeWithError { message: "decode failed".to_owned() },
             "a window failure after good windows must finalize what was transcribed, not discard it"
         );
@@ -3517,11 +3659,211 @@ mod tests_window_outcomes {
     /// client draws on the status row.
     #[test]
     fn a_first_window_error_fails_visibly() {
+        let mut run = |_: &[f32]| Err(failure());
         assert_eq!(
-            window_action(Err(failure()), false),
+            window_action(piece_on(&short_pcm(), &mut run), false),
             WindowAction::Failed { message: "decode failed".to_owned() },
             "with no text to keep, the take must fail so the client draws the failure notice"
         );
+    }
+
+    fn loop_text() -> String {
+        format!(
+            "{} {}",
+            ["alpha beta gamma delta epsilon zeta eta theta."; 5].join(" "),
+            "alpha beta gamma delta"
+        )
+    }
+
+    /// `total_secs` of steady signal with one zeroed 20 ms frame at `dip_secs`.
+    fn pcm_with_dip(total_secs: usize, dip_secs: usize) -> Vec<f32> {
+        let mut pcm = vec![0.5; total_secs * SAMPLE_RATE as usize];
+        let start = dip_secs * SAMPLE_RATE as usize;
+        pcm[start..start + ENERGY_FRAME].fill(0.0);
+        pcm
+    }
+
+    #[test]
+    fn split_retry_picks_the_quietest_central_frame_and_respects_the_floor() {
+        assert_eq!(retry_split(&pcm_with_dip(24, 12)), Some(12 * SAMPLE_RATE as usize));
+        assert_eq!(
+            retry_split(&vec![0.5; 8 * SAMPLE_RATE as usize]),
+            None,
+            "an 8 s window cannot split"
+        );
+        let flat = vec![0.5; 24 * SAMPLE_RATE as usize];
+        let split = retry_split(&flat).expect("a 24 s window can split");
+        let lo = 8 * SAMPLE_RATE as usize;
+        let hi = 16 * SAMPLE_RATE as usize;
+        assert!(split >= lo && split < hi, "split {split} must sit in the central region");
+        assert!(flat.len() - split >= lo, "both pieces must clear the floor");
+    }
+
+    #[test]
+    fn a_clean_window_runs_once_and_keeps_its_text() {
+        let mut calls = 0;
+        let mut run = |_pcm: &[f32]| {
+            calls += 1;
+            Ok(words("clean words"))
+        };
+        let cancel = CancelToken::new();
+        let mut stages = Stages::default();
+        let outcome = transcribe_piece(&short_pcm(), &mut run, &cancel, &mut stages, None);
+        assert_eq!(outcome, PieceOutcome::Complete("clean words".to_owned()));
+        assert_eq!(calls, 1, "a clean window must run exactly once");
+        assert_eq!(window_action(outcome, false), WindowAction::Continue("clean words".to_owned()));
+    }
+
+    #[test]
+    fn retry_timings_accumulate_across_pieces() {
+        let pcm = pcm_with_dip(24, 12);
+        let timed =
+            |text: &str, mel_ms: f32, encode_ms: f32, decode_ms: f32| transcribe_cpp::Transcript {
+                text: text.to_owned(),
+                timings: transcribe_cpp::Timings {
+                    mel_ms,
+                    encode_ms,
+                    decode_ms,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+        let mut calls = 0;
+        let mut run = |_: &[f32]| {
+            calls += 1;
+            Ok(match calls {
+                1 => timed(&loop_text(), 1.0, 2.0, 3.0),
+                2 => timed("left.", 4.0, 5.0, 6.0),
+                _ => timed("right.", 7.0, 8.0, 9.0),
+            })
+        };
+        let cancel = CancelToken::new();
+        let mut stages = Stages::default();
+        let outcome = transcribe_piece(&pcm, &mut run, &cancel, &mut stages, None);
+        assert_eq!(outcome, PieceOutcome::Complete("left. right.".to_owned()));
+        assert!((stages.mel.as_secs_f64() - 0.012).abs() < 1e-6, "mel {:?}", stages.mel);
+        assert!((stages.encode.as_secs_f64() - 0.015).abs() < 1e-6, "encode {:?}", stages.encode);
+        assert!((stages.decode.as_secs_f64() - 0.018).abs() < 1e-6, "decode {:?}", stages.decode);
+    }
+
+    #[test]
+    fn a_looped_window_is_retried_split_and_recovered() {
+        let pcm = pcm_with_dip(24, 12);
+        let mut calls = 0;
+        let mut lengths = Vec::new();
+        let mut run = |samples: &[f32]| {
+            calls += 1;
+            lengths.push(samples.len());
+            match calls {
+                1 => Ok(words(&loop_text())),
+                2 => Ok(words("left words.")),
+                _ => Ok(words("right words.")),
+            }
+        };
+        let cancel = CancelToken::new();
+        let mut stages = Stages::default();
+        let outcome = transcribe_piece(&pcm, &mut run, &cancel, &mut stages, None);
+        assert_eq!(outcome, PieceOutcome::Complete("left words. right words.".to_owned()));
+        assert_eq!(calls, 3, "one full window then two split pieces");
+        let half = 12 * SAMPLE_RATE as usize;
+        assert_eq!(lengths, vec![24 * SAMPLE_RATE as usize, half, half]);
+    }
+
+    #[test]
+    fn a_looped_sub_piece_is_split_again() {
+        let mut pcm = vec![0.5; 48 * SAMPLE_RATE as usize];
+        for dip in [12, 24] {
+            let start = dip * SAMPLE_RATE as usize;
+            pcm[start..start + ENERGY_FRAME].fill(0.0);
+        }
+        let mut calls = 0;
+        let mut lengths = Vec::new();
+        let mut run = |samples: &[f32]| {
+            calls += 1;
+            lengths.push(samples.len());
+            match calls {
+                1 | 2 => Ok(words(&loop_text())),
+                3 => Ok(words("a.")),
+                4 => Ok(words("b.")),
+                _ => Ok(words("c.")),
+            }
+        };
+        let cancel = CancelToken::new();
+        let mut stages = Stages::default();
+        let outcome = transcribe_piece(&pcm, &mut run, &cancel, &mut stages, None);
+        assert_eq!(outcome, PieceOutcome::Complete("a. b. c.".to_owned()));
+        assert_eq!(calls, 5);
+        let sec = SAMPLE_RATE as usize;
+        assert_eq!(lengths, vec![48 * sec, 24 * sec, 12 * sec, 12 * sec, 24 * sec]);
+    }
+
+    #[test]
+    fn a_loop_on_an_unsplittable_piece_collapses_and_truncates() {
+        let mut run = |_pcm: &[f32]| Ok(words(&loop_text()));
+        let cancel = CancelToken::new();
+        let mut stages = Stages::default();
+        let outcome = transcribe_piece(&short_pcm(), &mut run, &cancel, &mut stages, None);
+        assert_eq!(
+            outcome,
+            PieceOutcome::Truncated("alpha beta gamma delta epsilon zeta eta theta.".to_owned())
+        );
+        let action = window_action(outcome, false);
+        assert!(matches!(action, WindowAction::Truncated(_)), "the take must be marked truncated");
+    }
+
+    #[test]
+    fn a_split_retry_that_fails_keeps_the_collapsed_whole_window_text() {
+        let pcm = pcm_with_dip(24, 12);
+        let mut calls = 0;
+        let mut run = |_pcm: &[f32]| {
+            calls += 1;
+            if calls == 1 { Ok(words(&loop_text())) } else { Err(failure()) }
+        };
+        let cancel = CancelToken::new();
+        let mut stages = Stages::default();
+        let outcome = transcribe_piece(&pcm, &mut run, &cancel, &mut stages, None);
+        assert_eq!(
+            outcome,
+            PieceOutcome::Truncated("alpha beta gamma delta epsilon zeta eta theta.".to_owned()),
+            "a recovery error must keep the collapsed whole-window text, flagged truncated"
+        );
+        assert_eq!(calls, 2, "the right piece must not run after the left error");
+    }
+
+    #[test]
+    fn native_output_repetition_is_retried_split_and_recovered() {
+        let pcm = pcm_with_dip(24, 12);
+        let mut calls = 0;
+        let mut run = |_pcm: &[f32]| {
+            calls += 1;
+            match calls {
+                1 => Err(repetition("partial words")),
+                2 => Ok(words("left.")),
+                _ => Ok(words("right.")),
+            }
+        };
+        let cancel = CancelToken::new();
+        let mut stages = Stages::default();
+        let outcome = transcribe_piece(&pcm, &mut run, &cancel, &mut stages, None);
+        assert_eq!(outcome, PieceOutcome::Complete("left. right.".to_owned()));
+        assert_eq!(calls, 3);
+    }
+
+    #[test]
+    fn a_cancelled_retry_stops_without_running_again() {
+        let pcm = pcm_with_dip(24, 12);
+        let cancel = CancelToken::new();
+        let token = cancel.clone();
+        let mut calls = 0;
+        let mut run = |_pcm: &[f32]| {
+            calls += 1;
+            token.cancel();
+            Ok(words(&loop_text()))
+        };
+        let mut stages = Stages::default();
+        let outcome = transcribe_piece(&pcm, &mut run, &cancel, &mut stages, None);
+        assert_eq!(outcome, PieceOutcome::Cancelled);
+        assert_eq!(calls, 1, "no new run starts after a cancel");
     }
 
     /// The loop's side effects, not just the classification: a
