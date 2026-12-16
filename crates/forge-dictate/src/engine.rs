@@ -2033,24 +2033,31 @@ enum Aggregate {
 }
 
 /// Sum of the parts' recognition work, for the take's own stages and
-/// the diagnostics record.
+/// the diagnostics record. A silence-gated part contributes its audio
+/// duration too: the take recorded it, even though no recognizer saw it.
 fn fold_stages(parts: &[Part]) -> (Stages, Duration, bool) {
     let mut stages = Stages::default();
     let mut audio = Duration::ZERO;
     let mut truncated = false;
     for part in parts {
-        let Part::Transcript { stages: s, truncated: t, .. } = part else { continue };
-        stages.mel += s.mel;
-        stages.encode += s.encode;
-        stages.decode += s.decode;
-        stages.model_load += s.model_load;
-        stages.resample += s.resample;
-        if s.normalize.is_some() {
-            stages.normalize = s.normalize;
+        match part {
+            Part::Transcript { stages: s, truncated: t, .. } => {
+                stages.mel += s.mel;
+                stages.encode += s.encode;
+                stages.decode += s.decode;
+                stages.model_load += s.model_load;
+                stages.resample += s.resample;
+                if s.normalize.is_some() {
+                    stages.normalize = s.normalize;
+                }
+                truncated |= *t;
+                audio += s.audio;
+            }
+            Part::NoAudio { audio: a, .. } => audio += *a,
+            Part::Failed(_) => {}
         }
-        truncated |= *t;
-        audio += s.audio;
     }
+    stages.audio = audio;
     (stages, audio, truncated)
 }
 
@@ -3560,6 +3567,101 @@ mod tests_engine {
             std::fs::read_to_string(take.join("raw/1.txt")).unwrap(),
             "",
             "raw/1.txt is the silence-gated window's empty raw"
+        );
+        worker.join().expect("the worker must not panic");
+    }
+
+    /// A silence-gated trailing tail window still counts toward the take's
+    /// audio duration: the transcript's stages and the diagnostics record
+    /// cover the whole recorded tail, while the gate still skips the chunk.
+    #[test]
+    fn a_silence_gated_tail_window_counts_toward_stages_and_duration() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        let (jobs, submitted) = channel::<Job>();
+        let worker = std::thread::spawn(move || {
+            while let Ok(job) = submitted.recv() {
+                let (parts, stages) = if job.prejoined.is_some() {
+                    (job.prejoined.clone().into_iter().collect::<Vec<_>>(), Stages::default())
+                } else {
+                    (
+                        vec!["loud words".to_owned()],
+                        Stages { audio: job.audio, ..Stages::default() },
+                    )
+                };
+                let out = finish_job(
+                    &job,
+                    &parts,
+                    None,
+                    false,
+                    None,
+                    stages,
+                    None,
+                    crate::normalize::CHUNK_TOKENS,
+                );
+                let _ = job.reply.send(out.answer);
+            }
+        });
+        let recorded = 61 * SAMPLE_RATE as usize;
+        let silent_from = recorded - 1_020 * SAMPLE_RATE as usize / 1_000;
+        let mut pcm = vec![0.5; recorded];
+        pcm[silent_from..].fill(0.0);
+        let recording = crate::capture::Recording::new(recorded);
+        recording.push(&pcm, recorded);
+        let (answer_tx, answer_rx) = channel();
+        let (progress_tx, _progress_rx) = channel();
+        let cfg = ConfigBuilder::new().models_dir(dir.path()).normalizer(None).build();
+        let segmenter = TakeSegmenter {
+            recording: Arc::new(recording),
+            jobs,
+            silence_floor: -50.0,
+            diagnostics_dir: Some(store.clone()),
+            models: Arc::new(diagnostics::TakeModels::from_config(&cfg)),
+            take: TakeShared {
+                cancel: CancelToken::new(),
+                answer: answer_tx,
+                progress: progress_tx,
+            },
+            take_id: 47,
+            last_cut: 0,
+            cuts: Vec::new(),
+            parts: Vec::new(),
+            pending: Vec::new(),
+            settled: 0,
+            first_queued_at: None,
+            first_settled_at: None,
+            recognition_error: None,
+            recognition_error_fatal: false,
+        };
+        segmenter.finish(FinishTake { options: NormalizeOptions::default(), truncated: false });
+        match answer_rx.recv().expect("the take must answer") {
+            Ok(Outcome::Transcript(transcript)) => {
+                assert_eq!(transcript.text, "loud words");
+                assert_eq!(
+                    transcript.stages.audio,
+                    Duration::from_secs(61),
+                    "the transcript's audio stage covers the silence-gated trailing window too"
+                );
+            }
+            other => panic!("a loud tail window must land a transcript, got {other:?}"),
+        }
+        let take = std::fs::read_dir(&store)
+            .expect("store")
+            .flatten()
+            .next()
+            .expect("the take wrote its record")
+            .path();
+        let meta: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(take.join("meta.json")).unwrap())
+                .expect("meta.json parses");
+        assert_eq!(
+            meta["duration_ms"], 61_000,
+            "the diagnostics duration covers the recorded tail including the gated window"
+        );
+        assert_eq!(
+            std::fs::read_to_string(take.join("raw/1.txt")).unwrap(),
+            "",
+            "the silence gate still skips the silent trailing chunk"
         );
         worker.join().expect("the worker must not panic");
     }
