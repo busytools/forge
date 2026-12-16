@@ -5616,6 +5616,37 @@ describe('an occupant change settles a saved place with no live Chat', () => {
     expect(places.of(key), 'the new epoch is another conversation').toBeUndefined();
     seat.stop();
   });
+
+  it('keeps a place recorded before any id when the first snapshot names the occupant', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: null, seq: 1 }));
+    places.keep(key, null, anchor);
+
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'first', seq: 1 }));
+
+    expect(places.of(key)?.session, 'the place stays unassigned until a real change').toBeNull();
+    expect(places.of(key), 'the first identified epoch is not an occupant change').toEqual({
+      session: null,
+      anchor,
+    });
+
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'second', seq: 1 }));
+    expect(places.of(key), 'a later real replacement still settles it').toBeUndefined();
+    seat.stop();
+  });
+
+  it('keeps the place when a snapshot names no occupant id', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'first', seq: 1 }));
+    places.keep(key, 'first', anchor);
+
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: null, seq: 1 }));
+
+    expect(places.of(key), 'a snapshot with no id cannot settle the place').toBeDefined();
+    seat.stop();
+  });
 });
 
 describe("the file's own waits", () => {

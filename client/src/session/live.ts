@@ -1541,12 +1541,19 @@ function createSeat(
         // holds numbers belongs to a stream that is gone - and the answer is
         // read afresh rather than reconciled with it.
         if (reach.epoch !== seat.epoch) {
-          // An epoch move is an occupant change for an evicted seat too - no
-          // Chat is drawing it to run `Places.settle` itself.
-          places.settle(
-            key,
-            typeof reach.epoch === 'string' && reach.epoch !== '' ? reach.epoch : null,
-          );
+          const previous = seat.epoch;
+          const next = typeof reach.epoch === 'string' && reach.epoch !== '' ? reach.epoch : null;
+          // **A first identification is not an occupant change.** A fresh
+          // connection learns the seat's id on its first snapshot (`null -> id`);
+          // settling there would drop a place recorded before any id was known
+          // on a plain reconnect. Only a move between two known occupants
+          // settles, and a snapshot naming no id leaves the place alone for a
+          // later real replacement to settle.
+          if (previous !== null && next !== null && next !== previous) {
+            // An epoch move is an occupant change for an evicted seat too - no
+            // Chat is drawing it to run `Places.settle` itself.
+            places.settle(key, next);
+          }
           seat.epoch = reach.epoch;
           seat.lastSeq = reach.seq === null ? 0 : reach.seq - 1;
           seat.seen = seat.lastSeq;
