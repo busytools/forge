@@ -4511,6 +4511,27 @@ mod tests_window_outcomes {
     }
 
     #[test]
+    fn split_retry_clamps_to_the_floor_and_splits_at_sixteen_seconds() {
+        let sec = SAMPLE_RATE as usize;
+        let floor = 8 * sec;
+        let split = retry_split(&pcm_with_dip(20, 7)).expect("a 20 s window can split");
+        assert!(
+            split >= floor && split <= 12 * sec,
+            "a dip outside the central region still splits in the clamped [8 s, 12 s] range: {split}"
+        );
+        assert_eq!(
+            retry_split(&pcm_with_dip(20, 10)),
+            Some(10 * sec),
+            "a 20 s window with a dip at its midpoint splits at 10 s"
+        );
+        assert_eq!(
+            retry_split(&pcm_with_dip(16, 8)),
+            Some(8 * sec),
+            "a 16 s window splits at the 8 s floor"
+        );
+    }
+
+    #[test]
     fn a_clean_window_runs_once_and_keeps_its_text() {
         let mut calls = 0;
         let mut run = |_pcm: &[f32]| {
