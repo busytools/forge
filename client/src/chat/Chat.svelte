@@ -1711,10 +1711,18 @@
       const holdsRow = place !== null && turning.some((turn) => turnHasRow(turn, place.anchor.key));
       // **A reopened seat's seed is its record's newest page, not the held
       // window it closed with**, so a row absent from it is not stale until
-      // the restore's own pages are asked for. The eviction-return flag keeps
-      // the place for that restore.
+      // the restore's own pages are asked for. **A non-null cursor is not
+      // stale either**: older pages are still loadable, so only a window with
+      // no cursor above and lacking the row has the conversation outlived it.
+      // The eviction-return flag stays because a returned seed with a null
+      // cursor can still lack newer rows its catch-up read will bring.
       const reopen =
-        place !== null && (returned || holdsRow || arriving === undefined || !arriving.loaded);
+        place !== null &&
+        (returned ||
+          holdsRow ||
+          arriving === undefined ||
+          !arriving.loaded ||
+          arriving.cursor !== null);
       if (reopen && place !== null) {
         // A returning reader is parked where they left, not at the foot, so
         // the pin's own condition must not carry them down while the row is

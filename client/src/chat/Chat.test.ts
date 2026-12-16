@@ -3398,6 +3398,7 @@ describe('the held conversation working set', () => {
       const server = stub();
       const seats = nineSeats();
       const key0 = heldKey(0);
+      for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
       const records: unknown[] = [];
       for (const [i, slot] of seats.entries()) {
         const record =
@@ -3514,6 +3515,7 @@ describe('the held conversation working set', () => {
       const server = stub();
       const seats = nineSeats();
       const key0 = heldKey(0);
+      for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
       for (const [i, slot] of seats.entries()) {
         const record =
           i === 0
@@ -3639,5 +3641,115 @@ describe('the held conversation working set', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('keeps a saved place when returning to a held seat before the restore pages', async () => {
+    // **A partial seed that lacks the place row is not a stale place.** Its
+    // cursor still names older pages to ask, so a switch away and back before
+    // those pages land must re-arm the restore rather than forget a row the
+    // conversation can still load.
+    const server = stub();
+    const seats = nineSeats();
+    const key0 = heldKey(0);
+    for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
+    for (const [i, slot] of seats.entries()) {
+      const record =
+        i === 0
+          ? {
+              slot,
+              header: { session_id: `s-${i}` },
+              conversation: {
+                turns: [
+                  { key: 't-0a', messages: [saidWord('seed-0a')] },
+                  { key: 't-0b', messages: [saidWord('seed-0b')] },
+                ],
+                cursor: 'c0',
+              },
+            }
+          : {
+              slot,
+              header: { session_id: `s-${i}` },
+              conversation: {
+                turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
+                cursor: null,
+              },
+            };
+      server.seed(slot, record);
+    }
+
+    clear();
+    setMeasured(600, 300);
+    const walk = mount(SeatWalk, {
+      target: document.body,
+      props: { connection: server.connection, seats },
+    }) as unknown as { show: (i: number) => void };
+    app = walk;
+    flushSync();
+    for (let i = 1; i < seats.length; i += 1) {
+      walk.show(i);
+      flushSync();
+      await painted();
+    }
+
+    places.keep(key0, null, { key: 't-old:u-old-row#0', into: 10 });
+    walk.show(0);
+    flushSync();
+    await painted();
+    expect(
+      server.asks.filter((ask) => ask.kind === 'more').at(-1),
+      'precondition: the return catch-up is in flight',
+    ).toMatchObject({ kind: 'more', conversation: seats[0], before: null });
+
+    // Leave before the restore's older page can land, then come back while
+    // seat 0 is still one of the held seats.
+    walk.show(1);
+    flushSync();
+    await painted();
+    walk.show(0);
+    flushSync();
+    await painted();
+
+    expect(places.of(key0), 'the held return keeps the still-loadable place').toBeDefined();
+
+    server.send({
+      kind: 'page',
+      conversation: seats[0],
+      turns: [
+        { key: 't-0a', messages: [saidWord('seed-0a')] },
+        { key: 't-0b', messages: [saidWord('seed-0b')] },
+        { key: 't-new', messages: [saidWord('new one')] },
+      ],
+      cursor: 'c0',
+    });
+    await painted();
+    await painted();
+
+    expect(
+      server.asks.filter((ask) => ask.kind === 'more').at(-1),
+      'the held return re-arms the restore and walks older',
+    ).toMatchObject({ kind: 'more', conversation: seats[0], before: 'c0' });
+
+    server.send({
+      kind: 'page',
+      conversation: seats[0],
+      turns: [
+        {
+          key: 't-old',
+          messages: [
+            {
+              type: 'user',
+              uuid: 'u-old-row',
+              message: { role: 'user', content: [{ type: 'text', text: 'the old row' }] },
+            },
+          ],
+        },
+      ],
+      cursor: null,
+    });
+    await painted();
+    await painted();
+
+    expect(drawn()).toContain('the old row');
+    expect(places.of(key0), 'the restored place remains recorded').toBeDefined();
   });
 });
