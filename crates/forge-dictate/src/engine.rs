@@ -5654,6 +5654,38 @@ mod tests_window_outcomes {
             PieceOutcome::Truncated("alpha beta gamma delta epsilon zeta eta theta.".to_owned()),
             "empty recovered pieces keep the collapsed window text and mark the take truncated"
         );
+
+        // A left child that settled on a recovered error with the collapsed
+        // text, joined with a whitespace or empty right piece, still carries
+        // the collapsed text and the error.
+        let block = "alpha beta gamma delta epsilon zeta eta theta.";
+        for right in [String::new(), "   ".to_owned()] {
+            let pcm = pcm_with_dip(48, 12);
+            let mut calls = 0;
+            let mut run = |_: &[f32]| {
+                calls += 1;
+                match calls {
+                    1 | 2 => Ok(words(&loop_text())),
+                    3 => Err(failure()),
+                    _ => Ok(words(&right)),
+                }
+            };
+            let cancel = CancelToken::new();
+            let mut stages = Stages::default();
+            let outcome = transcribe_piece(&pcm, &mut run, &cancel, &mut stages, place_for(&pcm));
+            assert_eq!(
+                calls, 4,
+                "right={right:?}: top, looping left, failing left-left, then right"
+            );
+            assert_eq!(
+                outcome,
+                PieceOutcome::TruncatedWithError {
+                    text: block.to_owned(),
+                    error: "decode failed".to_owned(),
+                },
+                "right={right:?}: an error-carrying left child keeps the collapsed text and error"
+            );
+        }
     }
 
     /// A window that fails after earlier windows produced words must not
