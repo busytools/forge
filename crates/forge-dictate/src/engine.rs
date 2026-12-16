@@ -4896,7 +4896,13 @@ mod tests_window_outcomes {
         let mut run = |_: &[f32]| {
             Err(transcribe_cpp::Error::Aborted { message: "aborted".to_owned(), partial: None })
         };
-        assert_eq!(piece_on(&short_pcm(), &mut run), PieceOutcome::Cancelled);
+        let outcome = piece_on(&short_pcm(), &mut run);
+        assert_eq!(outcome, PieceOutcome::Cancelled);
+        assert_eq!(
+            window_action(outcome, false),
+            WindowAction::Cancelled,
+            "an aborted run maps to the cancelled window action"
+        );
     }
 
     #[test]
