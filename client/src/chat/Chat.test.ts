@@ -27,6 +27,7 @@ import {
   clear,
   gate,
   measured as listMeasured,
+  moved,
   pinned,
   setElement,
   setMeasured,
@@ -3414,6 +3415,170 @@ describe('the held conversation working set', () => {
 
     expect(drawn()).toContain('the old row');
     expect(places.of(key0)).toBeDefined();
+  });
+
+  it('waits for an evicted return newest-page read before judging a null-cursor place stale', async () => {
+    // **A null cursor on the seeded page does not mean the row is gone.** The
+    // seed is the newest page the store held before the seat was evicted, and
+    // the newest-page read may bring rows that arrived while it was not
+    // folding. The restore must wait for that read before deciding, rather
+    // than forgetting a place the answer carries.
+    const server = stub();
+    const seats = nineSeats();
+    const key0 = heldKey(0);
+    for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
+    for (const [i, slot] of seats.entries()) {
+      server.seed(slot, {
+        slot,
+        header: { session_id: `s-${i}` },
+        conversation: {
+          turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
+          cursor: null,
+        },
+      });
+    }
+
+    clear();
+    setMeasured(600, 300);
+    const walk = mount(SeatRotation, {
+      target: document.body,
+      props: { connection: server.connection, seats },
+    }) as unknown as { show: (i: number) => void };
+    app = walk;
+    flushSync();
+    expect(drawn(), 'seat 0 draws before the walk').toContain('seed-0');
+    places.keep(key0, null, { key: 't-new:u-new-row#0', into: 10 });
+    for (let i = 1; i < seats.length; i += 1) {
+      walk.show(i);
+      flushSync();
+      await painted();
+    }
+    expect(places.of(key0), 'eviction keeps the saved place').toBeDefined();
+
+    const pinsBefore = pinned().length;
+    walk.show(0);
+    flushSync();
+    await painted();
+
+    const more = server.asks.filter((ask) => ask.kind === 'more');
+    expect(more, 'the evicted return asks its one newest-page read').toHaveLength(1);
+    expect(more.at(-1), 'the newest-page read is in flight').toMatchObject({
+      kind: 'more',
+      conversation: seats[0],
+      before: null,
+    });
+    expect(
+      conversationsFor(server.connection).live.get(key0)?.chat.asking(),
+      'the newest-page read is still in flight',
+    ).toBe(true);
+    expect(
+      places.of(key0),
+      'the seeded return keeps the place while the newest-page read is in flight',
+    ).toBeDefined();
+    expect(
+      pinned().slice(pinsBefore),
+      'the reader is not carried to the foot while the read is in flight',
+    ).toHaveLength(0);
+
+    server.send({
+      kind: 'page',
+      conversation: seats[0],
+      turns: [
+        { key: 't-0', messages: [saidWord('seed-0')] },
+        {
+          key: 't-new',
+          messages: [
+            {
+              type: 'user',
+              uuid: 'u-new-row',
+              message: { role: 'user', content: [{ type: 'text', text: 'the new row' }] },
+            },
+          ],
+        },
+      ],
+      cursor: null,
+    });
+    await painted();
+    await painted();
+
+    expect(drawn(), 'the saved row draws from the newest-page answer').toContain('the new row');
+    expect(moved(), 'the restore moves the list to the saved row').toContainEqual({
+      at: 1,
+      align: 'start',
+    });
+    expect(places.of(key0), 'the restored place remains recorded').toBeDefined();
+  });
+
+  it('forgets a null-cursor place once the newest-page answer lands without its row', async () => {
+    // **A complete landed window with no read in flight that lacks the row is
+    // the conversation having outlived it.** The seed's null cursor says
+    // nothing older can be loaded, and once the newest-page read lands without
+    // the row there is nothing left that could carry it: the place is
+    // forgotten and the reader goes to the latest.
+    const server = stub();
+    const seats = nineSeats();
+    const key0 = heldKey(0);
+    for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
+    for (const [i, slot] of seats.entries()) {
+      server.seed(slot, {
+        slot,
+        header: { session_id: `s-${i}` },
+        conversation: {
+          turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
+          cursor: null,
+        },
+      });
+    }
+
+    clear();
+    setMeasured(600, 300);
+    const walk = mount(SeatRotation, {
+      target: document.body,
+      props: { connection: server.connection, seats },
+    }) as unknown as { show: (i: number) => void };
+    app = walk;
+    flushSync();
+    expect(drawn(), 'seat 0 draws before the walk').toContain('seed-0');
+    places.keep(key0, null, { key: 't-new:u-new-row#0', into: 10 });
+    for (let i = 1; i < seats.length; i += 1) {
+      walk.show(i);
+      flushSync();
+      await painted();
+    }
+    expect(places.of(key0), 'eviction keeps the saved place').toBeDefined();
+
+    walk.show(0);
+    flushSync();
+    await painted();
+    expect(
+      conversationsFor(server.connection).live.get(key0)?.chat.asking(),
+      'precondition: the newest-page read is in flight',
+    ).toBe(true);
+    expect(
+      places.of(key0),
+      'the seeded return keeps the place while that read is in flight',
+    ).toBeDefined();
+
+    const pinsBefore = pinned().length;
+    server.send({
+      kind: 'page',
+      conversation: seats[0],
+      turns: [
+        { key: 't-0', messages: [saidWord('seed-0')] },
+        { key: 't-2', messages: [saidWord('still not it')] },
+      ],
+      cursor: null,
+    });
+    await painted();
+    await painted();
+
+    expect(
+      places.of(key0),
+      'a complete landed window with no read in flight and no row forgets the place',
+    ).toBeUndefined();
+    const landed = pinned().slice(pinsBefore);
+    expect(landed.length, 'the reader is carried to the latest').toBeGreaterThan(0);
+    expect(landed.at(-1)?.landed, 'and lands at the foot').toBe(300);
   });
 
   it('does not spend the restore budget on an evicted return newest-page ask still in flight', async () => {

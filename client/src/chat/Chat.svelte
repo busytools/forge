@@ -1709,13 +1709,16 @@
       // **A conversation still loading may hold the row in the page on its
       // way**, so only a loaded one that lacks it is a stale place.
       const holdsRow = place !== null && turning.some((turn) => turnHasRow(turn, place.anchor.key));
-      // **An evicted seat's seed is its record's newest page, not the held
-      // window it closed with**, so a row absent from it is not stale until
-      // the restore's own pages are asked for. **A non-null cursor is not
-      // stale either**: older pages are still loadable, so only a window with
-      // no cursor above and lacking the row has the conversation outlived it.
-      // The `evictedReturn` flag stays because a returned seed with a null
-      // cursor can still lack newer rows its newest-page read will bring.
+      // **A place is kept while a read that may carry its row is in flight or
+      // older pages remain loadable; it is forgotten only when a complete
+      // landed window with no read in flight lacks the row.** An evicted
+      // seat's seed is the newest page its record holds, not the window it
+      // closed with, so `evictedReturn` keeps the place for the newest-page
+      // read whose answer may bring the row - even where that seed carries a
+      // null cursor. A non-null cursor keeps it because older pages are still
+      // loadable. The restore effect waits for any read in flight before
+      // deciding, and gives up the place only once no read is in flight and
+      // the window is complete.
       const opensAtPlace =
         place !== null &&
         (evictedReturn ||
@@ -1948,18 +1951,17 @@
     }
     if (turnFor(place.anchor.key) === undefined) {
       // **A row outside the loaded window is not a row the conversation has
-      // lost.** `cursor` says older turns are still loadable, so ask for the
-      // page above and wait for the landing that re-runs this effect: the
-      // row is in it, and the reconnect that rebuilt the record is not the
-      // conversation outliving the reader's place.
+      // lost.** While a read is in flight - an evicted return's newest-page
+      // read, the fresh fill's older one, or the restore's own page - its
+      // landing may carry the row and re-runs this effect, so wait for it
+      // without giving up or charging the restore budget.
+      if (working?.asking() === true) return;
       if (held.cursor !== null && held.loaded) {
-        // **Only a restore ask spends the restore's budget.** The one ask slot
-        // may already be held by a non-restore read - an evicted return's
-        // newest-page read, or the fresh fill's older one - and `older()`
-        // answers false for a busy slot just as it does for a refused ask.
-        // Wait for a busy slot without charging the budget; a restore of its
-        // own that has spent the budget gives up below.
-        if (working?.asking() === true) return;
+        // **Older pages remain loadable**: ask for the page above and wait for
+        // the landing that re-runs this effect. **Only a restore ask spends
+        // the restore's budget**; a refused ask gets another pass while the
+        // budget holds, and the give-up below keeps the place for a later
+        // return because history above the row still exists.
         const spent = restoreStarted !== 0 && Date.now() - restoreStarted >= RESTORE_MS;
         if (!spent) {
           if (loadOlder(MORE_TURNS)) {
@@ -1970,10 +1972,10 @@
           if (Date.now() - restoreStarted < RESTORE_MS) return;
         }
       }
-      // **A place the window merely has not reached is not deleted**: the
-      // reader goes to the latest, and the stored place stays for a later
-      // return. Only a conversation with nothing left above has outlived the
-      // row - and only that one's place goes.
+      // **No read is in flight and nothing older is loadable**, or the budget
+      // has run out above the row: the reader goes to the latest. The place
+      // is kept while older pages remain loadable and forgotten only when a
+      // complete landed window lacks the row.
       giveUpRestore(held.cursor !== null);
       return;
     }
