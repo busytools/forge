@@ -1372,6 +1372,17 @@ fn recover_looped(
     if let Some(loop_) = crate::repetition::collapse_loops(&text) {
         text = loop_.text;
         truncated = true;
+        tracing::warn!(
+            event_name = "dictate_window_repetition",
+            take = place.take.unwrap_or(0),
+            window = place.window,
+            window_start_ms = place.window_start_ms,
+            piece_start_ms = place.piece_start_ms,
+            piece_end_ms = place.piece_end_ms,
+            depth = place.depth,
+            action = "collapse",
+            "recovered pieces joined into a repetition loop; repeats collapsed and take marked truncated"
+        );
     }
     if truncated {
         match error {
@@ -4312,6 +4323,65 @@ mod tests_window_outcomes {
                 !value.contains("the words so far"),
                 "field {name} must not leak transcript words"
             );
+        }
+    }
+
+    /// A joined left plus right text that loops again is collapsed, marked
+    /// truncated, and warned with the place fields.
+    #[test]
+    fn a_join_that_loops_again_warns_collapse_and_truncates() {
+        let block = "alpha beta gamma delta epsilon zeta eta theta.";
+        let two = format!("{block} {block}");
+        let pcm = pcm_with_dip(24, 12);
+        let place = LoopPlace {
+            take: Some(9),
+            window: 2,
+            window_start_ms: 1_000,
+            piece_start_ms: 1_000,
+            piece_end_ms: 25_000,
+            depth: 0,
+        };
+        let mut calls = 0;
+        let mut run = |_: &[f32]| {
+            calls += 1;
+            let text = match calls {
+                1 => loop_text(),
+                _ => two.clone(),
+            };
+            Ok(words(&text))
+        };
+        let (outcome, events) = capture(|| {
+            let cancel = CancelToken::new();
+            let mut stages = Stages::default();
+            transcribe_piece(&pcm, &mut run, &cancel, &mut stages, place)
+        });
+        assert_eq!(
+            outcome,
+            PieceOutcome::Truncated(block.to_owned()),
+            "the joined loop collapses to one copy and marks the take truncated"
+        );
+        assert_eq!(calls, 3, "one looped window plus a clean left and right piece");
+        let warnings = loop_warnings(&events);
+        let collapses: Vec<_> = warnings
+            .iter()
+            .copied()
+            .filter(|fields| field(fields, "action") == Some("collapse"))
+            .collect();
+        assert_eq!(collapses.len(), 1, "the post-join collapse warns once");
+        let fields = collapses[0];
+        assert_eq!(field(fields, "take"), Some("9"));
+        assert_eq!(field(fields, "window"), Some("2"));
+        assert_eq!(field(fields, "window_start_ms"), Some("1000"));
+        assert_eq!(field(fields, "piece_start_ms"), Some("1000"));
+        assert_eq!(field(fields, "piece_end_ms"), Some("25000"));
+        assert_eq!(field(fields, "depth"), Some("0"));
+        let message = field(fields, "message").expect("the warning carries a message");
+        assert!(
+            message.contains("joined") && message.contains("repeats collapsed"),
+            "the warning names the joined loop and its collapse: {message}"
+        );
+        for (name, value) in fields {
+            assert!(!value.contains("alpha"), "field {name} must not leak transcript words");
         }
     }
 
