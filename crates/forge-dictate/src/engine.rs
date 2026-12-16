@@ -407,9 +407,11 @@ fn finalize_transcript(
 /// One queued transcription.
 struct Job {
     pcm: Vec<f32>,
-    /// Take-relative start of `pcm`: zero for a direct or prejoined job,
-    /// the segment's first sample on the live path.
-    start_ms: u64,
+    /// Take-relative start sample of `pcm`: zero for a direct or
+    /// prejoined job, the segment's first sample on the live path. Kept
+    /// in samples so nested split positions convert to milliseconds once
+    /// from an exact take-relative offset.
+    start_sample: usize,
     /// The take-relative index of `pcm`'s first window: zero for a direct
     /// or prejoined job, the segment's index on the live path.
     window_base: usize,
@@ -771,7 +773,7 @@ impl Engine {
         let jobs = self.jobs.as_ref().ok_or(Error::EngineStopped)?;
         let job = Job {
             pcm,
-            start_ms: 0,
+            start_sample: 0,
             window_base: 0,
             resample,
             audio,
@@ -1263,14 +1265,33 @@ fn add_timings(stages: &mut Stages, out: &transcribe_cpp::Transcript) {
 
 /// Where one recognition piece sits in its take, so a loop warning can
 /// locate the audio without logging any of its words.
+///
+/// Positions are take-relative sample offsets rather than milliseconds:
+/// nested splits add sample offsets exactly and convert to milliseconds
+/// once per warning, instead of summing a floored millisecond per
+/// recursion level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LoopPlace {
     take: Option<u128>,
     window: usize,
-    window_start_ms: u64,
-    piece_start_ms: u64,
-    piece_end_ms: u64,
+    window_start_sample: usize,
+    piece_start_sample: usize,
+    piece_end_sample: usize,
     depth: usize,
+}
+
+impl LoopPlace {
+    fn window_start_ms(&self) -> u64 {
+        audio_ms(self.window_start_sample)
+    }
+
+    fn piece_start_ms(&self) -> u64 {
+        audio_ms(self.piece_start_sample)
+    }
+
+    fn piece_end_ms(&self) -> u64 {
+        audio_ms(self.piece_end_sample)
+    }
 }
 
 /// Recognize one window and make a repetition loop either recover or flag.
@@ -1349,9 +1370,9 @@ fn recover_looped(
                 event_name = "dictate_window_repetition",
                 take = place.take.unwrap_or(0),
                 window = place.window,
-                window_start_ms = place.window_start_ms,
-                piece_start_ms = place.piece_start_ms,
-                piece_end_ms = place.piece_end_ms,
+                window_start_ms = place.window_start_ms(),
+                piece_start_ms = place.piece_start_ms(),
+                piece_end_ms = place.piece_end_ms(),
                 depth = place.depth,
                 action = "collapse",
                 "recognition output looped and cannot be split further; repeats collapsed and take marked truncated"
@@ -1361,9 +1382,9 @@ fn recover_looped(
                 event_name = "dictate_window_repetition",
                 take = place.take.unwrap_or(0),
                 window = place.window,
-                window_start_ms = place.window_start_ms,
-                piece_start_ms = place.piece_start_ms,
-                piece_end_ms = place.piece_end_ms,
+                window_start_ms = place.window_start_ms(),
+                piece_start_ms = place.piece_start_ms(),
+                piece_end_ms = place.piece_end_ms(),
                 depth = place.depth,
                 action = "native_partial",
                 "recognition stopped on a repetition partial that cannot be split further; partial kept unchanged and take marked truncated"
@@ -1371,23 +1392,26 @@ fn recover_looped(
         }
         return PieceOutcome::Truncated(collapsed);
     };
-    let split_ms = place.piece_start_ms.saturating_add(audio_ms(split));
+    let split_sample = place.piece_start_sample.saturating_add(split);
     tracing::warn!(
         event_name = "dictate_window_repetition",
         take = place.take.unwrap_or(0),
         window = place.window,
-        window_start_ms = place.window_start_ms,
-        piece_start_ms = place.piece_start_ms,
-        piece_end_ms = place.piece_end_ms,
+        window_start_ms = place.window_start_ms(),
+        piece_start_ms = place.piece_start_ms(),
+        piece_end_ms = place.piece_end_ms(),
         depth = place.depth,
         action = "split",
-        split_ms = split_ms,
+        split_ms = audio_ms(split_sample),
         "recognition output looped; retrying the window split at its quietest central pause"
     );
     let left_place =
-        LoopPlace { piece_end_ms: split_ms, depth: place.depth.saturating_add(1), ..place };
-    let right_place =
-        LoopPlace { piece_start_ms: split_ms, depth: place.depth.saturating_add(1), ..place };
+        LoopPlace { piece_end_sample: split_sample, depth: place.depth.saturating_add(1), ..place };
+    let right_place = LoopPlace {
+        piece_start_sample: split_sample,
+        depth: place.depth.saturating_add(1),
+        ..place
+    };
     let (left_text, left_truncated, left_error) =
         match transcribe_piece(&pcm[..split], &mut *run, cancel, stages, left_place) {
             PieceOutcome::Complete(text) => (text, false, None),
@@ -1421,9 +1445,9 @@ fn recover_looped(
             event_name = "dictate_window_repetition",
             take = place.take.unwrap_or(0),
             window = place.window,
-            window_start_ms = place.window_start_ms,
-            piece_start_ms = place.piece_start_ms,
-            piece_end_ms = place.piece_end_ms,
+            window_start_ms = place.window_start_ms(),
+            piece_start_ms = place.piece_start_ms(),
+            piece_end_ms = place.piece_end_ms(),
             depth = place.depth,
             action = "collapse",
             "recovered pieces joined into a repetition loop; repeats collapsed and take marked truncated"
@@ -1451,9 +1475,9 @@ fn warn_recovery_failed(place: LoopPlace, message: &str) {
         event_name = "dictate_window_repetition",
         take = place.take.unwrap_or(0),
         window = place.window,
-        window_start_ms = place.window_start_ms,
-        piece_start_ms = place.piece_start_ms,
-        piece_end_ms = place.piece_end_ms,
+        window_start_ms = place.window_start_ms(),
+        piece_start_ms = place.piece_start_ms(),
+        piece_end_ms = place.piece_end_ms(),
         depth = place.depth,
         action = "recovery_failed",
         error = %message,
@@ -1708,11 +1732,11 @@ impl TakeState {
 }
 
 /// Recognize every window of one job against the shared session, applying
-/// each outcome to `state`. `start_ms` and `window_base` place a live
+/// each outcome to `state`. `start_sample` and `window_base` place a live
 /// segment in its take; both are zero for a direct or prejoined job.
 fn transcribe_windows(
     pcm: &[f32],
-    start_ms: u64,
+    start_sample: usize,
     window_base: usize,
     take: Option<u128>,
     run: &mut impl FnMut(&[f32]) -> Result<transcribe_cpp::Transcript, transcribe_cpp::Error>,
@@ -1720,19 +1744,19 @@ fn transcribe_windows(
     stages: &mut Stages,
     state: &mut TakeState,
 ) {
-    let window_ms =
-        |samples: usize| u64::try_from(audio_duration(samples).as_millis()).unwrap_or(u64::MAX);
     let windows = window_bounds(pcm);
     for (k, &(start, end)) in windows.iter().enumerate() {
         let window = window_base + k;
-        let window_start_ms = start_ms.saturating_add(window_ms(start));
-        let window_end_ms = start_ms.saturating_add(window_ms(end));
+        let window_start_sample = start_sample.saturating_add(start);
+        let window_end_sample = start_sample.saturating_add(end);
+        let window_start_ms = audio_ms(window_start_sample);
+        let window_end_ms = audio_ms(window_end_sample);
         let place = LoopPlace {
             take,
             window,
-            window_start_ms,
-            piece_start_ms: window_start_ms,
-            piece_end_ms: window_end_ms,
+            window_start_sample,
+            piece_start_sample: window_start_sample,
+            piece_end_sample: window_end_sample,
             depth: 0,
         };
         let outcome = transcribe_piece(&pcm[start..end], &mut *run, cancel, stages, place);
@@ -1858,7 +1882,7 @@ fn worker(
             let mut run = |samples: &[f32]| session.run(samples, &options);
             transcribe_windows(
                 &job.pcm,
-                job.start_ms,
+                job.start_sample,
                 job.window_base,
                 job.take_id,
                 &mut run,
@@ -2205,7 +2229,7 @@ impl TakeSegmenter {
         let (reply, answer) = channel();
         let sent = self.jobs.send(Job {
             pcm,
-            start_ms: audio_ms(start),
+            start_sample: start,
             window_base,
             resample: Duration::ZERO,
             audio,
@@ -2444,7 +2468,7 @@ impl TakeSegmenter {
         self.jobs
             .send(Job {
                 pcm: Vec::new(),
-                start_ms: 0,
+                start_sample: 0,
                 window_base: 0,
                 resample: Duration::ZERO,
                 audio: Duration::ZERO,
@@ -2577,7 +2601,7 @@ mod tests_engine {
             "a direct job carries a nonzero take stamp, got {:?}",
             job.take_id
         );
-        assert_eq!(job.start_ms, 0, "a direct job starts at the take's beginning");
+        assert_eq!(job.start_sample, 0, "a direct job starts at the take's beginning");
         assert_eq!(job.window_base, 0, "a direct job's first window is window zero");
         assert!(job.prejoined.is_none(), "a direct job recognizes its audio");
         drop(ticket);
@@ -2898,7 +2922,7 @@ mod tests_engine {
         let (reply, _answer) = channel();
         Job {
             pcm: Vec::new(),
-            start_ms: 0,
+            start_sample: 0,
             window_base: 0,
             resample: Duration::ZERO,
             audio: Duration::ZERO,
@@ -3014,7 +3038,7 @@ mod tests_engine {
             while let Ok(job) = submitted.recv() {
                 let _ = seen_tx.send((
                     job.take_id,
-                    job.start_ms,
+                    audio_ms(job.start_sample),
                     job.window_base,
                     job.prejoined.is_some(),
                 ));
@@ -3106,7 +3130,7 @@ mod tests_engine {
             while let Ok(job) = submitted.recv() {
                 let _ = seen_tx.send((
                     job.window_base,
-                    job.start_ms,
+                    audio_ms(job.start_sample),
                     job.pcm.len(),
                     job.prejoined.is_some(),
                 ));
@@ -4148,7 +4172,7 @@ mod tests_engine {
         let (reply, _answer) = channel();
         let job = Job {
             pcm: Vec::new(),
-            start_ms: 0,
+            start_sample: 0,
             window_base: 0,
             resample: Duration::ZERO,
             audio: Duration::ZERO,
@@ -4197,7 +4221,7 @@ mod tests_engine {
         let (reply, _answer) = channel();
         let job = Job {
             pcm: vec![0.5; 16],
-            start_ms: 0,
+            start_sample: 0,
             window_base: 0,
             resample: Duration::ZERO,
             audio: Duration::from_millis(1),
@@ -4768,13 +4792,21 @@ mod tests_window_outcomes {
             .collect()
     }
 
+    /// Sample offset at `ms` milliseconds at the model rate.
+    fn samples_at_ms(ms: u64) -> usize {
+        usize::try_from(ms)
+            .expect("test millisecond value fits usize")
+            .saturating_mul(SAMPLE_RATE as usize)
+            / 1000
+    }
+
     fn place_for(pcm: &[f32]) -> LoopPlace {
         LoopPlace {
             take: None,
             window: 0,
-            window_start_ms: 0,
-            piece_start_ms: 0,
-            piece_end_ms: audio_ms(pcm.len()),
+            window_start_sample: 0,
+            piece_start_sample: 0,
+            piece_end_sample: pcm.len(),
             depth: 0,
         }
     }
@@ -4881,9 +4913,9 @@ mod tests_window_outcomes {
         let place = LoopPlace {
             take: Some(42),
             window: 3,
-            window_start_ms: 30_000,
-            piece_start_ms: 30_000,
-            piece_end_ms: 54_000,
+            window_start_sample: samples_at_ms(30_000),
+            piece_start_sample: samples_at_ms(30_000),
+            piece_end_sample: samples_at_ms(54_000),
             depth: 0,
         };
         let mut calls = 0;
@@ -4931,9 +4963,9 @@ mod tests_window_outcomes {
             let place = LoopPlace {
                 take,
                 window: 0,
-                window_start_ms: 0,
-                piece_start_ms: 0,
-                piece_end_ms: 24_000,
+                window_start_sample: 0,
+                piece_start_sample: 0,
+                piece_end_sample: samples_at_ms(24_000),
                 depth: 0,
             };
             let mut calls = 0;
@@ -4982,9 +5014,9 @@ mod tests_window_outcomes {
         let place = LoopPlace {
             take: None,
             window: 5,
-            window_start_ms: 60_000,
-            piece_start_ms: 60_000,
-            piece_end_ms: 108_000,
+            window_start_sample: samples_at_ms(60_000),
+            piece_start_sample: samples_at_ms(60_000),
+            piece_end_sample: samples_at_ms(108_000),
             depth: 0,
         };
         let mut calls = 0;
@@ -5044,9 +5076,9 @@ mod tests_window_outcomes {
         let place = LoopPlace {
             take: Some(11),
             window: 2,
-            window_start_ms: 10_000,
-            piece_start_ms: 10_000,
-            piece_end_ms: 58_000,
+            window_start_sample: samples_at_ms(10_000),
+            piece_start_sample: samples_at_ms(10_000),
+            piece_end_sample: samples_at_ms(58_000),
             depth: 0,
         };
         let mut calls = 0;
@@ -5098,6 +5130,48 @@ mod tests_window_outcomes {
         assert_eq!(field(nested, "split_ms"), Some("46000"), "the nested split is take-relative");
     }
 
+    /// A nested split logs the split position from exact take-relative
+    /// sample offsets: 61 s of audio with zero frames at 13.34 s and 40 s
+    /// cuts the first 40 s window at 213333 samples, its right piece splits
+    /// at 213262 more, and the nested split is 426595 samples (26662 ms),
+    /// not the 13333 + 13328 = 26661 ms summing floored levels would give.
+    #[test]
+    fn a_nested_split_reports_the_exact_take_relative_sample_millisecond() {
+        let mut pcm = vec![0.5; 61 * SAMPLE_RATE as usize];
+        for zero in [213_440, 640_000] {
+            pcm[zero..zero + ENERGY_FRAME].fill(0.0);
+        }
+        let mut calls = 0;
+        let mut run = |_: &[f32]| {
+            calls += 1;
+            let text = if calls == 1 || calls == 3 { loop_text() } else { "clean.".to_owned() };
+            Ok(words(&text))
+        };
+        let cancel = CancelToken::new();
+        let mut stages = Stages::default();
+        let mut state = TakeState::new(false);
+        let ((), events) = capture(|| {
+            transcribe_windows(&pcm, 0, 0, Some(42), &mut run, &cancel, &mut stages, &mut state);
+        });
+        let splits: Vec<_> = loop_warnings(&events)
+            .into_iter()
+            .filter(|fields| field(fields, "action") == Some("split"))
+            .collect();
+        assert_eq!(splits.len(), 2, "the top split and the nested right split both warn");
+        assert_eq!(field(splits[0], "split_ms"), Some("13333"), "the top split at 213333 samples");
+        assert_eq!(field(splits[0], "piece_end_ms"), Some("40000"));
+        let nested = splits[1];
+        assert_eq!(field(nested, "window_start_ms"), Some("0"));
+        assert_eq!(field(nested, "piece_start_ms"), Some("13333"));
+        assert_eq!(field(nested, "piece_end_ms"), Some("40000"));
+        assert_eq!(field(nested, "depth"), Some("1"));
+        assert_eq!(
+            field(nested, "split_ms"),
+            Some("26662"),
+            "the nested split at 426595 samples converts to 26662 ms, not the 26661 ms of summed floors"
+        );
+    }
+
     /// A job placed mid-take keeps its window indices and start offsets
     /// take-relative: warnings name windows 3 and 4 from a base of 3,
     /// their starts are 30 s plus each window offset, and the
@@ -5119,7 +5193,7 @@ mod tests_window_outcomes {
         let ((), events) = capture(|| {
             transcribe_windows(
                 &pcm,
-                30_000,
+                30 * sec,
                 3,
                 Some(77),
                 &mut run,
@@ -5163,9 +5237,9 @@ mod tests_window_outcomes {
         let place = LoopPlace {
             take: Some(7),
             window: 2,
-            window_start_ms: 5_000,
-            piece_start_ms: 5_000,
-            piece_end_ms: 6_000,
+            window_start_sample: samples_at_ms(5_000),
+            piece_start_sample: samples_at_ms(5_000),
+            piece_end_sample: samples_at_ms(6_000),
             depth: 0,
         };
         let mut run = |_: &[f32]| Ok(words(&loop_text()));
@@ -5203,9 +5277,9 @@ mod tests_window_outcomes {
         let place = LoopPlace {
             take: Some(7),
             window: 4,
-            window_start_ms: 12_000,
-            piece_start_ms: 12_000,
-            piece_end_ms: 13_000,
+            window_start_sample: samples_at_ms(12_000),
+            piece_start_sample: samples_at_ms(12_000),
+            piece_end_sample: samples_at_ms(13_000),
             depth: 0,
         };
         let mut run = |_: &[f32]| Err(repetition("the words so far"));
@@ -5260,9 +5334,9 @@ mod tests_window_outcomes {
         let place = LoopPlace {
             take: Some(9),
             window: 2,
-            window_start_ms: 1_000,
-            piece_start_ms: 1_000,
-            piece_end_ms: 25_000,
+            window_start_sample: samples_at_ms(1_000),
+            piece_start_sample: samples_at_ms(1_000),
+            piece_end_sample: samples_at_ms(25_000),
             depth: 0,
         };
         let mut calls = 0;
@@ -5667,9 +5741,9 @@ mod tests_window_outcomes {
         let place = LoopPlace {
             take: Some(42),
             window: 1,
-            window_start_ms: 5_000,
-            piece_start_ms: 5_000,
-            piece_end_ms: 29_000,
+            window_start_sample: samples_at_ms(5_000),
+            piece_start_sample: samples_at_ms(5_000),
+            piece_end_sample: samples_at_ms(29_000),
             depth: 0,
         };
         let mut calls = 0;
@@ -5811,9 +5885,9 @@ mod tests_window_outcomes {
         let place = LoopPlace {
             take: Some(5),
             window: 2,
-            window_start_ms: 10_000,
-            piece_start_ms: 10_000,
-            piece_end_ms: 58_000,
+            window_start_sample: samples_at_ms(10_000),
+            piece_start_sample: samples_at_ms(10_000),
+            piece_end_sample: samples_at_ms(58_000),
             depth: 0,
         };
         let mut calls = 0;
