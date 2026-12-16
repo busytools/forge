@@ -4785,6 +4785,45 @@ describe('a saved place outliving the connection', () => {
     );
   });
 
+  it('does not re-arm an older-page walk for a given-up place on a same-id reload', async () => {
+    // A place whose restore exhausted reachable history is not reopened by a
+    // same-id reload: the reload still asks its newest page, but no older
+    // page is walked for the given-up row.
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
+    server.session('s1');
+    server.page([spoken('t1'), spoken('t2')]);
+    layOut(40);
+    await settle();
+    expect(element.offset, 'precondition: the reader is at the foot').toBe(FOOT);
+
+    const which = subjectKey({ session: ORCHESTRATOR });
+    places.keep(which, 's1', { key: 't-gone:u-gone#0', into: 10 });
+    places.markGivenUp(which);
+    element.offset = 0;
+    server.replaced('s1');
+    await settle();
+    clear();
+
+    server.page([spoken('n1'), spoken('n2'), spoken('n3')], ORCHESTRATOR, 'cursor-above');
+    layOut(40);
+    await settle();
+    await settle();
+
+    expect(server.asks, 'the reload does not walk older pages for a given-up place').not.toContain(
+      'cursor-above',
+    );
+    expect(places.of(which), 'the given-up place stays recorded for a held row').toBeDefined();
+    expect(element.offset, 'the reader lands at the latest').toBe(FOOT);
+  });
+
   it('opens a same-id reload at the element foot when the model lags', async () => {
     // **The merge-holder.** A re-spawn that resumes the same claude session
     // reloads the record and mounts a new list, and the model has not

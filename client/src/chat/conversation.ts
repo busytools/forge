@@ -2538,10 +2538,26 @@ export class Chat {
    * Whether a page ask is on the wire, whichever direction it went.
    *
    * `older()` answers false for a busy slot and a failed ask alike; the
-   * column's restore waits only for the busy one, whose answer re-runs it.
+   * column's restore waits on `readOwed()` instead, which also covers the
+   * reads that are owed or refused-and-retried.
    */
   asking(): boolean {
     return this.inFlight !== null;
+  }
+
+  /**
+   * Whether a page read that may carry a row the column is waiting on is still
+   * owed: one on the wire, the evicted return's newest-page read not yet
+   * committed, a failed ask the reconnect or retry will answer, or a refusal
+   * whose retry is scheduled.
+   *
+   * The column's restore waits on this rather than only on `asking()`: while a
+   * read is owed, an absent row is not evidence the conversation outlived it.
+   */
+  readOwed(): boolean {
+    return (
+      this.inFlight !== null || this.evictedReturn || this.missed || this.held.refused !== null
+    );
   }
 
   /**

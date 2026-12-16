@@ -493,22 +493,28 @@ connection does the same. A seat shown again after its folded conversation was
 released (outside those eight) keeps its subscription live and its record
 current - header, strip, file index and diff - and starts from the newest
 conversation page the client already holds. It asks one newest-page read to
-catch up what arrived while it was not folding; when that page carries one
-running turn, the column first asks for the page above it. A return to such a
-seat may show rows a moment later than a held seat, and scrolling pages the
-history above. Its saved place is kept while a read that may carry its row is
-in flight or older pages remain loadable, and restored once the pages carrying
-its row land. It is forgotten only once a complete landed window with nothing
-older to load still lacks the row. A new connection's first page holds the
-newest turns, so it can start below the reader's row; the restore asks for
-the pages above it until the list reaches the row, and a restore whose budget
-of about a second runs out above the row lands the reader at the latest and
-keeps the place for the next visit. A place the conversation no longer
-holds - its row taken by a compaction or a trim, with nothing left to load -
-goes to the latest rather than clamping to whatever row is left. A replacement
-that names the SAME claude session id is
-that conversation reloading, so the place survives it - unless the place was
-recorded before any id was known, which goes with the first id announced. A
+catch up what arrived while it was not folding; when that starting page
+carries at most one drawn row (whatever its state) and a cursor for older
+history, the column first asks for the page above it. A return to such a seat
+may show rows a moment later than a held seat, and scrolling pages the history
+above. Its saved place is kept while a read that may carry its row is in
+flight, owed, or refused and retried, or while older pages remain loadable,
+and restored once the pages carrying its row land; a held row always restores
+and clears any give-up mark. It is forgotten once a complete landed window
+with nothing older to load and no read owed still lacks the row. A new
+connection's first page holds the newest turns, so it can start below the
+reader's row; the restore asks for the pages above it until the list reaches
+the row, and a restore whose budget of about a second runs out above the row
+lands the reader at the latest and keeps the place unmarked for the next
+visit. A restore that exhausts reachable history without the row - a page
+landing that leaves the cursor where it asked - marks the place given up and
+keeps it, so a later entry does not reopen the walk unless a held row restores
+it. A place the conversation no longer holds - its row taken by a compaction
+or a trim, with nothing left to load - goes to the latest rather than clamping
+to whatever row is left. A replacement that names the SAME claude session id
+is that conversation reloading, so the place survives it - unless the place
+was recorded before any id was known, which goes with the first id announced;
+a given-up place is not reopened by the reload unless its row is held. A
 place the reader gave up, by a send from this client while the column is
 drawn or by scrolling back to the latest, is not restored; a `/new` or a
 `/resume` to a different claude session id is a different conversation and
@@ -583,8 +589,8 @@ most recently shown seats; a seat beyond that keeps its subscription live and
 its record current - header, strip, file index and diff - while its folded
 conversation is released, so a show of it starts from the newest conversation
 page the client already holds, asks one newest-page read (first asking the
-page above when that page carries one running turn), and scrolling pages the
-history above. A long walk can still hold more than 8 MiB, and when the
+page above when that starting page carries at most one drawn row and has a
+cursor, whatever the row's state), and scrolling pages the history above. A long walk can still hold more than 8 MiB, and when the
 reader comes back to the latest, the oldest pages are dropped until the held
 set fits 8 MiB; a seat the reader has left whose conversation is still held
 settles on each page that lands while it is away. Dropping is by whole

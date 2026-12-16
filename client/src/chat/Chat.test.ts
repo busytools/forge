@@ -121,6 +121,8 @@ const PIN = subjectKey({ session: ORCHESTRATOR });
  */
 function stub() {
   const listeners = new Set<(message: ServerMessage) => void>();
+  const watchers = new Set<(status: 'closed' | 'open') => void>();
+  let open = true;
   const asks: ClientMessage[] = [];
   const dispatched: ClientMessage[] = [];
   const stores = new Stores();
@@ -148,6 +150,7 @@ function stub() {
       return null;
     },
     more: (conversation: SessionSlot, before: string | null, turns: number) => {
+      if (!open) return false;
       asks.push({ kind: 'more', conversation, before, turns });
       return true;
     },
@@ -155,11 +158,14 @@ function stub() {
       listeners.add(fn);
       return () => listeners.delete(fn);
     },
-    onStatus: () => () => undefined,
+    onStatus: (fn: (status: 'closed' | 'open') => void) => {
+      watchers.add(fn);
+      return () => watchers.delete(fn);
+    },
     store: (what: Parameters<Connection['store']>[0]) =>
       seeded.get(subjectKey(what)) ?? stores.get(what),
     settings: () => null,
-    status: () => 'open' as const,
+    status: () => (open ? 'open' : 'closed'),
     close: () => undefined,
   } as unknown as Connection;
 
@@ -184,6 +190,18 @@ function stub() {
     /** The page the server would answer `more` with. */
     answer(turns: unknown[], cursor: string | null = null): void {
       this.send({ kind: 'page', conversation: ORCHESTRATOR, turns, cursor });
+    },
+    /** The socket drops, the way it does mid-ask. */
+    drop(): void {
+      open = false;
+      for (const fn of watchers) fn('closed');
+      flushSync();
+    },
+    /** The socket comes back, which asks for what a drop lost. */
+    reconnect(): void {
+      open = true;
+      for (const fn of watchers) fn('open');
+      flushSync();
     },
     /**
      * The seat's record as a visited seat already holds it: the store's
@@ -4145,9 +4163,9 @@ describe('the held conversation working set', () => {
 
   it('does not re-arm a futile restore for a place whose row no page carries', async () => {
     // A place anchored on a client-only notice row has no transcript page to
-    // return it, so a non-null cursor keeps it missing for as long as history
-    // above stays loadable. After the first restore spends its budget above
-    // that row, a later return must not walk the same history again.
+    // return it. A restore page that lands with the cursor it asked from made
+    // no progress toward the row: the place is marked given up and kept, and
+    // a later entry asks its newest page but walks no older history again.
     vi.useFakeTimers();
     const seats = nineSeats();
     const key0 = heldKey(0);
@@ -4224,17 +4242,22 @@ describe('the held conversation working set', () => {
         'the restore walks older for the missing row',
       ).toMatchObject({ kind: 'more', conversation: seats[0], before: 'c0' });
 
-      vi.setSystemTime(Date.now() + 1500);
+      // The page above answers with the very cursor it was asked from: the
+      // history repeated itself and can never carry the row.
+      const asksBeforeNoProgress = server.asks.filter((ask) => ask.kind === 'more').length;
       server.send({
         kind: 'page',
         conversation: seats[0],
-        turns: [{ key: 't-old', messages: [saidWord('older')] }],
-        cursor: 'c1',
+        turns: [{ key: 't-other', messages: [saidWord('still not it')] }],
+        cursor: 'c0',
       });
       await painted();
       await painted();
-      expect(places.of(key0), 'the budget-kept place survives the first give-up').toBeDefined();
-      expect(places.of(key0)?.missed, 'and is marked as not found').toBe(true);
+      expect(places.of(key0), 'the given-up place is kept for a held row').toBeDefined();
+      expect(
+        server.asks.filter((ask) => ask.kind === 'more').slice(asksBeforeNoProgress),
+        'the repeated cursor is not asked again as a futile walk',
+      ).toEqual([]);
 
       for (let i = 1; i < seats.length; i += 1) {
         walk.show(i);
@@ -4262,11 +4285,403 @@ describe('the held conversation working set', () => {
         second.some((ask) => (ask as { before?: string | null }).before === null),
         'precondition: the second return still asks its newest page',
       ).toBe(true);
-      expect(places.of(key0), 'the futile place is not reopened').toBeUndefined();
+      expect(places.of(key0), 'the given-up place stays recorded').toBeDefined();
       expect(
         second.filter((ask) => (ask as { before?: string | null }).before !== null),
         'no older page is walked for a place already given up',
       ).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
+    }
+  });
+
+  it('forgets a place once the restore exhausts history without its row', async () => {
+    // The other exhaustion shape: older pages run out with the cursor reaching
+    // null and still no row. The window is complete and nothing older is
+    // loadable, so the place is forgotten and the reader lands at the latest.
+    const server = stub();
+    const seats = nineSeats();
+    const key0 = heldKey(0);
+    for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
+    for (const [i, slot] of seats.entries()) {
+      const record =
+        i === 0
+          ? {
+              slot,
+              header: { session_id: `s-${i}` },
+              conversation: {
+                turns: [
+                  { key: 't-0a', messages: [saidWord('seed-0a')] },
+                  { key: 't-0b', messages: [saidWord('seed-0b')] },
+                ],
+                cursor: 'c0',
+              },
+            }
+          : {
+              slot,
+              header: { session_id: `s-${i}` },
+              conversation: {
+                turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
+                cursor: null,
+              },
+            };
+      server.seed(slot, record);
+    }
+
+    clear();
+    setMeasured(600, 300);
+    const walk = mount(SeatRotation, {
+      target: document.body,
+      props: { connection: server.connection, seats },
+    }) as unknown as { show: (i: number) => void };
+    app = walk;
+    flushSync();
+    places.keep(key0, null, { key: 'live:0:f0#notice', into: 10 });
+    for (let i = 1; i < seats.length; i += 1) {
+      walk.show(i);
+      flushSync();
+      await painted();
+    }
+
+    walk.show(0);
+    flushSync();
+    await painted();
+    server.send({
+      kind: 'page',
+      conversation: seats[0],
+      turns: [
+        { key: 't-0a', messages: [saidWord('seed-0a')] },
+        { key: 't-0b', messages: [saidWord('seed-0b')] },
+      ],
+      cursor: 'c0',
+    });
+    await painted();
+    await painted();
+    expect(
+      server.asks.filter((ask) => ask.kind === 'more').at(-1),
+      'precondition: the restore asks the page above',
+    ).toMatchObject({ kind: 'more', conversation: seats[0], before: 'c0' });
+
+    server.send({
+      kind: 'page',
+      conversation: seats[0],
+      turns: [{ key: 't-old', messages: [saidWord('the last page')] }],
+      cursor: null,
+    });
+    await painted();
+    await painted();
+
+    expect(
+      places.of(key0),
+      'a complete landed window with no row and nothing older forgets the place',
+    ).toBeUndefined();
+  });
+
+  it('keeps a slow restore place unmarked when the budget expires and restores a held row on return', async () => {
+    // A restore that spends its budget above a carriable row is not a
+    // permanent loss: the place stays unmarked and the reader lands at the
+    // latest. When the page carrying the row later lands in the same visit,
+    // leaving and returning finds the row held and restores the place.
+    vi.useFakeTimers();
+    const seats = nineSeats();
+    const key0 = heldKey(0);
+    try {
+      const server = stub();
+      for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
+      for (const [i, slot] of seats.entries()) {
+        const record =
+          i === 0
+            ? {
+                slot,
+                header: { session_id: `s-${i}` },
+                conversation: {
+                  turns: [
+                    { key: 't-0a', messages: [saidWord('seed-0a')] },
+                    { key: 't-0b', messages: [saidWord('seed-0b')] },
+                  ],
+                  cursor: 'c0',
+                },
+              }
+            : {
+                slot,
+                header: { session_id: `s-${i}` },
+                conversation: {
+                  turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
+                  cursor: null,
+                },
+              };
+        server.seed(slot, record);
+      }
+
+      clear();
+      setMeasured(600, 300);
+      const walk = mount(SeatRotation, {
+        target: document.body,
+        props: { connection: server.connection, seats },
+      }) as unknown as { show: (i: number) => void };
+      app = walk;
+      flushSync();
+      places.keep(key0, null, { key: 't-old:u-old-row#0', into: 10 });
+      for (let i = 1; i < seats.length; i += 1) {
+        walk.show(i);
+        flushSync();
+        await painted();
+      }
+
+      walk.show(0);
+      flushSync();
+      await painted();
+      server.send({
+        kind: 'page',
+        conversation: seats[0],
+        turns: [
+          { key: 't-0a', messages: [saidWord('seed-0a')] },
+          { key: 't-0b', messages: [saidWord('seed-0b')] },
+        ],
+        cursor: 'c0',
+      });
+      await painted();
+      await painted();
+      expect(
+        server.asks.filter((ask) => ask.kind === 'more').at(-1),
+        'precondition: the restore asks the page above',
+      ).toMatchObject({ kind: 'more', conversation: seats[0], before: 'c0' });
+
+      const pinsBefore = pinned().length;
+      vi.setSystemTime(Date.now() + 1500);
+      server.send({
+        kind: 'page',
+        conversation: seats[0],
+        turns: [{ key: 't-other', messages: [saidWord('not it')] }],
+        cursor: 'c1',
+      });
+      await painted();
+      await painted();
+      expect(places.of(key0), 'the budget-kept place survives the give-up').toBeDefined();
+      expect(
+        places.of(key0)?.givenUp ?? false,
+        'a budget give-up leaves the place unmarked for a later visit',
+      ).toBe(false);
+      expect(pinned().slice(pinsBefore).at(-1)?.landed, 'and lands the reader at the foot').toBe(
+        300,
+      );
+
+      // The page carrying the row lands in the same visit.
+      server.send({
+        kind: 'page',
+        conversation: seats[0],
+        turns: [
+          {
+            key: 't-old',
+            messages: [
+              {
+                type: 'user',
+                uuid: 'u-old-row',
+                message: { role: 'user', content: [{ type: 'text', text: 'the old row' }] },
+              },
+            ],
+          },
+        ],
+        cursor: null,
+      });
+      await painted();
+      await painted();
+      expect(drawn(), 'the page carrying the row draws it').toContain('the old row');
+
+      walk.show(1);
+      flushSync();
+      await painted();
+      const movesBefore = moved().length;
+      walk.show(0);
+      flushSync();
+      await painted();
+      await painted();
+      expect(places.of(key0), 'the held row keeps the place').toBeDefined();
+      expect(
+        moved()
+          .slice(movesBefore)
+          .some((move) => move.align === 'start'),
+        'the return moves the list to the held row',
+      ).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
+    }
+  });
+
+  it('keeps a saved place while an unsent evicted-return read is owed and restores the row on reconnect', async () => {
+    const server = stub();
+    const seats = nineSeats();
+    const key0 = heldKey(0);
+    for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
+    for (const [i, slot] of seats.entries()) {
+      server.seed(slot, {
+        slot,
+        header: { session_id: `s-${i}` },
+        conversation: {
+          turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
+          cursor: null,
+        },
+      });
+    }
+
+    clear();
+    setMeasured(600, 300);
+    const walk = mount(SeatRotation, {
+      target: document.body,
+      props: { connection: server.connection, seats },
+    }) as unknown as { show: (i: number) => void };
+    app = walk;
+    flushSync();
+    expect(drawn(), 'seat 0 draws before the walk').toContain('seed-0');
+    places.keep(key0, null, { key: 't-new:u-new-row#0', into: 10 });
+    for (let i = 1; i < seats.length; i += 1) {
+      walk.show(i);
+      flushSync();
+      await painted();
+    }
+    expect(places.of(key0), 'eviction keeps the saved place').toBeDefined();
+
+    server.drop();
+    walk.show(0);
+    flushSync();
+    await painted();
+    expect(
+      server.asks.filter((ask) => ask.kind === 'more' && ask.conversation.label === seats[0].label),
+      'the closed socket swallows the newest-page ask',
+    ).toHaveLength(0);
+    expect(
+      places.of(key0),
+      'the place is not forgotten while the newest-page read is unsent',
+    ).toBeDefined();
+
+    server.reconnect();
+    expect(
+      server.asks
+        .filter((ask) => ask.kind === 'more' && ask.conversation.label === seats[0].label)
+        .at(-1),
+      'the reconnect sends the newest-page read',
+    ).toMatchObject({ kind: 'more', conversation: seats[0], before: null });
+
+    server.send({
+      kind: 'page',
+      conversation: seats[0],
+      turns: [
+        { key: 't-0', messages: [saidWord('seed-0')] },
+        {
+          key: 't-new',
+          messages: [
+            {
+              type: 'user',
+              uuid: 'u-new-row',
+              message: { role: 'user', content: [{ type: 'text', text: 'the new row' }] },
+            },
+          ],
+        },
+      ],
+      cursor: null,
+    });
+    await painted();
+    await painted();
+    expect(drawn(), 'the saved row draws from the reconnect page').toContain('the new row');
+    expect(moved(), 'the restore moves the list to the saved row').toContainEqual({
+      at: 1,
+      align: 'start',
+    });
+    expect(places.of(key0), 'the restored place remains recorded').toBeDefined();
+  });
+
+  it('keeps a saved place while a refused newest-page read is retried and restores the row when the retry lands', async () => {
+    vi.useFakeTimers();
+    const seats = nineSeats();
+    const key0 = heldKey(0);
+    try {
+      const server = stub();
+      for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
+      for (const [i, slot] of seats.entries()) {
+        server.seed(slot, {
+          slot,
+          header: { session_id: `s-${i}` },
+          conversation: {
+            turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
+            cursor: null,
+          },
+        });
+      }
+
+      clear();
+      setMeasured(600, 300);
+      const walk = mount(SeatRotation, {
+        target: document.body,
+        props: { connection: server.connection, seats },
+      }) as unknown as { show: (i: number) => void };
+      app = walk;
+      flushSync();
+      places.keep(key0, null, { key: 't-new:u-new-row#0', into: 10 });
+      for (let i = 1; i < seats.length; i += 1) {
+        walk.show(i);
+        flushSync();
+        await painted();
+      }
+
+      walk.show(0);
+      flushSync();
+      await painted();
+      expect(
+        server.asks.filter((ask) => ask.kind === 'more').at(-1),
+        'precondition: the evicted return newest-page read is in flight',
+      ).toMatchObject({ kind: 'more', conversation: seats[0], before: null });
+
+      server.send({
+        kind: 'error',
+        what: 'more',
+        why: 'the conversation is not held yet',
+        seat: seats[0],
+      });
+      flushSync();
+      expect(
+        places.of(key0),
+        'the place is not forgotten while the refused read is owed a retry',
+      ).toBeDefined();
+      expect(
+        conversationsFor(server.connection).live.get(key0)?.chat.asking(),
+        'the refusal cleared the ask slot for the retry',
+      ).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(2000);
+      flushSync();
+      expect(
+        server.asks.filter((ask) => ask.kind === 'more').at(-1),
+        'the retry asks the newest page again',
+      ).toMatchObject({ kind: 'more', conversation: seats[0], before: null });
+
+      server.send({
+        kind: 'page',
+        conversation: seats[0],
+        turns: [
+          { key: 't-0', messages: [saidWord('seed-0')] },
+          {
+            key: 't-new',
+            messages: [
+              {
+                type: 'user',
+                uuid: 'u-new-row',
+                message: { role: 'user', content: [{ type: 'text', text: 'the new row' }] },
+              },
+            ],
+          },
+        ],
+        cursor: null,
+      });
+      await painted();
+      await painted();
+      expect(drawn(), 'the saved row draws from the retry page').toContain('the new row');
+      expect(moved(), 'the restore moves the list to the saved row').toContainEqual({
+        at: 1,
+        align: 'start',
+      });
+      expect(places.of(key0), 'the restored place remains recorded').toBeDefined();
     } finally {
       vi.useRealTimers();
       for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
