@@ -147,10 +147,13 @@ export class Places {
    * with the replacement, because the successor's transcript is then the only
    * word either way.
    *
-   * **A seat the reader is not drawing has no column to drop it**, which is
-   * why this lives on the store rather than only in the column's occupant
-   * effect: a background conversation still folds its own replacement, and
-   * this is that seat's only word on the place.
+   * **A held conversation the reader is not drawing has no column to drop
+   * the place**, which is why this lives on the store rather than only in
+   * the column's occupant effect: a held background conversation still folds
+   * its own replacement, and this is that seat's only word on the place. An
+   * evicted seat has no Chat to fold it, so the seat stream
+   * (`session/live.ts`) settles its place on `session_replaced` updates and
+   * on a snapshot epoch move between two non-null different epochs.
    */
   settle(seat: string, session: string | null): void {
     if (session === null) return;
