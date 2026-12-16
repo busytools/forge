@@ -2449,8 +2449,8 @@ impl Conversations {
     ///
     /// `seq` is the number the frame was minted under; the copy records it as
     /// the newest it reflects. This carries no stream epoch, so a seal's epoch
-    /// is counted from the seals applied; the transport's fold and fill use
-    /// [`Self::apply_at`] with the epoch the fanout stamped on the frame.
+    /// is counted from the seals applied; the transport's fold and fill call
+    /// `Self::apply_at` with the epoch the fanout stamped on the frame.
     pub fn apply(&self, update: &SessionUpdate, seq: Option<u64>) {
         self.apply_at(update, seq, None);
     }
