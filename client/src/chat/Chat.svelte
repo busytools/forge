@@ -1945,10 +1945,21 @@
       // row is in it, and the reconnect that rebuilt the record is not the
       // conversation outliving the reader's place.
       if (held.cursor !== null && held.loaded) {
-        if (restoreStarted === 0) restoreStarted = Date.now();
-        if (Date.now() - restoreStarted < RESTORE_MS) {
-          loadOlder(MORE_TURNS);
-          return;
+        // **Only a restore ask spends the restore's budget.** The one ask slot
+        // may already be held by a non-restore read - a returned seat's
+        // catch-up newest page, or the fresh fill's older one - and `older()`
+        // answers false for a busy slot just as it does for a refused ask.
+        // Wait for a busy slot without charging the budget; a restore of its
+        // own that has spent the budget gives up below.
+        if (working?.asking() === true) return;
+        const spent = restoreStarted !== 0 && Date.now() - restoreStarted >= RESTORE_MS;
+        if (!spent) {
+          if (loadOlder(MORE_TURNS)) {
+            if (restoreStarted === 0) restoreStarted = Date.now();
+            return;
+          }
+          if (restoreStarted === 0) restoreStarted = Date.now();
+          if (Date.now() - restoreStarted < RESTORE_MS) return;
         }
       }
       // **A place the window merely has not reached is not deleted**: the

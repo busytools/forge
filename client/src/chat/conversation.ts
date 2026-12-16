@@ -2535,6 +2535,17 @@ export class Chat {
   }
 
   /**
+   * Whether a page ask is on the wire, whichever direction it went.
+   *
+   * The column's restore needs to tell a busy ask slot from a failed ask:
+   * `older()` answers false for both, and only the busy one will re-run the
+   * restore effect when its answer lands.
+   */
+  asking(): boolean {
+    return this.inFlight !== null;
+  }
+
+  /**
    * How many `more` asks this conversation has outstanding or given up on,
    * including any carried from an evicted predecessor.
    */

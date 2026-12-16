@@ -26,6 +26,7 @@ import {
   clear,
   gate,
   measured as listMeasured,
+  pinned,
   setElement,
   setMeasured,
   stallNextSwap,
@@ -3385,5 +3386,258 @@ describe('the held conversation working set', () => {
 
     expect(drawn()).toContain('the old row');
     expect(places.of(key0)).toBeDefined();
+  });
+
+  it('does not spend the restore budget on a catch-up ask still in flight', async () => {
+    // **A restore behind another ask is not a failed restore.** The catch-up
+    // newest page can outlive RESTORE_MS, and the older ask the saved place
+    // needs cannot go out until that slot frees; charging the budget while it
+    // is busy gave up a row the pages still held.
+    vi.useFakeTimers();
+    try {
+      const server = stub();
+      const seats = nineSeats();
+      const key0 = heldKey(0);
+      const records: unknown[] = [];
+      for (const [i, slot] of seats.entries()) {
+        const record =
+          i === 0
+            ? {
+                slot,
+                header: { session_id: `s-${i}` },
+                conversation: {
+                  turns: [
+                    { key: 't-0a', messages: [saidWord('seed-0a')] },
+                    { key: 't-0b', messages: [saidWord('seed-0b')] },
+                  ],
+                  cursor: 'c0',
+                },
+              }
+            : {
+                slot,
+                header: { session_id: `s-${i}` },
+                conversation: {
+                  turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
+                  cursor: null,
+                },
+              };
+        records.push(record);
+        server.seed(slot, record);
+      }
+
+      clear();
+      setMeasured(600, 300);
+      const walk = mount(SeatWalk, {
+        target: document.body,
+        props: { connection: server.connection, seats },
+      }) as unknown as { show: (i: number) => void };
+      app = walk;
+      flushSync();
+      for (let i = 1; i < seats.length; i += 1) {
+        walk.show(i);
+        flushSync();
+        await painted();
+      }
+
+      places.keep(key0, null, { key: 't-old:u-old-row#0', into: 10 });
+      walk.show(0);
+      flushSync();
+      await painted();
+
+      expect(places.of(key0), 'the seeded return keeps the place').toBeDefined();
+      const more = server.asks.filter((ask) => ask.kind === 'more');
+      expect(more).toHaveLength(1);
+      expect(more.at(-1), 'the catch-up is the first ask').toMatchObject({
+        kind: 'more',
+        conversation: seats[0],
+        before: null,
+      });
+
+      // The catch-up newest page outlives the whole restore budget before its
+      // answer arrives.
+      vi.setSystemTime(Date.now() + 1500);
+      const pinsBefore = pinned().length;
+
+      server.send({
+        kind: 'page',
+        conversation: seats[0],
+        turns: [
+          { key: 't-0a', messages: [saidWord('seed-0a')] },
+          { key: 't-0b', messages: [saidWord('seed-0b')] },
+          { key: 't-new', messages: [saidWord('new one')] },
+        ],
+        cursor: 'c0',
+      });
+
+      expect(
+        server.asks.filter((ask) => ask.kind === 'more').at(-1),
+        'the restore walks older once the catch-up slot frees',
+      ).toMatchObject({ kind: 'more', conversation: seats[0], before: 'c0' });
+      expect(
+        pinned().slice(pinsBefore),
+        'the restore waits for the older page rather than landing at the foot',
+      ).toHaveLength(0);
+
+      server.send({
+        kind: 'page',
+        conversation: seats[0],
+        turns: [
+          {
+            key: 't-old',
+            messages: [
+              {
+                type: 'user',
+                uuid: 'u-old-row',
+                message: { role: 'user', content: [{ type: 'text', text: 'the old row' }] },
+              },
+            ],
+          },
+        ],
+        cursor: null,
+      });
+      await painted();
+      await painted();
+
+      expect(drawn()).toContain('the old row');
+      expect(places.of(key0)).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the restore budget when a seed fill holds the ask slot past it', async () => {
+    // **The seed's own fresh fill is the same busy slot as the catch-up**: it
+    // goes out before the catch-up newest ask, and its landing is what frees
+    // the slot for the restore's older page.
+    vi.useFakeTimers();
+    try {
+      const server = stub();
+      const seats = nineSeats();
+      const key0 = heldKey(0);
+      for (const [i, slot] of seats.entries()) {
+        const record =
+          i === 0
+            ? {
+                slot,
+                header: { session_id: `s-${i}` },
+                conversation: {
+                  turns: [{ key: 't-0a', messages: [saidWord('seed-0a')] }],
+                  cursor: 'c0',
+                },
+              }
+            : {
+                slot,
+                header: { session_id: `s-${i}` },
+                conversation: {
+                  turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
+                  cursor: null,
+                },
+              };
+        server.seed(slot, record);
+      }
+
+      clear();
+      setMeasured(600, 300);
+      const walk = mount(SeatWalk, {
+        target: document.body,
+        props: { connection: server.connection, seats },
+      }) as unknown as { show: (i: number) => void };
+      app = walk;
+      flushSync();
+      await painted();
+      expect(server.asks.filter((ask) => ask.kind === 'more').at(-1)).toMatchObject({
+        kind: 'more',
+        conversation: seats[0],
+        before: 'c0',
+      });
+      server.send({
+        kind: 'page',
+        conversation: seats[0],
+        turns: [{ key: 't-0p', messages: [saidWord('earlier')] }],
+        cursor: null,
+      });
+      await painted();
+
+      for (let i = 1; i < seats.length; i += 1) {
+        walk.show(i);
+        flushSync();
+        await painted();
+      }
+
+      places.keep(key0, null, { key: 't-old:u-old-row#0', into: 10 });
+      walk.show(0);
+      flushSync();
+      await painted();
+
+      const asks = server.asks.filter((ask) => ask.kind === 'more');
+      expect(asks.at(-1), 'the seed fill holds the ask slot').toMatchObject({
+        kind: 'more',
+        conversation: seats[0],
+        before: 'c0',
+      });
+      const beforeSeedFill = asks.length;
+
+      vi.setSystemTime(Date.now() + 1500);
+      const pinsBefore = pinned().length;
+
+      server.send({
+        kind: 'page',
+        conversation: seats[0],
+        turns: [{ key: 't-0q', messages: [saidWord('still not it')] }],
+        cursor: 'c1',
+      });
+
+      expect(
+        pinned().slice(pinsBefore),
+        'the restore waits for the older page rather than landing at the foot',
+      ).toHaveLength(0);
+
+      const afterFill = server.asks.filter((ask) => ask.kind === 'more');
+      expect(afterFill, 'the catch-up newest ask follows the fill landing').toHaveLength(
+        beforeSeedFill + 1,
+      );
+      expect(afterFill.at(-1)).toMatchObject({
+        kind: 'more',
+        conversation: seats[0],
+        before: null,
+      });
+
+      server.send({
+        kind: 'page',
+        conversation: seats[0],
+        turns: [{ key: 't-0a', messages: [saidWord('seed-0a')] }],
+        cursor: 'c0',
+      });
+
+      expect(
+        server.asks.filter((ask) => ask.kind === 'more').at(-1),
+        'the restore walks older once the catch-up slot frees',
+      ).toMatchObject({ kind: 'more', conversation: seats[0], before: 'c0' });
+
+      server.send({
+        kind: 'page',
+        conversation: seats[0],
+        turns: [
+          {
+            key: 't-old',
+            messages: [
+              {
+                type: 'user',
+                uuid: 'u-old-row',
+                message: { role: 'user', content: [{ type: 'text', text: 'the old row' }] },
+              },
+            ],
+          },
+        ],
+        cursor: null,
+      });
+      await painted();
+      await painted();
+
+      expect(drawn()).toContain('the old row');
+      expect(places.of(key0)).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
