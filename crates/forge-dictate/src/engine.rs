@@ -1257,7 +1257,16 @@ fn transcribe_piece(
     if cancel.is_cancelled() {
         return PieceOutcome::Cancelled;
     }
+    // The pre-check cannot close the check-to-FFI gap before the native
+    // run starts: a cancel landing in that tiny gap can begin one run. A
+    // model honouring cancellation aborts it; a non-cancellable model
+    // finishes that run, bounded to one piece, and this re-read keeps
+    // recovery and any further run from starting once the cancel is
+    // observed.
     let result = run(pcm);
+    if cancel.is_cancelled() {
+        return PieceOutcome::Cancelled;
+    }
     if let Ok(out) = &result {
         add_timings(stages, out);
     }
@@ -1298,6 +1307,9 @@ fn recover_looped(
     stages: &mut Stages,
     place: LoopPlace,
 ) -> PieceOutcome {
+    if cancel.is_cancelled() {
+        return PieceOutcome::Cancelled;
+    }
     let Some(split) = retry_split(pcm) else {
         if detected {
             tracing::warn!(
@@ -4746,7 +4758,7 @@ mod tests_window_outcomes {
     }
 
     #[test]
-    fn a_cancelled_retry_stops_without_running_again() {
+    fn a_cancel_during_the_first_run_returns_cancelled_without_a_split_warning() {
         let pcm = pcm_with_dip(24, 12);
         let cancel = CancelToken::new();
         let token = cancel.clone();
@@ -4756,10 +4768,79 @@ mod tests_window_outcomes {
             token.cancel();
             Ok(words(&loop_text()))
         };
+        let (outcome, events) = capture(|| {
+            let mut stages = Stages::default();
+            transcribe_piece(&pcm, &mut run, &cancel, &mut stages, place_for(&pcm))
+        });
+        assert_eq!(outcome, PieceOutcome::Cancelled);
+        assert_eq!(calls, 1, "no new run starts after a cancel");
+        assert!(
+            loop_warnings(&events).is_empty(),
+            "a cancel observed when the run returns logs no split or collapse"
+        );
+    }
+
+    #[test]
+    fn an_aborted_run_is_cancelled() {
+        let mut run = |_: &[f32]| {
+            Err(transcribe_cpp::Error::Aborted { message: "aborted".to_owned(), partial: None })
+        };
+        assert_eq!(piece_on(&short_pcm(), &mut run), PieceOutcome::Cancelled);
+    }
+
+    #[test]
+    fn a_cancel_during_the_left_piece_never_starts_the_right() {
+        let pcm = pcm_with_dip(24, 12);
+        let cancel = CancelToken::new();
+        let token = cancel.clone();
+        let mut calls = 0;
+        let mut run = |_: &[f32]| {
+            calls += 1;
+            if calls == 1 {
+                Ok(words(&loop_text()))
+            } else {
+                token.cancel();
+                Ok(words("left."))
+            }
+        };
         let mut stages = Stages::default();
         let outcome = transcribe_piece(&pcm, &mut run, &cancel, &mut stages, place_for(&pcm));
         assert_eq!(outcome, PieceOutcome::Cancelled);
-        assert_eq!(calls, 1, "no new run starts after a cancel");
+        assert_eq!(
+            calls, 2,
+            "the cancel during the clean left piece stops the right piece starting"
+        );
+    }
+
+    /// A cancel already observed when recovery is entered stops before the
+    /// unsplittable collapse or split warning is logged or any run starts.
+    #[test]
+    fn a_cancelled_recovery_entry_returns_before_logging_or_running() {
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let calls = std::cell::Cell::new(0);
+        let mut run = |_: &[f32]| {
+            calls.set(calls.get() + 1);
+            Ok(words("never"))
+        };
+        for pcm in [short_pcm(), pcm_with_dip(24, 12)] {
+            let place = place_for(&pcm);
+            let (outcome, events) = capture(|| {
+                let mut stages = Stages::default();
+                recover_looped(
+                    &pcm,
+                    "collapsed".to_owned(),
+                    true,
+                    &mut run,
+                    &cancel,
+                    &mut stages,
+                    place,
+                )
+            });
+            assert_eq!(outcome, PieceOutcome::Cancelled);
+            assert!(loop_warnings(&events).is_empty(), "no warning is logged after a cancel");
+        }
+        assert_eq!(calls.get(), 0, "no run starts after the cancel is observed");
     }
 
     /// The loop's side effects, not just the classification: a
