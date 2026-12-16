@@ -522,13 +522,14 @@ describe('the chat column as it draws', () => {
   });
 
   /**
-   * A seat the reader has left keeps FOLDING, and the return draws what was
-   * kept current.
+   * A seat the reader has left keeps FOLDING while its conversation is held,
+   * and the return draws what was kept current.
    *
-   * **The state is lossless for every seat; shown-ness gates only the draw**
-   * (the maintainer, 2026-10-09). The frames arrive through the home feed anyway, and a
-   * left seat's value is kept without being drawn - dropping them made the
-   * state the place a conversation was lost.
+   * **The state is lossless for every held seat; shown-ness gates only the
+   * draw** (the maintainer, 2026-10-09). The frames arrive through the home
+   * feed anyway, and a left seat's value is kept without being drawn -
+   * dropping them made the state the place a conversation was lost. An
+   * evicted seat folds nothing and is restored by its newest-page read.
    */
   it('folds a left seat and draws it current on the return', () => {
     const say = (text: string): unknown => ({

@@ -660,14 +660,15 @@ const rowShape = (held: {
 
 describe('the conversation the chat draws', () => {
   /**
-   * A seat the reader has left still FOLDS.
+   * A seat the reader has left still FOLDS while its conversation is held.
    *
-   * **The state is lossless for every seat; whether one is shown gates only
-   * the draw** (the maintainer, 2026-10-09). The frames arrive for every visited seat
-   * through the home feed anyway - dropping them here made the state the
-   * place a conversation was lost, because the return's reads cannot restore
-   * what the bounded window has itself already dropped. The column keeps a
-   * left seat's value without drawing it.
+   * **The state is lossless for every held seat; whether one is shown gates
+   * only the draw** (the maintainer, 2026-10-09). The frames arrive for every
+   * visited seat through the home feed anyway - dropping them here made the
+   * state the place a conversation was lost, because the return's reads
+   * cannot restore what the bounded window has itself already dropped. The
+   * column keeps a left seat's value without drawing it. An evicted seat
+   * folds nothing and is restored by its newest-page read.
    */
   it('folds while unshown - the draw is what waits, never the state', () => {
     const server = fakeConnection();
