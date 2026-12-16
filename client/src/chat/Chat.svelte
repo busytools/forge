@@ -28,7 +28,7 @@
     type Conversation,
     type Turn as HeldTurn,
   } from './conversation';
-  import { conversationsFor, places, takeAbandoned, trackShown, type Place } from './conversations';
+  import { conversationsFor, places, trackShown, type Place } from './conversations';
   import { readCallOutput } from './call-read';
   import { glideTo as glideToward, wantsMotion } from './glide';
   import { outputs } from './outputs.svelte';
@@ -1571,8 +1571,7 @@
       entry = undefined;
     }
     if (entry === undefined) {
-      const pending = untrack(() => takeAbandoned(open, which));
-      const chat = new Chat(open, slot, evictedReturn, pending);
+      const chat = new Chat(open, slot, evictedReturn);
       const stop = chat.start();
       entry = {
         connection: open,

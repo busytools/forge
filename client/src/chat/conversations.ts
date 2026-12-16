@@ -63,14 +63,6 @@ export interface Conversations {
   recent: string[];
   /** Seats whose conversation an eviction released, owed a newest-page read on return. */
   evicted: Set<string>;
-  /**
-   * Asks an evicted conversation left on the wire, by seat.
-   *
-   * An evicted Chat's listener is stopped but its `more` answers still come
-   * back, so the fresh Chat consumes them as abandoned rather than reading
-   * them as answers to its own newest-page read.
-   */
-  abandoned: Map<string, number>;
 }
 
 /**
@@ -159,22 +151,9 @@ export function conversationsFor(connection: Connection): Conversations {
     live: new SvelteMap(),
     recent: [],
     evicted: new Set(),
-    abandoned: new Map(),
   };
   HELD.set(connection, fresh);
   return fresh;
-}
-
-/**
- * Take the abandoned asks an evicted conversation left for its seat, clearing
- * the count, for the fresh Chat to start with.
- */
-export function takeAbandoned(connection: Connection, key: string): number {
-  const held = HELD.get(connection);
-  if (held === undefined) return 0;
-  const count = held.abandoned.get(key) ?? 0;
-  held.abandoned.delete(key);
-  return count;
 }
 
 /**
@@ -199,12 +178,7 @@ export function trackShown(connection: Connection, key: string): boolean {
     if (victim === undefined) break;
     const live = held.live.get(victim);
     if (live === undefined && !held.kept.has(victim)) continue;
-    // Capture the victim's outstanding asks before its Chat stops; the seat
-    // carries them so the fresh Chat consumes a crossing answer.
-    const pending = live?.chat.pendingAsks() ?? 0;
-    const earlier = held.abandoned.get(victim) ?? 0;
     releaseConversation(connection, victim);
-    if (earlier + pending > 0) held.abandoned.set(victim, earlier + pending);
     held.evicted.add(victim);
   }
   return evictedReturn;
@@ -215,8 +189,8 @@ export function trackShown(connection: Connection, key: string): boolean {
  * nothing is left to fold a successor's frames into.
  *
  * **This is the lifecycle release** (a seat's lifetime ending on a closed
- * connection): it stops the Chat and forgets the seat's recency entry, its
- * evicted-return flag and any carried abandoned-ask count. Eviction through
+ * connection): it stops the Chat and forgets the seat's recency entry and its
+ * evicted-return flag. Eviction through
  * `trackShown` is conversation-only - it calls this to stop the Chat, which
  * clears any stale `evicted` entry, then re-adds the victim's own - while the
  * seat stays subscribed and its record current. **Only that seat's entry
@@ -234,5 +208,4 @@ export function releaseConversation(connection: Connection, key: string): void {
   const at = held.recent.indexOf(key);
   if (at >= 0) held.recent.splice(at, 1);
   held.evicted.delete(key);
-  held.abandoned.delete(key);
 }

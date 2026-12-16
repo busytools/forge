@@ -2,6 +2,7 @@
 import { createRawSnippet, flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { pendingAsksFor } from '../ask-ledger';
 import { Chat as HandedChat, type Conversation } from './conversation';
 import { conversationsFor, places } from './conversations';
 import parityEvents from './testing/parity-events.json';
@@ -3668,6 +3669,199 @@ describe('the held conversation working set', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('catches up an evicted return when the predecessor answer landed while it was evicted', async () => {
+    const server = stub();
+    const seats = nineSeats();
+    const key0 = heldKey(0);
+    for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
+    for (const [i, slot] of seats.entries()) {
+      const record =
+        i === 0
+          ? {
+              slot,
+              header: { session_id: `s-${i}` },
+              conversation: {
+                turns: [{ key: 't-0a', messages: [saidWord('seed-0a')] }],
+                cursor: 'c0',
+              },
+            }
+          : {
+              slot,
+              header: { session_id: `s-${i}` },
+              conversation: {
+                turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
+                cursor: null,
+              },
+            };
+      server.seed(slot, record);
+    }
+
+    clear();
+    setMeasured(600, 300);
+    const walk = mount(SeatRotation, {
+      target: document.body,
+      props: { connection: server.connection, seats },
+    }) as unknown as { show: (i: number) => void };
+    app = walk;
+    flushSync();
+    await painted();
+
+    expect(
+      server.asks.filter((ask) => ask.kind === 'more').at(-1),
+      'precondition: the seat 0 fill ask is in flight',
+    ).toMatchObject({ kind: 'more', conversation: seats[0], before: 'c0' });
+    expect(pendingAsksFor(server.connection, key0), 'the ledger holds the fill ask').toBe(1);
+
+    for (let i = 1; i < seats.length; i += 1) {
+      walk.show(i);
+      flushSync();
+      await painted();
+    }
+    expect(
+      conversationsFor(server.connection).live.has(key0),
+      'precondition: seat 0 was evicted with its ask on the wire',
+    ).toBe(false);
+
+    server.send({
+      kind: 'page',
+      conversation: seats[0],
+      turns: [{ key: 't-0-old', messages: [saidWord('predecessor answer')] }],
+      cursor: null,
+    });
+    await painted();
+    expect(pendingAsksFor(server.connection, key0), 'the evicted answer retired the ask').toBe(0);
+    expect(drawn(), 'the evicted answer was not drawn').not.toContain('predecessor answer');
+
+    walk.show(0);
+    flushSync();
+    await painted();
+    expect(
+      server.asks.filter((ask) => ask.kind === 'more').at(-1),
+      'the fresh conversation asks from the seed cursor',
+    ).toMatchObject({ kind: 'more', conversation: seats[0], before: 'c0' });
+    expect(pendingAsksFor(server.connection, key0), 'only the fresh ask is pending').toBe(1);
+
+    server.send({
+      kind: 'page',
+      conversation: seats[0],
+      turns: [{ key: 't-0-fresh', messages: [saidWord('fresh fill')] }],
+      cursor: null,
+    });
+    await painted();
+    expect(drawn(), 'the fresh answer landed').toContain('fresh fill');
+    expect(drawn(), 'the old answer stayed out').not.toContain('predecessor answer');
+
+    expect(
+      server.asks.filter((ask) => ask.kind === 'more').at(-1),
+      'the return catch-up newest read followed the fill landing',
+    ).toMatchObject({ kind: 'more', conversation: seats[0], before: null });
+
+    server.send({
+      kind: 'page',
+      conversation: seats[0],
+      turns: [{ key: 't-0-newest', messages: [saidWord('fresh newest')] }],
+      cursor: null,
+    });
+    await painted();
+    expect(drawn(), 'the newest-page read folded').toContain('fresh newest');
+    const fresh = conversationsFor(server.connection).live.get(key0)?.chat;
+    expect(fresh, 'the seat is held again').toBeDefined();
+    expect(fresh?.asking(), 'the return reads cleared the ask slot').toBe(false);
+    expect(pendingAsksFor(server.connection, key0), 'no ask is left pending').toBe(0);
+  });
+
+  it('drops a predecessor answer that arrives after the return and keeps the fresh ask in flight', async () => {
+    const server = stub();
+    const seats = nineSeats();
+    const key0 = heldKey(0);
+    for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
+    for (const [i, slot] of seats.entries()) {
+      const record =
+        i === 0
+          ? {
+              slot,
+              header: { session_id: `s-${i}` },
+              conversation: {
+                turns: [{ key: 't-0a', messages: [saidWord('seed-0a')] }],
+                cursor: 'c0',
+              },
+            }
+          : {
+              slot,
+              header: { session_id: `s-${i}` },
+              conversation: {
+                turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
+                cursor: null,
+              },
+            };
+      server.seed(slot, record);
+    }
+
+    clear();
+    setMeasured(600, 300);
+    const walk = mount(SeatRotation, {
+      target: document.body,
+      props: { connection: server.connection, seats },
+    }) as unknown as { show: (i: number) => void };
+    app = walk;
+    flushSync();
+    await painted();
+    for (let i = 1; i < seats.length; i += 1) {
+      walk.show(i);
+      flushSync();
+      await painted();
+    }
+
+    walk.show(0);
+    flushSync();
+    await painted();
+    expect(
+      server.asks.filter((ask) => ask.kind === 'more').at(-1),
+      'the fresh conversation asks from the seed cursor',
+    ).toMatchObject({ kind: 'more', conversation: seats[0], before: 'c0' });
+    expect(
+      pendingAsksFor(server.connection, key0),
+      'the predecessor and fresh asks are pending',
+    ).toBe(2);
+    const fresh = conversationsFor(server.connection).live.get(key0)?.chat;
+    expect(fresh?.asking(), 'precondition: the fresh ask is in flight').toBe(true);
+
+    server.send({
+      kind: 'page',
+      conversation: seats[0],
+      turns: [{ key: 't-0-old', messages: [saidWord('predecessor answer')] }],
+      cursor: null,
+    });
+    await painted();
+    expect(drawn(), 'the predecessor answer was dropped').not.toContain('predecessor answer');
+    expect(fresh?.asking(), 'the crossing answer left the fresh ask in flight').toBe(true);
+    expect(pendingAsksFor(server.connection, key0), 'only the fresh ask remains pending').toBe(1);
+
+    server.send({
+      kind: 'page',
+      conversation: seats[0],
+      turns: [{ key: 't-0-fresh', messages: [saidWord('fresh answer')] }],
+      cursor: null,
+    });
+    await painted();
+    expect(drawn(), 'the fresh answer landed').toContain('fresh answer');
+    expect(
+      server.asks.filter((ask) => ask.kind === 'more').at(-1),
+      'the return catch-up newest read followed the fresh answer',
+    ).toMatchObject({ kind: 'more', conversation: seats[0], before: null });
+    expect(pendingAsksFor(server.connection, key0), 'the fresh ask was retired').toBe(1);
+
+    server.send({
+      kind: 'page',
+      conversation: seats[0],
+      turns: [{ key: 't-0-newest', messages: [saidWord('fresh newest')] }],
+      cursor: null,
+    });
+    await painted();
+    expect(pendingAsksFor(server.connection, key0), 'the catch-up ask was retired').toBe(0);
+    expect(fresh?.asking(), 'the return reads cleared the ask slot').toBe(false);
   });
 
   it('keeps a saved place when returning to a held seat before the restore pages', async () => {

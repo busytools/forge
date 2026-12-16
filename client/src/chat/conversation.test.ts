@@ -12159,16 +12159,25 @@ describe('a seat rebuilt from a store compacted while evicted', () => {
         conversation: { turns: [turn('t1', 'old')], cursor: null },
       }),
     );
-    const chat = new Chat(server.connection, ORCHESTRATOR, true, 1);
+    // The predecessor's ask is in flight when the conversation is evicted.
+    const before = new Chat(server.connection, ORCHESTRATOR);
+    const stopBefore = before.start();
+    expect(before.refresh(), 'precondition: the evicted conversation left an ask').toBe(true);
+    stopBefore();
+
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
     const stop = chat.start();
-    expect(server.more()).toHaveLength(1);
+    expect(server.more(), 'the return asks its own newest page').toHaveLength(2);
+    expect(chat.asking(), 'precondition: the return read is in flight').toBe(true);
 
     server.send(page([turn('t0', 'from the old ask')], null));
     expect(words(chat), 'the old page was not merged as newest').not.toContain('from the old ask');
+    expect(chat.asking(), 'the crossing answer left the return read in flight').toBe(true);
 
-    server.send(page([turn('t2', 'the return read')], 'c1'));
+    server.send(page([turn('t2', 'the return read')], null));
     expect(words(chat), 'the newest-page read applies').toContain('the return read');
     expect(words(chat), 'the old page stays out').not.toContain('from the old ask');
+    expect(chat.asking(), 'the newest-page answer cleared the ask').toBe(false);
     stop();
   });
 
@@ -12179,16 +12188,22 @@ describe('a seat rebuilt from a store compacted while evicted', () => {
         conversation: { turns: [turn('t1', 'old')], cursor: null },
       }),
     );
-    const chat = new Chat(server.connection, ORCHESTRATOR, true, 1);
+    const before = new Chat(server.connection, ORCHESTRATOR);
+    const stopBefore = before.start();
+    expect(before.refresh(), 'precondition: the evicted conversation left an ask').toBe(true);
+    stopBefore();
+
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
     const stop = chat.start();
-    expect(server.more()).toHaveLength(1);
+    expect(server.more(), 'the return asks its own newest page').toHaveLength(2);
 
     server.refuse('more', 'the conversation is gone', ORCHESTRATOR);
     expect(get(chat.value).refused, 'the crossing refusal did not land on the new ask').toBeNull();
     expect(chat.refresh(), 'the newest-page ask still holds the slot').toBe(false);
 
-    server.send(page([turn('t2', 'the return read')], 'c1'));
+    server.send(page([turn('t2', 'the return read')], null));
     expect(words(chat), 'the newest-page read still lands').toContain('the return read');
+    expect(chat.asking(), 'the newest-page answer cleared the ask').toBe(false);
     stop();
   });
 
