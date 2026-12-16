@@ -3,7 +3,13 @@
   import type { Connection } from '../../socket';
   import type { SessionSlot } from '../../wire/types';
 
-  /** The column driven across many seats, for the held-set cases. */
+  /**
+   * The column driven across an arbitrary list of seats by index.
+   *
+   * Seat-switch flips between two seats; the working-set cap needs to drive
+   * past the cap and back, so a test calls `show(index)` to move the route to
+   * any seat in the list.
+   */
   let { connection, seats }: { connection: Connection; seats: [SessionSlot, ...SessionSlot[]] } =
     $props();
 

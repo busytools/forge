@@ -20,7 +20,7 @@ import { runningMs } from './report';
 import { subagents } from './subagents.svelte';
 import { PRE_RESUME, RESUME, RESUME_END, RESUME_KEY } from './testing/resume-2503';
 import SeatSwitch from './testing/seat-switch.svelte';
-import SeatWalk from './testing/seat-walk.svelte';
+import SeatRotation from './testing/seat-rotation.svelte';
 import { installResizeObserver, resized } from './testing/viewport';
 import {
   clear,
@@ -3245,7 +3245,7 @@ describe('the held conversation working set', () => {
       server.seed(slot, record);
     }
 
-    const walk = mount(SeatWalk, {
+    const walk = mount(SeatRotation, {
       target: document.body,
       props: { connection: server.connection, seats },
     }) as unknown as { show: (i: number) => void };
@@ -3265,7 +3265,7 @@ describe('the held conversation working set', () => {
     expect(held.live.has(key0)).toBe(false);
     expect(held.kept.has(key0)).toBe(false);
     expect(held.live.has(key1)).toBe(true);
-    // SeatWalk mounts only the column; no session/live seat owner runs in
+    // SeatRotation mounts only the column; no session/live seat owner runs in
     // this harness, so the stub's store map is where a subscription or record
     // release would land. The evicted seat's store and subscription hold must
     // both survive the walk.
@@ -3345,7 +3345,7 @@ describe('the held conversation working set', () => {
 
     clear();
     setMeasured(600, 300);
-    const walk = mount(SeatWalk, {
+    const walk = mount(SeatRotation, {
       target: document.body,
       props: { connection: server.connection, seats },
     }) as unknown as { show: (i: number) => void };
@@ -3455,7 +3455,7 @@ describe('the held conversation working set', () => {
 
       clear();
       setMeasured(600, 300);
-      const walk = mount(SeatWalk, {
+      const walk = mount(SeatRotation, {
         target: document.body,
         props: { connection: server.connection, seats },
       }) as unknown as { show: (i: number) => void };
@@ -3567,7 +3567,7 @@ describe('the held conversation working set', () => {
 
       clear();
       setMeasured(600, 300);
-      const walk = mount(SeatWalk, {
+      const walk = mount(SeatRotation, {
         target: document.body,
         props: { connection: server.connection, seats },
       }) as unknown as { show: (i: number) => void };
@@ -3706,7 +3706,7 @@ describe('the held conversation working set', () => {
 
     clear();
     setMeasured(600, 300);
-    const walk = mount(SeatWalk, {
+    const walk = mount(SeatRotation, {
       target: document.body,
       props: { connection: server.connection, seats },
     }) as unknown as { show: (i: number) => void };
