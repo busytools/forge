@@ -6127,6 +6127,109 @@ mod tests_window_outcomes {
         assert_eq!(field(right, "depth"), Some("1"));
     }
 
+    /// A left child that already settled on a recovered error still lets
+    /// the outer split run its clean right child; the join carries the
+    /// left error and stays truncated.
+    #[test]
+    fn a_left_recovered_error_joins_the_clean_right_piece() {
+        let pcm = pcm_with_dip(48, 12);
+        let place = LoopPlace {
+            take: Some(21),
+            window: 1,
+            window_start_sample: samples_at_ms(2_000),
+            piece_start_sample: samples_at_ms(2_000),
+            piece_end_sample: samples_at_ms(50_000),
+            depth: 0,
+        };
+        let mut calls = 0;
+        let mut run = |_: &[f32]| {
+            calls += 1;
+            match calls {
+                1 | 2 => Ok(words(&loop_text())),
+                3 => Err(failure()),
+                _ => Ok(words("right.")),
+            }
+        };
+        let (outcome, events) = capture(|| {
+            let cancel = CancelToken::new();
+            let mut stages = Stages::default();
+            transcribe_piece(&pcm, &mut run, &cancel, &mut stages, place)
+        });
+        assert_eq!(
+            outcome,
+            PieceOutcome::TruncatedWithError {
+                text: "alpha beta gamma delta epsilon zeta eta theta. right.".to_owned(),
+                error: "decode failed".to_owned(),
+            },
+            "a left recovered error joins the clean right piece and carries the left error"
+        );
+        assert_eq!(calls, 4, "top, looping left, failing left-left, then the clean right");
+        let recovery: Vec<_> = loop_warnings(&events)
+            .into_iter()
+            .filter(|fields| field(fields, "action") == Some("recovery_failed"))
+            .collect();
+        assert_eq!(recovery.len(), 1, "only the nested left child failure warns");
+        assert_eq!(field(recovery[0], "error"), Some("decode failed"));
+        assert_eq!(field(recovery[0], "depth"), Some("2"));
+        assert_eq!(field(recovery[0], "piece_start_ms"), Some("2000"));
+        assert_eq!(field(recovery[0], "piece_end_ms"), Some("14000"));
+        let action = window_action(outcome, false);
+        let mut state = TakeState::new(false);
+        assert!(state.apply(action, 1, 2_000, 50_000));
+        assert!(state.truncated, "the recovered error still marks the take truncated");
+        assert_eq!(state.recognition_error, Some((1, "decode failed".to_owned())));
+        assert!(state.failure.is_none(), "a recovered error does not fail the take");
+    }
+
+    /// Both children settling on recovered errors select the first (left)
+    /// error, join their collapsed texts, and keep each nested warning's own
+    /// failing child message.
+    #[test]
+    fn both_recovered_children_select_the_left_error_and_join_their_text() {
+        let pcm = pcm_with_dip(48, 12);
+        let mut calls = 0;
+        let mut run = |_: &[f32]| {
+            calls += 1;
+            match calls {
+                1 | 2 | 4 => Ok(words(&loop_text())),
+                3 => Err(transcribe_cpp::Error::Other("left failed".to_owned())),
+                _ => Err(transcribe_cpp::Error::Other("right failed".to_owned())),
+            }
+        };
+        let (outcome, events) = capture(|| {
+            let cancel = CancelToken::new();
+            let mut stages = Stages::default();
+            transcribe_piece(&pcm, &mut run, &cancel, &mut stages, place_for(&pcm))
+        });
+        let block = "alpha beta gamma delta epsilon zeta eta theta.";
+        assert_eq!(
+            outcome,
+            PieceOutcome::TruncatedWithError {
+                text: format!("{block} {block}"),
+                error: "left failed".to_owned(),
+            },
+            "the first recovered error is selected over the second and the collapsed texts join"
+        );
+        assert_eq!(calls, 5, "top, both looping children, and each child's failing left piece");
+        let recovery: Vec<_> = loop_warnings(&events)
+            .into_iter()
+            .filter(|fields| field(fields, "action") == Some("recovery_failed"))
+            .collect();
+        assert_eq!(recovery.len(), 2, "each child's failing piece warns");
+        assert_eq!(field(recovery[0], "error"), Some("left failed"));
+        assert_eq!(field(recovery[1], "error"), Some("right failed"));
+        let action = window_action(outcome, false);
+        let mut state = TakeState::new(false);
+        assert!(state.apply(action, 0, 0, 48_000));
+        assert_eq!(
+            state.recognition_error,
+            Some((0, "left failed".to_owned())),
+            "the first recovered error reaches diagnostics"
+        );
+        assert!(state.truncated);
+        assert!(state.failure.is_none());
+    }
+
     /// Multiple recognition errors: the first recovered error wins among
     /// recovered windows, but a later fatal or finalize error takes
     /// precedence in diagnostics.
