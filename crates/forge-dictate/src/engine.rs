@@ -2386,16 +2386,16 @@ impl TakeSegmenter {
         // and the diagnostics record's windows.
         let len = self.recording.sample_len();
         if len > self.last_cut {
-            let tail = self.recording.copy_region(self.last_cut, len);
-            let bounds = window_bounds(&tail);
+            // Bounds are read from a borrowed slice of the recording, so no
+            // whole-tail copy is made; each split window copies its own
+            // span once.
+            let bounds = self.recording.with_region(self.last_cut, len, window_bounds);
             if bounds.len() == 1 {
-                // A single-window tail moves its one copy straight into the
-                // segmenter instead of copying it a second time.
+                // A single-window tail copies its span once straight into the
+                // segmenter.
+                let tail = self.recording.copy_region(self.last_cut, len);
                 self.submit_region(tail);
             } else {
-                drop(tail);
-                // Each split window copies its own span once from the
-                // recording rather than slicing a copy of the whole tail.
                 for (start, end) in bounds {
                     let window =
                         self.recording.copy_region(self.last_cut + start, self.last_cut + end);
