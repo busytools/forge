@@ -619,6 +619,24 @@ export type ServerMessage =
    */
   | { kind: 'page'; conversation: SessionSlot; turns: unknown[]; cursor: string | null }
   /**
+   * The turns a turn end settled, in the server's own fold: the delta that
+   * replaced the newest-page `more` a `turn_complete` or `turn_cancelled`
+   * update used to make (rule 32).
+   *
+   * `seq` is the seat's turn-end update seq this same frame follows, which is
+   * what lets the stream gate hold it behind the updates it depends on.
+   * `reread` says the server could not build the turn end's settled rows (the
+   * turns are then empty) and the client answers with exactly one newest-page
+   * `more` (rule 32's data-loss clause).
+   */
+  | {
+      kind: 'settled_turns';
+      slot: SessionSlot;
+      turns: unknown[];
+      seq: number;
+      reread: boolean;
+    }
+  /**
    * The answer to `commit_diff`: one commit's own bounded diff, in the same
    * layer shape the record's content read carries, so both scopes draw
    * through one parse.

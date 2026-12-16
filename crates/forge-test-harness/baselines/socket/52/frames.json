@@ -17,6 +17,7 @@
     "Reply": "reply",
     "SeatFrames": "seat_frames",
     "Settings": "settings",
+    "SettledTurns": "settled_turns",
     "Snapshot": "snapshot",
     "TerminalControl": "terminal_control",
     "TerminalView": "terminal_view",
@@ -1090,6 +1091,20 @@
         "project"
       ]
     },
+    "SettledTurns": {
+      "": [
+        "kind",
+        "reread",
+        "seq",
+        "slot",
+        "turns"
+      ],
+      "/slot": [
+        "label",
+        "org",
+        "project"
+      ]
+    },
     "SlackDraftResolved": {
       "": [
         "kind",
@@ -1506,10 +1521,10 @@
         "fallback_accounts",
         "has_model",
         "key",
-        "last_activity",
         "name",
         "org",
-        "path"
+        "path",
+        "sessions"
       ],
       "/data/projects[]/work": [
         "branch",

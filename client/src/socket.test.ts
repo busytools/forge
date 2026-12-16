@@ -2205,6 +2205,40 @@ describe('frames this client draws', () => {
   });
 
   /**
+   * **The turn-end delta is a frame the chat draws** (rule 32): the server
+   * pushes a turn end's settled turns right after the turn_complete update,
+   * and the socket hands it to the chat's listener like any page. Reported
+   * as unknown it would read as a frame the client cannot draw on every turn
+   * end.
+   */
+  it('knows the settled-turn delta the chat folds', async () => {
+    const { server, conn } = await connected();
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const heard: ServerMessage[] = [];
+    conn.onMessage((message) => heard.push(message));
+    try {
+      server.send({
+        kind: 'settled_turns',
+        slot: ORCHESTRATOR,
+        turns: [{ key: null, messages: [] }],
+        seq: 1,
+        reread: false,
+      });
+
+      await until(() => heard.length === 1, 'the delta to arrive');
+      expect(heard[0]?.kind, 'the frame still reaches the listeners, so the chat folds it').toBe(
+        'settled_turns',
+      );
+      expect(
+        warned.mock.calls.flat().join(' '),
+        'a frame the client draws was reported as one it does not know',
+      ).not.toContain('does not know');
+    } finally {
+      warned.mockRestore();
+    }
+  });
+
+  /**
    * **The settings frame is a server-wide read, not a diagnostic.** It is
    * taken into the page's store, reported as unknown to nobody, and it writes
    * no perf record: the perf log measures frames a page had to parse, and a

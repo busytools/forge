@@ -58,6 +58,16 @@ function snap(occupant: string, seq: number): ServerMessage {
   } as unknown as ServerMessage;
 }
 
+function settled(seq: number, reread = false): ServerMessage {
+  return {
+    kind: 'settled_turns',
+    slot: ORCHESTRATOR,
+    turns: [],
+    seq,
+    reread,
+  } as unknown as ServerMessage;
+}
+
 function aGate(): {
   gate: StreamGate;
   asked: { from: number; to: number }[];
@@ -485,5 +495,112 @@ describe('the stream gate', () => {
     expect(gate.inbound(update(20)), 'a hole in the re-anchored seat is held').toHaveLength(0);
     expect(asked.at(-1), 'and asked for').toEqual({ from: 9, to: 19 });
     expect(epochs.at(-1), 'the ask carries no occupant, not the released one').toBeNull();
+  });
+
+  it('a settled-turn delta behind a seq hole waits for the held updates and lands after them', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    expect(gate.inbound(update(3)), 'the update above the hole waits').toHaveLength(0);
+    expect(asked, 'the hole is asked for').toEqual([{ from: 2, to: 2 }]);
+    expect(gate.inbound(settled(3)), 'the delta following it waits too').toHaveLength(0);
+    expect(asked, 'no second ask for the same hole').toEqual([{ from: 2, to: 2 }]);
+
+    const released = gate.inbound(repaired(2));
+    expect(released.map((message) => message.kind)).toEqual([
+      'seat_frames',
+      'update',
+      'settled_turns',
+    ]);
+    expect((released[1] as { seq: number }).seq, 'the update drains in order').toBe(3);
+    expect((released[2] as { seq: number }).seq, 'then the delta it precedes').toBe(3);
+  });
+
+  it('a settled-turn delta for an in-order seat passes immediately', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('occ', 1));
+    expect(gate.inbound(update(1))).toHaveLength(1);
+    expect(gate.inbound(settled(1)), 'the followed update is delivered').toHaveLength(1);
+    expect(asked, 'nothing was asked for').toEqual([]);
+  });
+
+  it('a settled-turn delta does not overtake earlier updates', () => {
+    const { gate } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    expect(gate.inbound(update(3)), 'held behind the hole').toHaveLength(0);
+    expect(gate.inbound(settled(3)), 'the delta is held with it').toHaveLength(0);
+    const released = gate.inbound(update(2));
+    expect(released.map((message) => message.kind)).toEqual(['update', 'update', 'settled_turns']);
+    expect(released.slice(0, 2).map((message) => (message as { seq: number }).seq)).toEqual([2, 3]);
+  });
+
+  it('a reread delta is ordered behind its update like any other', () => {
+    const { gate } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    gate.inbound(update(3));
+    expect(gate.inbound(settled(3, true)), 'the reread delta waits').toHaveLength(0);
+    const released = gate.inbound(repaired(2));
+    expect(released.map((message) => message.kind)).toEqual([
+      'seat_frames',
+      'update',
+      'settled_turns',
+    ]);
+    expect((released[2] as { reread: boolean }).reread).toBe(true);
+  });
+
+  it('a settled-turn delta ahead of the seen stream waits for its update through the hole', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    expect(gate.inbound(settled(3)), 'a delta above the seen stream waits').toHaveLength(0);
+    expect(asked, 'the implied stretch through it is asked for').toEqual([{ from: 2, to: 3 }]);
+    expect(gate.inbound(update(3)), 'the update it follows waits behind the hole').toHaveLength(0);
+    expect(asked, 'no second ask for the same stretch').toEqual([{ from: 2, to: 3 }]);
+    const released = gate.inbound(repaired(2));
+    expect(released.map((message) => message.kind)).toEqual([
+      'seat_frames',
+      'update',
+      'settled_turns',
+    ]);
+  });
+
+  it('a settled-turn delta ahead of the seen stream opens a repair ask', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    expect(gate.inbound(settled(5)), 'held until the missing stretch lands').toHaveLength(0);
+    expect(asked, 'the stretch through the delta number is asked for').toEqual([
+      { from: 2, to: 5 },
+    ]);
+    const released = gate.inbound(repaired(2, 3, 4, 5));
+    expect(released.map((message) => message.kind)).toEqual(['seat_frames', 'settled_turns']);
+    expect((released[1] as { seq: number }).seq).toBe(5);
+  });
+
+  it('a released delta does not leave the next in-order update behind it', () => {
+    vi.useFakeTimers();
+    const { gate, asked, emitted } = aGate();
+    gate.inbound(snap('occ', 1));
+    expect(gate.inbound(update(1))).toHaveLength(1);
+    expect(gate.inbound(settled(5)), 'the delta ahead of the seen stream is held').toHaveLength(0);
+    expect(asked, 'the implied stretch through it is asked for').toEqual([{ from: 2, to: 5 }]);
+    vi.advanceTimersByTime(5001);
+    expect(emitted, 'the deadline released the held delta').toHaveLength(1);
+    expect(emitted[0]?.[0]?.kind, 'the delta itself is handed over').toBe('settled_turns');
+    expect(
+      gate.inbound(update(6)),
+      'the next update is a successor and flows at once',
+    ).toHaveLength(1);
+    expect(gate.inbound(update(7)), 'and so is the one after it').toHaveLength(1);
+    expect(asked, 'no further hole is asked beyond the original').toEqual([{ from: 2, to: 5 }]);
+    vi.useRealTimers();
+  });
+
+  it('a settled-turn delta for an unanchored seat passes through and asks nothing', () => {
+    const { gate, asked } = aGate();
+    expect(gate.inbound(settled(6957)), 'no snapshot has anchored the seat').toHaveLength(1);
+    expect(asked, 'and no history is demanded').toEqual([]);
   });
 });

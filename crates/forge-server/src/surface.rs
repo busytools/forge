@@ -204,7 +204,8 @@ impl ViewSurface {
     }
 
     /// The byte cap one frame's `tool_use_result` may reach in a served
-    /// page (#2374): `[server] tool_record_cap_kb`, with `0` meaning whole.
+    /// page or pushed `settled_turns` turn-end delta (#2374):
+    /// `[server] tool_record_cap_kb`, with `0` meaning whole.
     pub fn tool_record_cap_bytes(&self) -> usize {
         cap_bytes(self.workspace.server_config().tool_record_cap_kb)
     }
@@ -216,9 +217,11 @@ impl ViewSurface {
         cap_bytes(self.workspace.server_config().first_frame_cap_kb)
     }
 
-    /// The conversation bytes a `more` page may carry:
-    /// `[server] more_page_cap_kb`, with `0` meaning the turn count alone
-    /// decides the page.
+    /// The conversation bytes a `more` page or a pushed `settled_turns`
+    /// turn-end delta may carry: `[server] more_page_cap_kb`, bounding a
+    /// delta's turns as it bounds a page's, with `0` meaning no byte cut (the
+    /// turn count alone decides a page, and a delta carries all the rows
+    /// added since the previous turn end).
     pub fn more_page_cap_bytes(&self) -> usize {
         cap_bytes(self.workspace.server_config().more_page_cap_kb)
     }

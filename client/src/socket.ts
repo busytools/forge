@@ -1207,9 +1207,11 @@ export function connect(
           report(`the server refused a ${message.what}`, { why: message.why, seat: message.seat });
         }
         return;
-      // `page` is the conversation's and `commit_diff` the review canvas': a
-      // surface that draws one reads it from `onMessage`.
+      // `page` is the conversation's and `settled_turns` its turn-end delta;
+      // `commit_diff` the review canvas': a surface that draws one reads it
+      // from `onMessage`.
       case 'page':
+      case 'settled_turns':
       case 'commit_diff':
       case 'file_content':
       case 'document_read':
