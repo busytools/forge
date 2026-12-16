@@ -23,9 +23,10 @@
  *
  * **The held conversations are a working set, not the whole fleet.** Eight
  * most recently shown seats keep theirs; a seat beyond that keeps its
- * subscription and narrow record current while its folded conversation is
- * released by eviction. A later show of it returns through a fresh Chat that
- * seeds from the store's newest page and asks one newest-page read to catch up.
+ * subscription and record current - header, strip, file index and diff -
+ * while its folded conversation is released by eviction. A later show of it
+ * returns through a fresh Chat that seeds from the store's newest page and
+ * asks one newest-page read to catch up.
  */
 import { SvelteMap } from 'svelte/reactivity';
 
@@ -46,8 +47,8 @@ export interface HeldChat {
  *
  * **The folded conversation is the expensive half of a visited seat.** One
  * conversation holds up to HISTORY_WINDOW_BYTES of message JSON (more where
- * its newest turn is larger), while the seat's subscription and small narrow
- * record keep it current for free. Eight covers the seats a reader moves
+ * its newest turn is larger), while the seat's subscription and small record
+ * keep it current for free. Eight covers the seats a reader moves
  * between in one working session, with warm returns; the ninth evicts the
  * least recently shown conversation only, not its subscription or record (the
  * 2026-10-25 rule stands).
@@ -233,9 +234,11 @@ export function trackShown(connection: Connection, key: string): boolean {
  * (`clearJournal`). **Eviction through `trackShown` calls it to stop the
  * Chat**, then re-marks the seat evicted and opens a fresh journal carrying
  * the live-only state it captured; the seat stays subscribed and its record
- * current. **A seat's lifetime ending** (its session ending, the connection
- * closing, the server refusing the seat - `releaseSeat` and `release` in
- * `session/live.ts`) leaves it released with no journal.
+ * current. **A seat's lifetime ending** (its session ending or the connection
+ * closing - `releaseSeat` and `release` in `session/live.ts`) leaves it
+ * released with no journal. A server refusal is not a lifetime end: it
+ * releases only the connection's hold and store and keeps the seat, so the
+ * conversation stays held.
  *
  * **Only that seat's entry goes.** The connection's other held conversations
  * are the rest of the working set, and they stay current. The saved place

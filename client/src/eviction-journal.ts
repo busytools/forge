@@ -126,7 +126,13 @@ export function openJournal(
   });
 }
 
-/** Drop the seat's journal entirely: its lifetime ended, rather than its Chat stopping. */
+/**
+ * Drop the seat's journal entirely.
+ *
+ * `releaseConversation` calls it both when a seat's lifetime ends and when
+ * eviction stops its Chat; eviction opens a fresh journal right after with the
+ * state it captured, so clearing it there is harmless.
+ */
 export function clearJournal(connection: object, seatKey: string): void {
   JOURNALS.get(connection)?.delete(seatKey);
 }
@@ -162,17 +168,14 @@ function append(
 }
 
 /**
- * Journal one routed update for the seats it belongs to.
+ * Journal one routed update for the seats it belongs to: only live-only frames
+ * are kept, and only for a seat whose journal is open.
  *
- * Slotted live-only facets go to that seat's open journal only; a keyless
- * `service_status` goes to every open journal, as every live Chat draws it.
- * Everything else is page-restorable or not conversation, so it is not
- * journaled.
- *
- * A `session_replaced` is a whole new conversation, so its journal starts
- * empty. A `connected` is a fresh process over the same conversation, which
- * drops the pending queue holds as a live Chat does and keeps the rest; a
- * `spawning` has no chat arm and leaves the journal alone.
+ * A slotted frame goes to that seat's journal; a keyless `service_status` goes
+ * to every open journal, as every live Chat draws it. A `session_replaced`
+ * resets an open journal empty and a `connected` drops its pending queue holds
+ * as a live Chat does. Everything else is page-restorable or not conversation,
+ * so it is not journaled.
  */
 export function journalUpdate(connection: object, update: SessionUpdate): void {
   const entries = JOURNALS.get(connection);

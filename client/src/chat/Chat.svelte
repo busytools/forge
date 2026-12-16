@@ -2002,9 +2002,7 @@
       // **A row outside the loaded window is not a row the conversation has
       // lost while a read is owed**: the read may carry the row and its
       // landing re-runs this effect, so wait without giving up or charging
-      // the restore budget. The predicate covers a page ask on the wire, the
-      // evicted return's newest-page read, a failed ask the reconnect or
-      // retry answers, and a refusal whose retry is scheduled.
+      // the restore budget.
       if (working?.readOwed() === true) return;
       if (held.cursor !== null && held.loaded) {
         // **Older pages remain loadable**: ask for the page above and wait for

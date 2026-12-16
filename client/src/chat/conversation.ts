@@ -1681,9 +1681,11 @@ export class Chat {
    * The ledger token of the ask `inFlight` is waiting on.
    *
    * Cleared in lockstep with `inFlight`. A page or refusal landing with a
-   * different token is answered to some other ask for this seat - a
+   * different non-null token is answered to some other ask for this seat - a
    * predecessor's, a stopped one's - and is dropped rather than allowed to
-   * clear the ask this conversation is actually waiting for.
+   * clear the ask this conversation is actually waiting for. A null token
+   * while an ask is in flight is an untracked answer and is taken as that
+   * ask's answer, so the slot cannot stay stuck.
    */
   private inFlightToken: number | null = null;
 
@@ -2622,22 +2624,21 @@ export class Chat {
   /**
    * Whether a page ask is on the wire, whichever direction it went.
    *
-   * `older()` answers false for a busy slot and a failed ask alike; the
-   * column's restore waits on `readOwed()` instead, which also covers the
-   * reads that are owed or refused-and-retried.
+   * `older()` answers false for a busy slot and a failed ask alike, so a
+   * caller waiting on an outstanding read wants `readOwed()` instead.
    */
   asking(): boolean {
     return this.inFlight !== null;
   }
 
   /**
-   * Whether a page read that may carry a row the column is waiting on is still
-   * owed: one on the wire, the evicted return's newest-page read not yet
-   * committed, a failed ask the reconnect or retry will answer, or a refusal
-   * whose retry is scheduled.
+   * Whether a page read that may carry a row still awaited is owed: one on
+   * the wire, the evicted return's newest-page read not yet committed, a
+   * failed ask the reconnect or retry will answer, or a refusal whose retry
+   * is scheduled.
    *
-   * The column's restore waits on this rather than only on `asking()`: while a
-   * read is owed, an absent row is not evidence the conversation outlived it.
+   * While a read is owed, an absent row is not evidence the conversation
+   * outlived it.
    */
   readOwed(): boolean {
     return (
@@ -4823,8 +4824,9 @@ export class Chat {
    * One frame, folded into the turn it belongs to.
    *
    * `replayed` says the frame is one this seat's stream emitted earlier and is
-   * being folded in now - a repaired stretch from `seat_frames`, or a journal
-   * frame replayed on return from eviction. It is still unseen news (its echo
+   * being folded in now - a repaired stretch from `seat_frames`, a journal
+   * frame replayed on return from eviction, or the store tail's `chat_appended`
+   * frames seeded on mount (`seedFromStore`). It is still unseen news (its echo
    * settlement runs), but it is not a send arriving now: the words may be the
    * reader's own and still must not carry them to the foot.
    */
