@@ -12,7 +12,7 @@
 //! field missing here cannot be added later without a server change.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -37,6 +37,7 @@ use forge_workspace::env::git_diff::resolver::{
 use forge_workspace::env::processes::ProcessSnapshot;
 use forge_workspace::install::{ActivateState, InstallState, InstalledModel};
 use forge_workspace::{McpServers, ProjectView, SeatWindowFront, TtsView};
+use futures_util::StreamExt as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -46,7 +47,7 @@ use crate::transcript::{Rendered, TaskEnding, TurnSpan};
 use crate::transport::TransportState;
 use crate::transport::conversation::{Conversation, Conversations, Held, apply_frame_to};
 use crate::transport::envelope::Subject;
-use crate::work::{WorkState, git_work_view, work_from_scan};
+use crate::work::{WorkCache, WorkState, git_work_view, work_from_scan};
 
 /// The server run's own identity, minted once.
 ///
@@ -2445,7 +2446,19 @@ pub(crate) async fn encode_subject_timed(
     let surface = &state.surface;
     let mut timings = OpenTimings::default();
     match subject {
-        Subject::Home => Ok((serde_json::to_value(home(state, surface).await)?, timings)),
+        Subject::Home => {
+            let wire = home(state, surface).await;
+            // **A test parks here, after the record was read and before it is
+            // serialised**, so a patch cycle's encode can be held while the
+            // connection loop must stay free. Test-only; passes through in
+            // production.
+            #[cfg(any(test, feature = "testing"))]
+            {
+                state.conversations.pass_the_encode_hold(subject).await;
+                state.conversations.panic_encode_if_armed(subject);
+            }
+            Ok((serde_json::to_value(wire)?, timings))
+        }
         Subject::Board { org, name } => {
             Ok((serde_json::to_value(board(state, org, name)?)?, timings))
         }
@@ -2565,6 +2578,67 @@ fn request_mcp_snapshot_if_unreported(surface: &ViewSurface, slot: &SessionSlot)
     }
 }
 
+/// How many per-slot work reads one home record runs at once.
+///
+/// **Independent per slot, but not free**: each cache miss spawns two git
+/// children (`rev-parse --abbrev-ref HEAD`, `status --porcelain`), so the
+/// serial walk paid one wave per stale row after the 5 s cache expired: 0.8
+/// and 1.65 s in the 2026-12-16 slow-opens. Bounded so a wide fleet launches
+/// at most `2 * HOME_WORK_READ_CONCURRENCY` children; `bounded_work_reads`
+/// restores input order by sorting on the captured index.
+const HOME_WORK_READ_CONCURRENCY: usize = 4;
+
+/// Await independent per-slot reads in input order, at most
+/// [`HOME_WORK_READ_CONCURRENCY`] in flight.
+///
+/// **`buffer_unordered` over index-tagged futures, never `buffered`**: the
+/// ordered stream keeps a finished row in its window until the slowest
+/// earlier one yields, so one slow slot drops the effective window to one
+/// read. Sorting by the captured index restores the input order.
+async fn bounded_work_reads<T, F>(reads: Vec<F>) -> Vec<T>
+where
+    F: std::future::Future<Output = T>,
+{
+    let mut done: Vec<(usize, T)> = futures_util::stream::iter(
+        reads.into_iter().enumerate().map(|(at, read)| async move { (at, read.await) }),
+    )
+    .buffer_unordered(HOME_WORK_READ_CONCURRENCY)
+    .collect()
+    .await;
+    done.sort_unstable_by_key(|(at, _)| *at);
+    done.into_iter().map(|(_, value)| value).collect()
+}
+
+/// One per-slot work read a home record asks for: a project row's
+/// orchestrator tree, or an agent row's own tree when it resolves one.
+enum HomeWorkAsk {
+    Project { seat: SessionSlot, path: PathBuf },
+    Agent { slot: SessionSlot, cwd: Option<PathBuf> },
+}
+
+/// One finished home work read, tagged so the combined window's results split
+/// back into roster order and agent order.
+enum HomeWorkDone {
+    Project(WorkState),
+    Agent(Option<WorkState>),
+}
+
+/// Read one home row's work from the shared cache.
+async fn home_work_read(work: Arc<WorkCache>, ask: HomeWorkAsk) -> HomeWorkDone {
+    match ask {
+        HomeWorkAsk::Project { seat, path } => {
+            HomeWorkDone::Project(work.snapshot(&seat, &path).await)
+        }
+        HomeWorkAsk::Agent { slot, cwd } => {
+            let done = match cwd {
+                Some(cwd) => Some(work.snapshot(&slot, cwd.as_path()).await),
+                None => None,
+            };
+            HomeWorkDone::Agent(done)
+        }
+    }
+}
+
 /// The home's record, from the reads a home-scoped view makes.
 ///
 /// Async because a row's work state is a filesystem read, cached by the
@@ -2576,31 +2650,59 @@ async fn home(state: &TransportState, surface: &ViewSurface) -> HomeWire {
     let connectors = surface.connectors(None);
     let dictate = surface.dictate();
 
+    // **One bounded window covers both the project rows and the agent rows**,
+    // so a slow slot in one list cannot hold the other behind a second wave.
+    // The live snapshot filters the failure mark by what has been shown - the
+    // same facts the diamond rides, read once for both. `snapshot` copies an
+    // owned `LiveState` out and its guard drops at the end of the statement,
+    // so taking it before the window costs freshness instead: `failed_mark`
+    // and `unseen` can be up to one work-read window older than the rows the
+    // window read.
+    let live = crate::live::Live::lock(&state.live).snapshot();
+    // Each seat's own tree, read at the directory `cwd_for` resolves FOR IT:
+    // the project's path for an orchestrator, the worktree for a git thread. A seat
+    // forge holds no directory for keeps `None` rather than borrowing the
+    // project's read, which is what the cell's blank has to mean.
+    let all_agents = agents.all();
+    let asks: Vec<HomeWorkAsk> = roster
+        .projects
+        .iter()
+        .map(|project| HomeWorkAsk::Project {
+            seat: SessionSlot::orchestrator(project.org.clone(), project.name.clone()),
+            path: project.path.clone(),
+        })
+        .chain(all_agents.iter().map(|agent| HomeWorkAsk::Agent {
+            slot: agent.slot.clone(),
+            cwd: roster.cwd_for(&agent.slot),
+        }))
+        .collect();
+    let reads: Vec<_> = asks
+        .into_iter()
+        .map(|ask| {
+            let work = Arc::clone(&state.work);
+            home_work_read(work, ask)
+        })
+        .collect();
+    let completed = bounded_work_reads(reads).await;
+    let mut project_work = Vec::with_capacity(roster.projects.len());
+    let mut agent_work = Vec::with_capacity(all_agents.len());
+    for done in completed {
+        match done {
+            HomeWorkDone::Project(work) => project_work.push(work),
+            HomeWorkDone::Agent(work) => agent_work.push(work),
+        }
+    }
     let mut projects = Vec::with_capacity(roster.projects.len());
-    for project in &roster.projects {
-        let seat = SessionSlot::orchestrator(project.org.clone(), project.name.clone());
+    for (project, work) in roster.projects.iter().zip(project_work) {
         projects.push(ProjectWire {
-            work: state.work.snapshot(&seat, &project.path).await,
+            work,
             would_bind: roster.would_bind(&project.key),
             chip: roster.chip_for(&project.key),
             project: project.clone(),
         });
     }
-
-    // Each seat's own tree, read at the directory `cwd_for` resolves FOR IT:
-    // the project's path for an orchestrator, the worktree for a git thread. A seat
-    // forge holds no directory for keeps `None` rather than borrowing the
-    // project's read, which is what the cell's blank has to mean.
-    //
-    // The live snapshot filters the failure mark by what has been shown:
-    // the same facts the diamond rides, read once for both.
-    let live = crate::live::Live::lock(&state.live).snapshot();
-    let mut agent_rows = Vec::with_capacity(agents.all().len());
-    for agent in agents.all() {
-        let work = match roster.cwd_for(&agent.slot) {
-            Some(cwd) => Some(state.work.snapshot(&agent.slot, cwd.as_path()).await),
-            None => None,
-        };
+    let mut agent_rows = Vec::with_capacity(all_agents.len());
+    for (agent, work) in all_agents.iter().zip(agent_work) {
         let mut row = AgentWire { work, ..AgentWire::from(agent) };
         row.failed_turn = row.failed_turn.and_then(|at| live.failed_mark(&agent.slot, at));
         agent_rows.push(row);
@@ -3889,6 +3991,31 @@ pub(crate) fn patch_projection(subject: &Subject, record: &Value) -> Value {
     }
 }
 
+/// [`patch_projection`] taking the record by value: the same projection, but
+/// the fields a patch cannot carry are dropped rather than cloned.
+///
+/// **The patch cycle projects its fresh record HERE, before answering**, so
+/// the answer carries the handful of fields a patch can name rather than a
+/// whole seat record across the channel.
+pub(crate) fn project_patch(subject: &Subject, record: Value) -> Value {
+    match subject {
+        Subject::Session(_) => {
+            let Value::Object(mut fields) = record else {
+                return Value::Null;
+            };
+            let mut projected = serde_json::Map::new();
+            for field in SEAT_PATCH_FIELDS {
+                if let Some(value) = fields.remove(*field) {
+                    projected.insert((*field).to_owned(), value);
+                }
+            }
+            Value::Object(projected)
+        }
+        Subject::Dictate | Subject::Usage | Subject::Archived => Value::Null,
+        _ => record,
+    }
+}
+
 /// **A patch re-read does not check the base, so it must not claim one.**
 ///
 /// The seat patch re-encodes with `review = false`, and that read answers
@@ -4767,7 +4894,7 @@ mod patches {
     /// ids to address, and its stream is versioned by its own frame numbers.
     ///
     /// **Both sides are projected first**, exactly as `write_snapshot` and
-    /// `emit_patches` do: the base is what a patch can carry, so a field
+    /// the patch cycle do: the base is what a patch can carry, so a field
     /// outside the projection is not the diff's to see.
     #[test]
     fn a_seat_patch_carries_the_whole_moved_field() {
@@ -4878,6 +5005,66 @@ mod patches {
         }
         assert_eq!(patch_projection(&Subject::Usage, &usage()), Value::Null);
         assert_eq!(patch_projection(&Subject::Dictate, &Value::Null), Value::Null);
+    }
+
+    /// **The by-value projection drops what a patch cannot carry and moves
+    /// the rest**, and the subjects with no patch or a whole-record patch
+    /// project the same way the seed projection does.
+    #[test]
+    fn project_patch_drops_unpatched_seat_fields_and_moves_the_rest() {
+        let record = serde_json::json!({
+            "composer": { "machine": null },
+            "reviews": [],
+            "tree_reviews": [],
+            "resume_sessions": [],
+            "diff": { "base": null },
+            "conversation": ["megabytes"],
+            "file_index": ["more"],
+        });
+        let projected = project_patch(&Subject::Session(fixture_seat()), record);
+        let fields = projected.as_object().expect("a seat's projection is an object");
+        for field in fields.keys() {
+            assert!(
+                SEAT_PATCH_FIELDS.contains(&field.as_str()),
+                "the projection carries {field}, which no patch can name",
+            );
+        }
+        for present in SEAT_PATCH_FIELDS {
+            assert!(fields.contains_key(*present), "the projection dropped {present}");
+        }
+        assert_eq!(
+            fields.get("composer"),
+            Some(&serde_json::json!({ "machine": null })),
+            "the carried field's value moved whole",
+        );
+
+        let home = serde_json::json!({ "fleet": [], "unsupported_field": 1 });
+        assert_eq!(
+            project_patch(&Subject::Home, home.clone()),
+            home,
+            "a non-session subject returns its record unchanged",
+        );
+        let board = serde_json::json!({ "rows": [1] });
+        assert_eq!(
+            project_patch(
+                &Subject::Board { org: "TestOrg".to_owned(), name: "proj".to_owned() },
+                board.clone()
+            ),
+            board,
+            "a board subject returns its record unchanged",
+        );
+        for subject in [Subject::Dictate, Subject::Usage, Subject::Archived] {
+            assert_eq!(
+                project_patch(&subject, serde_json::json!({ "x": 1 })),
+                Value::Null,
+                "a subject with no patch projects to null",
+            );
+        }
+        assert_eq!(
+            project_patch(&Subject::Session(fixture_seat()), Value::Null),
+            Value::Null,
+            "a non-object seat record projects to null",
+        );
     }
 
     /// **A home project's identity is its org and name.** A session opening
@@ -7021,6 +7208,147 @@ provider = "anthropic"
             serde_json::json!("cli"),
             "the row states the non-default engine its launch resolved: {row}"
         );
+    }
+
+    /// **Home's per-slot work reads run bounded-concurrent and keep their
+    /// order.** The serial walk paid a git wave per stale row (0.8-1.65 s on
+    /// 2026-12-16); rows and work values must stay unchanged. Each project is
+    /// its own git repo on a branch named for it, so a scrambled row carries
+    /// a different `WorkState` and the equality checks below can fail.
+    #[tokio::test]
+    async fn home_reads_work_with_bounded_concurrency_and_keeps_row_order() {
+        use super::HOME_WORK_READ_CONCURRENCY;
+        let projects: Vec<String> =
+            (0..2 * HOME_WORK_READ_CONCURRENCY).map(|i| format!("p{i}")).collect();
+        let names: Vec<&str> = projects.iter().map(String::as_str).collect();
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        for name in &projects {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(&path).expect("the project's directory");
+            let git = |args: &[&str]| {
+                let out = std::process::Command::new("git")
+                    .env_remove("GIT_DIR")
+                    .env_remove("GIT_WORK_TREE")
+                    .env_remove("GIT_COMMON_DIR")
+                    .arg("-C")
+                    .arg(&path)
+                    .args(args)
+                    .output()
+                    .expect("run git");
+                assert!(
+                    out.status.success(),
+                    "git {args:?}: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            };
+            git(&["init", "-q"]);
+            git(&["symbolic-ref", "HEAD", &format!("refs/heads/{name}")]);
+            git(&[
+                "-c",
+                "user.email=fixture@example.test",
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "base",
+            ]);
+        }
+        let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &names)])
+            .expect("the fleet builds");
+        for project in &projects {
+            fleet.start("TestOrg", project).expect("the project starts");
+            fleet.add_worker("TestOrg", project, "w1").expect("the worker is seeded");
+        }
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        state.work.reset_work_probe();
+        let hold = Arc::new(crate::work::SlotHold::default());
+        state.work.hold_the_slot(&SessionSlot::orchestrator("TestOrg", "p0"), Arc::clone(&hold));
+        let reading = {
+            let state = Arc::clone(&state);
+            tokio::spawn(async move { super::home(&state, &state.surface).await })
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), hold.entered.notified())
+            .await
+            .expect("the slow slot parked at its hold");
+        // **The window must keep moving behind the slow slot.** The test
+        // builds 2*K projects each with a worker (4K distinct cold slots;
+        // with one slot parked 4K-1 can complete), so 3*K is satisfiable for
+        // every K >= 2 (8 cold slots -> 7 available for K=2; 6 needed), while
+        // ordered `buffered` stalls at K-1 and a serial walk at 0 (K =
+        // HOME_WORK_READ_CONCURRENCY).
+        let target = 3 * HOME_WORK_READ_CONCURRENCY;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let (_, completed) = state.work.work_probe();
+            if completed >= target {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the work-read window stalled behind the slow slot: {completed} cold reads \
+                 completed while p0 was parked, target {target}",
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        hold.release.add_permits(1);
+        let read = tokio::time::timeout(std::time::Duration::from_secs(10), reading)
+            .await
+            .expect("home finished once the slow slot was released")
+            .expect("the home task did not panic");
+        let (peak, reads) = state.work.work_probe();
+        assert!(
+            peak > 1 && peak <= HOME_WORK_READ_CONCURRENCY,
+            "peak in-flight work reads {peak} must exceed 1 and stay within \
+             {HOME_WORK_READ_CONCURRENCY}",
+        );
+        let distinct = state
+            .surface
+            .agents()
+            .all()
+            .iter()
+            .map(|row| row.slot.clone())
+            .chain(
+                state
+                    .surface
+                    .roster()
+                    .projects
+                    .iter()
+                    .map(|p| SessionSlot::orchestrator(p.org.clone(), p.name.clone())),
+            )
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        // **One window for projects and agents removes the phase-spanning
+        // 5 s-TTL dependency**: the duplicate orchestrator read starts in the
+        // same wave and waits on the per-slot `refreshing` mutex, answering
+        // from the cache right after the first read stores it.
+        assert_eq!(reads, distinct, "every distinct slot was read once from git");
+
+        let roster_names: Vec<String> =
+            state.surface.roster().projects.iter().map(|p| p.name.clone()).collect();
+        let home_names: Vec<String> =
+            read.projects.iter().map(|row| row.project.name.clone()).collect();
+        assert_eq!(home_names, roster_names, "project rows keep roster order");
+        let agent_slots: Vec<SessionSlot> =
+            state.surface.agents().all().iter().map(|row| row.slot.clone()).collect();
+        let home_slots: Vec<SessionSlot> = read.agents.iter().map(|row| row.slot.clone()).collect();
+        assert_eq!(home_slots, agent_slots, "agent rows keep agents().all() order");
+
+        for row in &read.projects {
+            let seat = SessionSlot::orchestrator(row.project.org.clone(), row.project.name.clone());
+            let expected = state.work.snapshot(&seat, row.project.path.as_path()).await;
+            assert_eq!(row.work, expected, "the project row's work equals a direct read");
+        }
+        for row in &read.agents {
+            let expected = match state.surface.roster().cwd_for(&row.slot) {
+                Some(cwd) => Some(state.work.snapshot(&row.slot, cwd.as_path()).await),
+                None => None,
+            };
+            assert_eq!(row.work, expected, "the agent row's work equals a direct read");
+        }
     }
 
     /// **The home carries the fleet glance and the board carries the board**

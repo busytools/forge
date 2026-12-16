@@ -24,10 +24,55 @@ pub use forge_workspace::work::{Gate, WorkState, git_work_view, work_from_scan};
 /// from the cache, which is what keeps a page render off a subprocess.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 
+/// Test-only counters for a home record's per-slot work reads: how many
+/// `snapshot` calls ran at once and how many cold reads reached git.
+#[cfg(any(test, feature = "testing"))]
+#[derive(Default)]
+struct WorkProbe {
+    in_flight: std::sync::atomic::AtomicUsize,
+    peak: std::sync::atomic::AtomicUsize,
+    reads: std::sync::atomic::AtomicUsize,
+}
+
+/// Counts one `snapshot` as in flight until dropped, however it ends.
+#[cfg(any(test, feature = "testing"))]
+struct InFlight<'a>(&'a WorkProbe);
+
+#[cfg(any(test, feature = "testing"))]
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        self.0.in_flight.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// A test's hold on one slot's cold work read: the read says it has parked,
+/// then waits to be let go. Test-only.
+#[cfg(any(test, feature = "testing"))]
+pub struct SlotHold {
+    /// Signalled once the read has parked. A notify with nobody waiting keeps
+    /// its permit, so the test may start waiting after the read arrives.
+    pub entered: tokio::sync::Notify,
+    /// Taken by the read once the test lets it go.
+    pub release: tokio::sync::Semaphore,
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl Default for SlotHold {
+    fn default() -> Self {
+        Self { entered: tokio::sync::Notify::new(), release: tokio::sync::Semaphore::new(0) }
+    }
+}
+
 /// Each session's working tree, so a caller reads a value instead of
 /// spawning `git` per row per render.
 pub struct WorkCache {
     entries: Mutex<HashMap<SessionSlot, Entry>>,
+    #[cfg(any(test, feature = "testing"))]
+    probe: WorkProbe,
+    /// A test's armed hold on one slot's next cold read, one-shot and keyed
+    /// by the slot it was armed for.
+    #[cfg(any(test, feature = "testing"))]
+    slot_hold: Mutex<Option<(SessionSlot, Arc<SlotHold>)>>,
 }
 
 struct Entry {
@@ -69,7 +114,13 @@ impl Default for WorkCache {
 
 impl WorkCache {
     pub fn new() -> Self {
-        Self { entries: Mutex::new(HashMap::new()) }
+        Self {
+            entries: Mutex::new(HashMap::new()),
+            #[cfg(any(test, feature = "testing"))]
+            probe: WorkProbe::default(),
+            #[cfg(any(test, feature = "testing"))]
+            slot_hold: Mutex::new(None),
+        }
     }
 
     /// `cwd` as an agent's working tree, at most `REFRESH_INTERVAL` old.
@@ -77,6 +128,8 @@ impl WorkCache {
     /// cache. A moved cwd - a `/new`, a worktree - is a different tree and
     /// is read afresh.
     pub async fn snapshot(&self, slot: &SessionSlot, cwd: &Path) -> WorkState {
+        #[cfg(any(test, feature = "testing"))]
+        let _probe = self.probe_enter();
         let refreshing = {
             let mut entries = self.entries();
             Arc::clone(&entries.entry(slot.clone()).or_insert_with(|| Entry::new(cwd)).refreshing)
@@ -90,7 +143,11 @@ impl WorkCache {
                 return state.clone();
             }
         }
+        #[cfg(any(test, feature = "testing"))]
+        self.pass_the_slot_hold(slot).await;
         let state = read(cwd).await;
+        #[cfg(any(test, feature = "testing"))]
+        self.probe_read_done();
         let mut entries = self.entries();
         let entry = entries.entry(slot.clone()).or_insert_with(|| Entry::new(cwd));
         cwd.clone_into(&mut entry.cwd);
@@ -103,6 +160,62 @@ impl WorkCache {
     /// invariant a panic can break.
     fn entries(&self) -> MutexGuard<'_, HashMap<SessionSlot, Entry>> {
         self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl WorkCache {
+    fn probe_enter(&self) -> InFlight<'_> {
+        let now = self
+            .probe
+            .in_flight
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .saturating_add(1);
+        self.probe.peak.fetch_max(now, std::sync::atomic::Ordering::Relaxed);
+        InFlight(&self.probe)
+    }
+
+    fn probe_read_done(&self) {
+        self.probe.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Clear the measured counters before a read. `in_flight` is owned by the
+    /// enter/drop pairs, so a reset leaves it alone: zeroing it would make a
+    /// live `InFlight` drop underflow.
+    pub fn reset_work_probe(&self) {
+        self.probe.peak.store(0, std::sync::atomic::Ordering::Relaxed);
+        self.probe.reads.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The peak concurrent `snapshot` calls and the cold `read(cwd)` calls
+    /// completed since the reset.
+    pub fn work_probe(&self) -> (usize, usize) {
+        (
+            self.probe.peak.load(std::sync::atomic::Ordering::Relaxed),
+            self.probe.reads.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+
+    /// Arm a one-shot hold on the next cold read of `slot`. Test-only.
+    pub fn hold_the_slot(&self, slot: &SessionSlot, hold: Arc<SlotHold>) {
+        *self.slot_hold.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some((slot.clone(), hold));
+    }
+
+    /// Park at a test's slot hold when one was armed for `slot`: one-shot, on
+    /// the cache-miss path only, so a fresh cache hit passes through.
+    pub async fn pass_the_slot_hold(&self, slot: &SessionSlot) {
+        let hold = {
+            let mut held = self.slot_hold.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            match held.as_ref() {
+                Some((armed, _)) if armed == slot => held.take().map(|(_, hold)| hold),
+                _ => None,
+            }
+        };
+        if let Some(hold) = hold {
+            hold.entered.notify_one();
+            let _release = hold.release.acquire().await;
+        }
     }
 }
 
