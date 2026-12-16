@@ -206,6 +206,12 @@ fn audio_duration(samples: usize) -> Duration {
     Duration::from_micros((samples as u64).saturating_mul(1_000_000) / u64::from(SAMPLE_RATE))
 }
 
+/// Samples to milliseconds at the one rate the models accept, saturating
+/// instead of wrapping.
+fn audio_ms(samples: usize) -> u64 {
+    u64::try_from(audio_duration(samples).as_millis()).unwrap_or(u64::MAX)
+}
+
 /// Loudest sample in `pcm`, in dBFS.
 fn peak_dbfs(pcm: &[f32]) -> f32 {
     let peak = pcm.iter().fold(0.0f32, |worst, s| worst.max(s.abs()));
@@ -397,6 +403,12 @@ fn finalize_transcript(
 /// One queued transcription.
 struct Job {
     pcm: Vec<f32>,
+    /// Take-relative start of `pcm`: zero for a direct or prejoined job,
+    /// the segment's first sample on the live path.
+    start_ms: u64,
+    /// The take-relative index of `pcm`'s first window: zero for a direct
+    /// or prejoined job, the segment's index on the live path.
+    window_base: usize,
     resample: Duration,
     audio: Duration,
     truncated: bool,
@@ -681,6 +693,9 @@ impl Engine {
         let (progress_tx, progress_rx) = channel();
         let cancel = CancelToken::new();
         let take = TakeShared { cancel: cancel.clone(), answer: answer_tx, progress: progress_tx };
+        // Stamped once at take start so every segment warning and the
+        // finished record name the same take.
+        let take_id = diagnostics::take_stamp();
         let segmenter = std::thread::Builder::new()
             .name("forge-dictate-take".into())
             .spawn({
@@ -691,6 +706,7 @@ impl Engine {
                     diagnostics_dir: self.diagnostics_dir.clone(),
                     models: Arc::clone(&self.models),
                     take,
+                    take_id,
                     last_cut: 0,
                     cuts: Vec::new(),
                     parts: Vec::new(),
@@ -733,6 +749,8 @@ impl Engine {
             .ok_or(Error::EngineStopped)?
             .send(Job {
                 pcm,
+                start_ms: 0,
+                window_base: 0,
                 resample,
                 audio,
                 truncated,
@@ -1196,6 +1214,18 @@ fn add_timings(stages: &mut Stages, out: &transcribe_cpp::Transcript) {
         .saturating_add(Duration::from_secs_f64(f64::from(out.timings.decode_ms) / 1000.0));
 }
 
+/// Where one recognition piece sits in its take, so a loop warning can
+/// locate the audio without logging any of its words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LoopPlace {
+    take: Option<u128>,
+    window: usize,
+    window_start_ms: u64,
+    piece_start_ms: u64,
+    piece_end_ms: u64,
+    depth: usize,
+}
+
 /// Recognize one window and make a repetition loop either recover or flag.
 ///
 /// A loop that reaches `Ok`, or a native `OutputRepetition` stop with a
@@ -1208,7 +1238,7 @@ fn transcribe_piece(
     run: &mut impl FnMut(&[f32]) -> Result<transcribe_cpp::Transcript, transcribe_cpp::Error>,
     cancel: &CancelToken,
     stages: &mut Stages,
-    take: Option<u128>,
+    place: LoopPlace,
 ) -> PieceOutcome {
     if cancel.is_cancelled() {
         return PieceOutcome::Cancelled;
@@ -1219,7 +1249,7 @@ fn transcribe_piece(
     }
     match result {
         Ok(out) => match crate::repetition::collapse_loops(&out.text) {
-            Some(loop_) => recover_looped(pcm, loop_.text, &mut *run, cancel, stages, take),
+            Some(loop_) => recover_looped(pcm, loop_.text, &mut *run, cancel, stages, place),
             None => PieceOutcome::Complete(out.text),
         },
         Err(transcribe_cpp::Error::Aborted { .. }) => PieceOutcome::Cancelled,
@@ -1229,7 +1259,7 @@ fn transcribe_piece(
                 Some(loop_) => loop_.text,
                 None => text,
             };
-            recover_looped(pcm, collapsed, &mut *run, cancel, stages, take)
+            recover_looped(pcm, collapsed, &mut *run, cancel, stages, place)
         }
         Err(transcribe_cpp::Error::OutputTruncated { partial: Some(partial), .. }) => {
             PieceOutcome::Truncated(partial.text)
@@ -1250,33 +1280,48 @@ fn recover_looped(
     run: &mut impl FnMut(&[f32]) -> Result<transcribe_cpp::Transcript, transcribe_cpp::Error>,
     cancel: &CancelToken,
     stages: &mut Stages,
-    take: Option<u128>,
+    place: LoopPlace,
 ) -> PieceOutcome {
     let Some(split) = retry_split(pcm) else {
         tracing::warn!(
             event_name = "dictate_window_repetition",
-            take = take.unwrap_or(0),
+            take = place.take.unwrap_or(0),
+            window = place.window,
+            window_start_ms = place.window_start_ms,
+            piece_start_ms = place.piece_start_ms,
+            piece_end_ms = place.piece_end_ms,
+            depth = place.depth,
             action = "collapse",
             "recognition output looped and cannot be split further; repeats collapsed and take marked truncated"
         );
         return PieceOutcome::Truncated(collapsed);
     };
+    let split_ms = place.piece_start_ms.saturating_add(audio_ms(split));
     tracing::warn!(
         event_name = "dictate_window_repetition",
-        take = take.unwrap_or(0),
+        take = place.take.unwrap_or(0),
+        window = place.window,
+        window_start_ms = place.window_start_ms,
+        piece_start_ms = place.piece_start_ms,
+        piece_end_ms = place.piece_end_ms,
+        depth = place.depth,
         action = "split",
-        split_ms = u64::try_from(audio_duration(split).as_millis()).unwrap_or(u64::MAX),
+        split_ms = split_ms,
         "recognition output looped; retrying the window split at its quietest central pause"
     );
+    let left_place =
+        LoopPlace { piece_end_ms: split_ms, depth: place.depth.saturating_add(1), ..place };
+    let right_place =
+        LoopPlace { piece_start_ms: split_ms, depth: place.depth.saturating_add(1), ..place };
     let (left_text, left_truncated) =
-        match transcribe_piece(&pcm[..split], &mut *run, cancel, stages, take) {
+        match transcribe_piece(&pcm[..split], &mut *run, cancel, stages, left_place) {
             PieceOutcome::Complete(text) => (text, false),
             PieceOutcome::Truncated(text) => (text, true),
             PieceOutcome::Cancelled => return PieceOutcome::Cancelled,
             PieceOutcome::Error(_) => return PieceOutcome::Truncated(collapsed),
         };
     let (right_text, right_truncated) =
-        match transcribe_piece(&pcm[split..], &mut *run, cancel, stages, take) {
+        match transcribe_piece(&pcm[split..], &mut *run, cancel, stages, right_place) {
             PieceOutcome::Complete(text) => (text, false),
             PieceOutcome::Truncated(text) => (text, true),
             PieceOutcome::Cancelled => return PieceOutcome::Cancelled,
@@ -1575,12 +1620,23 @@ fn worker(
             let windows = window_bounds(&job.pcm);
             let mut run = |samples: &[f32]| session.run(samples, &options);
             for (k, &(start, end)) in windows.iter().enumerate() {
+                let window = job.window_base + k;
+                let window_start_ms = job.start_ms.saturating_add(window_ms(start));
+                let window_end_ms = job.start_ms.saturating_add(window_ms(end));
+                let place = LoopPlace {
+                    take: job.take_id,
+                    window,
+                    window_start_ms,
+                    piece_start_ms: window_start_ms,
+                    piece_end_ms: window_end_ms,
+                    depth: 0,
+                };
                 let outcome = transcribe_piece(
                     &job.pcm[start..end],
                     &mut run,
                     &job.cancel,
                     &mut stages,
-                    job.take_id,
+                    place,
                 );
                 // Discriminated on the ERROR VARIANT rather than on
                 // `was_aborted`/`was_truncated`. Those report "the most
@@ -1590,7 +1646,7 @@ fn worker(
                 // hold the PREVIOUS job's value. Per-error state cannot go
                 // stale.
                 let action = window_action(outcome, state.has_prior_text());
-                if !state.apply(action, k, window_ms(start), window_ms(end)) {
+                if !state.apply(action, window, window_start_ms, window_end_ms) {
                     break;
                 }
             }
@@ -1823,6 +1879,9 @@ struct TakeSegmenter {
     /// The models the take ran under, named in its diagnostics record.
     models: Arc<diagnostics::TakeModels>,
     take: TakeShared,
+    /// The take's requested stamp, minted once at take start: every segment
+    /// job and the join job carry it, and the diagnostics claim names it.
+    take_id: u128,
     /// First sample not yet handed to a segment.
     last_cut: usize,
     /// Segment spans in submission order, for the diagnostics record.
@@ -1893,6 +1952,7 @@ impl TakeSegmenter {
     fn submit_region(&mut self, pcm: Vec<f32>) {
         let start = self.cuts.last().map_or(0, |&(_, end)| end);
         let end = start + pcm.len();
+        let window_base = self.cuts.len();
         self.cuts.push((start, end));
         let peak = peak_dbfs(&pcm);
         let audio = audio_duration(pcm.len());
@@ -1909,13 +1969,15 @@ impl TakeSegmenter {
         let (reply, answer) = channel();
         let sent = self.jobs.send(Job {
             pcm,
+            start_ms: audio_ms(start),
+            window_base,
             resample: Duration::ZERO,
             audio,
             truncated: false,
             normalize: None,
             prejoined: None,
             diagnose: false,
-            take_id: None,
+            take_id: Some(self.take_id),
             cancel: self.take.cancel.clone(),
             reply,
             queued_at,
@@ -1987,10 +2049,11 @@ impl TakeSegmenter {
     /// progress tally gaining its total.
     fn finish(mut self, finish: FinishTake) {
         let started = Instant::now();
-        // The take's requested stamp, fixed here so the join's fallback
-        // warnings name it; the diagnostics directory may be the next free
-        // millisecond name if this one is already taken (#3294).
-        let take_id = diagnostics::take_stamp();
+        // The take's requested stamp, minted at take start: the join's
+        // fallback warnings and the diagnostics claim both name it; the
+        // diagnostics directory may be the next free millisecond name if
+        // this one is already taken (#3294).
+        let take_id = self.take_id;
         self.drain_pending();
         // The tail: whatever grew past the last cut. The recording
         // stopped before the finish message was sent, so the span is
@@ -2075,9 +2138,7 @@ impl TakeSegmenter {
         if let (Some(dir), Some((outcome, text))) = (&self.diagnostics_dir, diag)
             && !teardown
         {
-            let ms_of = |samples: usize| {
-                u64::try_from(audio_duration(samples).as_millis()).unwrap_or(u64::MAX)
-            };
+            let ms_of = |samples: usize| audio_ms(samples);
             let windows: Vec<diagnostics::WindowRecord> = self
                 .cuts
                 .iter()
@@ -2131,6 +2192,8 @@ impl TakeSegmenter {
         self.jobs
             .send(Job {
                 pcm: Vec::new(),
+                start_ms: 0,
+                window_base: 0,
                 resample: Duration::ZERO,
                 audio: Duration::ZERO,
                 truncated: false,
@@ -2560,6 +2623,8 @@ mod tests_engine {
         let (reply, _answer) = channel();
         Job {
             pcm: Vec::new(),
+            start_ms: 0,
+            window_base: 0,
             resample: Duration::ZERO,
             audio: Duration::ZERO,
             truncated: false,
@@ -2642,6 +2707,7 @@ mod tests_engine {
             diagnostics_dir,
             models: Arc::new(diagnostics::TakeModels::from_config(&cfg)),
             take: TakeShared { cancel, answer: answer_tx, progress: progress_tx },
+            take_id: diagnostics::take_stamp(),
             last_cut: recorded,
             cuts,
             parts,
@@ -2653,6 +2719,96 @@ mod tests_engine {
         };
         segmenter.finish(finish);
         answer_rx
+    }
+
+    /// A live take stamps its `take_id` once at start and carries it on
+    /// every job: the segment jobs also carry their take-relative start so
+    /// a warning inside one locates its audio, and the finished record
+    /// claims the same stamp.
+    #[test]
+    fn live_segment_jobs_carry_the_takes_stamp_and_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        let (jobs, submitted) = channel::<Job>();
+        let (seen_tx, seen_rx) = channel::<(Option<u128>, u64, usize, bool)>();
+        let worker = std::thread::spawn(move || {
+            while let Ok(job) = submitted.recv() {
+                let _ = seen_tx.send((
+                    job.take_id,
+                    job.start_ms,
+                    job.window_base,
+                    job.prejoined.is_some(),
+                ));
+                let parts: Vec<String> = job.prejoined.clone().into_iter().collect();
+                let out = finish_job(
+                    &job,
+                    &parts,
+                    None,
+                    false,
+                    Stages::default(),
+                    None,
+                    crate::normalize::CHUNK_TOKENS,
+                );
+                let _ = job.reply.send(out.answer);
+            }
+        });
+        let recorded = 2 * SAMPLE_RATE as usize;
+        let recording = crate::capture::Recording::new(recorded);
+        recording.push(&vec![0.5; recorded], recorded);
+        let (answer_tx, answer_rx) = channel();
+        let (progress_tx, _progress_rx) = channel();
+        let cfg = ConfigBuilder::new().models_dir(dir.path()).normalizer(None).build();
+        let mut segmenter = TakeSegmenter {
+            recording: Arc::new(recording),
+            jobs,
+            silence_floor: -50.0,
+            diagnostics_dir: Some(store.clone()),
+            models: Arc::new(diagnostics::TakeModels::from_config(&cfg)),
+            take: TakeShared {
+                cancel: CancelToken::new(),
+                answer: answer_tx,
+                progress: progress_tx,
+            },
+            take_id: 42,
+            last_cut: recorded,
+            cuts: Vec::new(),
+            parts: Vec::new(),
+            pending: Vec::new(),
+            settled: 0,
+            first_queued_at: None,
+            first_settled_at: None,
+            failed: None,
+        };
+        // A silent first segment occupies index 0; the loud second one is
+        // segment 1, starting one second into the take.
+        segmenter.submit_region(vec![0.0; SAMPLE_RATE as usize]);
+        segmenter.submit_region(vec![0.5; SAMPLE_RATE as usize]);
+        let segment = seen_rx.recv_timeout(Duration::from_secs(5)).expect("segment job");
+        assert_eq!(
+            segment,
+            (Some(42), 1_000, 1, false),
+            "the segment job carries the take's stamp and its take-relative window start"
+        );
+        segmenter.finish(FinishTake { options: NormalizeOptions::default(), truncated: false });
+        let join = seen_rx.recv_timeout(Duration::from_secs(5)).expect("join job");
+        assert_eq!(join.0, Some(42), "the join job carries the same take stamp");
+        assert!(join.3, "the join job is the prejoined one");
+        assert!(
+            matches!(answer_rx.recv().expect("the take must answer"), Ok(Outcome::Transcript(_))),
+            "the take lands through the join"
+        );
+        let take = std::fs::read_dir(&store)
+            .expect("store")
+            .flatten()
+            .next()
+            .expect("the take wrote its record")
+            .path();
+        assert!(
+            take.ends_with("take-0000000000042"),
+            "the record claims the take's stamped id, got {}",
+            take.display()
+        );
+        worker.join().expect("the worker must not panic");
     }
 
     /// The live path itself must mark the take truncated when a segment
@@ -2910,6 +3066,7 @@ mod tests_engine {
             diagnostics_dir: Some(store.clone()),
             models: Arc::new(diagnostics::TakeModels::from_config(&cfg)),
             take: TakeShared { cancel: cancel.clone(), answer: answer_tx, progress: progress_tx },
+            take_id: diagnostics::take_stamp(),
             last_cut: recorded,
             cuts,
             parts,
@@ -3146,6 +3303,8 @@ mod tests_engine {
         let (reply, _answer) = channel();
         let job = Job {
             pcm: Vec::new(),
+            start_ms: 0,
+            window_base: 0,
             resample: Duration::ZERO,
             audio: Duration::ZERO,
             truncated: false,
@@ -3637,7 +3796,74 @@ mod tests_windowing {
 
 #[cfg(test)]
 mod tests_window_outcomes {
+    use std::sync::{Arc, Mutex};
+
     use super::*;
+
+    /// One captured event's fields, as `(name, Debug-formatted value)`.
+    type CapturedFields = Vec<(String, String)>;
+    /// Captured events, as `(level, fields)`.
+    type CapturedEvents = Vec<(tracing::Level, CapturedFields)>;
+
+    #[derive(Clone, Default)]
+    struct Logged(Arc<Mutex<CapturedEvents>>);
+
+    struct CollectFields(CapturedFields);
+
+    impl tracing::field::Visit for CollectFields {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            self.0.push((field.name().to_owned(), format!("{value:?}")));
+        }
+    }
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Logged {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let mut visitor = CollectFields(Vec::new());
+            event.record(&mut visitor);
+            self.0.lock().expect("capture").push((*event.metadata().level(), visitor.0));
+        }
+    }
+
+    /// Capture the events one call logs, with their fields.
+    fn capture<R>(run: impl FnOnce() -> R) -> (R, CapturedEvents) {
+        use tracing_subscriber::layer::SubscriberExt;
+        let logged = Logged::default();
+        let subscriber = tracing_subscriber::registry().with(logged.clone());
+        let result = tracing::subscriber::with_default(subscriber, run);
+        (result, std::mem::take(&mut *logged.0.lock().expect("capture")))
+    }
+
+    /// One captured field's value with tracing's Debug quoting removed.
+    fn field<'a>(fields: &'a CapturedFields, name: &str) -> Option<&'a str> {
+        fields.iter().find(|(key, _)| key == name).map(|(_, value)| value.trim_matches('"'))
+    }
+
+    /// Every repetition warning among the captured events.
+    fn loop_warnings(events: &CapturedEvents) -> Vec<&CapturedFields> {
+        events
+            .iter()
+            .filter(|(level, fields)| {
+                *level == tracing::Level::WARN
+                    && field(fields, "event_name") == Some("dictate_window_repetition")
+            })
+            .map(|(_, fields)| fields)
+            .collect()
+    }
+
+    fn place_for(pcm: &[f32]) -> LoopPlace {
+        LoopPlace {
+            take: None,
+            window: 0,
+            window_start_ms: 0,
+            piece_start_ms: 0,
+            piece_end_ms: audio_ms(pcm.len()),
+            depth: 0,
+        }
+    }
 
     fn words(text: &str) -> transcribe_cpp::Transcript {
         transcribe_cpp::Transcript { text: text.to_owned(), ..Default::default() }
@@ -3664,7 +3890,7 @@ mod tests_window_outcomes {
     ) -> PieceOutcome {
         let cancel = CancelToken::new();
         let mut stages = Stages::default();
-        transcribe_piece(pcm, run, &cancel, &mut stages, None)
+        transcribe_piece(pcm, run, &cancel, &mut stages, place_for(pcm))
     }
 
     /// A repetition stop still carries the words the recognizer kept. Dropping
@@ -3678,6 +3904,156 @@ mod tests_window_outcomes {
             WindowAction::Truncated("the words so far".to_owned()),
             "repetition with a partial must keep the text and mark the take truncated, not fail it"
         );
+    }
+
+    /// Every repetition warning carries the take-relative place, so a log
+    /// reader locates the audio without any of its words.
+    #[test]
+    fn a_split_warning_carries_the_take_relative_place_and_split() {
+        let pcm = pcm_with_dip(24, 12);
+        let place = LoopPlace {
+            take: Some(42),
+            window: 3,
+            window_start_ms: 30_000,
+            piece_start_ms: 30_000,
+            piece_end_ms: 54_000,
+            depth: 0,
+        };
+        let mut calls = 0;
+        let mut run = |_: &[f32]| {
+            calls += 1;
+            let text = match calls {
+                1 => loop_text(),
+                _ => "clean.".to_owned(),
+            };
+            Ok(words(&text))
+        };
+        let (outcome, events) = capture(|| {
+            let cancel = CancelToken::new();
+            let mut stages = Stages::default();
+            transcribe_piece(&pcm, &mut run, &cancel, &mut stages, place)
+        });
+        assert_eq!(outcome, PieceOutcome::Complete("clean. clean.".to_owned()));
+        let warnings = loop_warnings(&events);
+        assert_eq!(warnings.len(), 1, "one split warning");
+        let fields = warnings[0];
+        assert_eq!(field(fields, "take"), Some("42"));
+        assert_eq!(field(fields, "window"), Some("3"));
+        assert_eq!(field(fields, "window_start_ms"), Some("30000"));
+        assert_eq!(field(fields, "piece_start_ms"), Some("30000"));
+        assert_eq!(field(fields, "piece_end_ms"), Some("54000"));
+        assert_eq!(field(fields, "depth"), Some("0"));
+        assert_eq!(field(fields, "action"), Some("split"));
+        assert_eq!(
+            field(fields, "split_ms"),
+            Some("42000"),
+            "the split position is take-relative, not piece-relative"
+        );
+        for (name, value) in fields {
+            assert!(
+                !value.contains("alpha"),
+                "warning field {name} must not leak transcript words"
+            );
+        }
+    }
+
+    /// A nested split keeps its take-relative bounds and depth, and an
+    /// unstamped place logs take zero.
+    #[test]
+    fn a_nested_split_warning_logs_take_relative_bounds_and_zero_without_a_take() {
+        let mut pcm = vec![0.5; 48 * SAMPLE_RATE as usize];
+        for dip in [12, 24] {
+            let start = dip * SAMPLE_RATE as usize;
+            pcm[start..start + ENERGY_FRAME].fill(0.0);
+        }
+        let place = LoopPlace {
+            take: None,
+            window: 5,
+            window_start_ms: 60_000,
+            piece_start_ms: 60_000,
+            piece_end_ms: 108_000,
+            depth: 0,
+        };
+        let mut calls = 0;
+        let mut run = |_: &[f32]| {
+            calls += 1;
+            let text = match calls {
+                1 | 2 => loop_text(),
+                3 => "a.".to_owned(),
+                4 => "b.".to_owned(),
+                _ => "c.".to_owned(),
+            };
+            Ok(words(&text))
+        };
+        let (outcome, events) = capture(|| {
+            let cancel = CancelToken::new();
+            let mut stages = Stages::default();
+            transcribe_piece(&pcm, &mut run, &cancel, &mut stages, place)
+        });
+        assert_eq!(outcome, PieceOutcome::Complete("a. b. c.".to_owned()));
+        let splits: Vec<_> = loop_warnings(&events)
+            .into_iter()
+            .filter(|fields| field(fields, "action") == Some("split"))
+            .collect();
+        assert_eq!(splits.len(), 2, "the top and nested splits both warn");
+        let top = splits[0];
+        assert_eq!(field(top, "take"), Some("0"), "no stamp logs take zero");
+        assert_eq!(field(top, "window"), Some("5"));
+        assert_eq!(field(top, "window_start_ms"), Some("60000"));
+        assert_eq!(field(top, "piece_start_ms"), Some("60000"));
+        assert_eq!(field(top, "piece_end_ms"), Some("108000"));
+        assert_eq!(field(top, "depth"), Some("0"));
+        assert_eq!(field(top, "split_ms"), Some("84000"));
+        let nested = splits[1];
+        assert_eq!(field(nested, "take"), Some("0"));
+        assert_eq!(field(nested, "window"), Some("5"));
+        assert_eq!(field(nested, "window_start_ms"), Some("60000"));
+        assert_eq!(field(nested, "piece_start_ms"), Some("60000"));
+        assert_eq!(
+            field(nested, "piece_end_ms"),
+            Some("84000"),
+            "the left child ends at the split"
+        );
+        assert_eq!(field(nested, "depth"), Some("1"));
+        assert_eq!(
+            field(nested, "split_ms"),
+            Some("72000"),
+            "the nested split is take-relative too"
+        );
+    }
+
+    /// The unsplittable collapse warning carries the same place fields.
+    #[test]
+    fn a_collapse_warning_carries_the_place_fields() {
+        let pcm = short_pcm();
+        let place = LoopPlace {
+            take: Some(7),
+            window: 2,
+            window_start_ms: 5_000,
+            piece_start_ms: 5_000,
+            piece_end_ms: 6_000,
+            depth: 0,
+        };
+        let mut run = |_: &[f32]| Ok(words(&loop_text()));
+        let (outcome, events) = capture(|| {
+            let cancel = CancelToken::new();
+            let mut stages = Stages::default();
+            transcribe_piece(&pcm, &mut run, &cancel, &mut stages, place)
+        });
+        assert_eq!(
+            outcome,
+            PieceOutcome::Truncated("alpha beta gamma delta epsilon zeta eta theta.".to_owned())
+        );
+        let warnings = loop_warnings(&events);
+        assert_eq!(warnings.len(), 1);
+        let fields = warnings[0];
+        assert_eq!(field(fields, "action"), Some("collapse"));
+        assert_eq!(field(fields, "take"), Some("7"));
+        assert_eq!(field(fields, "window"), Some("2"));
+        assert_eq!(field(fields, "window_start_ms"), Some("5000"));
+        assert_eq!(field(fields, "piece_start_ms"), Some("5000"));
+        assert_eq!(field(fields, "piece_end_ms"), Some("6000"));
+        assert_eq!(field(fields, "depth"), Some("0"));
     }
 
     /// A window that fails after earlier windows produced words must not
@@ -3749,7 +4125,8 @@ mod tests_window_outcomes {
         };
         let cancel = CancelToken::new();
         let mut stages = Stages::default();
-        let outcome = transcribe_piece(&short_pcm(), &mut run, &cancel, &mut stages, None);
+        let outcome =
+            transcribe_piece(&short_pcm(), &mut run, &cancel, &mut stages, place_for(&short_pcm()));
         assert_eq!(outcome, PieceOutcome::Complete("clean words".to_owned()));
         assert_eq!(calls, 1, "a clean window must run exactly once");
         assert_eq!(window_action(outcome, false), WindowAction::Continue("clean words".to_owned()));
@@ -3780,7 +4157,7 @@ mod tests_window_outcomes {
         };
         let cancel = CancelToken::new();
         let mut stages = Stages::default();
-        let outcome = transcribe_piece(&pcm, &mut run, &cancel, &mut stages, None);
+        let outcome = transcribe_piece(&pcm, &mut run, &cancel, &mut stages, place_for(&pcm));
         assert_eq!(outcome, PieceOutcome::Complete("left. right.".to_owned()));
         assert!((stages.mel.as_secs_f64() - 0.012).abs() < 1e-6, "mel {:?}", stages.mel);
         assert!((stages.encode.as_secs_f64() - 0.015).abs() < 1e-6, "encode {:?}", stages.encode);
@@ -3803,7 +4180,7 @@ mod tests_window_outcomes {
         };
         let cancel = CancelToken::new();
         let mut stages = Stages::default();
-        let outcome = transcribe_piece(&pcm, &mut run, &cancel, &mut stages, None);
+        let outcome = transcribe_piece(&pcm, &mut run, &cancel, &mut stages, place_for(&pcm));
         assert_eq!(outcome, PieceOutcome::Complete("left words. right words.".to_owned()));
         assert_eq!(calls, 3, "one full window then two split pieces");
         let half = 12 * SAMPLE_RATE as usize;
@@ -3831,7 +4208,7 @@ mod tests_window_outcomes {
         };
         let cancel = CancelToken::new();
         let mut stages = Stages::default();
-        let outcome = transcribe_piece(&pcm, &mut run, &cancel, &mut stages, None);
+        let outcome = transcribe_piece(&pcm, &mut run, &cancel, &mut stages, place_for(&pcm));
         assert_eq!(outcome, PieceOutcome::Complete("a. b. c.".to_owned()));
         assert_eq!(calls, 5);
         let sec = SAMPLE_RATE as usize;
@@ -3843,7 +4220,8 @@ mod tests_window_outcomes {
         let mut run = |_pcm: &[f32]| Ok(words(&loop_text()));
         let cancel = CancelToken::new();
         let mut stages = Stages::default();
-        let outcome = transcribe_piece(&short_pcm(), &mut run, &cancel, &mut stages, None);
+        let outcome =
+            transcribe_piece(&short_pcm(), &mut run, &cancel, &mut stages, place_for(&short_pcm()));
         assert_eq!(
             outcome,
             PieceOutcome::Truncated("alpha beta gamma delta epsilon zeta eta theta.".to_owned())
@@ -3862,7 +4240,7 @@ mod tests_window_outcomes {
         };
         let cancel = CancelToken::new();
         let mut stages = Stages::default();
-        let outcome = transcribe_piece(&pcm, &mut run, &cancel, &mut stages, None);
+        let outcome = transcribe_piece(&pcm, &mut run, &cancel, &mut stages, place_for(&pcm));
         assert_eq!(
             outcome,
             PieceOutcome::Truncated("alpha beta gamma delta epsilon zeta eta theta.".to_owned()),
@@ -3885,7 +4263,7 @@ mod tests_window_outcomes {
         };
         let cancel = CancelToken::new();
         let mut stages = Stages::default();
-        let outcome = transcribe_piece(&pcm, &mut run, &cancel, &mut stages, None);
+        let outcome = transcribe_piece(&pcm, &mut run, &cancel, &mut stages, place_for(&pcm));
         assert_eq!(outcome, PieceOutcome::Complete("left. right.".to_owned()));
         assert_eq!(calls, 3);
     }
@@ -3902,7 +4280,7 @@ mod tests_window_outcomes {
             Ok(words(&loop_text()))
         };
         let mut stages = Stages::default();
-        let outcome = transcribe_piece(&pcm, &mut run, &cancel, &mut stages, None);
+        let outcome = transcribe_piece(&pcm, &mut run, &cancel, &mut stages, place_for(&pcm));
         assert_eq!(outcome, PieceOutcome::Cancelled);
         assert_eq!(calls, 1, "no new run starts after a cancel");
     }
