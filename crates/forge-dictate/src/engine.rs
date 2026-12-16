@@ -97,8 +97,11 @@ pub struct Transcript {
     /// only. It crosses no wire and no host reads it. Boxed with
     /// [`Transcript::recognition_error`] to keep [`Outcome`] small.
     pub(crate) normalization: Option<Box<diagnostics::NormalizationSummary>>,
-    /// The first window whose recognition failed or abandoned recovery, for
-    /// the diagnostics record only. It crosses no wire and no host reads it.
+    /// The window whose recognition failed or abandoned recovery, for the
+    /// diagnostics record only. A fatal or finalizing error takes precedence
+    /// over any earlier recovered sub-piece error, and the first fatal error
+    /// wins over later ones; among recovered errors the first wins. It
+    /// crosses no wire and no host reads it.
     pub(crate) recognition_error: Option<Box<(usize, String)>>,
 }
 
