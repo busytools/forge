@@ -831,6 +831,17 @@ mod tests {
     }
 
     #[test]
+    fn single_and_fullwidth_quotes_track_open_and_close_state_in_char_mode() {
+        for quote in ['\'', '\u{ff02}', '\u{ff07}'] {
+            let quoted = format!("{quote}これはテストです。{quote}");
+            let text = format!("前置き。{}", quoted.repeat(4));
+            let collapsed = collapse_loops(&text).expect("the quoted CJK loop must be detected");
+            assert_eq!(collapsed.text, format!("前置き。{quoted}"));
+            assert_eq!((collapsed.block_words, collapsed.copies), (11, 4));
+        }
+    }
+
+    #[test]
     fn a_cjk_loop_ending_with_a_closing_bracket_collapses_to_one_copy() {
         let text = format!("そう言った{}", "「これはテストです。」".repeat(5));
         let collapsed = collapse_loops(&text).expect("the quoted Japanese loop must be detected");
