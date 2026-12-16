@@ -90,6 +90,11 @@ fn find_loop(text: &str, tokens: &[Token], mode: TokenMode) -> Option<LoopSpan> 
         let max_block = MAX_BLOCK_WORDS.min((tokens.len() - start) / 2);
         for block in 1..=max_block {
             let first = &tokens[start..start + block];
+            if matches!(mode, TokenMode::Chars)
+                && !first.iter().any(|token| contains_cjk(&text[token.start..token.end]))
+            {
+                continue;
+            }
             if !same_block(text, mode, first, &tokens[start + block..start + 2 * block]) {
                 continue;
             }
@@ -944,6 +949,18 @@ mod tests {
         let collapsed = collapse_loops(&prefixed).expect("the prefixed loop must be detected");
         assert_eq!(collapsed.text, "前置き。これはテストです。");
         assert_eq!((collapsed.block_words, collapsed.copies), (9, 4));
+    }
+
+    #[test]
+    fn char_mode_skips_latin_only_spans_in_mixed_script_text() {
+        let mixed = format!("これは {}", ["I love you"; 3].join(" "));
+        assert_eq!(collapse_loops(&mixed), None);
+        assert_eq!(collapse_loops(&["I love you"; 3].join(" ")), None);
+
+        let cjk = "これは".repeat(8);
+        let collapsed = collapse_loops(&cjk).expect("a pure CJK loop must still collapse");
+        assert_eq!(collapsed.text, "これは");
+        assert_eq!((collapsed.block_words, collapsed.copies), (3, 8));
     }
 
     #[test]
