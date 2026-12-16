@@ -2115,6 +2115,18 @@ mod tests {
 mod dictate_lifecycle_tests {
     use super::*;
 
+    /// Serialize the tests that install a tracing subscriber or drive a
+    /// full recording lifecycle. Tracing's callsite interest cache is
+    /// process-global, so a recording test running with no subscriber can
+    /// cache a callsite as disabled while the lifecycle log test installs
+    /// its subscriber, dropping the events it is asserting on.
+    static RECORDING_TEST_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> =
+        std::sync::OnceLock::new();
+
+    fn recording_test_lock() -> &'static tokio::sync::Mutex<()> {
+        RECORDING_TEST_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+    }
+
     fn key(name: &str) -> SessionSlot {
         SessionSlot::new("TestOrg", "test-project", name)
     }
@@ -2506,7 +2518,10 @@ mod dictate_lifecycle_tests {
         use tracing_subscriber::layer::SubscriberExt;
         let logged = Logged::default();
         let subscriber = tracing_subscriber::registry().with(logged.clone());
-        let result = tracing::subscriber::with_default(subscriber, run);
+        let result = tracing::subscriber::with_default(subscriber, || {
+            tracing::callsite::rebuild_interest_cache();
+            run()
+        });
         (result, std::mem::take(&mut logged.0.lock().expect("capture")))
     }
 
@@ -2560,6 +2575,7 @@ mod dictate_lifecycle_tests {
             }
         }
 
+        let _serial = recording_test_lock().blocking_lock();
         let settings: DictateSettings = toml::from_str("enabled = true\n").expect("parse");
         let (cfg, logged) =
             capture(|| preflight_config(&settings, &settings.pin_active(), &BrokenHost));
@@ -2843,6 +2859,7 @@ mod dictate_lifecycle_tests {
             }
         }
 
+        let _serial = recording_test_lock().lock().await;
         let dir = tempfile::tempdir().unwrap();
         let cfg = crate::ConfigBuilder::new()
             .models_dir(dir.path())
@@ -2927,6 +2944,7 @@ mod dictate_lifecycle_tests {
     #[tokio::test]
     async fn a_lifecycle_log_names_the_takes_diagnostics_stamp() {
         use tracing_subscriber::layer::SubscriberExt as _;
+        let _serial = recording_test_lock().lock().await;
 
         let dir = tempfile::tempdir().unwrap();
         let store = dir.path().join("store");
@@ -2952,6 +2970,7 @@ mod dictate_lifecycle_tests {
         let subscriber = tracing_subscriber::registry().with(logged.clone());
         {
             let _guard = tracing::subscriber::set_default(subscriber);
+            tracing::callsite::rebuild_interest_cache();
             run_recording(
                 host,
                 Arc::clone(&dictate),
