@@ -30,7 +30,7 @@
 
 import { writable, type Readable, type Writable } from 'svelte/store';
 
-import { releaseConversation } from '../chat/conversations';
+import { places, releaseConversation } from '../chat/conversations';
 import { changeLine } from '../chat/change';
 import { outputs } from '../chat/outputs.svelte';
 import { git, vcsLine } from '../chat/git.svelte';
@@ -1321,6 +1321,16 @@ function createSeat(
       // Learned from the frame itself, so an answer still in flight from the
       // old stream is refused by its epoch rather than adopted.
       const occupant = typeof payload['session_id'] === 'string' ? payload['session_id'] : null;
+      if (name === 'session_replaced') {
+        // The seat's own place settles here as well as in a live Chat's
+        // `replaced`, so an evicted seat's saved place follows the occupant.
+        places.settle(
+          key,
+          typeof payload['session_id'] === 'string' && payload['session_id'] !== ''
+            ? payload['session_id']
+            : null,
+        );
+      }
       if (occupant !== null && occupant !== seat.epoch) {
         seat.epoch = occupant;
         seat.lastSeq = 0;
@@ -1531,6 +1541,12 @@ function createSeat(
         // holds numbers belongs to a stream that is gone - and the answer is
         // read afresh rather than reconciled with it.
         if (reach.epoch !== seat.epoch) {
+          // An epoch move is an occupant change for an evicted seat too - no
+          // Chat is drawing it to run `Places.settle` itself.
+          places.settle(
+            key,
+            typeof reach.epoch === 'string' && reach.epoch !== '' ? reach.epoch : null,
+          );
           seat.epoch = reach.epoch;
           seat.lastSeq = reach.seq === null ? 0 : reach.seq - 1;
           seat.seen = seat.lastSeq;

@@ -30,6 +30,7 @@ import { get, writable, type Writable } from 'svelte/store';
 
 import { git } from '../chat/git.svelte';
 import { outputs } from '../chat/outputs.svelte';
+import { places } from '../chat/conversations';
 import { list, setMeasured } from '../chat/testing/records';
 import { installResizeObserver, resized } from '../chat/testing/viewport';
 import { homeWire } from '../dev/fixture.data';
@@ -5571,6 +5572,49 @@ describe('the review read', () => {
     });
     firstStop();
     secondStop();
+  });
+});
+
+describe('an occupant change settles a saved place with no live Chat', () => {
+  const key = subjectKey({ session: ORCHESTRATOR });
+  const anchor = { key: 'turn-1', into: 4 };
+
+  afterEach(() => {
+    places.forget(key);
+  });
+
+  it('drops a place recorded before any occupant id when a session_replaced names one', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    places.keep(key, null, anchor);
+
+    connection.land(updateOf({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } }));
+
+    expect(places.of(key), 'the null-session place goes with the announcement').toBeUndefined();
+    seat.stop();
+  });
+
+  it('keeps a place recorded with the same id when a same-id re-spawn announces it', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    places.keep(key, 'same', anchor);
+
+    connection.land(updateOf({ session_replaced: { key: ORCHESTRATOR, session_id: 'same' } }));
+
+    expect(places.of(key), 'the same occupant keeps its place').toBeDefined();
+    seat.stop();
+  });
+
+  it('drops a place recorded before any id when a snapshot moves the seat epoch', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'first', seq: 1 }));
+    places.keep(key, null, anchor);
+
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'second', seq: 1 }));
+
+    expect(places.of(key), 'the new epoch is another conversation').toBeUndefined();
+    seat.stop();
   });
 });
 
