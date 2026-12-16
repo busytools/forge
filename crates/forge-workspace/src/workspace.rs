@@ -555,13 +555,15 @@ pub(crate) type ParkedBrowserHandOff = (
 );
 
 /// One parked terminal hand-off: the session that asked, the hand-off itself,
-/// and the sender the blocked `terminal__hand_off` handler awaits. No clock
-/// ends it - only an answer, or the handler's own drop.
-pub(crate) type ParkedTerminalHandOff = (
-    SessionSlot,
-    forge_primitives::terminal::TerminalHandOff,
-    tokio::sync::oneshot::Sender<forge_primitives::browser::HandOffEnding>,
-);
+/// the sender the blocked `terminal__hand_off` handler awaits, and the seat
+/// PATH captured when it parked so the clear can run after the terminal is
+/// gone. No clock ends it - only an answer, or the handler's own drop.
+pub(crate) struct ParkedTerminalHandOff {
+    pub(crate) owner: SessionSlot,
+    pub(crate) handoff: forge_primitives::terminal::TerminalHandOff,
+    pub(crate) sender: tokio::sync::oneshot::Sender<forge_primitives::browser::HandOffEnding>,
+    pub(crate) seat_path: Option<String>,
+}
 
 /// A seat's occupant that died, held until a reader has been shown the
 /// seat AND the recovery has announced itself - so a crash nobody watched

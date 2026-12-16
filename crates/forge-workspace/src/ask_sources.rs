@@ -84,17 +84,17 @@ impl AskSource for TerminalHandOffs {
         self.0
             .lock()
             .iter()
-            .filter(|(_, (owner, _, _))| owner == seat)
-            .map(|(_, (_, handoff, _))| Ask {
-                id: handoff.id,
+            .filter(|(_, park)| &park.owner == seat)
+            .map(|(_, park)| Ask {
+                id: park.handoff.id,
                 kind: PendingInteractionKind::TerminalHandOff,
-                payload: PendingAsk::TerminalHandOff(Box::new(handoff.clone())),
+                payload: PendingAsk::TerminalHandOff(Box::new(park.handoff.clone())),
             })
             .collect()
     }
 
     fn held(&self, seat: &SessionSlot) -> Vec<(PendingInteractionKind, usize)> {
-        let count = self.0.lock().iter().filter(|(_, (owner, _, _))| owner == seat).count();
+        let count = self.0.lock().iter().filter(|(_, park)| &park.owner == seat).count();
         vec![(PendingInteractionKind::TerminalHandOff, count)]
     }
 

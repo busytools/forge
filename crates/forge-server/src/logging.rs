@@ -100,12 +100,11 @@ impl LoggingRuntime {
 ///
 /// `forge_workspace::terminal` and `forge_terminal` carry the terminal
 /// subsystem's records. The `WARN` records (a shell integration unavailable,
-/// a hand-off ending whose sudo clear failed, a helper that could not start)
-/// are visible under the `info` baseline; the two directives admit the
-/// subsystem's `DEBUG` records - a terminal spawning and exiting, an idle
-/// close, a hand-off resolving and a sudo clear skipped - because a
-/// terminal's own lifecycle is that seat's work rather than forge's health,
-/// and without the directives those records land nowhere.
+/// a hand-off ending whose sudo clear failed) are visible under the `info`
+/// baseline; the two directives admit the subsystem's `DEBUG` records - a
+/// terminal spawning and exiting, an idle close, a hand-off resolving -
+/// because a terminal's own lifecycle is that seat's work rather than
+/// forge's health, and without the directives those records land nowhere.
 ///
 /// The two `llama` targets are the dictation engine's own log bridge,
 /// which reaches tracing through the llama-cpp-2 crate under both its
@@ -634,8 +633,8 @@ mod tests {
         // `forge_workspace::terminal` and `forge_terminal` carry the
         // terminal subsystem's records. The WARN records are visible under
         // the `info` baseline; the two directives admit the DEBUG records -
-        // a spawn, an exit, an idle close, a hand-off resolving and a
-        // skipped sudo clear - which without the directives land nowhere.
+        // a spawn, an exit, an idle close, and a hand-off resolving - which
+        // without the directives land nowhere.
         assert!(DEFAULT_LOG_DIRECTIVES.contains("forge_workspace::terminal=debug"));
         assert!(DEFAULT_LOG_DIRECTIVES.contains("forge_terminal=debug"));
         // `forge_workspace::browser` records the browser calls a session
