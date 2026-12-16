@@ -289,9 +289,38 @@ fn quietest_frame(pcm: &[f32]) -> usize {
 /// again; this floor keeps a piece long enough to decode.
 const RETRY_MIN_PIECE: usize = 8 * SAMPLE_RATE as usize;
 
+/// Sample offset of the quietest [`ENERGY_FRAME`] block by summed square,
+/// breaking exact energy ties toward `midpoint`: the frame nearest the
+/// midpoint wins, and an equidistant tie goes to the earlier frame. Zero for
+/// a region shorter than one block.
+fn quietest_frame_near_midpoint(pcm: &[f32], midpoint: usize) -> usize {
+    let mut quietest = usize::MAX;
+    let mut quietest_energy = f32::INFINITY;
+    let mut quietest_distance = usize::MAX;
+    for (frame, block) in pcm.as_chunks::<ENERGY_FRAME>().0.iter().enumerate() {
+        let energy: f32 = block.iter().map(|s| s * s).sum();
+        let offset = frame * ENERGY_FRAME;
+        let distance = offset.abs_diff(midpoint);
+        let wins = match energy.partial_cmp(&quietest_energy) {
+            Some(std::cmp::Ordering::Less) => true,
+            Some(std::cmp::Ordering::Equal) => distance < quietest_distance,
+            Some(std::cmp::Ordering::Greater) | None => false,
+        };
+        if wins {
+            quietest = frame;
+            quietest_energy = energy;
+            quietest_distance = distance;
+        }
+    }
+    if quietest == usize::MAX { 0 } else { quietest * ENERGY_FRAME }
+}
+
 /// Where a looping window's retry cuts: the quietest 20 ms frame in the
 /// window's central third, clamped so both sides are at least
-/// [`RETRY_MIN_PIECE`]. `None` when the window is too short to split in two.
+/// [`RETRY_MIN_PIECE`]. Exact energy ties break toward the region midpoint,
+/// nearest frame first and earlier frame on an equidistant tie, so flat audio
+/// splits evenly rather than at the clamp. `None` when the window is too short
+/// to split in two.
 fn retry_split(pcm: &[f32]) -> Option<usize> {
     if pcm.len() < 2 * RETRY_MIN_PIECE {
         return None;
@@ -301,7 +330,12 @@ fn retry_split(pcm: &[f32]) -> Option<usize> {
     if hi < lo {
         return None;
     }
-    let offset = if hi > lo { quietest_frame(&pcm[lo..hi]) } else { 0 };
+    let offset = if hi > lo {
+        let midpoint = (hi - lo) / 2;
+        quietest_frame_near_midpoint(&pcm[lo..hi], midpoint)
+    } else {
+        0
+    };
     Some(lo + offset)
 }
 
@@ -3691,12 +3725,16 @@ mod tests_window_outcomes {
             None,
             "an 8 s window cannot split"
         );
-        let flat = vec![0.5; 24 * SAMPLE_RATE as usize];
-        let split = retry_split(&flat).expect("a 24 s window can split");
-        let lo = 8 * SAMPLE_RATE as usize;
-        let hi = 16 * SAMPLE_RATE as usize;
-        assert!(split >= lo && split < hi, "split {split} must sit in the central region");
-        assert!(flat.len() - split >= lo, "both pieces must clear the floor");
+        assert_eq!(
+            retry_split(&vec![0.5; 24 * SAMPLE_RATE as usize]),
+            Some(12 * SAMPLE_RATE as usize),
+            "a flat 24 s window ties toward its midpoint"
+        );
+        assert_eq!(
+            retry_split(&vec![0.5; 60 * SAMPLE_RATE as usize]),
+            Some(30 * SAMPLE_RATE as usize),
+            "a flat 60 s window ties toward its midpoint"
+        );
     }
 
     #[test]
