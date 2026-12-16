@@ -4917,6 +4917,36 @@ mod tests_window_outcomes {
         );
     }
 
+    /// The upper clamp bounds the search region so the right piece keeps
+    /// the minimum length too; a dip past the clamp leaves a flat clamped
+    /// region whose midpoint still splits evenly.
+    #[test]
+    fn split_retry_clamps_the_upper_bound_and_keeps_both_pieces_above_the_floor() {
+        let sec = SAMPLE_RATE as usize;
+        let pcm = pcm_with_dip(20, 13);
+        let split = retry_split(&pcm).expect("a 20 s window can split");
+        assert_eq!(
+            split,
+            10 * sec,
+            "the upper clamp leaves a flat [8 s, 12 s] region whose midpoint is 10 s"
+        );
+        assert!(split >= RETRY_MIN_PIECE, "the left piece meets the retry floor");
+        assert!(pcm.len() - split >= RETRY_MIN_PIECE, "the right piece meets the retry floor");
+        for dip in [8, 3, 12] {
+            let pcm = pcm_with_dip(16, dip);
+            let split = retry_split(&pcm).expect("a 16 s window can split");
+            assert_eq!(
+                split,
+                8 * sec,
+                "a 16 s window splits at the 8 s floor with its dip at {dip} s"
+            );
+            assert!(
+                split >= RETRY_MIN_PIECE && pcm.len() - split >= RETRY_MIN_PIECE,
+                "both 8 s pieces meet the retry floor"
+            );
+        }
+    }
+
     #[test]
     fn a_clean_window_runs_once_and_keeps_its_text() {
         let mut calls = 0;
