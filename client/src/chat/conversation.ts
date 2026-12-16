@@ -23,7 +23,7 @@
 
 import { writable, type Readable } from 'svelte/store';
 
-import { dropAsks, forgetAsks, noteAsk, retireFor } from '../ask-ledger';
+import { dropAsks, forgetAsks, forgetAsk, noteAsk, retireFor } from '../ask-ledger';
 import { takeJournal } from '../eviction-journal';
 import { MORE_TURNS, seatOfSubject, slotOf, subjectKey } from '../protocol';
 import type { ServerMessage, SessionUpdate } from '../protocol';
@@ -2908,10 +2908,10 @@ export class Chat {
   }
 
   private receive(message: ServerMessage): void {
-    // Retire the ask this answers for the whole connection, not only for a
-    // Chat that owns the message: a seat whose Chat is evicted has no listener
-    // of its own, and the answer still has to leave the ledger before a fresh
-    // Chat for the seat asks its own read.
+    // Read the ownership token for this message. Both transports retire the
+    // ask in `deliver` before any listener runs, so this call only reads the
+    // token cached for the message; retirement is idempotent per message, and
+    // an evicted seat has no `receive` listener of its own.
     const token = retireFor(this.connection, message);
     switch (message.kind) {
       case 'page': {
@@ -3305,6 +3305,13 @@ export class Chat {
     if (answer === 'settled') return this.settlePage(rows);
     // A newest snapshot page is the newest-page read an evicted return owed.
     if (answer === 'snapshot') this.evictedReturn = false;
+    // **A landing that supersedes an ask leaves its token out of the ledger.**
+    // A page answer already retired its token in `retireFor`, so this is a
+    // no-op there; a snapshot that lands while an ask is in flight clears the
+    // ask without its answer, and forgetting the token lets that later answer
+    // fold as an unasked crossing page instead of being dropped as another
+    // ask's.
+    if (this.inFlightToken !== null) forgetAsk(this.connection, this.key, this.inFlightToken);
     this.inFlight = null;
     this.inFlightToken = null;
     // A landed page is the refusal's ask answered: the timer that would ask

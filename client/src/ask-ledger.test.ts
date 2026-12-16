@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { dropAsks, forgetAsks, noteAsk, pendingAsksFor, retireFor } from './ask-ledger';
+import { dropAsks, forgetAsk, forgetAsks, noteAsk, pendingAsksFor, retireFor } from './ask-ledger';
 import { subjectKey, type ServerMessage } from './protocol';
 import type { SessionSlot } from './wire/types';
 
@@ -51,15 +51,21 @@ describe('the per-connection ask ledger', () => {
     expect(retireFor(connection, page(SEAT))).toBe(second);
   });
 
-  it('retires a seat-bearing more refusal and ignores a seatless one', () => {
+  it('clears every pending ask on a seatless more refusal and retires one for a seated refusal', () => {
     const connection = {};
-    const first = noteAsk(connection, KEY);
-    const second = noteAsk(connection, KEY);
+    noteAsk(connection, KEY);
+    noteAsk(connection, KEY);
+    noteAsk(connection, OTHER_KEY);
 
-    expect(retireFor(connection, refusal(null))).toBeNull();
-    expect(pendingAsksFor(connection, KEY)).toBe(2);
-    expect(retireFor(connection, refusal(SEAT))).toBe(first);
-    expect(pendingAsksFor(connection, KEY)).toBe(1);
+    const seatless = refusal(null);
+    expect(retireFor(connection, seatless)).toBeNull();
+    expect(pendingAsksFor(connection, KEY)).toBe(0);
+    expect(pendingAsksFor(connection, OTHER_KEY)).toBe(0);
+    expect(retireFor(connection, seatless), 'a second read retires nothing more').toBeNull();
+
+    const fresh = noteAsk(connection, KEY);
+    expect(retireFor(connection, refusal(SEAT))).toBe(fresh);
+    expect(pendingAsksFor(connection, KEY)).toBe(0);
 
     const subscribe: ServerMessage = {
       kind: 'error',
@@ -67,9 +73,10 @@ describe('the per-connection ask ledger', () => {
       why: 'no',
       seat: SEAT,
     };
+    const kept = noteAsk(connection, KEY);
     expect(retireFor(connection, subscribe)).toBeNull();
     expect(pendingAsksFor(connection, KEY)).toBe(1);
-    expect(retireFor(connection, page(SEAT))).toBe(second);
+    expect(retireFor(connection, page(SEAT))).toBe(kept);
   });
 
   it('drops every ask a connection had and keeps connections separate', () => {
@@ -94,6 +101,24 @@ describe('the per-connection ask ledger', () => {
 
     forgetAsks(connection, KEY);
 
+    expect(pendingAsksFor(connection, KEY)).toBe(0);
+    expect(pendingAsksFor(connection, OTHER_KEY)).toBe(1);
+    expect(retireFor(connection, page(OTHER))).toBe(other);
+  });
+
+  it('forgets one pending token by value and leaves the rest of the seat queue', () => {
+    const connection = {};
+    const first = noteAsk(connection, KEY);
+    const second = noteAsk(connection, KEY);
+    const other = noteAsk(connection, OTHER_KEY);
+
+    forgetAsk(connection, KEY, second);
+
+    expect(pendingAsksFor(connection, KEY)).toBe(1);
+    expect(retireFor(connection, page(SEAT))).toBe(first);
+    expect(pendingAsksFor(connection, KEY)).toBe(0);
+
+    forgetAsk(connection, KEY, second);
     expect(pendingAsksFor(connection, KEY)).toBe(0);
     expect(pendingAsksFor(connection, OTHER_KEY)).toBe(1);
     expect(retireFor(connection, page(OTHER))).toBe(other);

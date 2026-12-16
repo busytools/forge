@@ -44,6 +44,7 @@ vi.mock('../perf', async (importOriginal) => {
 });
 
 import { clearAsks, noteSnapshot, noteSubscribeWritten, peekAsk } from '../perf';
+import { noteAsk, pendingAsksFor } from '../ask-ledger';
 import { subjectKey, type Command, type ServerMessage, type Subject } from '../protocol';
 import { onRefusal, NOT_SENT, type Refusal } from '../refusals';
 import { openJournal, takeJournal } from '../eviction-journal';
@@ -1298,6 +1299,38 @@ describe('frames from the bridge', () => {
       connection.dispatch({ read_call_output: { key: slot, call_id: 'c1' } }),
       'and a command still crosses after a frame',
     ).resolves.toBeNull();
+  });
+
+  /**
+   * **The transport owns the `more` ask ledger.** A dropped socket takes every
+   * ask answer with it, so the ledger's pending asks go with the link, and an
+   * answer landing for a seat with no Chat listener still retires its token
+   * before any listener reads the message.
+   */
+  it('drops the ledger asks a connection had when it leaves open', async () => {
+    const connection = await opened();
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const key = subjectKey(subject);
+    noteAsk(connection, key);
+    noteAsk(connection, key);
+    expect(pendingAsksFor(connection, key), 'precondition: two asks pending').toBe(2);
+
+    connection.close();
+
+    expect(pendingAsksFor(connection, key), 'the closed connection kept its pending asks').toBe(0);
+  });
+
+  it('retires a seat ask on a page and a more refusal without a chat listener', async () => {
+    const connection = await opened();
+    const key = subjectKey(subject);
+
+    noteAsk(connection, key);
+    fire('client://inbound', { kind: 'page', conversation: slot, turns: [], cursor: null });
+    expect(pendingAsksFor(connection, key), 'the page retired the ask').toBe(0);
+
+    noteAsk(connection, key);
+    fire('client://inbound', { kind: 'error', what: 'more', why: 'gone', seat: slot });
+    expect(pendingAsksFor(connection, key), 'the refusal retired the ask').toBe(0);
   });
 
   it('a stale answer does not rewind the count on this transport', async () => {

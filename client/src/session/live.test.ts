@@ -28,6 +28,7 @@ const { WebSocketServer, WebSocket: ClientSocket } = createRequire(import.meta.u
 
 import { get, writable, type Writable } from 'svelte/store';
 
+import { noteAsk, pendingAsksFor } from '../ask-ledger';
 import { git } from '../chat/git.svelte';
 import { outputs } from '../chat/outputs.svelte';
 import { places } from '../chat/conversations';
@@ -3314,6 +3315,20 @@ describe('the record a page holds over an update stream', () => {
 
     expect(first.publishes(), 'a released seat kept folding frames').toBe(published);
     expect(spoken(first), 'the released seat folded a successor frame').toEqual([]);
+  });
+
+  it("drops a released seat's pending asks with the seat", () => {
+    const connection = drivable();
+    const first = watch(connection);
+    first.land(snapshotOf(ORCHESTRATOR));
+    const key = subjectKey({ session: ORCHESTRATOR });
+    noteAsk(connection, key);
+    noteAsk(connection, key);
+    expect(pendingAsksFor(connection, key), 'precondition: the seat has asks pending').toBe(2);
+
+    releaseSeat(connection, ORCHESTRATOR);
+
+    expect(pendingAsksFor(connection, key), 'the released seat left its asks behind').toBe(0);
   });
 
   /**

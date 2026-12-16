@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
 
 import { clearAsks, noteSnapshot, noteSubscribe, peekAsk } from './perf';
+import { noteAsk, pendingAsksFor } from './ask-ledger';
 import { ownSettingsFrame, settingsFrame } from './shell/settings-frame';
 import {
   connect,
@@ -1659,6 +1660,37 @@ describe('the connection', () => {
     expect(models.state(), 'the refusal went to a subscription already answered').toEqual({
       kind: 'ready',
     });
+  });
+
+  /**
+   * **The transport owns the `more` ask ledger.** A dropped socket takes every
+   * ask answer with it, so the ledger's pending asks go with the link, and an
+   * answer landing for a seat with no Chat listener still retires its token
+   * before any listener reads the message.
+   */
+  it('drops the ledger asks a connection had when it leaves open', async () => {
+    const { conn } = await connected();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    noteAsk(conn, key);
+    noteAsk(conn, key);
+    expect(pendingAsksFor(conn, key), 'precondition: two asks pending').toBe(2);
+
+    conn.close();
+
+    expect(pendingAsksFor(conn, key), 'the closed connection kept its pending asks').toBe(0);
+  });
+
+  it('retires a seat ask on a page and a more refusal without a chat listener', async () => {
+    const { server, conn } = await connected();
+    const key = subjectKey({ session: ORCHESTRATOR });
+
+    noteAsk(conn, key);
+    server.send({ kind: 'page', conversation: ORCHESTRATOR, turns: [], cursor: null });
+    await until(() => pendingAsksFor(conn, key) === 0, 'the page to retire the ask');
+
+    noteAsk(conn, key);
+    server.send({ kind: 'error', what: 'more', why: 'gone', seat: ORCHESTRATOR });
+    await until(() => pendingAsksFor(conn, key) === 0, 'the refusal to retire the ask');
   });
 
   /**

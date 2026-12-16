@@ -5,6 +5,7 @@ import { get } from 'svelte/store';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { MORE_TURNS, subjectKey } from '../protocol';
+import { noteAsk, pendingAsksFor } from '../ask-ledger';
 import { startPerfProbe, type PerfRecord } from '../perf';
 import type { ClientMessage, ServerMessage, SessionUpdate, Subject } from '../protocol';
 import type { Connection, ConnectionStatus } from '../socket';
@@ -5061,6 +5062,57 @@ describe('the conversation the chat draws', () => {
     ]);
   });
 
+  it('folds the answer of an ask a replacement snapshot superseded as a crossing page', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    const key = subjectKey({ session: ORCHESTRATOR });
+
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
+    expect(
+      server.more().at(-1),
+      'precondition: the swap asked for the new occupant page',
+    ).toMatchObject({ kind: 'more', conversation: ORCHESTRATOR, before: null });
+    expect(pendingAsksFor(server.connection, key), 'the swap ask is pending').toBe(1);
+
+    server.send(record([turn('t1', 'the new occupant row')], null));
+    expect(pendingAsksFor(server.connection, key), 'the snapshot superseded the ask').toBe(0);
+    expect(words(chat), 'the snapshot page landed').toContain('the new occupant row');
+
+    server.send(page([turn('t2', 'the superseded answer')], null));
+
+    expect(words(chat), 'the superseded answer still draws').toContain('the superseded answer');
+    expect(chat.asking(), 'the ask slot is clear').toBe(false);
+    stop();
+  });
+
+  it('folds the answer of an ask a late snapshot superseded as a crossing page', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    const key = subjectKey({ session: ORCHESTRATOR });
+
+    server.refuse(
+      'subscribe',
+      'forge holds no session for TestOrg/proj/orchestrator',
+      ORCHESTRATOR,
+    );
+    expect(
+      server.more().at(-1),
+      'precondition: the refused load fell back to its seat page',
+    ).toMatchObject({ kind: 'more', conversation: ORCHESTRATOR, before: null });
+    expect(pendingAsksFor(server.connection, key), 'the fallback ask is pending').toBe(1);
+
+    server.send(record([turn('t1', 'the late record')], null));
+    expect(pendingAsksFor(server.connection, key), 'the snapshot superseded the ask').toBe(0);
+
+    server.send(page([turn('t2', 'the late answer')], null));
+
+    expect(words(chat), 'the superseded answer still draws').toContain('the late answer');
+    expect(chat.asking(), 'the ask slot is clear').toBe(false);
+    stop();
+  });
+
   it("reads the wire's null seat as this seat's, not as a throw", () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
@@ -5134,6 +5186,30 @@ describe('the conversation the chat draws', () => {
     expect(get(chat.value).refused, 'the refusal reaches the column').toBe(
       'the conversation is not held yet',
     );
+  });
+
+  it('clears the pending asks of every seat on a seatless more refusal', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(record([turn('t1', 'first')], '1'));
+    const evicted = subjectKey({ session: { ...ORCHESTRATOR, label: 'w1' } });
+    noteAsk(server.connection, evicted);
+    chat.older();
+    expect(pendingAsksFor(server.connection, evicted), 'the evicted seat left an ask').toBe(1);
+    expect(
+      pendingAsksFor(server.connection, subjectKey({ session: ORCHESTRATOR })),
+      'the live seat has its own ask in flight',
+    ).toBe(1);
+
+    server.refuse('more', 'the conversation is not held yet', null);
+
+    expect(pendingAsksFor(server.connection, evicted), 'the evicted seat was cleared').toBe(0);
+    expect(
+      pendingAsksFor(server.connection, subjectKey({ session: ORCHESTRATOR })),
+      'the live seat was cleared too',
+    ).toBe(0);
+    stop();
   });
 
   it('asks nothing for a seatless refusal on a loaded conversation', () => {

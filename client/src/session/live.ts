@@ -31,6 +31,7 @@
 import { writable, type Readable, type Writable } from 'svelte/store';
 
 import { places, releaseConversation } from '../chat/conversations';
+import { forgetAsks } from '../ask-ledger';
 import { changeLine } from '../chat/change';
 import { outputs } from '../chat/outputs.svelte';
 import { git, vcsLine } from '../chat/git.svelte';
@@ -827,6 +828,9 @@ function createSeat(
     // stop, so a same-slot successor's frames are not folded into a
     // conversation nothing draws. The rest of the connection's are kept.
     releaseConversation(connection, key);
+    // A released seat's pending asks go with it, so they cannot sit ahead of
+    // a same-slot successor's ask in the ledger.
+    forgetAsks(connection, key);
     // The answers its calls were opened with are the same conversation's.
     outputs.clear(key);
     pageReturns?.release();
