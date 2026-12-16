@@ -677,6 +677,7 @@ impl Engine {
                 engine: Arc::clone(self),
                 recording: parts.recording,
                 max_capture: self.max_capture,
+                take_id: parts.take_id,
                 segmenter: Some(segmenter),
                 finish_tx: Some(parts.finish_tx),
                 answer_rx: Some(parts.answer_rx),
@@ -724,7 +725,7 @@ impl Engine {
                 move || state.run(&finish_rx)
             })
             .ok();
-        TakeParts { recording, segmenter, finish_tx, answer_rx, progress_rx, cancel }
+        TakeParts { recording, segmenter, finish_tx, answer_rx, progress_rx, cancel, take_id }
     }
 
     /// Queue already-captured audio.
@@ -859,6 +860,9 @@ pub struct Capture {
     engine: Arc<Engine>,
     recording: Arc<crate::capture::Recording>,
     max_capture: Duration,
+    /// The take's stamp, minted once at take start: every segment warning,
+    /// the diagnostics record and the host's lifecycle logs name it.
+    take_id: u128,
     /// The take's segmenter. Taken by `finish`, which hands it to the
     /// ticket; joined by `Drop` on the abandon path.
     segmenter: Option<std::thread::JoinHandle<()>>,
@@ -907,6 +911,13 @@ impl Capture {
     /// total is known.
     pub fn take_progress(&mut self) -> Option<Receiver<WindowProgress>> {
         self.progress_rx.take()
+    }
+
+    /// The take's stamp, minted once at take start. Crate-private: a
+    /// host's lifecycle logs name it so a take's lines join its
+    /// diagnostics record and loop warnings.
+    pub(crate) fn take_id(&self) -> u128 {
+        self.take_id
     }
 
     /// Stop the take and queue what was captured.
@@ -1855,6 +1866,7 @@ struct TakeParts {
     answer_rx: Receiver<Result<Outcome, Error>>,
     progress_rx: Receiver<WindowProgress>,
     cancel: CancelToken,
+    take_id: u128,
 }
 
 /// The channels a take's segmenter shares with its capture and ticket.

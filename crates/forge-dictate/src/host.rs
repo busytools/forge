@@ -1353,10 +1353,12 @@ async fn run_recording(
     // whose transcribing row vanished leaves no other record of where it
     // went: the client draws every phase from frames, and a lost frame is
     // indistinguishable from a phase the take never reached.
+    let take_id = capture.take_id();
     let started_at = Instant::now();
     tracing::debug!(
         event_name = "dictate_take_started",
         slot = %key.display(),
+        take = take_id,
         generation,
         initiator = ?initiator,
         surface = ?surface,
@@ -1396,6 +1398,7 @@ async fn run_recording(
         remove_finishing(&dictate, &key, generation);
         record_take_ended(
             &key,
+            take_id,
             generation,
             initiator,
             surface.as_deref(),
@@ -1417,6 +1420,7 @@ async fn run_recording(
     tracing::debug!(
         event_name = "dictate_take_transcribing",
         slot = %key.display(),
+        take = take_id,
         generation,
         initiator = ?initiator,
         surface = ?surface,
@@ -1427,6 +1431,7 @@ async fn run_recording(
         tracing::warn!(
             event_name = "dictate_submit_failed",
             slot = %key.display(),
+            take = take_id,
             "dictation could not submit its take"
         );
         clear_recording_if_ours(&dictate, &key, initiator, generation);
@@ -1436,6 +1441,7 @@ async fn run_recording(
         remove_finishing(&dictate, &key, generation);
         record_take_ended(
             &key,
+            take_id,
             generation,
             initiator,
             surface.as_deref(),
@@ -1469,6 +1475,7 @@ async fn run_recording(
                 tracing::debug!(
                     event_name = "dictate_failed",
                     slot = %key.display(),
+                    take = take_id,
                     %error,
                     "dictation failed"
                 );
@@ -1478,6 +1485,7 @@ async fn run_recording(
                 tracing::warn!(
                     event_name = "dictate_answer_task_unjoined",
                     slot = %key.display(),
+                    take = take_id,
                     %source,
                     "dictation answer task failed to join"
                 );
@@ -1488,6 +1496,7 @@ async fn run_recording(
     remove_finishing(&dictate, &key, generation);
     record_take_ended(
         &key,
+        take_id,
         generation,
         initiator,
         surface.as_deref(),
@@ -1505,6 +1514,7 @@ async fn run_recording(
 /// for a take abandoned before one.
 fn record_take_ended(
     key: &SessionSlot,
+    take_id: u128,
     generation: u64,
     initiator: Option<u64>,
     surface: Option<&str>,
@@ -1515,6 +1525,7 @@ fn record_take_ended(
     tracing::debug!(
         event_name = "dictate_take_ended",
         slot = %key.display(),
+        take = take_id,
         generation,
         initiator = ?initiator,
         surface = ?surface,
@@ -2478,6 +2489,35 @@ mod dictate_lifecycle_tests {
         (result, std::mem::take(&mut logged.0.lock().expect("capture")))
     }
 
+    type EventFields = Vec<(String, String)>;
+
+    #[derive(Clone, Default)]
+    struct FieldLogged(std::sync::Arc<std::sync::Mutex<Vec<EventFields>>>);
+
+    struct CollectFields(EventFields);
+
+    impl tracing::field::Visit for CollectFields {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            self.0.push((field.name().to_owned(), format!("{value:?}")));
+        }
+    }
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for FieldLogged {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _ctx: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let mut visitor = CollectFields(Vec::new());
+            event.record(&mut visitor);
+            self.0.lock().expect("capture").push(visitor.0);
+        }
+    }
+
+    fn field<'a>(fields: &'a EventFields, name: &str) -> Option<&'a str> {
+        fields.iter().find(|(key, _)| key == name).map(|(_, value)| value.trim_matches('"'))
+    }
+
     /// A host that cannot resolve an app-support directory turns both stores
     /// off rather than failing preflight - diagnostics never break
     /// dictation, and the absence is what the warning records.
@@ -2856,5 +2896,76 @@ mod dictate_lifecycle_tests {
         handle_dictate_stop(&dictate, &owner, true, None).await;
         assert_eq!(stop_rx.recv().await, Some(true));
         assert_eq!(dictate.runtime.lock().stop_pending, None);
+    }
+
+    /// The take stamp a host's lifecycle logs name is the same stamp its
+    /// diagnostics directory carries, so the log and the record join on
+    /// one number.
+    #[tokio::test]
+    async fn a_lifecycle_log_names_the_takes_diagnostics_stamp() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        let cfg = crate::ConfigBuilder::new()
+            .models_dir(dir.path())
+            .normalizer(None)
+            .diagnostics_dir(&store)
+            .build();
+        let engine = crate::Engine::new(cfg).expect("engine must start");
+        let stream = engine.capture_stream().expect("an idle engine must take a stream");
+        let audio = vec![0.5; crate::SAMPLE_RATE as usize];
+        for chunk in audio.chunks(crate::SAMPLE_RATE as usize) {
+            assert!(stream.sink.push_mono(chunk), "a push below the cap must be kept");
+        }
+        let settings: DictateSettings = toml::from_str("enabled = true\n").expect("parse");
+        let dictate = Arc::new(Dictate::new(&settings));
+        let host: Arc<dyn DictateHost> = Arc::new(TestHost);
+        let key = key("stamped");
+        let slot = key.display().to_string();
+        let (stop_tx, stop_rx) = tokio::sync::mpsc::channel(1);
+        stop_tx.send(true).await.expect("the channel is open");
+        let logged = FieldLogged::default();
+        let subscriber = tracing_subscriber::registry().with(logged.clone());
+        {
+            let _guard = tracing::subscriber::set_default(subscriber);
+            run_recording(
+                host,
+                Arc::clone(&dictate),
+                key,
+                stream.capture,
+                0,
+                stop_rx,
+                DictateAxes::default().normalize_options(),
+                None,
+                None,
+            )
+            .await;
+        }
+        let events = std::mem::take(&mut *logged.0.lock().expect("capture"));
+        let started = events
+            .iter()
+            .find(|fields| field(fields, "event_name") == Some("dictate_take_started"))
+            .expect("the take started log");
+        let ended = events
+            .iter()
+            .find(|fields| field(fields, "event_name") == Some("dictate_take_ended"))
+            .expect("the take ended log");
+        let take = field(started, "take").expect("the started log names the take stamp");
+        assert_eq!(field(started, "slot"), Some(slot.as_str()), "the slot still names the seat");
+        assert_eq!(field(ended, "take"), Some(take), "the ended log names the same take stamp");
+        let take_id: u128 = take.parse().expect("the take stamp is numeric");
+        let directory = std::fs::read_dir(&store)
+            .expect("the take wrote its diagnostics record")
+            .flatten()
+            .next()
+            .expect("one take directory")
+            .path();
+        let name = directory.file_name().expect("directory name").to_string_lossy();
+        assert_eq!(
+            name,
+            format!("take-{take_id:013}"),
+            "the lifecycle log's take stamp names the diagnostics directory"
+        );
     }
 }
