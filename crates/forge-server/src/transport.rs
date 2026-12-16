@@ -510,7 +510,8 @@ pub mod wire;
 /// end were lost, the occupant moved, or the build failed, timed out or
 /// panicked); an occupant move met when catch-up fails is treated as a stale
 /// epoch and sends no cue. The client answers it with exactly one newest-page
-/// `more` (rule 32's data-loss clause). The delta replaces
+/// `more` (the whole re-read allowed when the server says the client lost
+/// data). The delta replaces
 /// the newest-page pull (`more` with no cursor) a client used to make on
 /// every turn end; `more` remains for history paging and the newest-page
 /// reads that recover or repair the column: the reconnect's missed read, a
