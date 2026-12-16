@@ -38,6 +38,7 @@ struct Token {
     start: usize,
     end: usize,
     sentence_end: bool,
+    closer: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -117,7 +118,7 @@ fn find_loop(text: &str, tokens: &[Token], mode: TokenMode) -> Option<LoopSpan> 
             {
                 region_start -= 1;
             }
-            let canonical = canonical_phase(text, tokens, region_start, block);
+            let canonical = canonical_phase(tokens, region_start, block);
             if let Some(span) = recount_from(text, mode, tokens, canonical, block) {
                 return Some(span);
             }
@@ -131,12 +132,12 @@ fn find_loop(text: &str, tokens: &[Token], mode: TokenMode) -> Option<LoopSpan> 
 /// start, or when the block's last token ends a sentence and either the
 /// preceding token ends a sentence or the phase token itself does; a phase
 /// starting on a closing quote or bracket is never aligned.
-fn canonical_phase(text: &str, tokens: &[Token], region_start: usize, block: usize) -> usize {
+fn canonical_phase(tokens: &[Token], region_start: usize, block: usize) -> usize {
     (0..block)
         .map(|phase| region_start + phase)
         .find(|&index| {
             let phase_token = &tokens[index];
-            if starts_on_closer(text, phase_token) {
+            if starts_on_closer(phase_token) {
                 return false;
             }
             if index == 0 {
@@ -160,8 +161,8 @@ fn canonical_phase(text: &str, tokens: &[Token], region_start: usize, block: usi
         .unwrap_or(region_start)
 }
 
-fn starts_on_closer(text: &str, token: &Token) -> bool {
-    text[token.start..token.end].chars().all(is_closing_punctuation)
+fn starts_on_closer(token: &Token) -> bool {
+    token.closer
 }
 
 fn is_closing_punctuation(ch: char) -> bool {
@@ -300,7 +301,7 @@ fn tokenize(text: &str) -> Vec<Token> {
 fn push_token(text: &str, start: usize, end: usize, out: &mut Vec<Token>) {
     let raw = &text[start..end];
     if raw.chars().any(char::is_alphanumeric) {
-        out.push(Token { start, end, sentence_end: ends_sentence(raw) });
+        out.push(Token { start, end, sentence_end: ends_sentence(raw), closer: false });
     }
 }
 
@@ -325,27 +326,62 @@ fn contains_cjk(text: &str) -> bool {
 /// Tokenize at non-whitespace character boundaries. Each character is its own
 /// token, punctuation included, so collapsing preserves what it repeated. A
 /// closing quote or bracket trailing a sentence end carries the sentence end
-/// so the closer does not read as a sentence start.
+/// so the closer does not read as a sentence start. Ambiguous quotes toggle
+/// open/close state: an opening quote is neither a closer-start nor a sentence
+/// end, and only a matching closing quote after a terminator carries one.
 fn tokenize_chars(text: &str) -> Vec<Token> {
     let mut tokens = Vec::with_capacity(text.chars().filter(|ch| !ch.is_whitespace()).count());
     let mut after_sentence_end = false;
+    let mut open_quotes = [false; 4];
     for (index, ch) in text.char_indices() {
         if ch.is_whitespace() {
             continue;
         }
         let end = index + ch.len_utf8();
+        let mut closer = false;
         let sentence_end = if is_sentence_terminator(ch) {
             after_sentence_end = true;
             true
-        } else if after_sentence_end && is_closing_punctuation(ch) {
-            true
+        } else if let Some(quote) = ambiguous_quote_index(ch) {
+            if open_quotes[quote] {
+                open_quotes[quote] = false;
+                closer = true;
+                if after_sentence_end {
+                    true
+                } else {
+                    after_sentence_end = false;
+                    false
+                }
+            } else {
+                open_quotes[quote] = true;
+                after_sentence_end = false;
+                false
+            }
+        } else if is_closing_punctuation(ch) {
+            closer = true;
+            if after_sentence_end {
+                true
+            } else {
+                after_sentence_end = false;
+                false
+            }
         } else {
             after_sentence_end = false;
             false
         };
-        tokens.push(Token { start: index, end, sentence_end });
+        tokens.push(Token { start: index, end, sentence_end, closer });
     }
     tokens
+}
+
+fn ambiguous_quote_index(ch: char) -> Option<usize> {
+    match ch {
+        '"' => Some(0),
+        '\'' => Some(1),
+        '\u{ff02}' => Some(2),
+        '\u{ff07}' => Some(3),
+        _ => None,
+    }
 }
 
 fn ends_sentence(raw: &str) -> bool {
@@ -723,6 +759,23 @@ mod tests {
         let collapsed =
             collapse_loops(&quoted_short).expect("the quoted short loop must be detected");
         assert_eq!(collapsed.text, "We said \"Yes.\" sir.");
+    }
+
+    #[test]
+    fn ambiguous_quotes_track_open_and_close_state_in_char_mode() {
+        let quoted = "\"これはテストです。\"";
+        for copies in [3, 4] {
+            let text = format!("前置き。{}", quoted.repeat(copies));
+            let collapsed = collapse_loops(&text).expect("the quoted CJK loop must be detected");
+            assert_eq!(collapsed.text, format!("前置き。{quoted}"));
+            assert_eq!((collapsed.block_words, collapsed.copies), (11, copies));
+        }
+
+        let english = "前置き。 \"This is a test.\"";
+        let collapsed =
+            collapse_loops(&english.repeat(3)).expect("the quoted English loop must be detected");
+        assert_eq!(collapsed.text, english);
+        assert_eq!((collapsed.block_words, collapsed.copies), (18, 3));
     }
 
     #[test]
