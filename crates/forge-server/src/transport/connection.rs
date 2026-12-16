@@ -2896,7 +2896,7 @@ where
                 batch::flush(socket, held.take()).await?;
                 patch_flight = None;
                 if let Some(answer) = patch_answer.take() {
-                    for frame in apply_patch_answer(watching, caller, answer) {
+                    for frame in apply_patch_answer(watching, caller, &settles, answer) {
                         send(socket, frame)?;
                     }
                 }
@@ -3195,7 +3195,8 @@ where
                 if patches_due.is_some() && patch_flight.is_none() =>
             {
                 batch::flush(socket, held.take()).await?;
-                patch_flight = start_patch_cycle(state, watching, &reads.reply, caller);
+                patch_flight =
+                    start_patch_cycle(state, watching, &reads.reply, caller, &settles);
             }
         }
     }
@@ -5654,6 +5655,22 @@ fn notice_stands(projection: &serde_json::Value, words: Option<&str>) -> bool {
     words.is_none_or(|words| notice.get("text").and_then(serde_json::Value::as_str) == Some(words))
 }
 
+/// Whether `subject` is a seat whose settled-turn delta is still building, or
+/// whose later updates are held behind it in `settles.pending`.
+///
+/// **A seat in this state must not be patched yet**: the patch would overtake
+/// the delta and the buffered updates it holds back, breaking the
+/// update-before-patch order and letting older held updates replay over a
+/// newer patch. Every other subject is unaffected.
+fn settle_holds_subject(settles: &Settles, subject: &Subject) -> bool {
+    match subject {
+        Subject::Session(seat) => {
+            settles.in_flight.contains(seat) || settles.pending.contains_key(seat)
+        }
+        _ => false,
+    }
+}
+
 /// Start one patch cycle off the loop: drain the dirty subjects, keep the
 /// ones whose read is in flight for the next coalesce, capture each remaining
 /// seed epoch, and hand the encodes to a task. `None` when nothing could be
@@ -5668,6 +5685,7 @@ fn start_patch_cycle(
     watching: &mut Watching,
     reply: &mpsc::UnboundedSender<Answer>,
     caller: Caller,
+    settles: &Settles,
 ) -> Option<PatchFlight> {
     watching.patches_due = None;
     let dirty: Vec<Subject> = watching.dirty.drain().collect();
@@ -5677,7 +5695,11 @@ fn start_patch_cycle(
         // **A subject with a read in flight waits for its base.** Sending now
         // would diff against the OLD base and the read's stale answer would
         // revert it; the mark is kept and crosses once the seed has landed.
-        if watching.reading.contains(&subject) {
+        // **A seat whose settled-turn delta is building, or whose later
+        // updates are held behind it, waits too**: its patch must not overtake
+        // the delta or the buffered updates, so its mark is kept for the cycle
+        // after the delta drains.
+        if watching.reading.contains(&subject) || settle_holds_subject(settles, &subject) {
             watching.dirty.insert(subject);
             deferred = true;
             continue;
@@ -5721,6 +5743,7 @@ fn start_patch_cycle(
 fn apply_patch_answer(
     watching: &mut Watching,
     caller: Caller,
+    settles: &Settles,
     answer: PatchAnswer,
 ) -> Vec<ServerMessage> {
     watching.patching.clear();
@@ -5729,6 +5752,7 @@ fn apply_patch_answer(
         let Some(held) = watching.streams.get(&subject) else { continue };
         let deferred = watching.reading.contains(&subject);
         let stale = held.epoch != epoch;
+        let settle_held = settle_holds_subject(settles, &subject);
         // **A successful encode resets the retry budget even when its answer
         // is dropped below** by a read in flight or a newer seed: the
         // subject's read succeeded, so a later failure episode gets its one
@@ -5751,12 +5775,15 @@ fn apply_patch_answer(
                 // **A padded subject never had its encode run**: the cycle
                 // ended in another subject's panic. Report the disposition at
                 // debug; its retry budget is untouched and a non-deferred,
-                // non-stale mark is kept for the next cycle.
+                // non-stale, non-settle-held mark is kept for the next cycle.
                 let message = if deferred {
                     "a patch cycle ended before this subject's encode; its mark waits for the \
                      read's seed"
                 } else if stale {
                     "a patch cycle ended before this subject's encode; the stale outcome is dropped"
+                } else if settle_held {
+                    "a patch cycle ended before this subject's encode; its mark waits for the \
+                     settled-turn delta"
                 } else {
                     "a patch cycle ended before this subject's encode, so it is marked for \
                      the next cycle"
@@ -5768,18 +5795,20 @@ fn apply_patch_answer(
                     subject = %subject_label(&subject),
                     deferred = deferred,
                     stale = stale,
+                    settle_held = settle_held,
                     "{message}",
                 );
-                if !deferred && !stale {
+                if !deferred && !stale && !settle_held {
                     watching.dirty.insert(subject.clone());
                 }
             } else if retry {
                 let attempt = watching.patch_retries.get(&subject).copied().unwrap_or(0);
-                // **A deferred or stale answer is reported but never retried
-                // from here**: a deferred subject keeps its mark for the
-                // seeded base, and a stale answer must not spend the newer
-                // base's budget or arm its dirty set.
-                let retried = !deferred && !stale && attempt < MAX_PATCH_RETRIES;
+                // **A deferred, stale or settle-held answer is reported but
+                // never retried from here**: a deferred subject keeps its mark
+                // for the seeded base, a stale answer must not spend the newer
+                // base's budget or arm its dirty set, and a settle-held seat
+                // keeps its mark for the cycle after its settled-turn delta.
+                let retried = !deferred && !stale && !settle_held && attempt < MAX_PATCH_RETRIES;
                 if retried {
                     watching.patch_retries.insert(subject.clone(), attempt + 1);
                     watching.dirty.insert(subject.clone());
@@ -5790,9 +5819,10 @@ fn apply_patch_answer(
                     if retried {
                         "a patch cycle's encode ran past its bound and its subject is retried \
                          once at the next coalesce"
-                    } else if deferred || stale {
+                    } else if deferred || stale || settle_held {
                         "a patch cycle's encode ran past its bound while its subject was being \
-                         re-read or re-seeded; no automatic retry is armed"
+                         re-read, re-seeded or held behind a settled-turn delta; no automatic \
+                         retry is armed"
                     } else {
                         "a patch cycle's encode ran past its bound and its subject is not \
                          retried until a new update"
@@ -5800,9 +5830,10 @@ fn apply_patch_answer(
                 } else if retried {
                     "a patch cycle ended in a panic and its subject is retried once at the \
                      next coalesce"
-                } else if deferred || stale {
-                    "a patch cycle ended in a panic while its subject was being re-read or \
-                     re-seeded; no automatic retry is armed"
+                } else if deferred || stale || settle_held {
+                    "a patch cycle ended in a panic while its subject was being re-read, \
+                     re-seeded or held behind a settled-turn delta; no automatic retry is \
+                     armed"
                 } else {
                     "a patch cycle ended in a panic and its subject is not retried until a \
                      new update"
@@ -5819,6 +5850,7 @@ fn apply_patch_answer(
                         retried = retried,
                         deferred = deferred,
                         stale = stale,
+                        settle_held = settle_held,
                         "{message}",
                     );
                 } else {
@@ -5832,6 +5864,7 @@ fn apply_patch_answer(
                         retried = retried,
                         deferred = deferred,
                         stale = stale,
+                        settle_held = settle_held,
                         "{message}",
                     );
                 }
@@ -5842,6 +5875,10 @@ fn apply_patch_answer(
             continue;
         }
         if stale {
+            continue;
+        }
+        if settle_held {
+            watching.dirty.insert(subject);
             continue;
         }
         let Ok(new) = outcome else { continue };
@@ -17169,6 +17206,12 @@ mod tests {
         Caller { id: 1, peer: "127.0.0.1:1".parse().expect("a peer") }
     }
 
+    /// A quiet settled-turn state: no seat in flight and no buffered updates.
+    fn quiet_settles() -> Settles {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        Settles::new(tx, 1)
+    }
+
     /// Wait for a test hold to announce that a parked encode arrived.
     async fn wait_hold_entered(hold: &Arc<crate::transport::conversation::PageHold>) {
         tokio::time::timeout(Duration::from_secs(5), hold.entered.notified())
@@ -17778,7 +17821,8 @@ mod tests {
             }],
         };
 
-        let frames = super::apply_patch_answer(&mut watching, who(), panic_read());
+        let frames =
+            super::apply_patch_answer(&mut watching, who(), &quiet_settles(), panic_read());
         assert!(frames.is_empty(), "a panicked read answered a patch: {frames:?}");
         assert!(watching.dirty.contains(&subject), "the first panic re-marks its subject");
         assert!(watching.patches_due.is_some(), "the retry is armed at the next coalesce");
@@ -17801,7 +17845,8 @@ mod tests {
         // spent, so the subject is not re-marked and the record says so.
         watching.dirty.clear();
         watching.patches_due = None;
-        let frames = super::apply_patch_answer(&mut watching, who(), panic_read());
+        let frames =
+            super::apply_patch_answer(&mut watching, who(), &quiet_settles(), panic_read());
         assert!(frames.is_empty(), "a panicked read answered a patch: {frames:?}");
         assert!(watching.dirty.is_empty(), "the spent budget must not re-mark the subject");
         assert!(watching.patches_due.is_none(), "the spent budget must not arm a retry");
@@ -17819,6 +17864,7 @@ mod tests {
         let frames = super::apply_patch_answer(
             &mut watching,
             who(),
+            &quiet_settles(),
             super::PatchAnswer {
                 reads: vec![super::PatchRead {
                     subject: subject.clone(),
@@ -18026,7 +18072,8 @@ mod tests {
             }],
         };
 
-        let frames = super::apply_patch_answer(&mut watching, who(), timed_out_read());
+        let frames =
+            super::apply_patch_answer(&mut watching, who(), &quiet_settles(), timed_out_read());
         assert!(frames.is_empty(), "a timed-out read answered a patch: {frames:?}");
         assert!(watching.dirty.contains(&subject), "the first timeout re-marks its subject");
         assert!(watching.patches_due.is_some(), "the retry is armed at the next coalesce");
@@ -18052,7 +18099,8 @@ mod tests {
 
         watching.dirty.clear();
         watching.patches_due = None;
-        let frames = super::apply_patch_answer(&mut watching, who(), timed_out_read());
+        let frames =
+            super::apply_patch_answer(&mut watching, who(), &quiet_settles(), timed_out_read());
         assert!(frames.is_empty(), "a timed-out read answered a patch: {frames:?}");
         assert!(watching.dirty.is_empty(), "the spent budget must not re-mark the subject");
         assert!(watching.patches_due.is_none(), "the spent budget must not arm a retry");
@@ -18083,6 +18131,7 @@ mod tests {
         let frames = super::apply_patch_answer(
             &mut watching,
             who(),
+            &quiet_settles(),
             super::PatchAnswer {
                 reads: vec![super::PatchRead {
                     subject: subject.clone(),
@@ -18127,6 +18176,7 @@ mod tests {
         let frames = super::apply_patch_answer(
             &mut watching,
             who(),
+            &quiet_settles(),
             super::PatchAnswer {
                 reads: vec![super::PatchRead {
                     subject: subject.clone(),
@@ -18161,6 +18211,7 @@ mod tests {
         let frames = super::apply_patch_answer(
             &mut watching,
             who(),
+            &quiet_settles(),
             super::PatchAnswer {
                 reads: vec![super::PatchRead {
                     subject: subject.clone(),
@@ -18199,6 +18250,114 @@ mod tests {
         assert_eq!(failed[0]["subject"], "home", "the record names the subject: {}", failed[0]);
     }
 
+    /// **A seat patch answer dropped while its settled-turn delta is in
+    /// flight keeps its mark for the cycle after the delta drains.** The base
+    /// stays where it was and the retry budget is untouched.
+    #[test]
+    fn a_settle_held_patch_answer_keeps_its_mark() {
+        let mut watching = Watching::default();
+        let seat = orchestrator();
+        let subject = Subject::Session(seat.clone());
+        let record_value = serde_json::json!({ "composer": null });
+        watching.seed(&subject, &record_value);
+        let epoch = watching.streams.get(&subject).expect("seeded").epoch;
+        let version = watching.streams.get(&subject).expect("seeded").version;
+        let projection = watching.streams.get(&subject).expect("seeded").projection.clone();
+        watching.dirty.clear();
+        watching.patches_due = None;
+        let mut settles = quiet_settles();
+        settles.in_flight.insert(seat);
+        let frames = super::apply_patch_answer(
+            &mut watching,
+            who(),
+            &settles,
+            super::PatchAnswer {
+                reads: vec![super::PatchRead {
+                    subject: subject.clone(),
+                    epoch,
+                    outcome: Ok(serde_json::json!({
+                        "composer": { "machine": { "kind": "compacting" } }
+                    })),
+                    attempted: true,
+                    retry: false,
+                    timed_out: false,
+                }],
+            },
+        );
+        assert!(frames.is_empty(), "a settle-held seat answered a patch: {frames:?}");
+        assert!(watching.dirty.contains(&subject), "the settle-held subject keeps its mark");
+        assert!(watching.patches_due.is_some(), "the kept mark arms the next coalesce");
+        assert!(watching.patch_retries.is_empty(), "the answer spends no retry budget");
+        let held = watching.streams.get(&subject).expect("the base stays");
+        assert_eq!(held.version, version, "the base's version moved");
+        assert_eq!(held.projection, projection, "the base's projection moved");
+    }
+
+    /// **A settle-held retryable patch failure warns with its disposition,
+    /// keeps its mark, spends no budget and still records the failed read.**
+    #[test]
+    fn a_settle_held_warn_reports_its_disposition() {
+        let (captured, _guard) = catch_records();
+        let mut watching = Watching::default();
+        let seat = orchestrator();
+        let subject = Subject::Session(seat.clone());
+        let record_value = serde_json::json!({ "composer": null });
+        watching.seed(&subject, &record_value);
+        let epoch = watching.streams.get(&subject).expect("seeded").epoch;
+        let mut settles = quiet_settles();
+        settles.in_flight.insert(seat);
+        let frames = super::apply_patch_answer(
+            &mut watching,
+            who(),
+            &settles,
+            super::PatchAnswer {
+                reads: vec![super::PatchRead {
+                    subject: subject.clone(),
+                    epoch,
+                    outcome: Err(anyhow::anyhow!("the patch read did not finish inside its bound")),
+                    attempted: true,
+                    retry: true,
+                    timed_out: true,
+                }],
+            },
+        );
+        assert!(frames.is_empty(), "a settle-held timed-out read answered a patch: {frames:?}");
+        assert!(watching.dirty.contains(&subject), "the settle-held subject keeps its mark");
+        assert!(watching.patch_retries.is_empty(), "a settle-held failure spends no budget");
+        let lines = records(&captured, "patch_cycle_unfinished");
+        assert_eq!(lines.len(), 1, "one warn per settle-held timeout: {lines:?}");
+        let line = &lines[0];
+        assert_eq!(line["level"], "WARN", "a settle-held timeout is a forge warning: {line}");
+        assert_eq!(line["client"], 1, "the record names the connection: {line}");
+        assert_eq!(line["peer"], "127.0.0.1:1", "the record names the peer: {line}");
+        assert_eq!(
+            line["subject"],
+            subject_label(&subject),
+            "the record names the subject: {line}",
+        );
+        assert_eq!(line["attempt"], 1, "the failure is attempt 1: {line}");
+        assert_eq!(line["retried"], false, "no automatic retry is armed: {line}");
+        assert_eq!(line["deferred"], false, "the record states the deferral: {line}");
+        assert_eq!(line["stale"], false, "the record states the epoch: {line}");
+        assert_eq!(line["settle_held"], true, "the record states the settle hold: {line}");
+        assert_eq!(
+            line["bound_seconds"],
+            READ_BOUND.as_secs(),
+            "the record names the bound: {line}",
+        );
+        let failed = records(&captured, "subject_patch_read_failed");
+        assert_eq!(failed.len(), 1, "the failed read is still recorded: {failed:?}");
+        assert_eq!(failed[0]["level"], "DEBUG", "the failed read is debug: {}", failed[0]);
+        assert_eq!(failed[0]["client"], 1, "the record names the connection: {}", failed[0]);
+        assert_eq!(failed[0]["peer"], "127.0.0.1:1", "the record names the peer: {}", failed[0]);
+        assert_eq!(
+            failed[0]["subject"],
+            subject_label(&subject),
+            "the record names the subject: {}",
+            failed[0],
+        );
+    }
+
     /// **A panicked patch read dropped by a stale epoch still logs its WARN,
     /// spending no budget and adding no dirty mark.**
     #[test]
@@ -18215,6 +18374,7 @@ mod tests {
         let frames = super::apply_patch_answer(
             &mut watching,
             who(),
+            &quiet_settles(),
             super::PatchAnswer {
                 reads: vec![super::PatchRead {
                     subject: subject.clone(),
@@ -18262,6 +18422,7 @@ mod tests {
         let frames = super::apply_patch_answer(
             &mut watching,
             who(),
+            &quiet_settles(),
             super::PatchAnswer {
                 reads: vec![super::PatchRead {
                     subject: subject.clone(),
@@ -18311,6 +18472,7 @@ mod tests {
         let frames = super::apply_patch_answer(
             &mut watching,
             who(),
+            &quiet_settles(),
             super::PatchAnswer {
                 reads: vec![super::PatchRead {
                     subject: subject.clone(),
@@ -18380,6 +18542,7 @@ mod tests {
         let frames = super::apply_patch_answer(
             &mut watching,
             who(),
+            &quiet_settles(),
             super::PatchAnswer {
                 reads: vec![
                     super::PatchRead {
@@ -18477,6 +18640,7 @@ mod tests {
         let frames = super::apply_patch_answer(
             &mut watching,
             who(),
+            &quiet_settles(),
             super::PatchAnswer {
                 reads: vec![super::PatchRead {
                     subject: subject.clone(),
@@ -18531,6 +18695,7 @@ mod tests {
         let frames = super::apply_patch_answer(
             &mut watching,
             who(),
+            &quiet_settles(),
             super::PatchAnswer {
                 reads: vec![super::PatchRead {
                     subject: subject.clone(),
@@ -18588,6 +18753,7 @@ mod tests {
         let frames = super::apply_patch_answer(
             &mut watching,
             who(),
+            &quiet_settles(),
             super::PatchAnswer {
                 reads: vec![super::PatchRead {
                     subject: subject.clone(),
@@ -18686,7 +18852,7 @@ mod tests {
                 timed_out: false,
             }],
         };
-        let frames = super::apply_patch_answer(&mut watching, who(), answer);
+        let frames = super::apply_patch_answer(&mut watching, who(), &quiet_settles(), answer);
         assert!(frames.is_empty(), "a failed read answered a patch: {frames:?}");
         assert!(watching.dirty.is_empty(), "an ordinary failure must not re-mark the subject");
         assert!(watching.patches_due.is_none(), "an ordinary failure must not arm a retry");
@@ -18742,7 +18908,7 @@ mod tests {
                 .is_some_and(|why| why.to_string().contains("holds no session")),
             "the failure names the missing session",
         );
-        let frames = super::apply_patch_answer(&mut watching, who(), *answer);
+        let frames = super::apply_patch_answer(&mut watching, who(), &quiet_settles(), *answer);
         assert!(frames.is_empty(), "a failed read answered a patch: {frames:?}");
         assert!(watching.dirty.is_empty(), "an ordinary failure must not re-mark the subject");
         assert!(watching.patches_due.is_none(), "an ordinary failure must not arm a retry");
@@ -18780,7 +18946,8 @@ mod tests {
         watching.dirty.insert(Subject::Home);
         let (reply, _answers) = mpsc::unbounded_channel();
         let flight =
-            super::start_patch_cycle(&state, &mut watching, &reply, who()).expect("a cycle starts");
+            super::start_patch_cycle(&state, &mut watching, &reply, who(), &quiet_settles())
+                .expect("a cycle starts");
         let line = record(&captured, "patch_cycle_started");
         assert_eq!(line["level"], "DEBUG", "a started cycle is debug: {line}");
         assert_eq!(line["client"], 1, "the record names the connection: {line}");
@@ -18794,6 +18961,7 @@ mod tests {
         super::apply_patch_answer(
             &mut watching,
             who(),
+            &quiet_settles(),
             super::PatchAnswer {
                 reads: vec![super::PatchRead {
                     subject: Subject::Home,
@@ -18861,6 +19029,7 @@ mod tests {
         let frames = super::apply_patch_answer(
             &mut watching,
             who(),
+            &quiet_settles(),
             super::PatchAnswer {
                 reads: vec![super::PatchRead {
                     subject: subject.clone(),
@@ -19639,6 +19808,140 @@ mod tests {
             "a turn end with no new rows sends no settled delta",
         );
         assert_eq!(settled_rereads_in(&written), 0, "nor a reread cue");
+        drop(to_server);
+        let _ = driven.await;
+        drop(fold);
+    }
+
+    /// **A seat's patch waits behind its in-flight settled-turn delta and the
+    /// updates held behind that delta.** A later update for the seat both
+    /// marks it dirty and buffers in `settles.pending`; while the delta is
+    /// held, no patch for the seat may cross, and once released the wire
+    /// order is turn end, settled delta, buffered update, then the seat patch.
+    #[tokio::test]
+    async fn a_seat_patch_waits_behind_its_settled_turn_delta_and_held_updates() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        let fold = crate::transport::spawn_fold_thread(
+            Arc::clone(&state),
+            state.surface.subscribe_mirror(),
+        )
+        .expect("the fold thread starts");
+        let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
+        let hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_the_settled_delta(Arc::clone(&hold));
+
+        fleet.emit(a_chat_update(&seat, turn_row(1)));
+        fleet.emit(a_chat_update(&seat, a_said_row("a-1", "reply 1")));
+        fleet.emit(a_chat_update(&seat, result_frame(1)));
+        fleet.emit(SessionUpdate::TurnComplete { key: seat.clone(), terminal_reason: None });
+        tokio::time::timeout(Duration::from_secs(10), hold.entered.notified())
+            .await
+            .expect("the settled delta's build reached its hold");
+        until(
+            || turn_complete_at(&written.lock().expect("the frame log"), &seat).is_some(),
+            "the turn end crossed before its delta released",
+        )
+        .await;
+
+        // The seat's record moves (a compaction the CLI announced) so the
+        // patch this mark buys carries a real diff: without the hold, the
+        // cycle writes it while the delta is still building.
+        let compacting: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "session_id": "s1",
+            "subtype": "status",
+            "status": "compacting",
+        }))
+        .expect("a status frame");
+        Live::lock(&state.live).apply(&SessionUpdate::ChatAppended {
+            key: seat.clone(),
+            msg: compacting,
+            source: None,
+        });
+        // A later update for the same seat: it marks the seat dirty for a
+        // patch and buffers behind the in-flight delta.
+        fleet.emit(SessionUpdate::MachineTurn {
+            key: seat.clone(),
+            machine: Some(forge_primitives::runtime::MachineTurn::Compacting),
+        });
+
+        // Past the coalesce window, with a ping/pong fence proving the loop
+        // ran its turns: the patch cycle has had its chance to stage.
+        tokio::time::sleep(PATCH_COALESCE + Duration::from_millis(250)).await;
+        let pongs = pongs_in(&written);
+        send_ping(&to_server);
+        until(|| pongs_in(&written) == pongs + 1, "the pong after the coalesce window").await;
+        assert!(
+            patches_of(&written, &Subject::Session(seat.clone())).is_empty(),
+            "a seat patch crossed while its settled-turn delta was in flight: {:?}",
+            patches_of(&written, &Subject::Session(seat.clone())),
+        );
+
+        hold.release.add_permits(1);
+        until(
+            || {
+                let frames = written.lock().expect("the frame log");
+                frames.iter().any(|frame| matches!(frame, ServerMessage::SettledTurns { .. }))
+                    && frames.iter().any(|frame| {
+                        matches!(
+                            frame,
+                            ServerMessage::Update { update, .. }
+                                if matches!(&**update, SessionUpdate::MachineTurn { key, .. } if key == &seat)
+                        )
+                    })
+                    && frames.iter().any(|frame| {
+                        matches!(
+                            frame,
+                            ServerMessage::Patch { subject: Subject::Session(patched), .. }
+                                if patched == &seat
+                        )
+                    })
+            },
+            "the settled delta, the buffered seat update and the seat patch all crossed",
+        )
+        .await;
+
+        {
+            let frames = written.lock().expect("the frame log");
+            let turn_end = turn_complete_at(&frames, &seat).expect("the turn-end update crossed");
+            let settled = frames
+                .iter()
+                .position(|frame| matches!(frame, ServerMessage::SettledTurns { .. }))
+                .expect("the settled delta crossed");
+            let buffered = seat_update_at(&frames, &seat, |update| {
+                matches!(update, SessionUpdate::MachineTurn { .. })
+            })
+            .expect("the buffered update crossed");
+            let patch = frames
+                .iter()
+                .position(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Patch { subject: Subject::Session(patched), .. }
+                            if patched == &seat
+                    )
+                })
+                .expect("the seat patch crossed");
+            assert!(
+                turn_end < settled,
+                "the settled delta precedes its turn-end update: {frames:?}",
+            );
+            assert!(
+                settled < buffered,
+                "the buffered update overtook the settled delta: {frames:?}",
+            );
+            assert!(
+                buffered < patch,
+                "the seat patch overtook the buffered update that caused it: {frames:?}",
+            );
+        }
+
         drop(to_server);
         let _ = driven.await;
         drop(fold);
