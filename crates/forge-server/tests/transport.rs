@@ -475,6 +475,9 @@ async fn update_until_within(
         // an update is not reported as silence.
         let update = match next_server_within(socket, ms).await {
             Some(ServerMessage::Update { update, .. }) => *update,
+            // A turn's end may be followed by its settled-turns delta, which is
+            // expected protocol traffic here rather than a wrong message.
+            Some(ServerMessage::SettledTurns { .. }) => continue,
             Some(other) => {
                 panic!("waited for {want}, and a message that is not an update arrived: {other:?}")
             }

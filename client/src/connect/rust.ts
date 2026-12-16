@@ -173,10 +173,12 @@ interface FramedPayload {
   bytes: number;
   parse_ms: number;
   /**
-   * The framed message's own kind (`snapshot`, `page`, `patch`), so the perf
-   * record says what the frame was instead of calling every one a snapshot
-   * (row 193d9eac). Absent from a shell that predates it; the recorder then
-   * keeps the old `snapshot` reading.
+   * The framed message's own kind (`snapshot`, `page`, `patch`,
+   * `settled_turns`), so the perf record says what the frame was instead of
+   * calling every one a snapshot (row 193d9eac). A `settled_turns` frame is
+   * the turn-end push of a turn's settled rows, not a whole read. Absent from
+   * a shell that predates it; the recorder then keeps the old `snapshot`
+   * reading.
    */
   kind?: string;
 }
@@ -450,7 +452,8 @@ class RustConnection implements Connection {
         // **The shell's hand-offs carry parse_ms 0.0 by construction**: the
         // stored record is already text, so only a frame it forwarded from
         // the wire paid a parse (#aa9ff6bf). **And the frame says what it
-        // is**: a page answer and a patch are not whole reads (row 193d9eac).
+        // is**: a page answer, a patch and the turn-end `settled_turns` push
+        // are not whole reads (row 193d9eac).
         noteSnapshot(
           subject,
           bytes,

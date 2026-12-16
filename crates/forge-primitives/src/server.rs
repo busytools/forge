@@ -26,8 +26,9 @@ pub struct ServerConfig {
     /// draws (a mutation's patch and outside-edit mark, a question's answers
     /// and notes); it becomes an `omitted` marker only when that reduction is
     /// still over the cap. Every path to a client is bounded - a page, a
-    /// `more`, the live stream and both repairs - while the transcript keeps
-    /// the record whole and the visible tool-result block draws as always.
+    /// `more`, the live stream, the pushed `settled_turns` turn-end delta and
+    /// both repairs - while the transcript keeps the record whole and the
+    /// visible tool-result block draws as always.
     /// `0` serves the records whole, for a reader whose changes carry patches
     /// beyond the default.
     pub tool_record_cap_kb: u64,
@@ -50,17 +51,23 @@ pub struct ServerConfig {
     /// serves the page the turn count asks for, for a reader who would
     /// rather have the whole window in one frame.
     pub first_frame_cap_kb: u64,
-    /// How many bytes of conversation a `more` page carries, in KB.
+    /// How many bytes of conversation a `more` page or a pushed
+    /// `settled_turns` turn-end delta carries, in KB.
     ///
     /// **A page past the first frame is unbounded by its turn count alone**:
     /// one large turn could cross a `more` answer as tens of megabytes. The
     /// newest turns are kept while they fit; a turn over the budget is served
     /// in pages of its own, its newest frames first, and the cursor names the
     /// row above the page - no turn is dropped, and the walk reaches every
-    /// turn and every row the pages serve. The bytes counted are the bytes
-    /// served, after the repeated progress frames are pruned.
-    /// `0` serves the page the turn count asks for, whole and unsplit, with
-    /// the pruning still applied.
+    /// turn and every row the pages serve. **The same budget bounds the
+    /// pushed `settled_turns` turn-end delta** (the rows added since the
+    /// previous turn end): one over it carries only its newest piece(s) under
+    /// the budget, with no cursor, so older rows remain only if the client
+    /// already holds them (from live frames or a page carrying a cursor),
+    /// until a reader page. The bytes counted are the bytes served, after
+    /// the repeated progress frames are pruned. `0` serves the page the turn
+    /// count asks for - and a delta all the rows added since the previous
+    /// turn end - whole and unsplit, with the pruning still applied.
     pub more_page_cap_kb: u64,
     /// The total retained conversation memory the transport may keep across
     /// all seats, in bytes.
@@ -95,6 +102,17 @@ pub struct ServerConfig {
     /// path: as two `conversation_evicted` rows ran the heap fell from 1.94
     /// to 1.81 GB before refilling toward 1.94 across later passes, and
     /// `conversation_budget_unmet` did not occur.
+    ///
+    /// **The settled-delta cache sits outside this budget.** The transport
+    /// keeps a small fixed-count cache of built `settled_turns` delta frames
+    /// (`SETTLED_DELTA_CACHE = 8` entries, bounded to the newest entries),
+    /// shared across connections and cleared for a seat on a fresh insert,
+    /// reseed, replace or eviction. Each entry's `turns` obey the same
+    /// `more_page_cap_kb` rule pages do (the sum of the served `TurnWire`
+    /// bytes; whole when `more_page_cap_kb` is 0); the encoded `SettledTurns`
+    /// frame adds the JSON envelope overhead around those turns, and a single
+    /// frame over the budget is still served, because the builder keeps at
+    /// least one.
     pub conversation_memory_budget_bytes: u64,
     /// Extra browser origins allowed to open the socket, beside the shell's
     /// own, the server's own, and any page served on the user's own machine -
