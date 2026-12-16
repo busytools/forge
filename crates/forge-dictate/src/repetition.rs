@@ -36,6 +36,7 @@ pub(crate) struct Collapse {
 #[derive(Debug)]
 struct Token {
     end: usize,
+    sentence_end: bool,
     key: String,
 }
 
@@ -78,28 +79,67 @@ fn find_loop(tokens: &[Token]) -> Option<LoopSpan> {
             if !is_loop(block, copies) {
                 continue;
             }
-            let mut partial = 0;
-            while partial < block
-                && start + copies * block + partial < tokens.len()
-                && first[partial].key == tokens[start + copies * block + partial].key
+            let mut region_start = start;
+            while region_start > 0
+                && tokens[region_start - 1].key == tokens[region_start - 1 + block].key
             {
-                partial += 1;
+                region_start -= 1;
             }
-            let drops_partial = partial >= (block / 2).max(PARTIAL_MIN_WORDS);
-            let dropped_through = if drops_partial {
-                start + copies * block + partial
-            } else {
-                start + copies * block
-            };
-            return Some(LoopSpan {
-                first_end: tokens[start + block - 1].end,
-                drop_end: tokens[dropped_through - 1].end,
-                block_words: block,
-                copies,
-            });
+            let canonical = canonical_phase(tokens, region_start, block);
+            if let Some(span) = recount_from(tokens, canonical, block) {
+                return Some(span);
+            }
         }
     }
     None
+}
+
+/// Earliest phase in the periodic region that begins a sentence, falling back
+/// to the region start when the run is unpunctuated. Anchoring the loop at a
+/// sentence boundary keeps a rotated sub-block from deciding the bar or
+/// cutting words out of the first copy.
+fn canonical_phase(tokens: &[Token], region_start: usize, block: usize) -> usize {
+    (0..block)
+        .map(|phase| region_start + phase)
+        .find(|&index| index == 0 || tokens[index - 1].sentence_end)
+        .unwrap_or(region_start)
+}
+
+/// Copies and trailing partial counted from the anchored phase; the run only
+/// qualifies when the anchored copy count clears [`is_loop`].
+fn recount_from(tokens: &[Token], start: usize, block: usize) -> Option<LoopSpan> {
+    if start + 2 * block > tokens.len() {
+        return None;
+    }
+    let first = &tokens[start..start + block];
+    if !same_block(first, &tokens[start + block..start + 2 * block]) {
+        return None;
+    }
+    let mut copies = 2;
+    while start + (copies + 1) * block <= tokens.len()
+        && same_block(first, &tokens[start + copies * block..start + (copies + 1) * block])
+    {
+        copies += 1;
+    }
+    if !is_loop(block, copies) {
+        return None;
+    }
+    let mut partial = 0;
+    while partial < block
+        && start + copies * block + partial < tokens.len()
+        && first[partial].key == tokens[start + copies * block + partial].key
+    {
+        partial += 1;
+    }
+    let drops_partial = partial >= (block / 2).max(PARTIAL_MIN_WORDS);
+    let dropped_through =
+        if drops_partial { start + copies * block + partial } else { start + copies * block };
+    Some(LoopSpan {
+        first_end: tokens[start + block - 1].end,
+        drop_end: tokens[dropped_through - 1].end,
+        block_words: block,
+        copies,
+    })
 }
 
 fn same_block(a: &[Token], b: &[Token]) -> bool {
@@ -145,14 +185,22 @@ fn tokenize(text: &str) -> Vec<Token> {
 }
 
 fn push_token(text: &str, start: usize, end: usize, out: &mut Vec<Token>) {
-    let key: String = text[start..end]
-        .chars()
-        .filter(|ch| ch.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect();
+    let raw = &text[start..end];
+    let key: String =
+        raw.chars().filter(|ch| ch.is_alphanumeric()).flat_map(char::to_lowercase).collect();
     if !key.is_empty() {
-        out.push(Token { end, key });
+        out.push(Token { end, sentence_end: ends_sentence(raw), key });
     }
+}
+
+fn ends_sentence(raw: &str) -> bool {
+    for ch in raw.chars().rev() {
+        if matches!(ch, '"' | '\'' | ')' | ']' | '\u{201d}' | '\u{2019}') {
+            continue;
+        }
+        return matches!(ch, '.' | '?' | '!' | '\u{3002}' | '\u{ff01}' | '\u{ff1f}');
+    }
+    false
 }
 
 #[cfg(test)]
@@ -252,6 +300,33 @@ mod tests {
         let text = format!("{} alpha beta", [block; 4].join(" "));
         let collapsed = collapse_loops(&text).expect("the four copies are a loop");
         assert_eq!(collapsed.text, format!("{block} alpha beta"));
+    }
+
+    #[test]
+    fn a_rotated_loop_whose_anchored_phase_is_below_the_bar_is_not_a_loop() {
+        let text = "I am still here. and now we are going to stop here. and now we are going to stop here. and now we are going to stop.";
+        assert_eq!(
+            collapse_loops(text),
+            None,
+            "two full copies and a seven-word partial from the sentence-anchored phase are below the bar"
+        );
+    }
+
+    #[test]
+    fn a_rotated_loop_anchors_at_the_sentence_boundary_and_keeps_the_first_copy_whole() {
+        let text = "I am still here. and now we are going to stop here. and now we are going to stop here. and now we are going to stop here. and now we are going to stop here. and now we are going.";
+        let collapsed = collapse_loops(text).expect("a loop must be detected");
+        assert_eq!(collapsed.text, "I am still here. and now we are going to stop here.");
+        assert_eq!((collapsed.block_words, collapsed.copies), (8, 4));
+    }
+
+    #[test]
+    fn an_unpunctuated_loop_anchors_at_its_periodic_start() {
+        let phrase = "alpha beta gamma delta epsilon zeta eta theta";
+        let text = format!("so then {phrase} {phrase} {phrase}");
+        let collapsed = collapse_loops(&text).expect("an unpunctuated loop must still be detected");
+        assert_eq!(collapsed.text, format!("so then {phrase}"));
+        assert_eq!((collapsed.block_words, collapsed.copies), (8, 3));
     }
 
     #[test]
