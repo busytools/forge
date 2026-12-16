@@ -28,7 +28,7 @@ const { WebSocketServer, WebSocket: ClientSocket } = createRequire(import.meta.u
 
 import { get, writable, type Writable } from 'svelte/store';
 
-import { noteAsk, pendingAsksFor } from '../ask-ledger';
+import { liveAsksFor, noteAsk, pendingAsksFor, retireFor } from '../ask-ledger';
 import { git } from '../chat/git.svelte';
 import { outputs } from '../chat/outputs.svelte';
 import { places } from '../chat/conversations';
@@ -3317,18 +3317,42 @@ describe('the record a page holds over an update stream', () => {
     expect(spoken(first), 'the released seat folded a successor frame').toEqual([]);
   });
 
-  it("drops a released seat's pending asks with the seat", () => {
+  it("marks a released seat's pending asks forgotten so a successor ask pairs with its own", () => {
     const connection = drivable();
     const first = watch(connection);
     first.land(snapshotOf(ORCHESTRATOR));
     const key = subjectKey({ session: ORCHESTRATOR });
-    noteAsk(connection, key);
-    noteAsk(connection, key);
+    const oldFirst = noteAsk(connection, key);
+    const oldSecond = noteAsk(connection, key);
     expect(pendingAsksFor(connection, key), 'precondition: the seat has asks pending').toBe(2);
+    expect(liveAsksFor(connection, key), 'precondition: both asks are live').toBe(2);
 
     releaseSeat(connection, ORCHESTRATOR);
 
-    expect(pendingAsksFor(connection, key), 'the released seat left its asks behind').toBe(0);
+    expect(liveAsksFor(connection, key), 'the released seat left live asks').toBe(0);
+    expect(pendingAsksFor(connection, key), 'the released asks stay as tombstones').toBe(2);
+
+    const successor = noteAsk(connection, key);
+    const page = (): ServerMessage => ({
+      kind: 'page',
+      conversation: ORCHESTRATOR,
+      turns: [],
+      cursor: null,
+    });
+    expect(retireFor(connection, page()), 'the old answer retires its own forgotten token').toEqual(
+      {
+        token: oldFirst,
+        state: 'forgotten',
+      },
+    );
+    expect(retireFor(connection, page()), 'the second old answer retires its own token').toEqual({
+      token: oldSecond,
+      state: 'forgotten',
+    });
+    expect(retireFor(connection, page()), 'the successor ask pairs with its own answer').toEqual({
+      token: successor,
+      state: 'live',
+    });
   });
 
   /**

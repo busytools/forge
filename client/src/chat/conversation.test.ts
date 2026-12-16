@@ -5,7 +5,7 @@ import { get } from 'svelte/store';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { MORE_TURNS, subjectKey } from '../protocol';
-import { noteAsk, pendingAsksFor } from '../ask-ledger';
+import { forgetAsks, liveAsksFor, noteAsk, pendingAsksFor } from '../ask-ledger';
 import { startPerfProbe, type PerfRecord } from '../perf';
 import type { ClientMessage, ServerMessage, SessionUpdate, Subject } from '../protocol';
 import type { Connection, ConnectionStatus } from '../socket';
@@ -1546,18 +1546,18 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **An older answer that lands after a marked catch-up is taken as newest.**
-   * The mark clears the ask in flight, so the late answer has no direction to
-   * inherit and appends its older turn at the end.
+   * **An older answer that lands after a marked catch-up keeps its direction.**
+   * The mark clears the ask in flight, but the token stays queued as a
+   * superseded tombstone carrying the ask's direction and cursor, so the late
+   * answer still folds older - prepended above the held turns - instead of
+   * being taken as a newest page.
    *
    * **This is reachable, not dead.** The bridge drains the frames it already
    * holds before it answers with the catch-up, but an older `more` already
    * sent travels straight to the socket and can answer after it - bounded only
-   * by the park window the reconcile fires on (15 s), not by the drain. Pinned
-   * as the known scramble it is: a fix has to hold the ask's direction across
-   * the mark rather than assume the answer died with the park.
+   * by the park window the reconcile fires on (15 s), not by the drain.
    */
-  it('takes an older answer that lands after a marked catch-up as newest', () => {
+  it('folds an older answer that lands after a marked catch-up in its true direction', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
     const stop = chat.start();
@@ -1567,10 +1567,10 @@ describe('the conversation the chat draws', () => {
     server.send(catchUp([turn('t1', 'one'), turn('t2', 'two')], 'c2'));
     server.send(page([turn('t0', 'zero')], 'c0'));
 
-    expect(names(chat), 'the late older answer has no ask left to splice it above').toEqual([
+    expect(names(chat), 'the late older answer folds above the held turns').toEqual([
+      'u-zero',
       'u-one',
       'u-two',
-      'u-zero',
     ]);
     stop();
   });
@@ -3793,6 +3793,11 @@ describe('the conversation the chat draws', () => {
     ).toBe(1);
     expect(walked(), 'and the budget carries on from where it was').toBe(asked + 1);
 
+    // The two catch-ups superseded outstanding walk asks; their late answers
+    // retire their own tombstones as unasked crossing landings.
+    server.send(page([turn('late-0', 'superseded walk answer')], 'late-0'));
+    server.send(page([turn('late-1', 'superseded walk answer')], 'late-1'));
+
     // The retargeted walk gets WALK_PAGES steps in all, then gives up.
     for (let step = 0; step < WALK_PAGES - 1; step += 1) {
       server.send(page([turn(`s${step}`, `a walked page ${step}`)], `d${step + 1}`));
@@ -5076,13 +5081,18 @@ describe('the conversation the chat draws', () => {
     expect(pendingAsksFor(server.connection, key), 'the swap ask is pending').toBe(1);
 
     server.send(record([turn('t1', 'the new occupant row')], null));
-    expect(pendingAsksFor(server.connection, key), 'the snapshot superseded the ask').toBe(0);
+    expect(liveAsksFor(server.connection, key), 'the snapshot stopped waiting on the ask').toBe(0);
+    expect(
+      pendingAsksFor(server.connection, key),
+      'the superseded ask stays queued as a tombstone',
+    ).toBe(1);
     expect(words(chat), 'the snapshot page landed').toContain('the new occupant row');
 
     server.send(page([turn('t2', 'the superseded answer')], null));
 
     expect(words(chat), 'the superseded answer still draws').toContain('the superseded answer');
     expect(chat.asking(), 'the ask slot is clear').toBe(false);
+    expect(pendingAsksFor(server.connection, key), 'the late answer retired its tombstone').toBe(0);
     stop();
   });
 
@@ -5104,13 +5114,178 @@ describe('the conversation the chat draws', () => {
     expect(pendingAsksFor(server.connection, key), 'the fallback ask is pending').toBe(1);
 
     server.send(record([turn('t1', 'the late record')], null));
-    expect(pendingAsksFor(server.connection, key), 'the snapshot superseded the ask').toBe(0);
+    expect(liveAsksFor(server.connection, key), 'the snapshot stopped waiting on the ask').toBe(0);
+    expect(
+      pendingAsksFor(server.connection, key),
+      'the superseded ask stays queued as a tombstone',
+    ).toBe(1);
 
     server.send(page([turn('t2', 'the late answer')], null));
 
     expect(words(chat), 'the superseded answer still draws').toContain('the late answer');
     expect(chat.asking(), 'the ask slot is clear').toBe(false);
+    expect(pendingAsksFor(server.connection, key), 'the late answer retired its tombstone').toBe(0);
     stop();
+  });
+
+  it('keeps a superseded seed ask in ledger order so its answer cannot pair with the next ask', () => {
+    const server = fakeConnection(seededStore(null, 'refused'));
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    expect(server.more().at(-1), 'precondition: the seed asked the newest page').toMatchObject({
+      kind: 'more',
+      conversation: ORCHESTRATOR,
+      before: null,
+    });
+    expect(pendingAsksFor(server.connection, key), 'precondition: the seed ask is pending').toBe(1);
+
+    // The subscribe snapshot lands first and supersedes the seed's newest ask.
+    server.send(record([turn('t1', 'snapshot row'), turn('t1b', 'and another')], 'c1'));
+    expect(liveAsksFor(server.connection, key), 'the seed ask is a tombstone, not live').toBe(0);
+    expect(pendingAsksFor(server.connection, key), 'the seed ask keeps its queue place').toBe(1);
+    expect(words(chat), 'the snapshot page landed').toContain('snapshot row');
+
+    // The restore asks the older page behind the tombstone.
+    expect(chat.older(), 'the restore asks above the snapshot').toBe(true);
+    expect(server.more().at(-1), 'the restore ask carries the snapshot cursor').toMatchObject({
+      kind: 'more',
+      conversation: ORCHESTRATOR,
+      before: 'c1',
+    });
+    expect(liveAsksFor(server.connection, key), 'the restore ask is live').toBe(1);
+    expect(pendingAsksFor(server.connection, key), 'both asks await their answers').toBe(2);
+
+    // The server answers the seed ask first: its newest page folds as an
+    // unasked newest landing without clearing or steering the restore ask.
+    server.send(page([turn('t2', 'seed answer')], 'c2'));
+    expect(words(chat), 'the seed answer folded').toContain('seed answer');
+    expect(chat.asking(), 'the restore ask is still in flight').toBe(true);
+    expect(get(chat.value).askedFor, 'the crossing landing set no askedFor').toBeNull();
+    expect(liveAsksFor(server.connection, key), 'the restore ask is still live').toBe(1);
+    expect(pendingAsksFor(server.connection, key), 'only the restore ask is left').toBe(1);
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the seed answer folded newest',
+    ).toEqual(['t1', 't1b', 't2']);
+    expect(get(chat.value).cursor, 'the newest landing took its handle').toBe('c2');
+
+    // The restore ask's own answer pairs with its own token and folds older.
+    server.send(page([turn('t0', 'restore answer')], 'c1'));
+    expect(words(chat), 'the restore answer folded').toContain('restore answer');
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the restore answer prepended',
+    ).toEqual(['t0', 't1', 't1b', 't2']);
+    expect(get(chat.value).cursor, 'the older answer moved the cursor').toBe('c1');
+    expect(get(chat.value).askedFor, 'the restore ask kept its askedBefore').toBe('c1');
+    expect(chat.asking(), 'the restore answer cleared the ask slot').toBe(false);
+    expect(pendingAsksFor(server.connection, key), 'no ask is left pending').toBe(0);
+    stop();
+  });
+
+  it('keeps a reconciled-snapshot supersede in ledger order so its answer cannot pair with the next ask', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    const key = subjectKey({ session: ORCHESTRATOR });
+
+    server.send(record([turn('t2', 'kept'), turn('t3', 'newer')], 'c2'));
+    expect(chat.older(), 'precondition: an older ask is in flight').toBe(true);
+    expect(server.more().at(-1), 'the older ask carries the record cursor').toMatchObject({
+      kind: 'more',
+      conversation: ORCHESTRATOR,
+      before: 'c2',
+    });
+    expect(pendingAsksFor(server.connection, key), 'the older ask is pending').toBe(1);
+
+    // The desktop catch-up supersedes the older ask and lands its newest window.
+    server.send(catchUp([turn('t3', 'newer'), turn('t4', 'catch-up')], 'c4'));
+    expect(liveAsksFor(server.connection, key), 'the older ask is a tombstone').toBe(0);
+    expect(pendingAsksFor(server.connection, key), 'the older ask keeps its queue place').toBe(1);
+    expect(words(chat), 'the catch-up landed').toContain('catch-up');
+
+    // A later ask queues behind the tombstone.
+    expect(chat.older(), 'the next ask goes out after the catch-up').toBe(true);
+    expect(server.more().at(-1), 'the next ask carries the held cursor').toMatchObject({
+      kind: 'more',
+      conversation: ORCHESTRATOR,
+      before: 'c2',
+    });
+    expect(liveAsksFor(server.connection, key), 'the next ask is live').toBe(1);
+    expect(pendingAsksFor(server.connection, key), 'both asks await answers').toBe(2);
+
+    // The superseded ask's older answer arrives first: it folds older as an
+    // unasked crossing landing without touching the newer ask.
+    server.send(page([turn('t1', 'late older')], 'c1'));
+    expect(words(chat), 'the late older answer folded').toContain('late older');
+    expect(chat.asking(), 'the newer ask is still in flight').toBe(true);
+    expect(get(chat.value).askedFor, 'the crossing landing set no askedFor').toBeNull();
+    expect(liveAsksFor(server.connection, key), 'the newer ask is still live').toBe(1);
+    expect(pendingAsksFor(server.connection, key), 'only the newer ask is left').toBe(1);
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the late older answer prepended',
+    ).toEqual(['t1', 't2', 't3', 't4']);
+    expect(get(chat.value).cursor, 'the late older answer took its handle').toBe('c1');
+
+    // The newer ask's own answer pairs with its own token and folds normally.
+    server.send(page([turn('t0', 'newer older')], 'c2'));
+    expect(words(chat), 'the newer answer folded').toContain('newer older');
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the newer answer prepended',
+    ).toEqual(['t0', 't1', 't2', 't3', 't4']);
+    expect(get(chat.value).cursor, 'the newer answer moved the cursor').toBe('c2');
+    expect(get(chat.value).askedFor, 'the newer ask kept its askedBefore').toBe('c2');
+    expect(chat.asking(), 'the newer answer cleared the ask slot').toBe(false);
+    expect(pendingAsksFor(server.connection, key), 'no ask is left pending').toBe(0);
+    stop();
+  });
+
+  it('drops a released seat ask instead of pairing it with a same-slot successor ask', () => {
+    const server = fakeConnection();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const first = new Chat(server.connection, ORCHESTRATOR);
+    const stopFirst = first.start();
+    server.send(record([turn('t1', 'first seed'), turn('t2', 'second seed')], 'c1'));
+    expect(first.older(), 'precondition: the first seat asked an older page').toBe(true);
+    expect(pendingAsksFor(server.connection, key), 'precondition: one ask is pending').toBe(1);
+
+    // The seat's lifetime ends: its pending ask becomes a forgotten tombstone.
+    forgetAsks(server.connection, key, 'forgotten');
+    stopFirst();
+    expect(liveAsksFor(server.connection, key), 'the released ask is no longer live').toBe(0);
+    expect(pendingAsksFor(server.connection, key), 'the released ask keeps its queue place').toBe(
+      1,
+    );
+
+    // A same-slot successor loads and asks its own older page behind the tombstone.
+    const successor = new Chat(server.connection, ORCHESTRATOR);
+    const stopSuccessor = successor.start();
+    server.send(record([turn('t1', 'first seed'), turn('t2', 'second seed')], 'c1'));
+    expect(successor.older(), 'the successor asks its own older page').toBe(true);
+    expect(liveAsksFor(server.connection, key), 'the successor ask is live').toBe(1);
+    expect(pendingAsksFor(server.connection, key), 'the tombstone and successor ask queue').toBe(2);
+
+    // The released seat's answer arrives first: it retires its forgotten token
+    // and is dropped without clearing the successor's ask.
+    server.send(page([turn('t-old', 'released answer')], 'c0'));
+    expect(words(successor), 'the released answer was dropped').not.toContain('released answer');
+    expect(successor.asking(), 'the successor ask is still in flight').toBe(true);
+    expect(liveAsksFor(server.connection, key), 'the successor ask is still live').toBe(1);
+    expect(pendingAsksFor(server.connection, key), 'only the successor ask remains').toBe(1);
+
+    // The successor's own answer pairs with its own token and folds.
+    server.send(page([turn('t0', 'successor answer')], 'c0'));
+    expect(words(successor), 'the successor answer folded').toContain('successor answer');
+    expect(
+      get(successor.value).turns.map((row) => row.key),
+      'the successor answer prepended',
+    ).toEqual(['t0', 't1', 't2']);
+    expect(successor.asking(), 'the successor answer cleared its ask slot').toBe(false);
+    expect(pendingAsksFor(server.connection, key), 'no ask is left pending').toBe(0);
+    stopSuccessor();
   });
 
   it("reads the wire's null seat as this seat's, not as a throw", () => {

@@ -1680,14 +1680,30 @@ export class Chat {
   /**
    * The ledger token of the ask `inFlight` is waiting on.
    *
-   * Cleared in lockstep with `inFlight`. A page or refusal landing with a
-   * different non-null token is answered to some other ask for this seat - a
-   * predecessor's, a stopped one's - and is dropped rather than allowed to
-   * clear the ask this conversation is actually waiting for. A null token
-   * while an ask is in flight is an untracked answer and is taken as that
-   * ask's answer, so the slot cannot stay stuck.
+   * Cleared in lockstep with `inFlight`. A page or refusal retiring a live
+   * token that is not this one is answered to some other ask for this seat -
+   * a predecessor's, a stopped one's - and is dropped rather than allowed to
+   * clear the ask this conversation is actually waiting for. A retired
+   * superseded token is folded as an unasked crossing landing in its recorded
+   * direction without touching the ask in flight; a forgotten one is dropped.
+   * A null retirement while an ask is in flight is an untracked answer and is
+   * taken as that ask's answer, so the slot cannot stay stuck.
    */
   private inFlightToken: number | null = null;
+  /**
+   * The asks this conversation stopped waiting on because a snapshot or
+   * catch-up landing superseded them, keyed by ledger token, with the
+   * direction and cursor the ask went out with.
+   *
+   * The token stays queued in the ledger as a superseded tombstone, so the
+   * ask's late answer retires its own token instead of the next ask's. This
+   * record lets that answer fold in its true direction as an unasked crossing
+   * landing that leaves the newer ask untouched.
+   */
+  private supersededAsks = new Map<
+    number,
+    { direction: 'newest' | 'older'; before: string | null }
+  >();
 
   /**
    * Whether the seat's page was last announced as on screen.
@@ -2454,6 +2470,7 @@ export class Chat {
         this.inFlight = null;
         this.inFlightToken = null;
         dropAsks(this.connection);
+        this.supersededAsks.clear();
         // **The cursor an ask went out for goes with the ask** (#2420): a
         // reconnect's page can spell the very cursor the dead ask carried, and
         // a landing read against it would mark the fill's stop on a page the
@@ -3010,31 +3027,61 @@ export class Chat {
   }
 
   private receive(message: ServerMessage): void {
-    // Read the ownership token for this message. Both transports retire the
-    // ask in `deliver` before any listener runs, so this call only reads the
-    // token cached for the message; retirement is idempotent per message, and
-    // an evicted seat has no `receive` listener of its own.
-    const token = retireFor(this.connection, message);
+    // Read the retirement for this message. Both transports retire the ask in
+    // `deliver` before any listener runs, so this call only reads the result
+    // cached for the message; retirement is idempotent per message, and an
+    // evicted seat has no `receive` listener of its own.
+    const retired = retireFor(this.connection, message);
     switch (message.kind) {
       case 'page': {
         if (!sameSlot(message.conversation, this.slot)) return;
-        // A page with a token other than this conversation's in-flight ask is
-        // an answer to another ask for the seat - a predecessor's, a stopped
-        // one's - and is dropped rather than allowed to clear or steer this
-        // conversation's read.
-        if (token !== null && token !== this.inFlightToken) return;
-        // **The ask is what a page's direction is read from, and a page with
-        // no ask is a crossing**: a late answer to an ask a reconcile or a
-        // refusal already settled. It is still folded - a page is the
-        // conversation, and the merge is keyed by what it carries - but it
-        // may not start, stop or advance a walk. That was the second half of
-        // the 2026-12-06 storm: a crossing page folded as a newest page
-        // recomputed the walk target and re-armed the walk a settle had just
-        // ended. A page with no ledger token while an ask is in flight is an
-        // untracked answer, and is treated as that ask's answer so the slot
-        // cannot stay stuck.
-        const asked = this.inFlight !== null;
-        this.takePage(message.turns, message.cursor, this.inFlight ?? 'newest', asked, 'page');
+        if (retired === null) {
+          // **The ask is what a page's direction is read from, and a page with
+          // no ask is a crossing**: a late answer to an ask a reconcile or a
+          // refusal already settled. It is still folded - a page is the
+          // conversation, and the merge is keyed by what it carries - but it
+          // may not start, stop or advance a walk. That was the second half of
+          // the 2026-12-06 storm: a crossing page folded as a newest page
+          // recomputed the walk target and re-armed the walk a settle had just
+          // ended. A page with no ledger token while an ask is in flight is an
+          // untracked answer, and is treated as that ask's answer so the slot
+          // cannot stay stuck.
+          const asked = this.inFlight !== null;
+          this.takePage(message.turns, message.cursor, this.inFlight ?? 'newest', asked, 'page');
+          return;
+        }
+        if (retired.state === 'live') {
+          // A live token other than this conversation's in-flight ask is an
+          // answer to another ask for the seat - a predecessor's, a stopped
+          // one's - and is dropped rather than allowed to clear or steer this
+          // conversation's read.
+          if (retired.token !== this.inFlightToken) return;
+          const asked = this.inFlight !== null;
+          this.takePage(message.turns, message.cursor, this.inFlight ?? 'newest', asked, 'page');
+          return;
+        }
+        if (retired.state === 'superseded') {
+          // **A superseded ask's late answer still folds, as an unasked
+          // crossing landing in the direction the ask went out with.** Its
+          // token stayed queued as a tombstone so it retired here instead of
+          // pairing with the next ask's answer; the landing must not clear or
+          // steer the ask in flight now.
+          const meta = this.supersededAsks.get(retired.token);
+          this.supersededAsks.delete(retired.token);
+          this.takePage(
+            message.turns,
+            message.cursor,
+            meta?.direction ?? 'newest',
+            false,
+            'page',
+            true,
+            true,
+            meta?.before ?? null,
+          );
+          return;
+        }
+        // A forgotten ask's answer is dropped.
+        this.supersededAsks.delete(retired.token);
         return;
       }
       case 'settled_turns': {
@@ -3126,20 +3173,29 @@ export class Chat {
         // the old way: it is this seat's.
         if (message.seat != null && subjectKey({ session: message.seat }) !== this.key) return;
         // **A crossing refusal from a stopped or evicted ask is not this ask's
-        // answer**: its ledger token differs from the ask in flight, so it is
-        // consumed and the new ask stays in flight, its walk and its
-        // evicted-return read untouched.
-        if (token !== null && token !== this.inFlightToken) return;
+        // answer**: its ledger token differs from the ask in flight (or is a
+        // tombstone), so it is consumed and the new ask stays in flight, its
+        // walk and its evicted-return read untouched. A seatless refusal
+        // retires no token and keeps the old reading: it is this seat's.
+        if (
+          retired !== null &&
+          (retired.state !== 'live' || retired.token !== this.inFlightToken)
+        ) {
+          this.supersededAsks.delete(retired.token);
+          return;
+        }
         // **A refused ask leaves the walk with nothing to wait for.** Closing
         // it here is what keeps every step line paired with its closing one:
         // the retry below asks the newest page, not the walk's cursor.
         if (this.walkTo !== null) this.stopWalk(this.walkTo, 'lost');
         // A refused ask is answered by no page at all, so the ask it belongs to
-        // is over - and every ask this seat still had outstanding is over with
-        // it, since no page is coming for any of them.
+        // is over - and every live ask this seat still had outstanding is over
+        // with it, since no page is coming for any of them. They stay in the
+        // ledger as forgotten tombstones so their late answers retire their
+        // own tokens instead of pairing with a later ask's.
         this.inFlight = null;
         this.inFlightToken = null;
-        forgetAsks(this.connection, this.key);
+        forgetAsks(this.connection, this.key, 'forgotten');
         // A refusal is a settled ask like any other, and what a return wanted
         // is what the retry below asks for - the want goes with it rather
         // than riding a second ask at the same refused core.
@@ -3231,7 +3287,21 @@ export class Chat {
             // apart). **The record's turns are folded HERE, not sent twice**:
             // the store holds the same parse, so a second page event would be
             // a second copy of every message retained beside this one.
-            forgetAsks(this.connection, this.key);
+            // **This conversation's own outstanding ask is superseded, not
+            // dropped from the ledger**: its token keeps its queue place as a
+            // superseded tombstone, and the direction it went out with is
+            // recorded so its late answer folds as an unasked crossing landing.
+            // Any other live ask for the seat is forgotten, its answer dropped.
+            if (this.inFlightToken !== null) {
+              const token = this.inFlightToken;
+              if (forgetAsk(this.connection, this.key, token) && this.inFlight !== null) {
+                this.supersededAsks.set(token, {
+                  direction: this.inFlight,
+                  before: this.askedBefore,
+                });
+              }
+            }
+            forgetAsks(this.connection, this.key, 'forgotten');
             this.inFlight = null;
             this.inFlightToken = null;
             this.askedBefore = null;
@@ -3407,6 +3477,13 @@ export class Chat {
    * from an older server names no `conversation.cursor` field at all, and a
    * rows-but-no-handle record leaves a deferred ask owed until a real page
    * lands.
+   *
+   * `crossing` marks a late answer to an ask this conversation stopped waiting
+   * for: it still folds its rows in `direction` (and `crossingBefore` for the
+   * block handle an older page names) as an unasked landing, but it must not
+   * clear or steer the ask in flight now - no token is forgotten, `inFlight`,
+   * `inFlightToken` and `askedBefore` stay, no `askedFor` is set, and it
+   * neither pays nor starts a deferred ask, an evicted return or a walk.
    */
   private takePage(
     rows: unknown,
@@ -3415,30 +3492,52 @@ export class Chat {
     asked: boolean,
     answer: 'page' | 'snapshot' | 'seed' | 'settled' = 'page',
     named = true,
+    crossing = false,
+    crossingBefore: string | null = null,
   ): boolean {
     if (answer === 'settled') return this.settlePage(rows);
-    // A newest snapshot page is the newest-page read an evicted return owed.
-    if (answer === 'snapshot') this.evictedReturn = false;
-    // **A landing that supersedes an ask leaves its token out of the ledger.**
-    // A page answer already retired its token in `retireFor`, so this is a
-    // no-op there; a snapshot that lands while an ask is in flight clears the
-    // ask without its answer, and forgetting the token lets that later answer
-    // fold as an unasked crossing page instead of being dropped as another
-    // ask's.
-    if (this.inFlightToken !== null) forgetAsk(this.connection, this.key, this.inFlightToken);
-    this.inFlight = null;
-    this.inFlightToken = null;
+    if (!crossing) {
+      // A newest snapshot page is the newest-page read an evicted return owed.
+      if (answer === 'snapshot') this.evictedReturn = false;
+      // **A landing that supersedes an ask leaves its token queued as a
+      // superseded tombstone.** A page answer already retired its token in
+      // `retireFor`, so `forgetAsk` is a no-op there; a snapshot or seed that
+      // lands while an ask is in flight stops waiting for it without splicing
+      // the token out of the queue, so the late answer retires its own token
+      // instead of the next ask's. Recording the ask's direction and cursor
+      // lets that answer fold in its true direction as an unasked crossing
+      // landing; a forgotten or other ask's answer is dropped.
+      if (this.inFlightToken !== null) {
+        const token = this.inFlightToken;
+        if (forgetAsk(this.connection, this.key, token) && this.inFlight !== null) {
+          this.supersededAsks.set(token, {
+            direction: this.inFlight,
+            before: this.askedBefore,
+          });
+        }
+      }
+      this.inFlight = null;
+      this.inFlightToken = null;
+    }
     // A landed page is the refusal's ask answered: the timer that would ask
     // again is owed nothing, and the page's cursor is what the walk uses.
-    const askedBefore = this.askedBefore;
-    this.askedBefore = null;
-    this.clearRetry();
+    const askedBefore = crossing ? crossingBefore : this.askedBefore;
+    if (!crossing) {
+      this.askedBefore = null;
+      this.clearRetry();
+    }
     const pageRows = pageTurns(rows);
     // **A newest landing answers the newest-page debt when it carries a
     // usable handle.** A real page's rows answer it whatever its cursor; a
     // snapshot names no handle when the server is older, so its rows load the
-    // conversation while the debt stays owed for the return's own ask.
-    if (direction === 'newest' && pageRows.length > 0 && (answer === 'page' || named)) {
+    // conversation while the debt stays owed for the return's own ask. A
+    // crossing landing answers no ask this conversation is waiting on.
+    if (
+      !crossing &&
+      direction === 'newest' &&
+      pageRows.length > 0 &&
+      (answer === 'page' || named)
+    ) {
       this.deferredAsk = false;
     }
     // **No rows and no cursor is a read that failed, not an end.** The seat's
@@ -3965,6 +4064,7 @@ export class Chat {
       // **An empty snapshot asks for its newest page instead** (its own
       // branch calls `askOrSettle`), so it does not also walk a cursor.
       walk.fill =
+        !crossing &&
         direction === 'newest' &&
         first &&
         drawn.length <= 1 &&
@@ -4134,7 +4234,7 @@ export class Chat {
         // A page that answers with the cursor it was asked with is the
         // walk's stop, and the fill's with it; any other landing frees the
         // next read - moved, or empty and keeping the walk's cursor.
-        askedFor: cursor !== null && cursor === askedBefore ? cursor : null,
+        askedFor: asked && cursor !== null && cursor === askedBefore ? cursor : null,
         pages: held.pages + 1,
         // The newest page's own handle names a place just above itself, which
         // is no use to a reader who has walked further back: taking it would
@@ -4260,14 +4360,14 @@ export class Chat {
     }
     this.drainSettled();
     this.applyPendingReplay();
-    this.returnIfWanted();
+    if (!crossing) this.returnIfWanted();
     // **A seat nobody is drawing settles on every landing.** A seat the reader
     // has left still receives its frames, and a page that lands while it is
     // away must not grow it past the window - nothing else would trim it until
     // the reader came back. The shown-and-following case is the column's,
     // which is what knows whether its whole conversation is on screen.
     if (!this.shown) this.trim();
-    this.evictedReturnRead();
+    if (!crossing) this.evictedReturnRead();
     return true;
   }
 
@@ -4722,6 +4822,7 @@ export class Chat {
     const held = this.inFlight !== null;
     this.inFlight = null;
     this.inFlightToken = null;
+    this.supersededAsks.clear();
     // The occupant that left took its answer with it, and nothing about the new
     // one is known until its own record or frames say - the queue it held
     // included.

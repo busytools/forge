@@ -828,9 +828,11 @@ function createSeat(
     // stop, so a same-slot successor's frames are not folded into a
     // conversation nothing draws. The rest of the connection's are kept.
     releaseConversation(connection, key);
-    // A released seat's pending asks go with it, so they cannot sit ahead of
-    // a same-slot successor's ask in the ledger.
-    forgetAsks(connection, key);
+    // A released seat's pending asks stay in the ledger as forgotten
+    // tombstones: a same-slot successor's ask queues behind them, so the old
+    // answers retire their own tokens and are dropped instead of pairing with
+    // the successor's ask.
+    forgetAsks(connection, key, 'forgotten');
     // The answers its calls were opened with are the same conversation's.
     outputs.clear(key);
     pageReturns?.release();

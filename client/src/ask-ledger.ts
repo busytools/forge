@@ -12,13 +12,31 @@ import { subjectKey, type ServerMessage } from './protocol';
  * answer that belongs to an ask it is not waiting on instead of clearing its
  * own in-flight slot.
  *
+ * **A token the client stopped waiting for keeps its place in the queue.**
+ * An ask whose answer is still on the wire - superseded by a snapshot, or
+ * forgotten when a seat's lifetime ends - stays in the queue as a tombstone
+ * carrying its disposition, so its late answer retires its own token instead
+ * of shifting the pairing for every later ask. A superseded ask's answer is
+ * folded by the listener that recorded its direction; a forgotten one's is
+ * dropped.
+ *
  * Keyed by the connection object because a dropped socket takes every ask
  * answer with it and a reconnect starts a ledger of its own. Retirement is
  * remembered per message object because the transport and every Chat listener
  * read the same message, and only the first read may retire a token.
  */
-const PENDING = new WeakMap<object, Map<string, number[]>>();
-const RETIRED = new WeakMap<object, number | null>();
+export type AskState = 'live' | 'superseded' | 'forgotten';
+
+/** A retired ask token with the disposition it held when its answer landed. */
+export type RetiredAsk = { token: number; state: AskState };
+
+interface PendingAsk {
+  token: number;
+  state: AskState;
+}
+
+const PENDING = new WeakMap<object, Map<string, PendingAsk[]>>();
+const RETIRED = new WeakMap<object, RetiredAsk | null>();
 let nextToken = 1;
 
 /** Record a pending `more` ask for the seat and return its ownership token. */
@@ -30,9 +48,10 @@ export function noteAsk(connection: object, seatKey: string): number {
     seats = new Map();
     PENDING.set(connection, seats);
   }
-  const tokens = seats.get(seatKey);
-  if (tokens === undefined) seats.set(seatKey, [token]);
-  else tokens.push(token);
+  const entries = seats.get(seatKey);
+  const entry: PendingAsk = { token, state: 'live' };
+  if (entries === undefined) seats.set(seatKey, [entry]);
+  else entries.push(entry);
   return token;
 }
 
@@ -46,8 +65,9 @@ function answeredSeat(message: ServerMessage): string | null {
 }
 
 /**
- * Retire the oldest pending ask token a message answers, or `null` when it
- * answers none or has no pending ask left.
+ * Retire the oldest pending ask a message answers, exposing the disposition it
+ * held when retired, or `null` when it answers none or has no pending ask
+ * left.
  *
  * A seatless `more` refusal names no seat, so it clears every pending ask the
  * connection has - every live Chat reads it as its own - and retires no token.
@@ -55,7 +75,7 @@ function answeredSeat(message: ServerMessage): string | null {
  * Idempotent per message object: the transport and every Chat listener see the
  * same message, and the first call is the one that retires.
  */
-export function retireFor(connection: object, message: ServerMessage): number | null {
+export function retireFor(connection: object, message: ServerMessage): RetiredAsk | null {
   if (RETIRED.has(message)) return RETIRED.get(message) ?? null;
   if (message.kind === 'error' && message.what === 'more' && message.seat == null) {
     dropAsks(connection);
@@ -64,43 +84,73 @@ export function retireFor(connection: object, message: ServerMessage): number | 
   }
   const seat = answeredSeat(message);
   if (seat === null) return null;
-  let token: number | null = null;
+  let retired: RetiredAsk | null = null;
   const seats = PENDING.get(connection);
-  const tokens = seats?.get(seat);
-  if (tokens !== undefined && tokens.length > 0) {
-    token = tokens.shift() ?? null;
-    if (tokens.length === 0) seats?.delete(seat);
+  const entries = seats?.get(seat);
+  if (entries !== undefined && entries.length > 0) {
+    const entry = entries.shift();
+    if (entry !== undefined) retired = { token: entry.token, state: entry.state };
+    if (entries.length === 0) seats?.delete(seat);
   }
-  RETIRED.set(message, token);
-  return token;
+  RETIRED.set(message, retired);
+  return retired;
 }
 
-/** Forget every pending ask a connection had on the wire. */
+/** Drop every pending ask a connection had on the wire, tombstones included. */
 export function dropAsks(connection: object): void {
   PENDING.delete(connection);
 }
 
-/** Forget one seat's pending asks, as a handled refusal or catch-up does. */
-export function forgetAsks(connection: object, seatKey: string): void {
-  PENDING.get(connection)?.delete(seatKey);
+/**
+ * Stop waiting for every live ask a seat has outstanding, as a handled refusal
+ * or a seat release does.
+ *
+ * Each ask keeps its queue position as a tombstone with `state` (forgotten by
+ * default), so a later ask queues behind it and the old answers retire their
+ * own tokens instead of pairing with the later ask's. An entry already
+ * tombstoned keeps the disposition it had.
+ */
+export function forgetAsks(
+  connection: object,
+  seatKey: string,
+  state: 'forgotten' | 'superseded' = 'forgotten',
+): void {
+  const entries = PENDING.get(connection)?.get(seatKey);
+  if (entries === undefined) return;
+  for (const entry of entries) {
+    if (entry.state === 'live') entry.state = state;
+  }
 }
 
 /**
- * Forget one pending ask token for a seat, as a landing that supersedes an
- * in-flight ask does: the ask is no longer waiting on the wire, so its answer
- * must not be read as another ask's.
+ * Stop waiting for one pending ask token for a seat, as a landing that
+ * supersedes an in-flight ask does: the token stays in the queue as a
+ * superseded tombstone, so its late answer retires its own token instead of
+ * another ask's. No-op for a token that is absent or already a tombstone;
+ * answers whether this call marked a live ask superseded.
  */
-export function forgetAsk(connection: object, seatKey: string, token: number): void {
-  const seats = PENDING.get(connection);
-  const tokens = seats?.get(seatKey);
-  if (seats === undefined || tokens === undefined) return;
-  const at = tokens.indexOf(token);
-  if (at < 0) return;
-  tokens.splice(at, 1);
-  if (tokens.length === 0) seats.delete(seatKey);
+export function forgetAsk(connection: object, seatKey: string, token: number): boolean {
+  const entries = PENDING.get(connection)?.get(seatKey);
+  if (entries === undefined) return false;
+  const entry = entries.find((ask) => ask.token === token);
+  if (entry === undefined || entry.state !== 'live') return false;
+  entry.state = 'superseded';
+  return true;
 }
 
-/** How many asks are still pending for a seat, for tests to read. */
+/**
+ * How many asks still await an answer on the wire for a seat, tombstones
+ * included, for tests to read.
+ */
 export function pendingAsksFor(connection: object, seatKey: string): number {
   return PENDING.get(connection)?.get(seatKey)?.length ?? 0;
+}
+
+/** How many of a seat's pending asks are still live, for tests to read. */
+export function liveAsksFor(connection: object, seatKey: string): number {
+  return (
+    PENDING.get(connection)
+      ?.get(seatKey)
+      ?.filter((entry) => entry.state === 'live').length ?? 0
+  );
 }
