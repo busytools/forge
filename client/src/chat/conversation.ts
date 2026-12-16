@@ -2259,17 +2259,11 @@ export class Chat {
   }
 
   /**
-   * Spend the evicted return's one newest-page read: the newest page
-   * asked once, so rows that arrived while its conversation was out of the
-   * held set are not left to the stale seed.
+   * Spend the evicted return's one newest-page read so rows that arrived while
+   * its conversation was released are not left to the stale seed.
    *
-   * **One read in flight at a time, like every page ask.** A fresh-fill
-   * older ask can already hold the slot when the seed lands; the read then
-   * waits for that landing (`takePage` calls this again) instead of spending
-   * itself on a busy ask. **An unshown seat pulls nothing**: a landing after
-   * the reader left leaves the read owed to the next `showing()`
-   * (`deferredAsk`). A socket that cannot carry the ask leaves `missed`, so
-   * the reconnect's `open` status issues the read once.
+   * The read waits for any ask already in flight; an unshown seat or a closed
+   * socket hands it to `showing()` or `missed`, so it still goes out once.
    */
   private catchUpRead(): void {
     if (!this.evictedReturn || !this.held.loaded) return;

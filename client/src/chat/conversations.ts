@@ -45,15 +45,11 @@ export interface HeldChat {
  *
  * **The folded conversation is the expensive half of a visited seat.** One
  * conversation holds up to HISTORY_WINDOW_BYTES of message JSON (more where
- * its newest turn is larger), while the seat's subscription and narrow record
- * are small and keep the seat current for free. The renderer-kill series of
- * 16 December 2026 reached the 4 GiB kill threshold because every visited
- * seat's conversation stayed held for the life of the connection, so the held
- * conversations are an LRU over shown seats: eight stay, and the ninth
- * evicts the least recently shown one's conversation only, not its
- * subscription or record (the 2026-10-25 rule stands). Returning to an
- * evicted seat seeds from the store's newest page and asks one newest-page
- * read to catch up.
+ * its newest turn is larger), while the seat's subscription and small narrow
+ * record keep it current for free. Eight covers the seats a reader moves
+ * between in one working session, with warm returns; the ninth evicts the
+ * least recently shown conversation only, not its subscription or record (the
+ * 2026-10-25 rule stands).
  */
 export const HELD_CONVERSATIONS = 8;
 
