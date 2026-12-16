@@ -129,9 +129,10 @@ fn find_loop(text: &str, tokens: &[Token], mode: TokenMode) -> Option<LoopSpan> 
 
 /// Earliest sentence-aligned phase in the periodic region, falling back to
 /// the region start when no phase is aligned. A phase is aligned at text
-/// start, or when the block's last token ends a sentence and either the
-/// preceding token ends a sentence or the phase token itself does; a phase
-/// starting on a closing quote or bracket is never aligned.
+/// start, at the region start when its token does not end a sentence, or when
+/// the block's last token ends a sentence and either the preceding token ends
+/// a sentence or the phase token itself does; a phase starting on a closing
+/// quote or bracket is never aligned.
 fn canonical_phase(tokens: &[Token], region_start: usize, block: usize) -> usize {
     (0..block)
         .map(|phase| region_start + phase)
@@ -141,6 +142,9 @@ fn canonical_phase(tokens: &[Token], region_start: usize, block: usize) -> usize
                 return false;
             }
             if index == 0 {
+                return true;
+            }
+            if index == region_start && !phase_token.sentence_end {
                 return true;
             }
             let block_last = &tokens[index + block - 1];
@@ -741,6 +745,39 @@ mod tests {
         let collapsed = collapse_loops(&four).expect("the four-copy loop must be detected");
         assert_eq!(collapsed.text, format!("prefix {block}"));
         assert_eq!((collapsed.block_words, collapsed.copies), (8, 4));
+    }
+
+    #[test]
+    fn a_prefixed_unpunctuated_block_anchors_at_the_region_start() {
+        let block = "one two three. four five six seven eight";
+        for copies in [3, 4, 5] {
+            let text = format!("intro {}", vec![block; copies].join(" "));
+            let collapsed = collapse_loops(&text).expect("the loop must be detected");
+            assert_eq!(collapsed.text, format!("intro {block}"));
+            assert_eq!((collapsed.block_words, collapsed.copies), (8, copies));
+        }
+    }
+
+    #[test]
+    fn a_prefixed_sentence_block_anchors_at_the_region_start() {
+        let block = "alpha beta. gamma delta";
+        for copies in [6, 7, 8] {
+            let text = format!("prefix words. {}", vec![block; copies].join(" "));
+            let collapsed = collapse_loops(&text).expect("the loop must be detected");
+            assert_eq!(collapsed.text, format!("prefix words. {block}"));
+            assert_eq!((collapsed.block_words, collapsed.copies), (4, copies));
+        }
+    }
+
+    #[test]
+    fn a_prefixed_cjk_block_anchors_at_the_region_start() {
+        let block = "これはテストです。次の文";
+        for copies in [3, 4] {
+            let text = format!("前置き{}", block.repeat(copies));
+            let collapsed = collapse_loops(&text).expect("the loop must be detected");
+            assert_eq!(collapsed.text, format!("前置き{block}"));
+            assert_eq!((collapsed.block_words, collapsed.copies), (12, copies));
+        }
     }
 
     #[test]
