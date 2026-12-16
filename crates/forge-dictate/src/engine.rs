@@ -503,6 +503,12 @@ pub struct Engine {
     /// against the transcript. Never set in production.
     #[cfg(feature = "testing")]
     test_answers: Mutex<Option<Sender<Sender<String>>>>,
+    /// A test's hold on the next direct job, taken once: the job the
+    /// direct path submits while it is installed lands here instead of
+    /// the worker queue, so a test can inspect the queued job without
+    /// loading weights. Never set in production.
+    #[cfg(test)]
+    test_jobs: Mutex<Option<Sender<Job>>>,
 }
 
 impl Drop for Engine {
@@ -576,6 +582,8 @@ impl Engine {
             readiness,
             #[cfg(feature = "testing")]
             test_answers: Mutex::new(None),
+            #[cfg(test)]
+            test_jobs: Mutex::new(None),
         }))
     }
 
@@ -591,6 +599,16 @@ impl Engine {
         let (answers, held) = channel();
         *self.test_answers.lock().unwrap_or_else(PoisonError::into_inner) = Some(answers);
         held
+    }
+
+    /// A test's hold on the next direct job: the job submitted while it
+    /// is installed lands here instead of the worker queue. One hold
+    /// takes one job.
+    #[cfg(test)]
+    fn install_test_jobs(&self) -> Receiver<Job> {
+        let (submitted, jobs) = channel();
+        *self.test_jobs.lock().unwrap_or_else(PoisonError::into_inner) = Some(submitted);
+        jobs
     }
 
     /// Wait for the weights to be in memory.
@@ -750,25 +768,28 @@ impl Engine {
             return Ok(Ticket { answer, cancel, delivered: false, segmenter: None });
         }
 
-        self.jobs
-            .as_ref()
-            .ok_or(Error::EngineStopped)?
-            .send(Job {
-                pcm,
-                start_ms: 0,
-                window_base: 0,
-                resample,
-                audio,
-                truncated,
-                normalize: Some(options),
-                prejoined: None,
-                diagnose: true,
-                take_id: Some(diagnostics::take_stamp()),
-                cancel: cancel.clone(),
-                reply,
-                queued_at,
-            })
-            .map_err(|_| Error::EngineStopped)?;
+        let jobs = self.jobs.as_ref().ok_or(Error::EngineStopped)?;
+        let job = Job {
+            pcm,
+            start_ms: 0,
+            window_base: 0,
+            resample,
+            audio,
+            truncated,
+            normalize: Some(options),
+            prejoined: None,
+            diagnose: true,
+            take_id: Some(diagnostics::take_stamp()),
+            cancel: cancel.clone(),
+            reply,
+            queued_at,
+        };
+        #[cfg(test)]
+        if let Some(hook) = self.test_jobs.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            hook.send(job).map_err(|_| Error::EngineStopped)?;
+            return Ok(Ticket { answer, cancel, delivered: false, segmenter: None });
+        }
+        jobs.send(job).map_err(|_| Error::EngineStopped)?;
         Ok(Ticket { answer, cancel, delivered: false, segmenter: None })
     }
 }
@@ -1632,6 +1653,49 @@ impl TakeState {
     }
 }
 
+/// Recognize every window of one job against the shared session, applying
+/// each outcome to `state`. `start_ms` and `window_base` place a live
+/// segment in its take; both are zero for a direct or prejoined job.
+fn transcribe_windows(
+    pcm: &[f32],
+    start_ms: u64,
+    window_base: usize,
+    take: Option<u128>,
+    run: &mut impl FnMut(&[f32]) -> Result<transcribe_cpp::Transcript, transcribe_cpp::Error>,
+    cancel: &CancelToken,
+    stages: &mut Stages,
+    state: &mut TakeState,
+) {
+    let window_ms =
+        |samples: usize| u64::try_from(audio_duration(samples).as_millis()).unwrap_or(u64::MAX);
+    let windows = window_bounds(pcm);
+    for (k, &(start, end)) in windows.iter().enumerate() {
+        let window = window_base + k;
+        let window_start_ms = start_ms.saturating_add(window_ms(start));
+        let window_end_ms = start_ms.saturating_add(window_ms(end));
+        let place = LoopPlace {
+            take,
+            window,
+            window_start_ms,
+            piece_start_ms: window_start_ms,
+            piece_end_ms: window_end_ms,
+            depth: 0,
+        };
+        let outcome = transcribe_piece(&pcm[start..end], &mut *run, cancel, stages, place);
+        // Discriminated on the ERROR VARIANT rather than on
+        // `was_aborted`/`was_truncated`. Those report "the most
+        // recent run", and `run` has early returns that never reach
+        // native at all - an interior NUL in the language string, an
+        // oversized buffer, a busy session - on which the flags still
+        // hold the PREVIOUS job's value. Per-error state cannot go
+        // stale.
+        let action = window_action(outcome, state.has_prior_text());
+        if !state.apply(action, window, window_start_ms, window_end_ms) {
+            break;
+        }
+    }
+}
+
 /// Owns the weights and drains the queue.
 fn worker(
     asr_path: &Path,
@@ -1729,8 +1793,6 @@ fn worker(
         // and for early takes the tail of the model load. The felt lag
         // `processing_ms` never sees.
         let start_lag_ms = u64::try_from(job.queued_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let window_ms =
-            |samples: usize| u64::try_from(audio_duration(samples).as_millis()).unwrap_or(u64::MAX);
         // A pipelined finalize job carries text, not audio: it exists
         // so the join is normalized on the worker, where the normalizer
         // lives. Everything else recognizes its windows.
@@ -1739,39 +1801,17 @@ fn worker(
         if let Some(raw) = job.prejoined.clone() {
             state.asr_parts.push(raw);
         } else {
-            let windows = window_bounds(&job.pcm);
             let mut run = |samples: &[f32]| session.run(samples, &options);
-            for (k, &(start, end)) in windows.iter().enumerate() {
-                let window = job.window_base + k;
-                let window_start_ms = job.start_ms.saturating_add(window_ms(start));
-                let window_end_ms = job.start_ms.saturating_add(window_ms(end));
-                let place = LoopPlace {
-                    take: job.take_id,
-                    window,
-                    window_start_ms,
-                    piece_start_ms: window_start_ms,
-                    piece_end_ms: window_end_ms,
-                    depth: 0,
-                };
-                let outcome = transcribe_piece(
-                    &job.pcm[start..end],
-                    &mut run,
-                    &job.cancel,
-                    &mut stages,
-                    place,
-                );
-                // Discriminated on the ERROR VARIANT rather than on
-                // `was_aborted`/`was_truncated`. Those report "the most
-                // recent run", and `run` has early returns that never reach
-                // native at all - an interior NUL in the language string, an
-                // oversized buffer, a busy session - on which the flags still
-                // hold the PREVIOUS job's value. Per-error state cannot go
-                // stale.
-                let action = window_action(outcome, state.has_prior_text());
-                if !state.apply(action, window, window_start_ms, window_end_ms) {
-                    break;
-                }
-            }
+            transcribe_windows(
+                &job.pcm,
+                job.start_ms,
+                job.window_base,
+                job.take_id,
+                &mut run,
+                &job.cancel,
+                &mut stages,
+                &mut state,
+            );
         }
         let TakeState {
             asr_parts,
@@ -2456,6 +2496,28 @@ mod tests_engine {
             "the getter must carry the configured floor, got {}",
             engine.silence_floor()
         );
+    }
+
+    /// A direct submit queues one job stamped with a nonzero take id and
+    /// placed at the take's beginning, window zero.
+    #[test]
+    fn a_direct_submit_job_carries_a_nonzero_take_stamp_and_zero_place() {
+        let (_dir, engine) = engine_without_weights();
+        let submitted = engine.install_test_jobs();
+        let ticket = engine
+            .transcribe(Samples::new(loud(1), SAMPLE_RATE, 1))
+            .expect("a mono 16 kHz source is accepted");
+        let job =
+            submitted.recv_timeout(Duration::from_secs(5)).expect("the direct job was queued");
+        assert!(
+            matches!(job.take_id, Some(id) if id != 0),
+            "a direct job carries a nonzero take stamp, got {:?}",
+            job.take_id
+        );
+        assert_eq!(job.start_ms, 0, "a direct job starts at the take's beginning");
+        assert_eq!(job.window_base, 0, "a direct job's first window is window zero");
+        assert!(job.prejoined.is_none(), "a direct job recognizes its audio");
+        drop(ticket);
     }
 
     /// Cancelling a ticket must never wedge its own answer. With no
@@ -4653,6 +4715,64 @@ mod tests_window_outcomes {
             field(nested, "split_ms"),
             Some("72000"),
             "the nested split is take-relative too"
+        );
+    }
+
+    /// A job placed mid-take keeps its window indices and start offsets
+    /// take-relative: warnings name windows 3 and 4 from a base of 3,
+    /// their starts are 30 s plus each window offset, and the
+    /// WindowRecords carry the same take-relative spans.
+    #[test]
+    fn worker_window_place_arithmetic_is_take_relative() {
+        let sec = SAMPLE_RATE as usize;
+        let mut pcm = vec![0.5; 62 * sec];
+        pcm[40 * sec..40 * sec + ENERGY_FRAME].fill(0.0);
+        let mut calls = 0;
+        let mut run = |_: &[f32]| {
+            calls += 1;
+            let text = if calls == 1 || calls == 4 { loop_text() } else { "clean.".to_owned() };
+            Ok(words(&text))
+        };
+        let cancel = CancelToken::new();
+        let mut stages = Stages::default();
+        let mut state = TakeState::new(false);
+        let ((), events) = capture(|| {
+            transcribe_windows(
+                &pcm,
+                30_000,
+                3,
+                Some(77),
+                &mut run,
+                &cancel,
+                &mut stages,
+                &mut state,
+            );
+        });
+        let splits: Vec<_> = loop_warnings(&events)
+            .into_iter()
+            .filter(|fields| field(fields, "action") == Some("split"))
+            .collect();
+        assert_eq!(splits.len(), 2, "both windows looped and split once");
+        assert_eq!(field(splits[0], "take"), Some("77"));
+        assert_eq!(field(splits[0], "window"), Some("3"), "the first window keeps its base index");
+        assert_eq!(field(splits[0], "window_start_ms"), Some("30000"));
+        assert_eq!(field(splits[0], "piece_start_ms"), Some("30000"));
+        assert_eq!(field(splits[0], "piece_end_ms"), Some("70000"));
+        assert_eq!(field(splits[1], "take"), Some("77"));
+        assert_eq!(
+            field(splits[1], "window"),
+            Some("4"),
+            "the second window increments the base index"
+        );
+        assert_eq!(field(splits[1], "window_start_ms"), Some("70000"));
+        assert_eq!(field(splits[1], "piece_start_ms"), Some("70000"));
+        assert_eq!(field(splits[1], "piece_end_ms"), Some("92000"));
+        let spans: Vec<_> =
+            state.window_records.iter().map(|record| (record.start_ms, record.end_ms)).collect();
+        assert_eq!(
+            spans,
+            vec![(30_000, 70_000), (70_000, 92_000)],
+            "WindowRecord spans are take-relative"
         );
     }
 
