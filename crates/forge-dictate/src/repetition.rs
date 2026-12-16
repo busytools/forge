@@ -9,6 +9,8 @@
 //! collapse it to its first copy, and report its evidence so the engine can
 //! retry that window in smaller pieces before accepting the collapse.
 
+use std::borrow::Cow;
+
 /// Total words in the repeated span a multi-word loop needs.
 const MIN_REPEATED_WORDS: usize = 24;
 /// Fewest copies a multi-word loop needs, whatever its span.
@@ -33,9 +35,15 @@ pub(crate) struct Collapse {
 
 #[derive(Debug)]
 struct Token {
+    start: usize,
     end: usize,
     sentence_end: bool,
-    key: String,
+}
+
+#[derive(Clone, Copy)]
+enum TokenMode {
+    Words,
+    Chars,
 }
 
 #[derive(Debug)]
@@ -50,36 +58,47 @@ struct LoopSpan {
 /// when the text has none. Passes repeat until no qualifying loop remains;
 /// each splice strictly shortens the text, so the scan terminates.
 pub(crate) fn collapse_loops(text: &str) -> Option<Collapse> {
-    let mut current = text.to_owned();
+    let mut current = Cow::Borrowed(text);
     let mut evidence: Option<(usize, usize)> = None;
     loop {
-        let tokens = tokenize(&current);
-        let span = if let Some(span) = find_loop(&tokens) {
-            Some(span)
-        } else if contains_cjk(&current) {
-            let chars = tokenize_chars(&current);
-            find_loop(&chars)
-        } else {
-            None
+        let span = {
+            let words = tokenize(current.as_ref());
+            if let Some(span) = find_loop(current.as_ref(), &words, TokenMode::Words) {
+                Some(span)
+            } else if contains_cjk(current.as_ref()) {
+                let chars = tokenize_chars(current.as_ref());
+                find_loop(current.as_ref(), &chars, TokenMode::Chars)
+            } else {
+                None
+            }
         };
         let Some(span) = span else { break };
         evidence = Some((span.block_words, span.copies));
-        current = splice(&current, &span);
+        current = Cow::Owned(splice(current.as_ref(), &span));
     }
-    evidence.map(|(block_words, copies)| Collapse { text: current, block_words, copies })
+    evidence.map(|(block_words, copies)| Collapse {
+        text: current.into_owned(),
+        block_words,
+        copies,
+    })
 }
 
-fn find_loop(tokens: &[Token]) -> Option<LoopSpan> {
+fn find_loop(text: &str, tokens: &[Token], mode: TokenMode) -> Option<LoopSpan> {
     for start in 0..tokens.len() {
         let max_block = MAX_BLOCK_WORDS.min((tokens.len() - start) / 2);
         for block in 1..=max_block {
             let first = &tokens[start..start + block];
-            if !same_block(first, &tokens[start + block..start + 2 * block]) {
+            if !same_block(text, mode, first, &tokens[start + block..start + 2 * block]) {
                 continue;
             }
             let mut copies = 2;
             while start + (copies + 1) * block <= tokens.len()
-                && same_block(first, &tokens[start + copies * block..start + (copies + 1) * block])
+                && same_block(
+                    text,
+                    mode,
+                    first,
+                    &tokens[start + copies * block..start + (copies + 1) * block],
+                )
             {
                 copies += 1;
             }
@@ -88,12 +107,17 @@ fn find_loop(tokens: &[Token]) -> Option<LoopSpan> {
             }
             let mut region_start = start;
             while region_start > 0
-                && tokens[region_start - 1].key == tokens[region_start - 1 + block].key
+                && same_token(
+                    text,
+                    mode,
+                    &tokens[region_start - 1],
+                    &tokens[region_start - 1 + block],
+                )
             {
                 region_start -= 1;
             }
             let canonical = canonical_phase(tokens, region_start, block);
-            if let Some(span) = recount_from(tokens, canonical, block) {
+            if let Some(span) = recount_from(text, mode, tokens, canonical, block) {
                 return Some(span);
             }
         }
@@ -114,17 +138,28 @@ fn canonical_phase(tokens: &[Token], region_start: usize, block: usize) -> usize
 
 /// Copies and trailing partial counted from the anchored phase; the run only
 /// qualifies when the anchored copy count clears [`is_loop`].
-fn recount_from(tokens: &[Token], start: usize, block: usize) -> Option<LoopSpan> {
+fn recount_from(
+    text: &str,
+    mode: TokenMode,
+    tokens: &[Token],
+    start: usize,
+    block: usize,
+) -> Option<LoopSpan> {
     if start + 2 * block > tokens.len() {
         return None;
     }
     let first = &tokens[start..start + block];
-    if !same_block(first, &tokens[start + block..start + 2 * block]) {
+    if !same_block(text, mode, first, &tokens[start + block..start + 2 * block]) {
         return None;
     }
     let mut copies = 2;
     while start + (copies + 1) * block <= tokens.len()
-        && same_block(first, &tokens[start + copies * block..start + (copies + 1) * block])
+        && same_block(
+            text,
+            mode,
+            first,
+            &tokens[start + copies * block..start + (copies + 1) * block],
+        )
     {
         copies += 1;
     }
@@ -134,7 +169,7 @@ fn recount_from(tokens: &[Token], start: usize, block: usize) -> Option<LoopSpan
     let mut partial = 0;
     while partial < block
         && start + copies * block + partial < tokens.len()
-        && first[partial].key == tokens[start + copies * block + partial].key
+        && same_token(text, mode, &first[partial], &tokens[start + copies * block + partial])
     {
         partial += 1;
     }
@@ -149,8 +184,25 @@ fn recount_from(tokens: &[Token], start: usize, block: usize) -> Option<LoopSpan
     })
 }
 
-fn same_block(a: &[Token], b: &[Token]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(left, right)| left.key == right.key)
+fn same_block(text: &str, mode: TokenMode, a: &[Token], b: &[Token]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(left, right)| same_token(text, mode, left, right))
+}
+
+fn same_token(text: &str, mode: TokenMode, left: &Token, right: &Token) -> bool {
+    let left_raw = &text[left.start..left.end];
+    let right_raw = &text[right.start..right.end];
+    match mode {
+        TokenMode::Words => normalized_word(left_raw).eq(normalized_word(right_raw)),
+        TokenMode::Chars => normalized_char(left_raw).eq(normalized_char(right_raw)),
+    }
+}
+
+fn normalized_word(raw: &str) -> impl Iterator<Item = char> + '_ {
+    raw.chars().filter(|ch| ch.is_alphanumeric()).flat_map(char::to_lowercase)
+}
+
+fn normalized_char(raw: &str) -> impl Iterator<Item = char> + '_ {
+    raw.chars().flat_map(char::to_lowercase)
 }
 
 fn is_loop(block_words: usize, copies: usize) -> bool {
@@ -174,7 +226,7 @@ fn splice(text: &str, span: &LoopSpan) -> String {
 }
 
 fn tokenize(text: &str) -> Vec<Token> {
-    let mut tokens = Vec::new();
+    let mut tokens = Vec::with_capacity(text.split_whitespace().count());
     let mut start: Option<usize> = None;
     for (index, ch) in text.char_indices() {
         if ch.is_whitespace() {
@@ -193,10 +245,8 @@ fn tokenize(text: &str) -> Vec<Token> {
 
 fn push_token(text: &str, start: usize, end: usize, out: &mut Vec<Token>) {
     let raw = &text[start..end];
-    let key: String =
-        raw.chars().filter(|ch| ch.is_alphanumeric()).flat_map(char::to_lowercase).collect();
-    if !key.is_empty() {
-        out.push(Token { end, sentence_end: ends_sentence(raw), key });
+    if raw.chars().any(char::is_alphanumeric) {
+        out.push(Token { start, end, sentence_end: ends_sentence(raw) });
     }
 }
 
@@ -211,14 +261,13 @@ fn contains_cjk(text: &str) -> bool {
 /// Tokenize at non-whitespace character boundaries. Each character is its own
 /// token, punctuation included, so collapsing preserves what it repeated.
 fn tokenize_chars(text: &str) -> Vec<Token> {
-    let mut tokens = Vec::new();
+    let mut tokens = Vec::with_capacity(text.chars().filter(|ch| !ch.is_whitespace()).count());
     for (index, ch) in text.char_indices() {
         if ch.is_whitespace() {
             continue;
         }
         let end = index + ch.len_utf8();
-        let key: String = ch.to_lowercase().collect();
-        tokens.push(Token { end, sentence_end: ends_sentence(&text[index..end]), key });
+        tokens.push(Token { start: index, end, sentence_end: ends_sentence(&text[index..end]) });
     }
     tokens
 }
@@ -406,6 +455,12 @@ mod tests {
     fn clean_japanese_sentences_survive() {
         assert_eq!(collapse_loops("これはテストです。"), None);
         assert_eq!(collapse_loops("今日はいい天気ですね。明日も散歩に行きます。"), None);
+    }
+
+    #[test]
+    fn unicode_lowercase_expansion_distinguishes_its_letters() {
+        // 'İ' lowercases to "i\u{307}", which must not equal plain "i".
+        assert_eq!(collapse_loops("İ i i i i i i i"), None);
     }
 
     #[test]
