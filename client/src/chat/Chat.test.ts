@@ -3326,13 +3326,15 @@ describe('the held conversation working set', () => {
     }) as unknown as { show: (i: number) => void };
     app = walk;
     flushSync();
+    expect(drawn(), 'seat 0 draws before the walk').toContain('seed-0a');
+    places.keep(key0, null, { key: 't-old:u-old-row#0', into: 10 });
     for (let i = 1; i < seats.length; i += 1) {
       walk.show(i);
       flushSync();
       await painted();
     }
 
-    places.keep(key0, null, { key: 't-old:u-old-row#0', into: 10 });
+    expect(places.of(key0), 'eviction keeps the saved place').toBeDefined();
     walk.show(0);
     flushSync();
     await painted();
