@@ -1397,6 +1397,10 @@ fn recover_looped(
             "recovered pieces joined into a repetition loop; repeats collapsed and take marked truncated"
         );
     }
+    if text.trim().is_empty() && !collapsed.trim().is_empty() {
+        text = collapsed;
+        truncated = true;
+    }
     if truncated {
         match error {
             Some(error) => PieceOutcome::TruncatedWithError { text, error },
@@ -4791,6 +4795,33 @@ mod tests_window_outcomes {
         for (name, value) in fields {
             assert!(!value.contains("alpha"), "field {name} must not leak transcript words");
         }
+    }
+
+    /// Both recovered pieces coming back empty or whitespace must not
+    /// drop the collapsed window text: the take keeps it and stays
+    /// marked truncated.
+    #[test]
+    fn a_split_recovery_whose_pieces_are_empty_keeps_the_collapsed_text() {
+        let pcm = pcm_with_dip(24, 12);
+        let mut calls = 0;
+        let mut run = |_: &[f32]| {
+            calls += 1;
+            let text = match calls {
+                1 => loop_text(),
+                2 => String::new(),
+                _ => "   ".to_owned(),
+            };
+            Ok(words(&text))
+        };
+        let cancel = CancelToken::new();
+        let mut stages = Stages::default();
+        let outcome = transcribe_piece(&pcm, &mut run, &cancel, &mut stages, place_for(&pcm));
+        assert_eq!(calls, 3, "one looped window plus two empty pieces");
+        assert_eq!(
+            outcome,
+            PieceOutcome::Truncated("alpha beta gamma delta epsilon zeta eta theta.".to_owned()),
+            "empty recovered pieces keep the collapsed window text and mark the take truncated"
+        );
     }
 
     /// A window that fails after earlier windows produced words must not
