@@ -461,6 +461,31 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_with_differing_attached_punctuation_keeps_the_first_copy_exactly() {
+        let text = "alpha beta gamma delta epsilon zeta eta theta. alpha beta gamma delta epsilon zeta eta theta, alpha beta gamma delta epsilon zeta eta theta? alpha beta gamma delta epsilon zeta eta theta.";
+        let collapsed = collapse_loops(text).expect("differing punctuation must not hide a loop");
+        assert_eq!(
+            collapsed.text, "alpha beta gamma delta epsilon zeta eta theta.",
+            "the first copy's exact bytes are kept"
+        );
+        assert_eq!((collapsed.block_words, collapsed.copies), (8, 4));
+    }
+
+    #[test]
+    fn punctuation_only_tokens_are_not_loop_tokens() {
+        assert_eq!(
+            collapse_loops("-- -- -- -- -- -- -- --"),
+            None,
+            "punctuation-only tokens do not tokenize"
+        );
+        let text = ["alpha --"; 8].join(" ");
+        let collapsed =
+            collapse_loops(&text).expect("eight one-word copies separated by punctuation collapse");
+        assert_eq!(collapsed.text, "alpha --");
+        assert_eq!((collapsed.block_words, collapsed.copies), (1, 8));
+    }
+
+    #[test]
     fn a_trailing_fragment_below_the_partial_bar_is_kept() {
         let block = "alpha beta gamma delta epsilon zeta eta theta.";
         let text = format!("{} alpha beta", [block; 4].join(" "));
