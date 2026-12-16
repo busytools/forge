@@ -222,7 +222,9 @@ fn splice(text: &str, span: &LoopSpan) -> String {
         }
         out.push_str(rest);
     }
-    out.trim_end().to_owned()
+    let len = out.trim_end().len();
+    out.truncate(len);
+    out
 }
 
 fn tokenize(text: &str) -> Vec<Token> {

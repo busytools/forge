@@ -1224,8 +1224,11 @@ fn transcribe_piece(
         },
         Err(transcribe_cpp::Error::Aborted { .. }) => PieceOutcome::Cancelled,
         Err(transcribe_cpp::Error::OutputRepetition { partial: Some(partial), .. }) => {
-            let collapsed = crate::repetition::collapse_loops(&partial.text)
-                .map_or_else(|| partial.text.clone(), |loop_| loop_.text);
+            let transcribe_cpp::Transcript { text, .. } = *partial;
+            let collapsed = match crate::repetition::collapse_loops(&text) {
+                Some(loop_) => loop_.text,
+                None => text,
+            };
             recover_looped(pcm, collapsed, &mut *run, cancel, stages, take)
         }
         Err(transcribe_cpp::Error::OutputTruncated { partial: Some(partial), .. }) => {
