@@ -808,4 +808,27 @@ mod tests {
         assert_eq!(collapsed.text, "ㅏㅑㅓ");
         assert_eq!((collapsed.block_words, collapsed.copies), (3, 8));
     }
+
+    #[test]
+    fn a_twelve_word_block_keeps_a_five_word_partial_and_drops_a_six_word_partial() {
+        let block = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu.";
+        let kept = format!("{} alpha beta gamma delta epsilon", [block; 3].join(" "));
+        let collapsed = collapse_loops(&kept).expect("the three-copy loop must be detected");
+        assert_eq!(collapsed.text, format!("{block} alpha beta gamma delta epsilon"));
+        assert_eq!((collapsed.block_words, collapsed.copies), (12, 3));
+
+        let dropped = format!("{} alpha beta gamma delta epsilon zeta", [block; 3].join(" "));
+        let collapsed = collapse_loops(&dropped).expect("the three-copy loop must be detected");
+        assert_eq!(collapsed.text, block);
+        assert_eq!((collapsed.block_words, collapsed.copies), (12, 3));
+    }
+
+    #[test]
+    fn a_six_word_block_keeps_a_three_word_partial() {
+        let block = "one two three four five six.";
+        let text = format!("{} one two three", [block; 4].join(" "));
+        let collapsed = collapse_loops(&text).expect("the four-copy loop must be detected");
+        assert_eq!(collapsed.text, format!("{block} one two three"));
+        assert_eq!((collapsed.block_words, collapsed.copies), (6, 4));
+    }
 }
