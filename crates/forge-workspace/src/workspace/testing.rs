@@ -1290,9 +1290,15 @@ impl Workspace {
                         reason: "test".to_owned(),
                         terminal: 1,
                     };
-                    self.terminal_handoffs
-                        .lock()
-                        .insert(handoff.id, (slot.clone(), handoff, sender));
+                    self.terminal_handoffs.lock().insert(
+                        handoff.id,
+                        crate::workspace::ParkedTerminalHandOff {
+                            owner: slot.clone(),
+                            handoff,
+                            sender,
+                            seat_path: None,
+                        },
+                    );
                     self.note_ask(slot);
                 }
             }

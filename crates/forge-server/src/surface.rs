@@ -112,7 +112,7 @@ impl ViewSurface {
     /// the person's door on a seat no agent has touched.
     ///
     /// **The lookup and the open run on a blocking task**: opening a seat's
-    /// terminal creates its sudo-clear FIFOs and PTY, which waits on the
+    /// terminal creates the terminal and its shell shim, which waits on the
     /// filesystem, so no runtime worker runs the spawn.
     pub async fn terminal_attach_or_open(
         &self,
