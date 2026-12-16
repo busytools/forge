@@ -887,8 +887,10 @@ pub struct Capture {
     engine: Arc<Engine>,
     recording: Arc<crate::capture::Recording>,
     max_capture: Duration,
-    /// The take's stamp, minted once at take start: every segment warning,
-    /// the diagnostics record and the host's lifecycle logs name it.
+    /// The take's requested stamp, minted once at take start: every segment
+    /// warning, the diagnostics claim and the host's lifecycle logs name
+    /// it; the claimed directory may advance one millisecond when that name
+    /// is already taken (#3294).
     take_id: u128,
     /// The take's segmenter. Taken by `finish`, which hands it to the
     /// ticket; joined by `Drop` on the abandon path.
@@ -942,7 +944,10 @@ impl Capture {
 
     /// The take's stamp, minted once at take start. Crate-private: a
     /// host's lifecycle logs name it so a take's lines join its
-    /// diagnostics record and loop warnings.
+    /// diagnostics record and loop warnings. It is the requested stamp;
+    /// the diagnostics claim may advance one millisecond when that name
+    /// is already taken (#3294), so the claimed directory can differ from
+    /// the logged stamp in that case.
     pub(crate) fn take_id(&self) -> u128 {
         self.take_id
     }

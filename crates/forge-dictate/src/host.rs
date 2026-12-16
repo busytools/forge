@@ -2919,9 +2919,11 @@ mod dictate_lifecycle_tests {
         assert_eq!(dictate.runtime.lock().stop_pending, None);
     }
 
-    /// The take stamp a host's lifecycle logs name is the same stamp its
-    /// diagnostics directory carries, so the log and the record join on
-    /// one number.
+    /// The take stamp a host's lifecycle logs name is the same requested
+    /// stamp its diagnostics claim names, so the log and the record join
+    /// on one number. The claimed directory may advance one millisecond
+    /// when that name is already taken (#3294); this fresh store has no
+    /// collision, so the directory carries the stamp itself.
     #[tokio::test]
     async fn a_lifecycle_log_names_the_takes_diagnostics_stamp() {
         use tracing_subscriber::layer::SubscriberExt as _;
