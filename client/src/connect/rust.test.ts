@@ -1031,9 +1031,10 @@ describe('a command whose outcome rides the subscription', () => {
     );
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    expect(takeJournal(connection, key)).toEqual([
-      { notice: { severity: 'warning', text: NOT_SENT } },
-    ]);
+    expect(takeJournal(connection, key)).toEqual({
+      frames: [{ notice: { severity: 'warning', text: NOT_SENT } }],
+      carry: undefined,
+    });
   });
 
   it('journals a rejected crossing refusal only when the seat journal is open', async () => {
@@ -1048,16 +1049,20 @@ describe('a command whose outcome rides the subscription', () => {
       'the socket is closed',
     );
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(takeJournal(connection, key), 'no journal was open for the seat').toEqual([]);
+    expect(takeJournal(connection, key), 'no journal was open for the seat').toEqual({
+      frames: [],
+      carry: undefined,
+    });
 
     openJournal(connection, key);
     await expect(connection.dispatch({ cancel: { key: slot } }, slot)).rejects.toThrow(
       'the socket is closed',
     );
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(takeJournal(connection, key), 'the open journal takes the refusal notice').toEqual([
-      { notice: { severity: 'warning', text: NOT_SENT } },
-    ]);
+    expect(takeJournal(connection, key), 'the open journal takes the refusal notice').toEqual({
+      frames: [{ notice: { severity: 'warning', text: NOT_SENT } }],
+      carry: undefined,
+    });
   });
 
   it('journals no rejected crossing refusal for a prompt_under whose row carries it', async () => {
@@ -1089,7 +1094,10 @@ describe('a command whose outcome rides the subscription', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(lines, 'the prompt row carries its own refusal').toHaveLength(0);
-    expect(takeJournal(connection, key), 'and no notice is journaled beside it').toEqual([]);
+    expect(takeJournal(connection, key), 'and no notice is journaled beside it').toEqual({
+      frames: [],
+      carry: undefined,
+    });
     stop();
   });
 
@@ -1224,10 +1232,10 @@ describe('the commands that answer through a reply', () => {
       'the socket is not open',
     );
 
-    expect(takeJournal(connection, key)).toEqual([
-      queued,
-      { notice: { severity: 'warning', text: NOT_SENT } },
-    ]);
+    expect(takeJournal(connection, key)).toEqual({
+      frames: [queued, { notice: { severity: 'warning', text: NOT_SENT } }],
+      carry: undefined,
+    });
   });
 
   it('journals a closed dispatch refusal only while the seat journal is open', async () => {
@@ -1237,15 +1245,19 @@ describe('the commands that answer through a reply', () => {
     expect(() => connection.dispatch({ cancel: { key: slot } }, slot)).toThrow(
       'the socket is not open',
     );
-    expect(takeJournal(connection, key), 'no journal was open for the seat').toEqual([]);
+    expect(takeJournal(connection, key), 'no journal was open for the seat').toEqual({
+      frames: [],
+      carry: undefined,
+    });
 
     openJournal(connection, key);
     expect(() => connection.dispatch({ cancel: { key: slot } }, slot)).toThrow(
       'the socket is not open',
     );
-    expect(takeJournal(connection, key), 'the open journal takes the refusal notice').toEqual([
-      { notice: { severity: 'warning', text: NOT_SENT } },
-    ]);
+    expect(takeJournal(connection, key), 'the open journal takes the refusal notice').toEqual({
+      frames: [{ notice: { severity: 'warning', text: NOT_SENT } }],
+      carry: undefined,
+    });
   });
 
   it('draws no closed dispatch refusal line for a prompt_under', async () => {
@@ -1272,7 +1284,10 @@ describe('the commands that answer through a reply', () => {
     ).toThrow('the socket is not open');
 
     expect(lines, 'the prompt row carries its own refusal').toHaveLength(0);
-    expect(takeJournal(connection, key), 'and no notice is journaled beside it').toEqual([]);
+    expect(takeJournal(connection, key), 'and no notice is journaled beside it').toEqual({
+      frames: [],
+      carry: undefined,
+    });
     stop();
   });
 });

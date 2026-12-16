@@ -1,5 +1,6 @@
 /**
- * The live-only chat frames an evicted seat's stopped Chat missed.
+ * The live-only chat frames an evicted seat's stopped Chat missed, and the
+ * live-only state it carried out of its held conversation.
  *
  * A seat's Chat stops once the seat leaves the held working set
  * (`chat/conversations.ts`), and the seat's store keeps only what its two
@@ -8,6 +9,10 @@
  * own: one is open only for an evicted seat, takes that seat's live-only
  * frames until its return drains it, and its lifetime ends with the seat.
  *
+ * The journal also holds the carry a Chat snapshots at eviction: queue holds
+ * and client-only rows the store dropped before the eviction, which the fresh
+ * Chat applies after its seed page.
+ *
  * Keyed by the connection because the frames belong to the socket that routed
  * them: a reconnect keeps the same connection object and its journal survives
  * the reconnect's whole reads, while a new connection starts its own.
@@ -15,10 +20,48 @@
 
 import { slotOf, subjectKey, type SessionUpdate } from './protocol';
 import { report } from './report';
-import { REPLACES, variantOf } from './session/apply';
+import { variantOf } from './session/apply';
+
+/** One waiting prompt hold as it crossed eviction. */
+export interface CarriedWaiting {
+  uuid: string;
+  since: number;
+  text: string;
+  source: string | null;
+  mine: boolean;
+}
+
+/** The live-only state a stopped Chat carried out of its held conversation. */
+export interface EvictedCarry {
+  /** Queue holds still waiting for their prompt to start. */
+  waiting: CarriedWaiting[];
+  /** Forged rows waiting for their prompt to start, by prompt id. */
+  drained: Array<{ uuid: string; message: unknown }>;
+  /** Prompt ids the drain drew plainly, whose frame may still arrive. */
+  plainDrawn: string[];
+  /** Turn keys the drain emptied, by the prompt id that emptied them. */
+  emptied: Array<{ uuid: string; key: string }>;
+  /** Frames that arrived with no turn to join. */
+  unturned: unknown[];
+  /** Client-only rows held in the turns, oldest first. */
+  rows: unknown[];
+}
+
+/** One seat's open journal: its frames and the carry taken at eviction. */
+interface Journal {
+  frames: SessionUpdate[];
+  carry: EvictedCarry | undefined;
+  overflowReported: boolean;
+}
+
+/** What a drained journal answers with. */
+export interface TakenJournal {
+  frames: SessionUpdate[];
+  carry: EvictedCarry | undefined;
+}
 
 /** Open journals, keyed by connection and then by seat. */
-const JOURNALS = new WeakMap<object, Map<string, SessionUpdate[]>>();
+const JOURNALS = new WeakMap<object, Map<string, Journal>>();
 
 /**
  * How many frames one seat's journal keeps before its oldest are dropped.
@@ -47,7 +90,14 @@ const JOURNALED: readonly string[] = [
   'set_model_failed',
 ];
 
-function journals(connection: object): Map<string, SessionUpdate[]> {
+/** The queue-hold variants a fresh process drops, as a live Chat clears them. */
+const QUEUE_HOLD: readonly string[] = [
+  'prompt_queued',
+  'prompt_lifecycle',
+  'prompt_cancel_resolved',
+];
+
+function journals(connection: object): Map<string, Journal> {
   let entries = JOURNALS.get(connection);
   if (entries === undefined) {
     entries = new Map();
@@ -56,9 +106,24 @@ function journals(connection: object): Map<string, SessionUpdate[]> {
   return entries;
 }
 
-/** Open, or reset to, an empty journal for the seat. */
-export function openJournal(connection: object, seatKey: string): void {
-  journals(connection).set(seatKey, []);
+/**
+ * Open, or reset to, a journal for the seat.
+ *
+ * `carry` is the state the stopped Chat snapshotted at eviction, and `frames`
+ * are frames still waiting from an earlier journal drained before its return
+ * loaded. Both default to none.
+ */
+export function openJournal(
+  connection: object,
+  seatKey: string,
+  carry?: EvictedCarry,
+  frames: SessionUpdate[] = [],
+): void {
+  journals(connection).set(seatKey, {
+    frames: [...frames],
+    carry,
+    overflowReported: false,
+  });
 }
 
 /** Drop the seat's journal entirely: its lifetime ended, rather than its Chat stopping. */
@@ -78,14 +143,18 @@ function callIdOf(update: SessionUpdate): string | null {
 function append(
   connection: object,
   seatKey: string,
-  frames: SessionUpdate[],
+  journal: Journal,
   update: SessionUpdate,
 ): void {
-  frames.push(update);
-  const over = frames.length - JOURNAL_CAP;
+  journal.frames.push(update);
+  const over = journal.frames.length - JOURNAL_CAP;
   if (over <= 0) return;
-  frames.splice(0, over);
+  journal.frames.splice(0, over);
   DROPPED.set(connection, (DROPPED.get(connection) ?? 0) + over);
+  // One report per journal episode: a keyless status broadcast would
+  // otherwise report once per frame per evicted seat.
+  if (journal.overflowReported) return;
+  journal.overflowReported = true;
   report('an eviction journal dropped its oldest frames at its cap', {
     seat: seatKey,
     dropped: over,
@@ -96,43 +165,70 @@ function append(
  * Journal one routed update for the seats it belongs to.
  *
  * Slotted live-only facets go to that seat's open journal only; a keyless
- * `service_status` goes to every open journal, as every live Chat draws it;
- * and an occupant replacement empties that seat's journal while keeping it
- * open for the new occupant's frames. Everything else is page-restorable or
- * not conversation, so it is not journaled.
+ * `service_status` goes to every open journal, as every live Chat draws it.
+ * Everything else is page-restorable or not conversation, so it is not
+ * journaled.
+ *
+ * A `session_replaced` is a whole new conversation, so its journal starts
+ * empty. A `connected` is a fresh process over the same conversation, which
+ * drops the pending queue holds as a live Chat does and keeps the rest; a
+ * `spawning` has no chat arm and leaves the journal alone.
  */
 export function journalUpdate(connection: object, update: SessionUpdate): void {
   const entries = JOURNALS.get(connection);
   if (entries === undefined || entries.size === 0) return;
   const [variant] = variantOf(update);
   if (variant === null) return;
-  if (REPLACES.includes(variant)) {
+  if (variant === 'session_replaced') {
     const slot = slotOf(update);
     if (slot === null) return;
     const key = subjectKey({ session: slot });
-    if (entries.has(key)) entries.set(key, []);
+    if (entries.has(key)) {
+      entries.set(key, { frames: [], carry: undefined, overflowReported: false });
+    }
     return;
   }
+  if (variant === 'connected') {
+    const slot = slotOf(update);
+    if (slot === null) return;
+    const key = subjectKey({ session: slot });
+    const journal = entries.get(key);
+    if (journal === undefined) return;
+    journal.frames = journal.frames.filter(
+      (frame) => !QUEUE_HOLD.includes(variantOf(frame)[0] ?? ''),
+    );
+    if (journal.carry !== undefined) {
+      journal.carry = {
+        ...journal.carry,
+        waiting: [],
+        drained: [],
+        emptied: [],
+        plainDrawn: [],
+      };
+    }
+    return;
+  }
+  if (variant === 'spawning') return;
   if (!JOURNALED.includes(variant)) return;
   if (variant === 'service_status') {
-    for (const [key, frames] of entries) append(connection, key, frames, update);
+    for (const [key, journal] of entries) append(connection, key, journal, update);
     return;
   }
   const slot = slotOf(update);
   if (slot === null) return;
   const key = subjectKey({ session: slot });
-  const frames = entries.get(key);
-  if (frames === undefined) return;
+  const journal = entries.get(key);
+  if (journal === undefined) return;
   if (variant === 'call_output') {
     const callId = callIdOf(update);
     if (callId !== null) {
-      for (let at = frames.length - 1; at >= 0; at -= 1) {
-        const waiting = frames[at];
-        if (waiting !== undefined && callIdOf(waiting) === callId) frames.splice(at, 1);
+      for (let at = journal.frames.length - 1; at >= 0; at -= 1) {
+        const waiting = journal.frames[at];
+        if (waiting !== undefined && callIdOf(waiting) === callId) journal.frames.splice(at, 1);
       }
     }
   }
-  append(connection, key, frames, update);
+  append(connection, key, journal, update);
 }
 
 /**
@@ -142,18 +238,32 @@ export function journalUpdate(connection: object, update: SessionUpdate): void {
  * copy is what a conversation rebuilt after eviction replays on return.
  */
 export function journalRefusal(connection: object, seatKey: string, text: string): void {
-  const frames = JOURNALS.get(connection)?.get(seatKey);
-  if (frames === undefined) return;
-  append(connection, seatKey, frames, { notice: { severity: 'warning', text } });
+  const journal = JOURNALS.get(connection)?.get(seatKey);
+  if (journal === undefined) return;
+  append(connection, seatKey, journal, { notice: { severity: 'warning', text } });
 }
 
-/** The seat's journaled frames, drained once; empty for a seat without one. */
-export function takeJournal(connection: object, seatKey: string): SessionUpdate[] {
+/** The seat's journal, drained once; empty for a seat without one. */
+export function takeJournal(connection: object, seatKey: string): TakenJournal {
   const entries = JOURNALS.get(connection);
-  const frames = entries?.get(seatKey);
-  if (entries === undefined || frames === undefined) return [];
+  const journal = entries?.get(seatKey);
+  if (entries === undefined || journal === undefined) return { frames: [], carry: undefined };
   entries.delete(seatKey);
-  return [...frames];
+  return {
+    frames: [...journal.frames],
+    carry:
+      journal.carry === undefined
+        ? undefined
+        : {
+            ...journal.carry,
+            waiting: journal.carry.waiting.map((entry) => ({ ...entry })),
+            drained: [...journal.carry.drained],
+            plainDrawn: [...journal.carry.plainDrawn],
+            emptied: [...journal.carry.emptied],
+            unturned: [...journal.carry.unturned],
+            rows: [...journal.carry.rows],
+          },
+  };
 }
 
 /** How many frames a connection's journals dropped at the cap. */

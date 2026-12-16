@@ -980,11 +980,10 @@ describe('the connection', () => {
       'the socket is not open',
     );
 
-    expect(takeJournal(conn, key)).toEqual([
-      queued,
-      status,
-      { notice: { severity: 'warning', text: NOT_SENT } },
-    ]);
+    expect(takeJournal(conn, key)).toEqual({
+      frames: [queued, status, { notice: { severity: 'warning', text: NOT_SENT } }],
+      carry: undefined,
+    });
   });
 
   it('journals a closed dispatch refusal only while the seat journal is open', async () => {
@@ -995,7 +994,10 @@ describe('the connection', () => {
     openJournal(conn, key);
     await expect(conn.dispatch({ cancel: { key: ORCHESTRATOR } })).resolves.toBeNull();
     await until(() => commands(server.received).length === 1, 'the command to cross');
-    expect(takeJournal(conn, key), 'an open socket journals no refusal').toEqual([]);
+    expect(takeJournal(conn, key), 'an open socket journals no refusal').toEqual({
+      frames: [],
+      carry: undefined,
+    });
 
     // The closed socket's refused dispatch leaves the NOT_SENT notice.
     openJournal(conn, key);
@@ -1003,7 +1005,10 @@ describe('the connection', () => {
     expect(() => conn.dispatch({ cancel: { key: ORCHESTRATOR } }, ORCHESTRATOR)).toThrow(
       'the socket is not open',
     );
-    expect(takeJournal(conn, key)).toEqual([{ notice: { severity: 'warning', text: NOT_SENT } }]);
+    expect(takeJournal(conn, key)).toEqual({
+      frames: [{ notice: { severity: 'warning', text: NOT_SENT } }],
+      carry: undefined,
+    });
   });
 
   it('adds no journal notice for a closed dispatch when the seat has no journal', async () => {
@@ -1020,7 +1025,10 @@ describe('the connection', () => {
     );
     off();
 
-    expect(takeJournal(conn, key), 'no journal was opened for the seat').toEqual([]);
+    expect(takeJournal(conn, key), 'no journal was opened for the seat').toEqual({
+      frames: [],
+      carry: undefined,
+    });
     expect(store.updates(), 'no store update was pushed').toEqual([]);
     expect(routed.filter((update) => update.includes(NOT_SENT))).toEqual([]);
   });

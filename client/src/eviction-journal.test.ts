@@ -8,6 +8,7 @@ import {
   journalUpdate,
   openJournal,
   takeJournal,
+  type EvictedCarry,
 } from './eviction-journal';
 import { subjectKey, type SessionUpdate } from './protocol';
 import type { SessionSlot } from './wire/types';
@@ -29,6 +30,14 @@ const callOutput = (callId: string, line: string): SessionUpdate => ({
 const notice = (text: string): SessionUpdate => ({
   notice: { key: SEAT, severity: 'warning', text },
 });
+const row = (text: string): unknown => ({
+  type: 'system',
+  subtype: 'forge_notice',
+  severity: 'warning',
+  text,
+});
+
+const emptyTaken = { frames: [], carry: undefined };
 
 describe('the per-connection eviction journal', () => {
   it('journals slotted live-only frames for an open seat only', () => {
@@ -59,8 +68,8 @@ describe('the per-connection eviction journal', () => {
     });
     journalUpdate(connection, { file_index_changed: { key: SEAT, index: {} } });
 
-    expect(takeJournal(connection, KEY)).toEqual(frames);
-    expect(takeJournal(connection, OTHER_KEY)).toEqual([]);
+    expect(takeJournal(connection, KEY)).toEqual({ frames, carry: undefined });
+    expect(takeJournal(connection, OTHER_KEY)).toEqual(emptyTaken);
   });
 
   it('does not open a journal for a seat that has none', () => {
@@ -69,7 +78,7 @@ describe('the per-connection eviction journal', () => {
     journalUpdate(connection, { service_status: { severity: 'warning', message: 'slow' } });
     journalRefusal(connection, KEY, 'not sent');
 
-    expect(takeJournal(connection, KEY)).toEqual([]);
+    expect(takeJournal(connection, KEY)).toEqual(emptyTaken);
   });
 
   it('gives a keyless service status to every open journal', () => {
@@ -80,8 +89,8 @@ describe('the per-connection eviction journal', () => {
 
     journalUpdate(connection, status);
 
-    expect(takeJournal(connection, KEY)).toEqual([status]);
-    expect(takeJournal(connection, OTHER_KEY)).toEqual([status]);
+    expect(takeJournal(connection, KEY)).toEqual({ frames: [status], carry: undefined });
+    expect(takeJournal(connection, OTHER_KEY)).toEqual({ frames: [status], carry: undefined });
   });
 
   it('coalesces call output to the newest frame for the same call', () => {
@@ -93,17 +102,80 @@ describe('the per-connection eviction journal', () => {
     journalUpdate(connection, callOutput('c2', 'other call'));
     journalUpdate(connection, callOutput('c1', 'newest'));
 
-    expect(takeJournal(connection, KEY)).toEqual([
-      queued('p1'),
-      notice('between'),
-      callOutput('c2', 'other call'),
-      callOutput('c1', 'newest'),
-    ]);
+    expect(takeJournal(connection, KEY)).toEqual({
+      frames: [
+        queued('p1'),
+        notice('between'),
+        callOutput('c2', 'other call'),
+        callOutput('c1', 'newest'),
+      ],
+      carry: undefined,
+    });
   });
 
-  it('empties a seat journal on an occupant replacement and keeps it open', () => {
+  it('drops pending queue holds on connected and keeps the other frames and carry', () => {
+    const connection = {};
+    const carry: EvictedCarry = {
+      waiting: [{ uuid: 'old', since: 1, text: 'old words', source: 'you', mine: true }],
+      drained: [{ uuid: 'old', message: row('old drained') }],
+      plainDrawn: ['old'],
+      emptied: [{ uuid: 'old', key: 't-old' }],
+      unturned: [row('waiting frame')],
+      rows: [row('client row')],
+    };
+    openJournal(connection, KEY, carry);
+    openJournal(connection, OTHER_KEY);
+    journalUpdate(connection, queued('old'));
+    journalUpdate(connection, {
+      prompt_lifecycle: { key: SEAT, uuid: 'old', state: 'sent', source: 'cli' },
+    });
+    journalUpdate(connection, {
+      prompt_cancel_resolved: { key: SEAT, uuid: 'old', cancelled: true },
+    });
+    journalUpdate(connection, notice('kept notice'));
+    journalUpdate(connection, callOutput('c1', 'out'));
+    const other: SessionUpdate = {
+      prompt_queued: { key: OTHER, uuid: 'other', text: 'words', source: 'you' },
+    };
+    journalUpdate(connection, other);
+
+    journalUpdate(connection, { connected: { key: SEAT, session_id: 'next' } });
+
+    expect(takeJournal(connection, KEY)).toEqual({
+      frames: [notice('kept notice'), callOutput('c1', 'out')],
+      carry: { ...carry, waiting: [], drained: [], emptied: [], plainDrawn: [] },
+    });
+    expect(takeJournal(connection, OTHER_KEY), 'another seat is untouched').toEqual({
+      frames: [other],
+      carry: undefined,
+    });
+  });
+
+  it('leaves the journal alone on spawning', () => {
     const connection = {};
     openJournal(connection, KEY);
+    journalUpdate(connection, queued('old'));
+    journalUpdate(connection, notice('kept'));
+
+    journalUpdate(connection, { spawning: { key: SEAT, session_id: 'next' } });
+
+    expect(takeJournal(connection, KEY)).toEqual({
+      frames: [queued('old'), notice('kept')],
+      carry: undefined,
+    });
+  });
+
+  it('resets a seat journal on session_replaced and keeps it open', () => {
+    const connection = {};
+    const carry: EvictedCarry = {
+      waiting: [],
+      drained: [],
+      plainDrawn: [],
+      emptied: [],
+      unturned: [],
+      rows: [row('old client row')],
+    };
+    openJournal(connection, KEY, carry);
     openJournal(connection, OTHER_KEY);
     journalUpdate(connection, queued('old'));
     journalUpdate(connection, notice('old occupant'));
@@ -112,23 +184,17 @@ describe('the per-connection eviction journal', () => {
     };
     journalUpdate(connection, other);
 
-    journalUpdate(connection, { connected: { key: SEAT, session_id: 'new' } });
+    journalUpdate(connection, { session_replaced: { key: SEAT, session_id: 'next' } });
     journalUpdate(connection, queued('new'));
 
-    expect(takeJournal(connection, KEY), 'the old occupant frames went and the new stayed').toEqual(
-      [queued('new')],
-    );
-    expect(takeJournal(connection, OTHER_KEY), 'another seat is untouched').toEqual([other]);
-  });
-
-  it('resets a seat journal on every replacement variant', () => {
-    for (const name of ['spawning', 'connected', 'session_replaced']) {
-      const connection = {};
-      openJournal(connection, KEY);
-      journalUpdate(connection, queued('old'));
-      journalUpdate(connection, { [name]: { key: SEAT, session_id: 'next' } });
-      expect(takeJournal(connection, KEY), `${name} reset the journal`).toEqual([]);
-    }
+    expect(takeJournal(connection, KEY), 'the old occupant frames and carry went').toEqual({
+      frames: [queued('new')],
+      carry: undefined,
+    });
+    expect(takeJournal(connection, OTHER_KEY), 'another seat is untouched').toEqual({
+      frames: [other],
+      carry: undefined,
+    });
   });
 
   it('appends a refusal only to an open journal', () => {
@@ -138,13 +204,14 @@ describe('the per-connection eviction journal', () => {
 
     journalRefusal(connection, KEY, 'Not sent - the connection is down.');
 
-    expect(takeJournal(connection, KEY)).toEqual([
-      { notice: { severity: 'warning', text: 'Not sent - the connection is down.' } },
-    ]);
-    expect(takeJournal(connection, OTHER_KEY)).toEqual([]);
+    expect(takeJournal(connection, KEY)).toEqual({
+      frames: [{ notice: { severity: 'warning', text: 'Not sent - the connection is down.' } }],
+      carry: undefined,
+    });
+    expect(takeJournal(connection, OTHER_KEY)).toEqual(emptyTaken);
   });
 
-  it('keeps the newest frames at the cap and surfaces the overflow', () => {
+  it('keeps the newest frames at the cap and reports the overflow once per episode', () => {
     const connection = {};
     openJournal(connection, KEY);
     const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -154,14 +221,21 @@ describe('the per-connection eviction journal', () => {
       journalUpdate(connection, notice(`line ${at}`));
     }
 
-    const frames = takeJournal(connection, KEY);
-    expect(frames).toHaveLength(JOURNAL_CAP);
-    expect(frames[0], 'the oldest frames were dropped').toEqual(notice(`line ${over}`));
-    expect(frames.at(-1), 'the newest frame stays').toEqual(
+    const taken = takeJournal(connection, KEY);
+    expect(taken.frames).toHaveLength(JOURNAL_CAP);
+    expect(taken.frames[0], 'the oldest frames were dropped').toEqual(notice(`line ${over}`));
+    expect(taken.frames.at(-1), 'the newest frame stays').toEqual(
       notice(`line ${JOURNAL_CAP + over - 1}`),
     );
-    expect(journalOverflows(connection), 'the overflow was counted').toBe(over);
-    expect(warned, 'the overflow was reported').toHaveBeenCalled();
+    expect(journalOverflows(connection), 'every dropped frame was counted').toBe(over);
+    expect(warned, 'the overflow was reported once for the episode').toHaveBeenCalledTimes(1);
+
+    openJournal(connection, KEY);
+    for (let at = 0; at < JOURNAL_CAP + 2; at += 1) {
+      journalUpdate(connection, notice(`again ${at}`));
+    }
+    expect(journalOverflows(connection), 'the second episode counts its own drops').toBe(over + 2);
+    expect(warned, 'a fresh journal episode reports its overflow once').toHaveBeenCalledTimes(2);
     warned.mockRestore();
   });
 
@@ -171,19 +245,42 @@ describe('the per-connection eviction journal', () => {
     journalUpdate(connection, queued('p1'));
 
     const taken = takeJournal(connection, KEY);
-    taken.push(notice('injected'));
-    expect(takeJournal(connection, KEY), 'the journal drained once').toEqual([]);
+    taken.frames.push(notice('injected'));
+    expect(takeJournal(connection, KEY), 'the journal drained once').toEqual(emptyTaken);
+  });
+
+  it('carries the eviction snapshot across the drain and resets it on a fresh open', () => {
+    const connection = {};
+    const carry: EvictedCarry = {
+      waiting: [{ uuid: 'p1', since: 5, text: 'queued words', source: 'you', mine: true }],
+      drained: [{ uuid: 'p1', message: row('forged') }],
+      plainDrawn: ['p2'],
+      emptied: [{ uuid: 'p3', key: 't1' }],
+      unturned: [row('no turn yet')],
+      rows: [row('client row')],
+    };
+    openJournal(connection, KEY, carry);
+
+    expect(takeJournal(connection, KEY), 'the carry crosses with the journal').toEqual({
+      frames: [],
+      carry,
+    });
+
+    openJournal(connection, KEY);
+    expect(takeJournal(connection, KEY), 'a fresh open without a carry resets it').toEqual(
+      emptyTaken,
+    );
   });
 
   it('opens a fresh empty journal when the seat is evicted again', () => {
     const connection = {};
     openJournal(connection, KEY);
     journalUpdate(connection, queued('p1'));
-    expect(takeJournal(connection, KEY)).toEqual([queued('p1')]);
+    expect(takeJournal(connection, KEY)).toEqual({ frames: [queued('p1')], carry: undefined });
 
     openJournal(connection, KEY);
     journalUpdate(connection, queued('p2'));
-    expect(takeJournal(connection, KEY)).toEqual([queued('p2')]);
+    expect(takeJournal(connection, KEY)).toEqual({ frames: [queued('p2')], carry: undefined });
   });
 
   it('drops a journal on clear and leaves the other seats alone', () => {
@@ -197,10 +294,11 @@ describe('the per-connection eviction journal', () => {
 
     clearJournal(connection, KEY);
 
-    expect(takeJournal(connection, KEY)).toEqual([]);
-    expect(takeJournal(connection, OTHER_KEY)).toEqual([
-      { prompt_queued: { key: OTHER, uuid: 'p2', text: 'x', source: 'you' } },
-    ]);
+    expect(takeJournal(connection, KEY)).toEqual(emptyTaken);
+    expect(takeJournal(connection, OTHER_KEY)).toEqual({
+      frames: [{ prompt_queued: { key: OTHER, uuid: 'p2', text: 'x', source: 'you' } }],
+      carry: undefined,
+    });
   });
 
   it('isolates one connection from another', () => {
@@ -211,8 +309,8 @@ describe('the per-connection eviction journal', () => {
     journalUpdate(one, notice('from one'));
     journalUpdate(two, notice('from two'));
 
-    expect(takeJournal(one, KEY)).toEqual([notice('from one')]);
-    expect(takeJournal(two, KEY)).toEqual([notice('from two')]);
+    expect(takeJournal(one, KEY)).toEqual({ frames: [notice('from one')], carry: undefined });
+    expect(takeJournal(two, KEY)).toEqual({ frames: [notice('from two')], carry: undefined });
     expect(journalOverflows(one)).toBe(0);
   });
 });

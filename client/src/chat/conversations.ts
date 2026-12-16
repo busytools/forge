@@ -196,9 +196,10 @@ export function conversationsFor(connection: Connection): Conversations {
  * **Eviction is conversation-only.** The seat's subscription and record stay
  * (the 2026-10-25 rule: a visited seat stays subscribed for the life of the
  * connection), so frames keep its record current; only the folded
- * conversation goes through `releaseConversation`. Answers whether `key`
- * itself is an evicted return, which a fresh Chat owes one newest-page read
- * to catch up what arrived in between.
+ * conversation goes through `releaseConversation`, and the live-only state it
+ * held is carried into the seat's journal first. Answers whether `key` itself
+ * is an evicted return, which a fresh Chat owes one newest-page read to catch
+ * up what arrived in between.
  */
 export function trackShown(connection: Connection, key: string): boolean {
   const held = conversationsFor(connection);
@@ -211,9 +212,14 @@ export function trackShown(connection: Connection, key: string): boolean {
     if (victim === undefined) break;
     const live = held.live.get(victim);
     if (live === undefined && !held.kept.has(victim)) continue;
+    // Capture the live-only state before the Chat stops: queue holds and
+    // client-only rows are not in the store, so a fresh return has no other
+    // copy of them. Frames still waiting from a drained journal ride along.
+    const carry = live?.chat.evictCarry();
+    const frames = live?.chat.evictPendingFrames() ?? [];
     releaseConversation(connection, victim);
     held.evicted.add(victim);
-    openJournal(connection, victim);
+    openJournal(connection, victim, carry, frames);
   }
   return evictedReturn;
 }
@@ -225,11 +231,11 @@ export function trackShown(connection: Connection, key: string): boolean {
  * It stops the Chat, deletes the `live` and `kept` entries, removes the seat
  * from `recent` and `evicted`, and clears its eviction journal
  * (`clearJournal`). **Eviction through `trackShown` calls it to stop the
- * Chat**, then re-marks the seat evicted and opens a fresh empty journal for
- * it; the seat stays subscribed and its record current. **A seat's lifetime
- * ending** (its session ending, the connection closing, the server refusing
- * the seat - `releaseSeat` and `release` in `session/live.ts`) leaves it
- * released with no journal.
+ * Chat**, then re-marks the seat evicted and opens a fresh journal carrying
+ * the live-only state it captured; the seat stays subscribed and its record
+ * current. **A seat's lifetime ending** (its session ending, the connection
+ * closing, the server refusing the seat - `releaseSeat` and `release` in
+ * `session/live.ts`) leaves it released with no journal.
  *
  * **Only that seat's entry goes.** The connection's other held conversations
  * are the rest of the working set, and they stay current. The saved place

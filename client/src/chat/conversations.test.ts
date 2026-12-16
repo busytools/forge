@@ -51,7 +51,17 @@ function holdSeat(connection: Connection, key: string): ReturnType<typeof vi.fn>
   const stop = vi.fn();
   held.live.set(key, {
     connection,
-    chat: {} as never,
+    chat: {
+      evictCarry: () => ({
+        waiting: [],
+        drained: [],
+        plainDrawn: [],
+        emptied: [],
+        unturned: [],
+        rows: [],
+      }),
+      evictPendingFrames: () => [],
+    } as never,
     stop,
   });
   held.kept.set(key, {} as never);

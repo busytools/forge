@@ -24,7 +24,7 @@
 import { writable, type Readable } from 'svelte/store';
 
 import { dropAsks, forgetAsks, forgetAsk, noteAsk, retireFor } from '../ask-ledger';
-import { takeJournal } from '../eviction-journal';
+import { JOURNAL_CAP, takeJournal, type EvictedCarry } from '../eviction-journal';
 import { MORE_TURNS, seatOfSubject, slotOf, subjectKey } from '../protocol';
 import type { ServerMessage, SessionUpdate } from '../protocol';
 import { cannotPaint } from '../paint';
@@ -1586,6 +1586,11 @@ export const HISTORY_WINDOW_BYTES = 8 << 20;
  */
 const PAINT_WATCHDOG_MS = 250;
 
+/** An eviction carry with nothing to restore. */
+function emptyCarry(): EvictedCarry {
+  return { waiting: [], drained: [], plainDrawn: [], emptied: [], unturned: [], rows: [] };
+}
+
 /**
  * One conversation, over one connection.
  *
@@ -1609,6 +1614,18 @@ export class Chat {
    * `deferredAsk` or `missed`, so no later landing asks a second time.
    */
   private evictedReturn = false;
+  /**
+   * The eviction journal drained at start, held until the conversation loads.
+   *
+   * A return drains the journal before seeding so nothing can append to it
+   * while this Chat is live. Live frames that arrive before the first landing
+   * buffers behind its frames in arrival order, and the whole batch applies
+   * once a page, snapshot or refusal loads the conversation.
+   */
+  private pendingReplay: {
+    carry: EvictedCarry | undefined;
+    frames: SessionUpdate[];
+  } | null = null;
   /** How many readers draw this conversation, which is when a redraw is waited for. */
   private readers = 0;
   /**
@@ -1865,6 +1882,13 @@ export class Chat {
    * row - and that frame is then the row already drawn, not a second one.
    */
   private plainDrawn = new Set<string>();
+  /**
+   * The appended rows that no page can restore, so an eviction carries them.
+   *
+   * A notice, refusal or status line is this client's own row; the transcript
+   * the store and pages read has no copy of it.
+   */
+  private readonly clientRows = new WeakSet<object>();
   /**
    * Whether a drop was seen, and whether a snapshot ever landed.
    *
@@ -2207,9 +2231,6 @@ export class Chat {
         // The seed's ask (or its failure, marked `missed`) takes the debt.
         this.evictedReturn = false;
         this.askedBySeed();
-        // A refusal line or live-only frame journaled while the seat was
-        // evicted is the seat's news regardless of the store's answer.
-        this.replayJournal();
       }
       return;
     }
@@ -2224,7 +2245,6 @@ export class Chat {
     if (rows.length === 0) {
       this.evictedReturn = false;
       this.askedBySeed();
-      this.replayJournal();
       return;
     }
     const cursor = typeof conversation.cursor === 'string' ? conversation.cursor : null;
@@ -2244,23 +2264,73 @@ export class Chat {
         this.takeUpdate(update, true);
       }
     }
-    // The eviction journal was filled while this Chat was stopped, so it is
-    // independent of the store's tail and its dropped count.
-    this.replayJournal();
   }
 
   /**
-   * Replay the live-only frames journaled while this seat's Chat was stopped.
+   * Apply the drained eviction journal once the conversation has loaded.
    *
-   * Each frame first arrived while the seat was evicted, so no Chat has seen
-   * it: it is unseen news, and its echo settlement runs. Only the follow arming
-   * stays off, because it is not the reader's press arriving now. Draining once
-   * keeps a later return from replaying the same frames again.
+   * The carry restores unresolved queue holds and client-only rows before the
+   * frames replay, so a live lifecycle drains the row its carry held. Each
+   * frame first arrived while no Chat folded it, so its echo settlement runs
+   * and only the follow arming stays off.
    */
-  private replayJournal(): void {
-    for (const update of takeJournal(this.connection, this.key)) {
-      this.takeUpdate(update, true);
+  private applyPendingReplay(): void {
+    if (this.pendingReplay === null || !this.held.loaded) return;
+    const pending = this.pendingReplay;
+    this.pendingReplay = null;
+    if (pending.carry !== undefined) this.adoptCarry(pending.carry);
+    for (const update of pending.frames) this.takeUpdate(update, true);
+  }
+
+  /** Restore the live-only state a stopped Chat carried across eviction. */
+  private adoptCarry(carry: EvictedCarry): void {
+    for (const entry of carry.waiting) {
+      const { uuid, ...rest } = entry;
+      this.waiting.set(uuid, rest);
     }
+    for (const row of carry.drained) this.drained.set(row.uuid, row.message);
+    for (const uuid of carry.plainDrawn) this.plainDrawn.add(uuid);
+    for (const row of carry.emptied) this.emptied.set(row.uuid, row.key);
+    if (carry.unturned.length > 0) this.unturned = [...carry.unturned, ...this.unturned];
+    // A row the seed page already carries for a waiting prompt is pulled back
+    // into the hold, the reconciliation a live announcement makes.
+    for (const entry of carry.waiting) this.retract(entry.uuid);
+    for (const row of carry.rows) this.appendClient(row);
+  }
+
+  /**
+   * Snapshot the live-only state this held Chat carries out of an eviction.
+   *
+   * Queue holds and client-only rows have no page behind them, so the journal
+   * carries them to the fresh Chat a return starts. Resolved prompt frames and
+   * page-restorable rows are left out: the return's seed and newest-page read
+   * restore those.
+   */
+  evictCarry(): EvictedCarry {
+    if (this.pendingReplay !== null) {
+      return this.pendingReplay.carry ?? emptyCarry();
+    }
+    const rows: unknown[] = [];
+    for (const turn of this.held.turns) {
+      for (const message of turn.messages) {
+        if (typeof message === 'object' && message !== null && this.clientRows.has(message)) {
+          rows.push(message);
+        }
+      }
+    }
+    return {
+      waiting: [...this.waiting.entries()].map(([uuid, entry]) => ({ uuid, ...entry })),
+      drained: [...this.drained.entries()].map(([uuid, message]) => ({ uuid, message })),
+      plainDrawn: [...this.plainDrawn],
+      emptied: [...this.emptied.entries()].map(([uuid, key]) => ({ uuid, key })),
+      unturned: [...this.unturned],
+      rows: rows.slice(-JOURNAL_CAP),
+    };
+  }
+
+  /** Frames a second eviction still owes from a journal drained before this load. */
+  evictPendingFrames(): SessionUpdate[] {
+    return this.pendingReplay === null ? [] : [...this.pendingReplay.frames];
   }
 
   /**
@@ -2271,6 +2341,7 @@ export class Chat {
    * socket hands it to `showing()` or `missed`, so it still goes out once.
    */
   private evictedReturnRead(): void {
+    if (this.pendingReplay !== null) return;
     if (!this.evictedReturn || !this.held.loaded) return;
     if (!this.shown) {
       this.evictedReturn = false;
@@ -2342,6 +2413,10 @@ export class Chat {
    */
   start(): () => void {
     if (this.running !== null) return this.running;
+    // Drain the seat's journal before seeding so no frame can append to it
+    // while this Chat is live. An empty journal leaves nothing pending.
+    const taken = takeJournal(this.connection, this.key);
+    this.pendingReplay = taken.frames.length > 0 || taken.carry !== undefined ? taken : null;
     // Where the seat already is, for a seat a visit has answered before: a
     // return subscribes nothing, so nothing else would say.
     this.heard(this.heldRunning());
@@ -2407,14 +2482,23 @@ export class Chat {
     // seat belongs to that seat's conversation, not this one.
     const stopRefusals = onRefusal((line) => {
       if (line.seat !== subjectKey({ session: this.slot })) return;
+      // A refusal before the first load takes its place behind the journal
+      // frames, as a notice frame the replay folds in order.
+      if (this.pendingReplay !== null) {
+        this.pendingReplay.frames.push({ notice: { severity: 'warning', text: line.text } });
+        return;
+      }
       // `appendOnce`: the same line twice in a row is one row, so two Enters
       // on a dead socket draw the refusal once.
-      this.appendOnce({
-        type: 'system',
-        subtype: 'forge_notice',
-        severity: 'warning',
-        text: line.text,
-      });
+      this.appendOnce(
+        {
+          type: 'system',
+          subtype: 'forge_notice',
+          severity: 'warning',
+          text: line.text,
+        },
+        true,
+      );
     });
     // **The page's own returns, which are the recovery no frame can give.** A
     // suspended window loses the armed paint and can take its deadline with
@@ -2450,6 +2534,7 @@ export class Chat {
       this.snapshotExpected = false;
       this.settledPending = [];
       this.pendingReread = false;
+      this.pendingReplay = null;
       this.settleLookup = null;
       this.running = null;
     };
@@ -3070,6 +3155,7 @@ export class Chat {
         // page landing, so deltas that waited for the first load are applied
         // here rather than stranded until some later page.
         this.drainSettled();
+        this.applyPendingReplay();
         this.retryAsk();
         return;
       case 'snapshot':
@@ -3204,6 +3290,13 @@ export class Chat {
         // return's newest-page read, and the live-only frames a page cannot
         // restore are journaled on the connection (`eviction-journal.ts`) and
         // replayed on the seed.
+        if (this.pendingReplay !== null) {
+          const at = slotOf(message.update);
+          if (at === null || sameSlot(at, this.slot)) {
+            this.pendingReplay.frames.push(message.update);
+          }
+          return;
+        }
         this.takeUpdate(message.update);
         return;
       case 'seat_frames':
@@ -3216,6 +3309,10 @@ export class Chat {
         // bring them to the foot.
         if (subjectKey({ session: message.slot }) !== this.key) return;
         for (const frame of message.frames) {
+          if (this.pendingReplay !== null) {
+            this.pendingReplay.frames.push(frame.update);
+            continue;
+          }
           // **A repaired row the conversation already carries is not drawn
           // again.** A repair is the one path that applies frames numbered
           // below the record's newest - the live stream skips those as already
@@ -4161,6 +4258,7 @@ export class Chat {
       this.older();
     }
     this.drainSettled();
+    this.applyPendingReplay();
     this.returnIfWanted();
     // **A seat nobody is drawing settles on every landing.** A seat the reader
     // has left still receives its frames, and a page that lands while it is
@@ -4643,6 +4741,8 @@ export class Chat {
     // one's rows: it goes with the rest of the previous conversation.
     this.settledPending = [];
     this.pendingReread = false;
+    // A journal replay waiting for a load belongs to the occupant that left.
+    this.pendingReplay = null;
     // A walk was walking toward a turn of the conversation that is gone: it
     // closes with a line naming the swap, and the targets it spent its budget
     // on went with the rest of them.
@@ -4745,9 +4845,10 @@ export class Chat {
         // **The press this client made, not merely a person's words.** The
         // echo carries the prompt id minted where the send left, so a queued
         // prompt from the reader's phone is `you` and not this client's. A
-        // replayed frame is not the press arriving now, so it stores no `mine`
-        // and cannot arm the follow or a send through its drain.
-        const mine = replayed ? false : this.ownSend(uuid);
+        // replayed frame is still the reader's own send, so it keeps `mine`
+        // for a later live drain to arm the follow on, but it arms nothing
+        // itself: it is not the press arriving now.
+        const mine = this.ownSend(uuid);
         this.waiting.set(uuid, { since: Date.now(), text: words ?? '', source: from, mine });
         // **The card is what carries a waiting prompt's words, so the send's
         // own mark goes with them.** The mark stands in for the row the words
@@ -4782,7 +4883,7 @@ export class Chat {
         // the reader's own press from ANOTHER client is nobody here's**: it is
         // `you` on the wire, but the id is not the one this client minted, so
         // it stays where the reader is parked and the badge counts it.
-        if (mine) this.following(true, true);
+        if (mine && !replayed) this.following(true, true);
         this.retract(uuid);
       }
       return;
@@ -4790,7 +4891,7 @@ export class Chat {
     // The seat's rows are the pile's, and nothing about a lifecycle frame is
     // conversation - but its id is what lets a held row go.
     if (variant === 'prompt_lifecycle') {
-      this.advanced(update);
+      this.advanced(update, replayed);
       return;
     }
     // **A confirmed cancel settles the hold on its own.** The CLI's terminal
@@ -4899,7 +5000,7 @@ export class Chat {
       const failed = (update as { connection_failed?: { message?: unknown } }).connection_failed;
       const why = failed?.message;
       if (typeof why === 'string' && why !== '') {
-        this.append(
+        this.appendClient(
           rateLimitedFailure(why)
             ? {
                 type: 'system',
@@ -4924,12 +5025,15 @@ export class Chat {
     if (variant === 'service_status') {
       const report = reportFrom((update as { service_status?: unknown }).service_status);
       if (report !== null) {
-        this.appendOnce({
-          type: 'system',
-          subtype: 'forge_notice',
-          severity: report.severity,
-          text: report.message,
-        });
+        this.appendOnce(
+          {
+            type: 'system',
+            subtype: 'forge_notice',
+            severity: report.severity,
+            text: report.message,
+          },
+          true,
+        );
       }
       return;
     }
@@ -4967,12 +5071,15 @@ export class Chat {
       if (variant === 'turn_error' && failed?.class === 'plan_limit') {
         const why =
           typeof failed.message === 'string' && failed.message !== '' ? `: ${failed.message}` : '';
-        this.appendOnce({
-          type: 'system',
-          subtype: 'forge_notice',
-          severity: 'error',
-          text: `Turn blocked by account or plan limits${why}. Next steps: 1. Wait a few minutes and retry. 2. Reduce request size or request frequency. 3. Check quota/billing for your account or switch plans.`,
-        });
+        this.appendOnce(
+          {
+            type: 'system',
+            subtype: 'forge_notice',
+            severity: 'error',
+            text: `Turn blocked by account or plan limits${why}. Next steps: 1. Wait a few minutes and retry. 2. Reduce request size or request frequency. 3. Check quota/billing for your account or switch plans.`,
+          },
+          true,
+        );
       }
     }
     // The core's own line: a command's answer, or why one did not run. It is
@@ -4997,7 +5104,7 @@ export class Chat {
         text,
         ...(id === undefined ? {} : { uuid: id }),
       };
-      if (id === undefined) this.appendOnce(notice);
+      if (id === undefined) this.appendOnce(notice, true);
       else this.append(notice);
       return;
     }
@@ -5011,7 +5118,7 @@ export class Chat {
         .review_activity_notice;
       const text = notice?.message;
       if (typeof text !== 'string' || text === '') return;
-      this.append({ type: 'system', subtype: 'forge_notice', severity: 'info', text });
+      this.appendClient({ type: 'system', subtype: 'forge_notice', severity: 'info', text });
       return;
     }
     // A mode or a model the CLI refused. It answers through no frame of its
@@ -5025,7 +5132,7 @@ export class Chat {
       const asked = typeof payload.mode === 'string' ? payload.mode : payload.model;
       const why = typeof payload.message === 'string' ? payload.message : '';
       const what = typeof asked === 'string' && asked !== '' ? asked : 'the session';
-      this.append({
+      this.appendClient({
         type: 'system',
         subtype: 'forge_notice',
         severity: 'error',
@@ -5219,7 +5326,7 @@ export class Chat {
    * included, because a row that disappears silently reads as delivered.
    * Anything else keeps the hold.
    */
-  private advanced(update: SessionUpdate): void {
+  private advanced(update: SessionUpdate, replayed = false): void {
     const frame = promptLifecycleFrame(update);
     if (frame === null) return;
     const { uuid, state, origin } = frame;
@@ -5255,8 +5362,9 @@ export class Chat {
     // carries the reader to the foot. The fact is kept in the hold - the row
     // it draws may be built from the announcement's words alone, with no
     // frame to read an id off - and a phone's send is `you` without being it.
+    // A replayed lifecycle is not the press arriving now, so it arms nothing.
     const note = origin.kind === 'forge' ? origin.note : null;
-    this.append(this.noted(row, waited, note), entry?.mine === true, into);
+    this.append(this.noted(row, waited, note), !replayed && entry?.mine === true, into);
   }
 
   /**
@@ -5311,9 +5419,21 @@ export class Chat {
    * reports the same incident, and the page keeps one line for it - the same
    * upsert the view this client replaced used, at the grain this page draws.
    */
-  private appendOnce(message: unknown): void {
+  private appendOnce(message: unknown, clientOnly = false): void {
     const last = this.held.turns.at(-1)?.messages.at(-1);
     if (last !== undefined && JSON.stringify(last) === JSON.stringify(message)) return;
+    if (clientOnly) this.markClient(message);
+    this.append(message);
+  }
+
+  /** Mark a row no page can restore, so an eviction carries it. */
+  private markClient(message: unknown): void {
+    if (typeof message === 'object' && message !== null) this.clientRows.add(message);
+  }
+
+  /** Append a client-only row: a notice, refusal or status line the page lacks. */
+  private appendClient(message: unknown): void {
+    this.markClient(message);
     this.append(message);
   }
 
