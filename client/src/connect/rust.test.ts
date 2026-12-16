@@ -1035,6 +1035,63 @@ describe('a command whose outcome rides the subscription', () => {
     ]);
   });
 
+  it('journals a rejected crossing refusal only when the seat journal is open', async () => {
+    const connection = await opened();
+    const key = subjectKey({ session: slot });
+    invoke.mockImplementation((command: string) => {
+      if (command === 'client_state') return Promise.resolve(OPEN);
+      if (command === 'client_dispatch') return Promise.reject(new Error('the socket is closed'));
+      return Promise.resolve(undefined);
+    });
+    await expect(connection.dispatch({ cancel: { key: slot } }, slot)).rejects.toThrow(
+      'the socket is closed',
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(takeJournal(connection, key), 'no journal was open for the seat').toEqual([]);
+
+    openJournal(connection, key);
+    await expect(connection.dispatch({ cancel: { key: slot } }, slot)).rejects.toThrow(
+      'the socket is closed',
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(takeJournal(connection, key), 'the open journal takes the refusal notice').toEqual([
+      { notice: { severity: 'warning', text: NOT_SENT } },
+    ]);
+  });
+
+  it('journals no rejected crossing refusal for a prompt_under whose row carries it', async () => {
+    const connection = await opened();
+    const key = subjectKey({ session: slot });
+    openJournal(connection, key);
+    invoke.mockImplementation((command: string) => {
+      if (command === 'client_state') return Promise.resolve(OPEN);
+      if (command === 'client_dispatch') return Promise.reject(new Error('the socket is closed'));
+      return Promise.resolve(undefined);
+    });
+    const lines: Refusal[] = [];
+    const stop = onRefusal((line) => lines.push(line));
+    await expect(
+      connection.dispatch(
+        {
+          prompt_under: {
+            key: slot,
+            text: 'the words',
+            attachments: [],
+            uuid: 'u-prompt',
+            source: 'you',
+            dispatch_id: 1,
+          },
+        },
+        slot,
+      ),
+    ).rejects.toThrow('the socket is closed');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(lines, 'the prompt row carries its own refusal').toHaveLength(0);
+    expect(takeJournal(connection, key), 'and no notice is journaled beside it').toEqual([]);
+    stop();
+  });
+
   /**
    * **A caller that ignores the promise still gets the loss reported.** The
    * catch inside `dispatch` is what keeps a forgotten rejection off the
@@ -1170,6 +1227,52 @@ describe('the commands that answer through a reply', () => {
       queued,
       { notice: { severity: 'warning', text: NOT_SENT } },
     ]);
+  });
+
+  it('journals a closed dispatch refusal only while the seat journal is open', async () => {
+    const connection = await opened();
+    const key = subjectKey({ session: slot });
+    connection.close();
+    expect(() => connection.dispatch({ cancel: { key: slot } }, slot)).toThrow(
+      'the socket is not open',
+    );
+    expect(takeJournal(connection, key), 'no journal was open for the seat').toEqual([]);
+
+    openJournal(connection, key);
+    expect(() => connection.dispatch({ cancel: { key: slot } }, slot)).toThrow(
+      'the socket is not open',
+    );
+    expect(takeJournal(connection, key), 'the open journal takes the refusal notice').toEqual([
+      { notice: { severity: 'warning', text: NOT_SENT } },
+    ]);
+  });
+
+  it('draws no closed dispatch refusal line for a prompt_under', async () => {
+    const connection = await opened();
+    const key = subjectKey({ session: slot });
+    openJournal(connection, key);
+    connection.close();
+    const lines: Refusal[] = [];
+    const stop = onRefusal((line) => lines.push(line));
+    expect(() =>
+      connection.dispatch(
+        {
+          prompt_under: {
+            key: slot,
+            text: 'the words',
+            attachments: [],
+            uuid: 'u-prompt',
+            source: 'you',
+            dispatch_id: 1,
+          },
+        },
+        slot,
+      ),
+    ).toThrow('the socket is not open');
+
+    expect(lines, 'the prompt row carries its own refusal').toHaveLength(0);
+    expect(takeJournal(connection, key), 'and no notice is journaled beside it').toEqual([]);
+    stop();
   });
 });
 

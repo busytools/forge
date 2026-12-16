@@ -986,6 +986,46 @@ describe('the connection', () => {
     ]);
   });
 
+  it('journals a closed dispatch refusal only while the seat journal is open', async () => {
+    const { server, conn } = await connected();
+    const key = subjectKey({ session: ORCHESTRATOR });
+
+    // An ordinary dispatch on an open socket leaves no notice in the journal.
+    openJournal(conn, key);
+    await expect(conn.dispatch({ cancel: { key: ORCHESTRATOR } })).resolves.toBeNull();
+    await until(() => commands(server.received).length === 1, 'the command to cross');
+    expect(takeJournal(conn, key), 'an open socket journals no refusal').toEqual([]);
+
+    // The closed socket's refused dispatch leaves the NOT_SENT notice.
+    openJournal(conn, key);
+    conn.close();
+    expect(() => conn.dispatch({ cancel: { key: ORCHESTRATOR } }, ORCHESTRATOR)).toThrow(
+      'the socket is not open',
+    );
+    expect(takeJournal(conn, key)).toEqual([
+      { notice: { severity: 'warning', text: NOT_SENT } },
+    ]);
+  });
+
+  it('adds no journal notice for a closed dispatch when the seat has no journal', async () => {
+    const { conn } = await connected();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const store = conn.subscribe({ session: ORCHESTRATOR });
+    const routed: string[] = [];
+    const off = conn.onMessage((message) => {
+      if (message.kind === 'update') routed.push(JSON.stringify(message.update));
+    });
+    conn.close();
+    expect(() => conn.dispatch({ cancel: { key: ORCHESTRATOR } }, ORCHESTRATOR)).toThrow(
+      'the socket is not open',
+    );
+    off();
+
+    expect(takeJournal(conn, key), 'no journal was opened for the seat').toEqual([]);
+    expect(store.updates(), 'no store update was pushed').toEqual([]);
+    expect(routed.filter((update) => update.includes(NOT_SENT))).toEqual([]);
+  });
+
   it('asks for more turns of one conversation', async () => {
     const { server, conn } = await connected();
 
