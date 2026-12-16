@@ -404,7 +404,7 @@ fn ends_sentence(raw: &str) -> bool {
 }
 
 fn is_sentence_terminator(ch: char) -> bool {
-    matches!(ch, '.' | '?' | '!' | '\u{3002}' | '\u{ff01}' | '\u{ff1f}')
+    matches!(ch, '.' | '?' | '!' | '\u{3002}' | '\u{ff01}' | '\u{ff1f}' | '\u{ff61}')
 }
 
 #[cfg(test)]
@@ -983,6 +983,18 @@ mod tests {
             assert!(ends_sentence(&format!("テストです{terminator}」")));
             assert!(!ends_sentence(&format!("done{terminator} and")));
         }
+    }
+
+    #[test]
+    fn halfwidth_ideographic_full_stop_is_a_sentence_terminator() {
+        assert!(ends_sentence("テストです｡"));
+        assert!(ends_sentence("テストです｡」"));
+        assert!(!ends_sentence("テストです」"));
+
+        let text = "I am still here｡ and now we are going to stop here｡ and now we are going to stop here｡ and now we are going to stop here｡ and now we are going to stop here｡ and now we are going.";
+        let collapsed = collapse_loops(text).expect("a loop must be detected");
+        assert_eq!(collapsed.text, "I am still here｡ and now we are going to stop here｡");
+        assert_eq!((collapsed.block_words, collapsed.copies), (8, 4));
     }
 
     #[test]
