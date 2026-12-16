@@ -1115,7 +1115,10 @@ answers file-gone. Nothing is parsed out of prose on either side.
   record type's own patch: **an absent field means unchanged**, a present
   `null` clears an optional value, and a list field crosses as `set` or
   `removed` entries addressed by id (`{"op": "set", "id": …, "record": …}`
-  and `{"op": "removed", "id": …}`). **A home `projects` `set` entry's
+  and `{"op": "removed", "id": …}`). A home project patch entry's `id` is
+  `{"org": …, "name": …}` (the partial record it carries may state
+  neither; match the held entry by that identity, not the record).
+  **A home `projects` `set` entry's
   `record` is a partial record of only the fields that moved** (`project`,
   `work`, `would_bind`, `chip`): merge it over the entry the client already
   holds rather than replacing the entry with it - an absent key means
