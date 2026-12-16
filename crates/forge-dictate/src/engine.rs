@@ -4232,6 +4232,52 @@ mod tests_window_outcomes {
         }
     }
 
+    #[test]
+    fn a_split_warning_reports_the_take_relative_split_at_twelve_seconds() {
+        let pcm = pcm_with_dip(24, 12);
+        for (take, expected_take) in [(Some(42), "42"), (None, "0")] {
+            let place = LoopPlace {
+                take,
+                window: 0,
+                window_start_ms: 0,
+                piece_start_ms: 0,
+                piece_end_ms: 24_000,
+                depth: 0,
+            };
+            let mut calls = 0;
+            let mut run = |_: &[f32]| {
+                calls += 1;
+                let text = if calls == 1 { loop_text() } else { "clean.".to_owned() };
+                Ok(words(&text))
+            };
+            let (outcome, events) = capture(|| {
+                let cancel = CancelToken::new();
+                let mut stages = Stages::default();
+                transcribe_piece(&pcm, &mut run, &cancel, &mut stages, place)
+            });
+            assert_eq!(outcome, PieceOutcome::Complete("clean. clean.".to_owned()));
+            let warnings = loop_warnings(&events);
+            assert_eq!(warnings.len(), 1, "one split warning");
+            let fields = warnings[0];
+            assert_eq!(field(fields, "event_name"), Some("dictate_window_repetition"));
+            assert_eq!(field(fields, "action"), Some("split"));
+            assert_eq!(field(fields, "take"), Some(expected_take));
+            assert_eq!(field(fields, "window"), Some("0"));
+            assert_eq!(field(fields, "window_start_ms"), Some("0"));
+            assert_eq!(field(fields, "piece_start_ms"), Some("0"));
+            assert_eq!(field(fields, "piece_end_ms"), Some("24000"));
+            assert_eq!(field(fields, "depth"), Some("0"));
+            assert_eq!(
+                field(fields, "split_ms"),
+                Some("12000"),
+                "the split position is take-relative: 12 s into a piece at 0"
+            );
+            for (name, value) in fields {
+                assert!(!value.contains("alpha"), "field {name} must not leak transcript words");
+            }
+        }
+    }
+
     /// A nested split keeps its take-relative bounds and depth, and an
     /// unstamped place logs take zero.
     #[test]
