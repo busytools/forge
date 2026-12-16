@@ -1219,7 +1219,8 @@ answers file-gone. Nothing is parsed out of prose on either side.
   `reread: true` with `turns` empty is the explicit cue when the server could
   not build the turn end's settled rows (it holds no current conversation for
   the seat, or the build failed); the client answers it with exactly one
-  newest-page `more` (rule 32's data-loss clause). A subscribe snapshot may
+  newest-page `more` (the whole re-read allowed when the server says the
+  client lost data). A subscribe snapshot may
   cross before the delta for the same turn end; clients must not wait for one.
   The server's own fold of those turns, built as a page's are (same fold,
   pruning, caps and byte budget) and with no cursor: it replaces the
