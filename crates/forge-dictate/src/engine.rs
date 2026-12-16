@@ -2111,12 +2111,13 @@ struct TakeSegmenter {
     last_cut: usize,
     /// Segment spans in submission order, for the diagnostics record.
     cuts: Vec<(usize, usize)>,
-    /// Settled pieces, in submission order. Aligned with `cuts`: every
-    /// cut contributes exactly one part, even a silence-gated one.
-    parts: Vec<Part>,
-    /// Answers still awaited, in submission order. The worker is
-    /// serial, so they complete in this order too.
-    pending: Vec<Receiver<Result<Outcome, Error>>>,
+    /// One slot per cut, in cut order, filled when that cut settles. A
+    /// silence-gated cut settles in `submit_region` while an earlier cut
+    /// may still be queued, so settlement order is not cut order.
+    parts: Vec<Option<Part>>,
+    /// Answers still awaited, each paired with the cut slot it fills. The
+    /// worker is serial, so they complete in submission order too.
+    pending: Vec<(usize, Receiver<Result<Outcome, Error>>)>,
     /// How many parts have settled. The progress stream's `done`.
     settled: usize,
     /// When the take's first job was queued, and when its first part
@@ -2178,18 +2179,21 @@ impl TakeSegmenter {
         self.submit_region(segment);
     }
 
-    /// Silence-gate a region and queue it, recording whichever part it
-    /// became. `cuts` and `parts` advance together, so the diagnostics
-    /// record can name every segment's span and raw text.
+    /// Silence-gate a region and queue it, reserving its cut slot and
+    /// recording whichever part it became. `cuts` and `parts` advance
+    /// together, so the diagnostics record can name every segment's span
+    /// and raw text in cut order regardless of settlement order.
     fn submit_region(&mut self, pcm: Vec<f32>) {
         let start = self.cuts.last().map_or(0, |&(_, end)| end);
         let end = start + pcm.len();
-        let window_base = self.cuts.len();
+        let cut_index = self.cuts.len();
+        let window_base = cut_index;
         self.cuts.push((start, end));
+        self.parts.push(None);
         let peak = peak_dbfs(&pcm);
         let audio = audio_duration(pcm.len());
         if peak < self.silence_floor {
-            self.parts.push(Part::NoAudio { peak, audio });
+            self.parts[cut_index] = Some(Part::NoAudio { peak, audio });
             self.stamp_settled();
             let _ = self.take.progress.send(WindowProgress { done: self.settled, total: None });
             return;
@@ -2215,10 +2219,10 @@ impl TakeSegmenter {
             queued_at,
         });
         if sent.is_ok() {
-            self.pending.push(answer);
+            self.pending.push((cut_index, answer));
         } else {
             // The engine is going away; the take fails with it.
-            self.parts.push(Part::Failed(Error::EngineStopped));
+            self.parts[cut_index] = Some(Part::Failed(Error::EngineStopped));
             self.stamp_settled();
         }
     }
@@ -2226,15 +2230,15 @@ impl TakeSegmenter {
     /// Take every answer already waiting, in submission order.
     fn collect_ready(&mut self) {
         while !self.pending.is_empty() {
-            let answer = match self.pending[0].try_recv() {
+            let answer = match self.pending[0].1.try_recv() {
                 Ok(answer) => answer,
                 Err(std::sync::mpsc::TryRecvError::Empty) => return,
                 // The worker died without replying; the take fails
                 // with it rather than waiting forever.
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(Error::EngineStopped),
             };
-            self.pending.remove(0);
-            self.record(answer);
+            let (cut_index, _) = self.pending.remove(0);
+            self.record(answer, cut_index);
             let _ = self.take.progress.send(WindowProgress { done: self.settled, total: None });
         }
     }
@@ -2244,13 +2248,13 @@ impl TakeSegmenter {
     /// so this terminates.
     fn drain_pending(&mut self) {
         while !self.pending.is_empty() {
-            let answer = self.pending[0].recv().unwrap_or(Err(Error::EngineStopped));
-            self.pending.remove(0);
-            self.record(answer);
+            let answer = self.pending[0].1.recv().unwrap_or(Err(Error::EngineStopped));
+            let (cut_index, _) = self.pending.remove(0);
+            self.record(answer, cut_index);
         }
     }
 
-    fn record(&mut self, answer: Result<Outcome, Error>) {
+    fn record(&mut self, answer: Result<Outcome, Error>, cut_index: usize) {
         let part = match answer {
             Ok(Outcome::Transcript(t)) => {
                 if self.recognition_error.is_none()
@@ -2263,14 +2267,13 @@ impl TakeSegmenter {
             Ok(Outcome::NoAudio { peak, audio }) => Part::NoAudio { peak, audio },
             Err(error) => {
                 if self.recognition_error.is_none() || !self.recognition_error_fatal {
-                    let index = self.parts.len();
-                    self.recognition_error = Some((index, error.to_string()));
+                    self.recognition_error = Some((cut_index, error.to_string()));
                     self.recognition_error_fatal = true;
                 }
                 Part::Failed(error)
             }
         };
-        self.parts.push(part);
+        self.parts[cut_index] = Some(part);
         self.stamp_settled();
     }
 
@@ -2312,17 +2315,23 @@ impl TakeSegmenter {
         // normalize pass queues.
         self.drain_pending();
         // The raw text per segment, aligned with `self.cuts`; silence
-        // and failure contribute nothing to the join.
-        let raws: Vec<String> = self
-            .parts
+        // and failure contribute nothing to the join. Every cut slot was
+        // filled by the two drains above; an unfilled slot would mean a
+        // pending answer was lost, which the fold treats as a stopped
+        // engine rather than silently dropping the segment.
+        let parts: Vec<Part> = std::mem::take(&mut self.parts)
+            .into_iter()
+            .map(|slot| slot.unwrap_or(Part::Failed(Error::EngineStopped)))
+            .collect();
+        let raws: Vec<String> = parts
             .iter()
             .map(|part| match part {
                 Part::Transcript { raw, .. } => raw.clone(),
                 Part::NoAudio { .. } | Part::Failed(_) => String::new(),
             })
             .collect();
-        let (folded_stages, audio, folded_truncated) = fold_stages(&self.parts);
-        let aggregate = aggregate_parts(std::mem::take(&mut self.parts));
+        let (folded_stages, audio, folded_truncated) = fold_stages(&parts);
+        let aggregate = aggregate_parts(parts);
         let failed_before_join = matches!(&aggregate, Aggregate::Join { failed: Some(_), .. });
         // The final drain may have settled the last window, so no
         // `session.run` is left to observe a cancel. An abandoned take
@@ -2968,6 +2977,7 @@ mod tests_engine {
             Part::Transcript { .. } | Part::NoAudio { .. } => None,
         });
         let recognition_error_fatal = parts.iter().any(|part| matches!(part, Part::Failed(_)));
+        let parts = parts.into_iter().map(Some).collect();
         let segmenter = TakeSegmenter {
             recording: Arc::new(recording),
             jobs,
@@ -3298,7 +3308,7 @@ mod tests_engine {
             take_id: 42,
             last_cut: recorded,
             cuts: vec![(0, recorded)],
-            parts: Vec::new(),
+            parts: vec![None],
             pending: Vec::new(),
             settled: 0,
             first_queued_at: None,
@@ -3306,14 +3316,17 @@ mod tests_engine {
             recognition_error: None,
             recognition_error_fatal: false,
         };
-        segmenter.record(Ok(Outcome::Transcript(Transcript {
-            text: "early".to_owned(),
-            asr: "early".to_owned(),
-            stages: Stages::default(),
-            truncated: true,
-            normalization: None,
-            recognition_error: Some(Box::new((0, "sub-piece failed".to_owned()))),
-        })));
+        segmenter.record(
+            Ok(Outcome::Transcript(Transcript {
+                text: "early".to_owned(),
+                asr: "early".to_owned(),
+                stages: Stages::default(),
+                truncated: true,
+                normalization: None,
+                recognition_error: Some(Box::new((0, "sub-piece failed".to_owned()))),
+            })),
+            0,
+        );
         assert_eq!(
             segmenter.recognition_error,
             Some((0, "sub-piece failed".to_owned())),
@@ -3374,7 +3387,7 @@ mod tests_engine {
             take_id: 44,
             last_cut: recorded,
             cuts: vec![(0, 8), (8, recorded)],
-            parts: Vec::new(),
+            parts: vec![None, None],
             pending: Vec::new(),
             settled: 0,
             first_queued_at: None,
@@ -3382,17 +3395,20 @@ mod tests_engine {
             recognition_error: None,
             recognition_error_fatal: false,
         };
-        segmenter.record(Ok(Outcome::Transcript(Transcript {
-            text: "early".to_owned(),
-            asr: "early".to_owned(),
-            stages: Stages::default(),
-            truncated: true,
-            normalization: None,
-            recognition_error: Some(Box::new((0, "sub-piece failed".to_owned()))),
-        })));
+        segmenter.record(
+            Ok(Outcome::Transcript(Transcript {
+                text: "early".to_owned(),
+                asr: "early".to_owned(),
+                stages: Stages::default(),
+                truncated: true,
+                normalization: None,
+                recognition_error: Some(Box::new((0, "sub-piece failed".to_owned()))),
+            })),
+            0,
+        );
         let fatal = Error::Recognition { message: "segment failed".to_owned() };
         let fatal_text = fatal.to_string();
-        segmenter.record(Err(fatal));
+        segmenter.record(Err(fatal), 1);
         assert_eq!(
             segmenter.recognition_error,
             Some((1, fatal_text.clone())),
@@ -3423,6 +3439,187 @@ mod tests_engine {
             meta["recognition_error"]["error"], fatal_text,
             "the fatal segment's message reaches diagnostics"
         );
+        worker.join().expect("the worker must not panic");
+    }
+
+    /// A tail split's silence-gated later window settles before an earlier
+    /// loud window is answered; the cut slots keep the diagnostics raw
+    /// files and window spans aligned in cut order rather than settlement
+    /// order.
+    #[test]
+    fn a_tail_split_keeps_raws_aligned_when_a_later_window_is_silence_gated() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        let (jobs, submitted) = channel::<Job>();
+        let worker = std::thread::spawn(move || {
+            while let Ok(job) = submitted.recv() {
+                let (parts, stages) = if job.prejoined.is_some() {
+                    (job.prejoined.clone().into_iter().collect::<Vec<_>>(), Stages::default())
+                } else {
+                    (
+                        vec!["loud words".to_owned()],
+                        Stages { audio: job.audio, ..Stages::default() },
+                    )
+                };
+                let out = finish_job(
+                    &job,
+                    &parts,
+                    None,
+                    false,
+                    None,
+                    stages,
+                    None,
+                    crate::normalize::CHUNK_TOKENS,
+                );
+                let _ = job.reply.send(out.answer);
+            }
+        });
+        let recorded = 61 * SAMPLE_RATE as usize;
+        let silent_from = recorded - 1_020 * SAMPLE_RATE as usize / 1_000;
+        let mut pcm = vec![0.5; recorded];
+        pcm[silent_from..].fill(0.0);
+        let recording = crate::capture::Recording::new(recorded);
+        recording.push(&pcm, recorded);
+        let (answer_tx, answer_rx) = channel();
+        let (progress_tx, _progress_rx) = channel();
+        let cfg = ConfigBuilder::new().models_dir(dir.path()).normalizer(None).build();
+        let segmenter = TakeSegmenter {
+            recording: Arc::new(recording),
+            jobs,
+            silence_floor: -50.0,
+            diagnostics_dir: Some(store.clone()),
+            models: Arc::new(diagnostics::TakeModels::from_config(&cfg)),
+            take: TakeShared {
+                cancel: CancelToken::new(),
+                answer: answer_tx,
+                progress: progress_tx,
+            },
+            take_id: 45,
+            last_cut: 0,
+            cuts: Vec::new(),
+            parts: Vec::new(),
+            pending: Vec::new(),
+            settled: 0,
+            first_queued_at: None,
+            first_settled_at: None,
+            recognition_error: None,
+            recognition_error_fatal: false,
+        };
+        segmenter.finish(FinishTake { options: NormalizeOptions::default(), truncated: false });
+        match answer_rx.recv().expect("the take must answer") {
+            Ok(Outcome::Transcript(transcript)) => {
+                assert_eq!(transcript.text, "loud words", "the loud window's words are kept");
+            }
+            other => panic!("a loud tail window must land a transcript, got {other:?}"),
+        }
+        let take = std::fs::read_dir(&store)
+            .expect("store")
+            .flatten()
+            .next()
+            .expect("the take wrote its record")
+            .path();
+        let meta: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(take.join("meta.json")).unwrap())
+                .expect("meta.json parses");
+        let windows = meta["windows"].as_array().expect("windows array");
+        assert_eq!(windows.len(), 2, "the 61 s tail split into two windows");
+        assert_eq!(windows[0]["start_ms"], 0);
+        assert_eq!(windows[0]["end_ms"], 59_980, "the loud window's span");
+        assert_eq!(windows[1]["start_ms"], 59_980);
+        assert_eq!(windows[1]["end_ms"], 61_000, "the silent window's span");
+        assert_eq!(
+            std::fs::read_to_string(take.join("raw/0.txt")).unwrap(),
+            "loud words",
+            "raw/0.txt is the loud window's transcript"
+        );
+        assert_eq!(
+            std::fs::read_to_string(take.join("raw/1.txt")).unwrap(),
+            "",
+            "raw/1.txt is the silence-gated window's empty raw"
+        );
+        worker.join().expect("the worker must not panic");
+    }
+
+    /// A fatal error on a queued tail window is recorded under its cut
+    /// index, not the settlement-order position `parts.len()` would give
+    /// after a later silence-gated window already settled.
+    #[test]
+    fn a_fatal_tail_window_records_its_cut_index_not_settlement_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        let (jobs, submitted) = channel::<Job>();
+        let worker = std::thread::spawn(move || {
+            while let Ok(job) = submitted.recv() {
+                let answer = if job.prejoined.is_some() {
+                    finish_job(
+                        &job,
+                        &[],
+                        None,
+                        false,
+                        None,
+                        Stages::default(),
+                        None,
+                        crate::normalize::CHUNK_TOKENS,
+                    )
+                    .answer
+                } else {
+                    Err(Error::Recognition { message: "tail failed".to_owned() })
+                };
+                let _ = job.reply.send(answer);
+            }
+        });
+        let recorded = 61 * SAMPLE_RATE as usize;
+        let silent_from = recorded - 1_020 * SAMPLE_RATE as usize / 1_000;
+        let mut pcm = vec![0.5; recorded];
+        pcm[silent_from..].fill(0.0);
+        let recording = crate::capture::Recording::new(recorded);
+        recording.push(&pcm, recorded);
+        let (answer_tx, answer_rx) = channel();
+        let (progress_tx, _progress_rx) = channel();
+        let cfg = ConfigBuilder::new().models_dir(dir.path()).normalizer(None).build();
+        let segmenter = TakeSegmenter {
+            recording: Arc::new(recording),
+            jobs,
+            silence_floor: -50.0,
+            diagnostics_dir: Some(store.clone()),
+            models: Arc::new(diagnostics::TakeModels::from_config(&cfg)),
+            take: TakeShared {
+                cancel: CancelToken::new(),
+                answer: answer_tx,
+                progress: progress_tx,
+            },
+            take_id: 46,
+            last_cut: 0,
+            cuts: Vec::new(),
+            parts: Vec::new(),
+            pending: Vec::new(),
+            settled: 0,
+            first_queued_at: None,
+            first_settled_at: None,
+            recognition_error: None,
+            recognition_error_fatal: false,
+        };
+        segmenter.finish(FinishTake { options: NormalizeOptions::default(), truncated: false });
+        let expected = Error::Recognition { message: "tail failed".to_owned() }.to_string();
+        match answer_rx.recv().expect("the take must answer") {
+            Err(Error::Recognition { message }) => assert_eq!(message, "tail failed"),
+            other => panic!("a failed loud tail window must fail the take, got {other:?}"),
+        }
+        let take = std::fs::read_dir(&store)
+            .expect("store")
+            .flatten()
+            .next()
+            .expect("the failed take wrote its record")
+            .path();
+        let meta: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(take.join("meta.json")).unwrap())
+                .expect("meta.json parses");
+        assert_eq!(meta["outcome"], "recognition_error");
+        assert_eq!(
+            meta["recognition_error"]["window"], 0,
+            "the fatal error names its cut index 0, not the settlement-order index"
+        );
+        assert_eq!(meta["recognition_error"]["error"], expected);
         worker.join().expect("the worker must not panic");
     }
 
@@ -3712,7 +3909,7 @@ mod tests_engine {
             take_id: diagnostics::take_stamp(),
             last_cut: recorded,
             cuts,
-            parts,
+            parts: parts.into_iter().map(Some).collect(),
             pending: Vec::new(),
             settled: window_count,
             first_queued_at: None,
