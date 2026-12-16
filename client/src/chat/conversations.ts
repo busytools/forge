@@ -67,6 +67,14 @@ export interface Conversations {
   recent: string[];
   /** Seats whose conversation an eviction released, owed a catch-up on return. */
   evicted: Set<string>;
+  /**
+   * Asks an evicted conversation left on the wire, by seat.
+   *
+   * An evicted Chat's listener is stopped but its `more` answers still come
+   * back, so the fresh Chat consumes them as abandoned rather than reading
+   * them as answers to its own catch-up ask.
+   */
+  abandoned: Map<string, number>;
 }
 
 /**
@@ -155,9 +163,22 @@ export function conversationsFor(connection: Connection): Conversations {
     live: new SvelteMap(),
     recent: [],
     evicted: new Set(),
+    abandoned: new Map(),
   };
   HELD.set(connection, fresh);
   return fresh;
+}
+
+/**
+ * Take the abandoned asks an evicted conversation left for its seat, clearing
+ * the count, for the fresh Chat to start with.
+ */
+export function takeAbandoned(connection: Connection, key: string): number {
+  const held = HELD.get(connection);
+  if (held === undefined) return 0;
+  const count = held.abandoned.get(key) ?? 0;
+  held.abandoned.delete(key);
+  return count;
 }
 
 /**
@@ -180,8 +201,14 @@ export function trackShown(connection: Connection, key: string): boolean {
   while (held.recent.length > HELD_CONVERSATIONS) {
     const victim = held.recent.shift();
     if (victim === undefined) break;
-    if (!held.live.has(victim) && !held.kept.has(victim)) continue;
+    const live = held.live.get(victim);
+    if (live === undefined && !held.kept.has(victim)) continue;
+    // Capture the victim's outstanding asks before its Chat stops; the seat
+    // carries them so the fresh Chat consumes a crossing answer.
+    const pending = live?.chat.pendingAsks() ?? 0;
+    const earlier = held.abandoned.get(victim) ?? 0;
     releaseConversation(connection, victim);
+    if (earlier + pending > 0) held.abandoned.set(victim, earlier + pending);
     held.evicted.add(victim);
   }
   return reopened;
@@ -192,10 +219,10 @@ export function trackShown(connection: Connection, key: string): boolean {
  * nothing is left to fold a successor's frames into.
  *
  * **Only that seat's entry goes.** The connection's other held conversations
- * are the rest of the working set, and they stay current; the recency order
- * and the evicted-return flag go with this seat. The saved place stays too: a
- * reconnect is a new connection over the same conversation, and the reader is
- * owed the row they left.
+ * are the rest of the working set, and they stay current; the recency order,
+ * the evicted-return flag and any carried abandoned-ask count go with this
+ * seat. The saved place stays too: a reconnect is a new connection over the
+ * same conversation, and the reader is owed the row they left.
  */
 export function releaseConversation(connection: Connection, key: string): void {
   const held = HELD.get(connection);
@@ -206,4 +233,5 @@ export function releaseConversation(connection: Connection, key: string): void {
   const at = held.recent.indexOf(key);
   if (at >= 0) held.recent.splice(at, 1);
   held.evicted.delete(key);
+  held.abandoned.delete(key);
 }

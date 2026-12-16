@@ -2,7 +2,13 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { Connection } from '../socket';
 import type { Anchor } from './anchor';
-import { Places, conversationsFor, releaseConversation, trackShown } from './conversations';
+import {
+  Places,
+  conversationsFor,
+  releaseConversation,
+  takeAbandoned,
+  trackShown,
+} from './conversations';
 
 const anchor = (key: string): Anchor => ({ key, into: 10 });
 
@@ -46,10 +52,14 @@ describe('the saved places', () => {
 const keyAt = (n: number): string => `session:TestOrg/proj/held-${n}`;
 
 /** Seed one fake held conversation, with its own stop spy. */
-function holdSeat(connection: Connection, key: string): ReturnType<typeof vi.fn> {
+function holdSeat(connection: Connection, key: string, pending = 0): ReturnType<typeof vi.fn> {
   const held = conversationsFor(connection);
   const stop = vi.fn();
-  held.live.set(key, { connection, chat: {} as never, stop });
+  held.live.set(key, {
+    connection,
+    chat: { pendingAsks: () => pending } as never,
+    stop,
+  });
   held.kept.set(key, {} as never);
   return stop;
 }
@@ -128,5 +138,37 @@ describe('the held conversation working set', () => {
     expect(held.recent).not.toContain(keyAt(0));
     expect(held.evicted.has(keyAt(0))).toBe(false);
     expect(held.live.size).toBe(8);
+  });
+
+  it('carries an evicted conversation pending asks to the fresh one', () => {
+    const connection = {} as unknown as Connection;
+    for (let i = 0; i < 8; i += 1) {
+      holdSeat(connection, keyAt(i), i === 0 ? 2 : 0);
+      trackShown(connection, keyAt(i));
+    }
+    holdSeat(connection, keyAt(8));
+    trackShown(connection, keyAt(8));
+
+    const held = conversationsFor(connection);
+    expect(held.live.has(keyAt(0))).toBe(false);
+    expect(takeAbandoned(connection, keyAt(0)), 'the evicted asks are owed').toBe(2);
+    expect(takeAbandoned(connection, keyAt(0)), 'taken once and cleared').toBe(0);
+    expect(held.abandoned.has(keyAt(0))).toBe(false);
+  });
+
+  it('releaseConversation clears the carried asks with the seat', () => {
+    const connection = {} as unknown as Connection;
+    for (let i = 0; i < 8; i += 1) {
+      holdSeat(connection, keyAt(i), i === 0 ? 2 : 0);
+      trackShown(connection, keyAt(i));
+    }
+    holdSeat(connection, keyAt(8));
+    trackShown(connection, keyAt(8));
+    const held = conversationsFor(connection);
+    expect(held.evicted.has(keyAt(0)), 'precondition: the ask was carried').toBe(true);
+
+    releaseConversation(connection, keyAt(0));
+
+    expect(takeAbandoned(connection, keyAt(0)), 'a released seat keeps no asks').toBe(0);
   });
 });

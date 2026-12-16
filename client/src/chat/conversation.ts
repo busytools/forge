@@ -1746,7 +1746,9 @@ export class Chat {
    * A seat that changes occupant clears what is held and asks again, and the
    * ask made before the swap is answered anyway - a page carries neither an id
    * nor an occupant, so this is the whole of what can tell them apart. A
-   * `session_id` on the page is the real fix and is a wire change.
+   * `session_id` on the page is the real fix and is a wire change. A Chat
+   * rebuilt for an evicted seat starts with the count its stopped predecessor
+   * left on the wire (`conversations.ts`).
    */
   private abandoned = 0;
   /**
@@ -1984,11 +1986,12 @@ export class Chat {
    */
   private walkBelow: Set<string> | null = null;
 
-  constructor(connection: Connection, slot: SessionSlot, reopened = false) {
+  constructor(connection: Connection, slot: SessionSlot, reopened = false, abandoned = 0) {
     this.connection = connection;
     this.slot = slot;
     this.key = subjectKey({ session: slot });
     this.reopened = reopened;
+    this.abandoned = abandoned;
   }
 
   /** Write the fold as it stands, dropping the paint it was waiting for. */
@@ -2532,6 +2535,14 @@ export class Chat {
   }
 
   /**
+   * How many `more` asks this conversation has outstanding or given up on,
+   * including any carried from an evicted predecessor.
+   */
+  pendingAsks(): number {
+    return this.abandoned + (this.inFlight !== null ? 1 : 0);
+  }
+
+  /**
    * Ask for the newest page now the seat is on screen, or owe it.
    *
    * Answers whether the read is committed: a shown seat answers what `ask`
@@ -2993,6 +3004,13 @@ export class Chat {
         // field** (#2420) - an older server, or a non-session subject - and is
         // read the old way: it is this seat's.
         if (message.seat != null && subjectKey({ session: message.seat }) !== this.key) return;
+        // **A crossing refusal from a stopped Chat's ask is not this ask's
+        // answer**: consume one abandoned ask and leave the new ask in flight,
+        // its walk and its catch-up debt untouched.
+        if (this.abandoned > 0) {
+          this.abandoned -= 1;
+          return;
+        }
         // **A refused ask leaves the walk with nothing to wait for.** Closing
         // it here is what keeps every step line paired with its closing one:
         // the retry below asks the newest page, not the walk's cursor.

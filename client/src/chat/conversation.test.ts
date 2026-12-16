@@ -11957,6 +11957,46 @@ describe('a seat rebuilt from a store compacted while evicted', () => {
     stop();
   });
 
+  it('consumes an evicted conversation old answer before the catch-up page lands', () => {
+    const server = fakeConnection(
+      seededStore({
+        header: { session_id: 's' },
+        conversation: { turns: [turn('t1', 'old')], cursor: null },
+      }),
+    );
+    const chat = new Chat(server.connection, ORCHESTRATOR, true, 1);
+    const stop = chat.start();
+    expect(server.more()).toHaveLength(1);
+
+    server.send(page([turn('t0', 'from the old ask')], null));
+    expect(words(chat), 'the old page was not merged as newest').not.toContain('from the old ask');
+
+    server.send(page([turn('t2', 'the catch-up')], 'c1'));
+    expect(words(chat), 'the catch-up page applies').toContain('the catch-up');
+    expect(words(chat), 'the old page stays out').not.toContain('from the old ask');
+    stop();
+  });
+
+  it('keeps the catch-up ask in flight when the evicted conversation old ask is refused', () => {
+    const server = fakeConnection(
+      seededStore({
+        header: { session_id: 's' },
+        conversation: { turns: [turn('t1', 'old')], cursor: null },
+      }),
+    );
+    const chat = new Chat(server.connection, ORCHESTRATOR, true, 1);
+    const stop = chat.start();
+    expect(server.more()).toHaveLength(1);
+
+    server.refuse('more', 'the conversation is gone', ORCHESTRATOR);
+    expect(get(chat.value).refused, 'the crossing refusal did not land on the new ask').toBeNull();
+    expect(chat.refresh(), 'the catch-up ask still holds the slot').toBe(false);
+
+    server.send(page([turn('t2', 'the catch-up')], 'c1'));
+    expect(words(chat), 'the catch-up page still lands').toContain('the catch-up');
+    stop();
+  });
+
   it('replays a refusal pushed into the seat store while evicted', () => {
     const { store } = seeded();
     store.push(refusalUpdate());
