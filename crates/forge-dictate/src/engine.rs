@@ -719,6 +719,7 @@ impl Engine {
                     first_queued_at: None,
                     first_settled_at: None,
                     recognition_error: None,
+                    recognition_error_fatal: false,
                 };
                 move || state.run(&finish_rx)
             })
@@ -1549,6 +1550,9 @@ struct TakeState {
     truncated: bool,
     failure: Option<Error>,
     recognition_error: Option<(usize, String)>,
+    /// Whether the recorded error came from a fatal or finalizing window
+    /// rather than a recovered truncation.
+    recognition_error_fatal: bool,
 }
 
 impl TakeState {
@@ -1576,7 +1580,7 @@ impl TakeState {
             WindowAction::TruncatedWithError { text, message } => {
                 self.push_part(text, start_ms, end_ms);
                 self.truncated = true;
-                self.note_recognition_error(index, message);
+                self.note_recognition_error(index, message, false);
                 true
             }
             WindowAction::Cancelled => {
@@ -1585,12 +1589,12 @@ impl TakeState {
             }
             WindowAction::FinalizeWithError { message } => {
                 self.truncated = true;
-                self.note_recognition_error(index, message);
+                self.note_recognition_error(index, message, true);
                 false
             }
             WindowAction::Failed { message } => {
                 self.failure = Some(Error::Recognition { message: message.clone() });
-                self.note_recognition_error(index, message);
+                self.note_recognition_error(index, message, true);
                 false
             }
         }
@@ -1602,10 +1606,13 @@ impl TakeState {
         self.asr_parts.push(text);
     }
 
-    /// Record the first recognition error; later ones do not overwrite it.
-    fn note_recognition_error(&mut self, index: usize, message: String) {
-        if self.recognition_error.is_none() {
+    /// Record a recognition error. Recovered errors are first-wins among
+    /// themselves; a fatal or finalizing error overwrites any earlier
+    /// recovered one, and the first fatal error wins over later ones.
+    fn note_recognition_error(&mut self, index: usize, message: String, fatal: bool) {
+        if self.recognition_error.is_none() || (fatal && !self.recognition_error_fatal) {
             self.recognition_error = Some((index, message));
+            self.recognition_error_fatal = fatal;
         }
     }
 }
@@ -1751,7 +1758,14 @@ fn worker(
                 }
             }
         }
-        let TakeState { asr_parts, window_records, truncated, failure, recognition_error } = state;
+        let TakeState {
+            asr_parts,
+            window_records,
+            truncated,
+            failure,
+            recognition_error,
+            recognition_error_fatal: _,
+        } = state;
         // The diagnostics record's copy of the stages is taken beside the
         // answer rather than before it: the cleanup pass sets
         // `Stages::normalize` on the way, so a clone made first would
@@ -2003,8 +2017,12 @@ struct TakeSegmenter {
     /// diagnostics record: a failed segment's error, or a recovered
     /// truncation's sub-piece error carried on its transcript. A segment
     /// failure also answers the take with the same error; a recovered error
-    /// does not fail the take.
+    /// does not fail the take. A segment failure takes precedence over an
+    /// earlier recovered error; recovered errors are first-wins.
     recognition_error: Option<(usize, String)>,
+    /// Whether `recognition_error` came from a failed segment rather than a
+    /// recovered transcript error.
+    recognition_error_fatal: bool,
 }
 
 impl TakeSegmenter {
@@ -2134,9 +2152,10 @@ impl TakeSegmenter {
             }
             Ok(Outcome::NoAudio { peak, audio }) => Part::NoAudio { peak, audio },
             Err(error) => {
-                if self.recognition_error.is_none() {
+                if self.recognition_error.is_none() || !self.recognition_error_fatal {
                     let index = self.parts.len();
                     self.recognition_error = Some((index, error.to_string()));
+                    self.recognition_error_fatal = true;
                 }
                 Part::Failed(error)
             }
@@ -2816,6 +2835,7 @@ mod tests_engine {
             Part::Failed(error) => Some((index, error.to_string())),
             Part::Transcript { .. } | Part::NoAudio { .. } => None,
         });
+        let recognition_error_fatal = parts.iter().any(|part| matches!(part, Part::Failed(_)));
         let segmenter = TakeSegmenter {
             recording: Arc::new(recording),
             jobs,
@@ -2832,6 +2852,7 @@ mod tests_engine {
             first_queued_at: None,
             first_settled_at: None,
             recognition_error,
+            recognition_error_fatal,
         };
         segmenter.finish(finish);
         answer_rx
@@ -2895,6 +2916,7 @@ mod tests_engine {
             first_queued_at: None,
             first_settled_at: None,
             recognition_error: None,
+            recognition_error_fatal: false,
         };
         // A silent first segment occupies index 0; the loud second one is
         // segment 1, starting one second into the take.
@@ -2986,6 +3008,7 @@ mod tests_engine {
             first_queued_at: None,
             first_settled_at: None,
             recognition_error: None,
+            recognition_error_fatal: false,
         };
         segmenter.finish(FinishTake { options: NormalizeOptions::default(), truncated: false });
         let mut segment_jobs = Vec::new();
@@ -3086,6 +3109,7 @@ mod tests_engine {
             first_queued_at: None,
             first_settled_at: None,
             recognition_error: None,
+            recognition_error_fatal: false,
         };
         segmenter.finish(FinishTake { options: NormalizeOptions::default(), truncated: false });
         let first = seen_rx.recv_timeout(Duration::from_secs(5)).expect("the segment job");
@@ -3148,6 +3172,7 @@ mod tests_engine {
             first_queued_at: None,
             first_settled_at: None,
             recognition_error: None,
+            recognition_error_fatal: false,
         };
         segmenter.record(Ok(Outcome::Transcript(Transcript {
             text: "early".to_owned(),
@@ -3185,6 +3210,87 @@ mod tests_engine {
         assert_eq!(meta["truncated"], true);
         assert_eq!(meta["recognition_error"]["window"], 0, "the failing window index");
         assert_eq!(meta["recognition_error"]["error"], "sub-piece failed");
+        worker.join().expect("the worker must not panic");
+    }
+
+    /// A later live segment error takes precedence over an earlier
+    /// recovered transcript error in the take's diagnostics, so the
+    /// fatal failure is the one the record names.
+    #[test]
+    fn a_live_segment_error_overwrites_a_recovered_transcript_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        let (jobs, answers) = channel::<Job>();
+        let worker = spawn_fake_worker(answers, CancelToken::new(), false);
+        let recorded = 16;
+        let recording = crate::capture::Recording::new(recorded);
+        recording.push(&vec![0.5; recorded], recorded);
+        let (answer_tx, answer_rx) = channel();
+        let (progress_tx, _progress_rx) = channel();
+        let cfg = ConfigBuilder::new().models_dir(dir.path()).normalizer(None).build();
+        let mut segmenter = TakeSegmenter {
+            recording: Arc::new(recording),
+            jobs,
+            silence_floor: -50.0,
+            diagnostics_dir: Some(store.clone()),
+            models: Arc::new(diagnostics::TakeModels::from_config(&cfg)),
+            take: TakeShared {
+                cancel: CancelToken::new(),
+                answer: answer_tx,
+                progress: progress_tx,
+            },
+            take_id: 44,
+            last_cut: recorded,
+            cuts: vec![(0, 8), (8, recorded)],
+            parts: Vec::new(),
+            pending: Vec::new(),
+            settled: 0,
+            first_queued_at: None,
+            first_settled_at: None,
+            recognition_error: None,
+            recognition_error_fatal: false,
+        };
+        segmenter.record(Ok(Outcome::Transcript(Transcript {
+            text: "early".to_owned(),
+            asr: "early".to_owned(),
+            stages: Stages::default(),
+            truncated: true,
+            normalization: None,
+            recognition_error: Some(Box::new((0, "sub-piece failed".to_owned()))),
+        })));
+        let fatal = Error::Recognition { message: "segment failed".to_owned() };
+        let fatal_text = fatal.to_string();
+        segmenter.record(Err(fatal));
+        assert_eq!(
+            segmenter.recognition_error,
+            Some((1, fatal_text.clone())),
+            "the live segment error overwrites the earlier recovered error"
+        );
+        segmenter.finish(FinishTake { options: NormalizeOptions::default(), truncated: false });
+        match answer_rx.recv().expect("the take must answer") {
+            Ok(Outcome::Transcript(transcript)) => {
+                assert!(transcript.truncated, "the failed segment still marks the take truncated");
+                assert_eq!(transcript.text, "early", "the take keeps the words it already has");
+            }
+            other => panic!("a take with words and a failed segment must finalize, got {other:?}"),
+        }
+        let take = std::fs::read_dir(&store)
+            .expect("store")
+            .flatten()
+            .next()
+            .expect("the take wrote its record")
+            .path();
+        let meta: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(take.join("meta.json")).unwrap())
+                .expect("meta.json parses");
+        assert_eq!(
+            meta["recognition_error"]["window"], 1,
+            "the fatal segment's index is recorded, not the recovered one"
+        );
+        assert_eq!(
+            meta["recognition_error"]["error"], fatal_text,
+            "the fatal segment's message reaches diagnostics"
+        );
         worker.join().expect("the worker must not panic");
     }
 
@@ -3480,6 +3586,7 @@ mod tests_engine {
             first_queued_at: None,
             first_settled_at: None,
             recognition_error: None,
+            recognition_error_fatal: false,
         };
         let finishing = std::thread::spawn(move || {
             segmenter.finish(FinishTake { options: NormalizeOptions::default(), truncated: false });
@@ -5099,7 +5206,9 @@ mod tests_window_outcomes {
         assert!(state.failure.is_none());
     }
 
-    /// Multiple recognition errors: the first one recorded wins.
+    /// Multiple recognition errors: the first recovered error wins among
+    /// recovered windows, but a later fatal or finalize error takes
+    /// precedence in diagnostics.
     #[test]
     fn the_first_recognition_error_wins_across_recovered_windows() {
         let mut state = TakeState::new(false);
@@ -5140,9 +5249,52 @@ mod tests_window_outcomes {
         );
         assert_eq!(
             state.recognition_error,
-            Some((1, "first".to_owned())),
-            "a later finalize error does not overwrite the first"
+            Some((3, "final".to_owned())),
+            "a later finalize error takes precedence over an earlier recovered error"
         );
+        assert!(
+            !state.apply(WindowAction::Failed { message: "later fatal".to_owned() }, 4, 3000, 4000),
+            "a failed action still stops the take"
+        );
+        assert_eq!(
+            state.recognition_error,
+            Some((3, "final".to_owned())),
+            "the first fatal or finalize error wins over a later one"
+        );
+    }
+
+    /// A later fatal window failure takes precedence over an earlier
+    /// recovered sub-piece error, while still failing the take with its
+    /// own message.
+    #[test]
+    fn a_failed_window_takes_precedence_over_an_earlier_recovered_error() {
+        let mut state = TakeState::new(false);
+        assert!(state.apply(
+            WindowAction::TruncatedWithError {
+                text: "one".to_owned(),
+                message: "recovered".to_owned(),
+            },
+            0,
+            0,
+            1000,
+        ));
+        assert!(
+            !state.apply(WindowAction::Failed { message: "fatal".to_owned() }, 1, 1000, 2000),
+            "a failed window stops the take"
+        );
+        assert_eq!(
+            state.recognition_error,
+            Some((1, "fatal".to_owned())),
+            "the fatal window error overwrites the earlier recovered error"
+        );
+        assert!(
+            matches!(
+                state.failure,
+                Some(Error::Recognition { ref message }) if message == "fatal"
+            ),
+            "the take still fails with the fatal window's own message"
+        );
+        assert!(state.truncated);
     }
 
     #[test]
