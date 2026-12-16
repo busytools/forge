@@ -2943,7 +2943,7 @@ mod dictate_lifecycle_tests {
         let dictate = Arc::new(Dictate::new(&settings));
         let host: Arc<dyn DictateHost> = Arc::new(TestHost);
         let key = key("stamped");
-        let slot = key.display().to_string();
+        let slot = key.display();
         let (stop_tx, stop_rx) = tokio::sync::mpsc::channel(1);
         stop_tx.send(true).await.expect("the channel is open");
         let logged = FieldLogged::default();
