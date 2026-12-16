@@ -311,27 +311,43 @@ fn contains_cjk(text: &str) -> bool {
 }
 
 /// Tokenize at non-whitespace character boundaries. Each character is its own
-/// token, punctuation included, so collapsing preserves what it repeated.
+/// token, punctuation included, so collapsing preserves what it repeated. A
+/// closing quote or bracket trailing a sentence end carries the sentence end
+/// so the closer does not read as a sentence start.
 fn tokenize_chars(text: &str) -> Vec<Token> {
     let mut tokens = Vec::with_capacity(text.chars().filter(|ch| !ch.is_whitespace()).count());
+    let mut after_sentence_end = false;
     for (index, ch) in text.char_indices() {
         if ch.is_whitespace() {
             continue;
         }
         let end = index + ch.len_utf8();
-        tokens.push(Token { start: index, end, sentence_end: ends_sentence(&text[index..end]) });
+        let sentence_end = if is_sentence_terminator(ch) {
+            after_sentence_end = true;
+            true
+        } else if after_sentence_end && is_closing_punctuation(ch) {
+            true
+        } else {
+            after_sentence_end = false;
+            false
+        };
+        tokens.push(Token { start: index, end, sentence_end });
     }
     tokens
 }
 
 fn ends_sentence(raw: &str) -> bool {
     for ch in raw.chars().rev() {
-        if matches!(ch, '"' | '\'' | ')' | ']' | '\u{201d}' | '\u{2019}') {
+        if is_closing_punctuation(ch) {
             continue;
         }
-        return matches!(ch, '.' | '?' | '!' | '\u{3002}' | '\u{ff01}' | '\u{ff1f}');
+        return is_sentence_terminator(ch);
     }
     false
+}
+
+fn is_sentence_terminator(ch: char) -> bool {
+    matches!(ch, '.' | '?' | '!' | '\u{3002}' | '\u{ff01}' | '\u{ff1f}')
 }
 
 #[cfg(test)]
@@ -695,5 +711,52 @@ mod tests {
         let collapsed =
             collapse_loops(&quoted_short).expect("the quoted short loop must be detected");
         assert_eq!(collapsed.text, "We said \"Yes.\" sir.");
+    }
+
+    #[test]
+    fn a_cjk_loop_ending_with_a_closing_bracket_collapses_to_one_copy() {
+        let text = format!("そう言った{}", "「これはテストです。」".repeat(5));
+        let collapsed = collapse_loops(&text).expect("the quoted Japanese loop must be detected");
+        assert_eq!(collapsed.text, "そう言った「これはテストです。」");
+        assert_eq!((collapsed.block_words, collapsed.copies), (11, 5));
+
+        let prefix = format!("前置き{}", "今日はいい天気です。」".repeat(3));
+        let collapsed = collapse_loops(&prefix).expect("the bracket-closed loop must be detected");
+        assert_eq!(collapsed.text, "前置き今日はいい天気です。」");
+        assert_eq!((collapsed.block_words, collapsed.copies), (11, 3));
+
+        let four = format!("前置き{}", "今日はいい天気です。」".repeat(4));
+        let collapsed = collapse_loops(&four).expect("the four-copy loop must be detected");
+        assert_eq!(collapsed.text, "前置き今日はいい天気です。」");
+        assert_eq!((collapsed.block_words, collapsed.copies), (11, 4));
+
+        let quoted_prefix = format!("「前置き。」{}", "「今日はいい天気です。」".repeat(3));
+        let collapsed =
+            collapse_loops(&quoted_prefix).expect("the quoted-prefix loop must be detected");
+        assert_eq!(collapsed.text, "「前置き。」「今日はいい天気です。」");
+        assert_eq!((collapsed.block_words, collapsed.copies), (12, 3));
+    }
+
+    #[test]
+    fn sentence_end_skips_cjk_closing_quotes_and_brackets() {
+        assert!(ends_sentence("テストです。」"));
+        assert!(ends_sentence("テストです。』"));
+        assert!(ends_sentence("テストです。）"));
+        assert!(ends_sentence("テストです。】"));
+        assert!(ends_sentence("テストです。》"));
+        assert!(ends_sentence("テストです。\u{201d}"));
+        assert!(ends_sentence("テストです。\u{2019}"));
+        assert!(ends_sentence("テストです。\u{ff02}"));
+        assert!(ends_sentence("テストです。\u{ff07}"));
+        assert!(!ends_sentence("テストです」"));
+        assert!(!ends_sentence("テストです\u{201d}"));
+    }
+
+    #[test]
+    fn a_word_mode_loop_ending_with_a_cjk_closer_anchors_at_the_block_start() {
+        let text = format!("We said {}", ["Okay. テストです。」"; 8].join(" "));
+        let collapsed = collapse_loops(&text).expect("the mixed-script loop must be detected");
+        assert_eq!(collapsed.text, "We said Okay. テストです。」");
+        assert_eq!((collapsed.block_words, collapsed.copies), (2, 8));
     }
 }
