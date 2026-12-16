@@ -14,18 +14,9 @@ export const TERMINAL_OUTPUT_TAG = 4;
 /** The binary kind a client's terminal input crosses as. */
 export const TERMINAL_INPUT_TAG = 5;
 
-/** What kind of input the terminal is waiting for. */
-type TerminalInputKind = 'password' | 'confirm' | 'prompt';
-
-/** One input the terminal is waiting for. */
-interface TerminalInputExpected {
-  kind: TerminalInputKind;
-}
-
 /** What the terminal is doing, as the agent reads it. */
 export interface TerminalState {
   running: boolean;
-  input_expected: TerminalInputExpected | null;
 }
 
 /** One terminal as the strip draws it. */
@@ -74,17 +65,7 @@ export function terminalSummaryFrom(value: unknown): TerminalSummary | null {
 /** One state, with every unknown narrowed to the safe side. */
 export function terminalStateFrom(value: unknown): TerminalState {
   const raw = held(value);
-  const expected = raw['input_expected'];
-  const kind = held(expected)['kind'];
-  return {
-    running: raw['running'] === true,
-    input_expected:
-      expected === null || expected === undefined
-        ? null
-        : {
-            kind: kind === 'password' || kind === 'confirm' || kind === 'prompt' ? kind : 'prompt',
-          },
-  };
+  return { running: raw['running'] === true };
 }
 
 /**

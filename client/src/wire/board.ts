@@ -21,8 +21,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * One project's identity, which is all a board row needs to place it. The
- * rest of the home's project view - its sessions, accounts and paths - is not
- * carried here: the board neither hears nor draws it (#2517).
+ * rest of the home's project view - its catalog `last_activity` (the newest
+ * catalog session's time), accounts and paths - is not carried here: the
+ * board neither hears nor draws it (#2517).
  */
 interface ProjectBoardIdentity {
   org: string;

@@ -77,7 +77,7 @@ const POOL_HOME = {
         accounts: [POOL_ACCOUNT],
         fallback_accounts: [],
         has_model: true,
-        sessions: [],
+        last_activity: null,
       },
       work: { branch: 'main', changed: 0, gate: 'in_repo' },
       would_bind: true,
@@ -139,7 +139,7 @@ const NO_SEAT_HOME: HomeWire = {
   ...idleHome(),
   agents: [],
   projects: homeWire.projects.map((row, at) =>
-    at === 0 ? { ...row, project: { ...row.project, sessions: [{ last_activity: null }] } } : row,
+    at === 0 ? { ...row, project: { ...row.project, last_activity: null } } : row,
   ),
 };
 
@@ -295,7 +295,7 @@ const DRAWN_FIELDS: {
         .join(','),
   },
   {
-    field: 'projects[].project.sessions[].last_activity',
+    field: 'projects[].project.last_activity',
     base: () => NO_SEAT_HOME,
     next: (record) => ({
       ...record,
@@ -305,9 +305,7 @@ const DRAWN_FIELDS: {
               ...row,
               project: {
                 ...row.project,
-                sessions: [
-                  { last_activity: { secs_since_epoch: 1_700_000_000, nanos_since_epoch: 0 } },
-                ],
+                last_activity: { secs_since_epoch: 1_700_000_000, nanos_since_epoch: 0 },
               },
             }
           : row,
@@ -814,6 +812,54 @@ describe('the home over a connection', () => {
   });
 
   /**
+   * **A project patch moves only the fields it carries.** The server sends
+   * a partial project record; the store merges it over the entry it patches,
+   * and the draw rebuilds that one entry while its sibling keeps its object.
+   */
+  it('merges a partial project patch into the live store', () => {
+    const forge = fakeConnection();
+    const seen: HomeRead[] = [];
+    const stop = watchHome(forge.connection).subscribe((read) => seen.push(read));
+    const store = forge.stores.get(HOME);
+    if (store === undefined) throw new Error('the home store is not held');
+    answer(forge, twoSeatHome(), 1);
+    const first = seen.at(-1)?.wire ?? null;
+    if (first === null) throw new Error('the base record did not draw');
+    const firstProject = first.projects[0];
+    if (firstProject === undefined) throw new Error('the base record holds no first project');
+
+    const at = { secs_since_epoch: 1_700_000_000, nanos_since_epoch: 0 };
+    const applied = applyPatchFor('home', store.snapshot(), {
+      projects: [
+        {
+          op: 'set',
+          id: { org: 'TestOrg', name: 'proj' },
+          record: {
+            chip: { account_name: 'Acct', state: 'rate_limited' },
+            would_bind: false,
+            project: { ...firstProject.project, last_activity: at },
+          },
+        },
+      ],
+    });
+    if (applied === null) throw new Error('the patch did not apply');
+    store.applied(2, applied);
+    const second = seen.at(-1)?.wire ?? null;
+    if (second === null) throw new Error('the patch drew no record');
+
+    const moved = second.projects[0];
+    if (moved === undefined) throw new Error('the patched record holds no first project');
+    expect(moved, 'the patched project kept the base entry object').not.toBe(firstProject);
+    expect(firstProject.chip).toBeNull();
+    expect(firstProject.project.last_activity).toBeNull();
+    expect(moved.chip).toEqual({ account_name: 'Acct', state: 'rate_limited' });
+    expect(moved.would_bind).toBe(false);
+    expect(moved.project.last_activity).toEqual(at);
+    expect(second.projects[1], 'the untouched sibling was rebuilt').toBe(first.projects[1]);
+    stop();
+  });
+
+  /**
    * **A content-equal read must leave the narrowing pointed at the drawn
    * tree.** Otherwise the next patch's untouched entries narrow into the
    * fresh tree the equal read built, and the page pays a rebuild for rows
@@ -1197,6 +1243,107 @@ describe('the home over a connection', () => {
     expect(failure).toContain('projects');
     expect(seen.at(-1)?.wire, 'a malformed read drew a wire').toBeNull();
     stop();
+  });
+
+  it('draws an old-shape project without last_activity as failed', () => {
+    const forge = fakeConnection();
+    const seen: HomeRead[] = [];
+    const stop = watchHome(forge.connection).subscribe((read) => seen.push(read));
+    const base = idleHome();
+    const old = {
+      ...base,
+      projects: base.projects.map((row) => ({
+        ...row,
+        project: {
+          key: row.project.key,
+          name: row.project.name,
+          org: row.project.org,
+          accounts: row.project.accounts,
+          fallback_accounts: row.project.fallback_accounts,
+          has_model: row.project.has_model,
+          sessions: [],
+        },
+      })),
+    };
+    answer(forge, old);
+    const failure = seen.at(-1)?.failed ?? '';
+    expect(failure).toContain('projects[].project.last_activity');
+    expect(seen.at(-1)?.wire, 'an old-shape snapshot drew a wire').toBeNull();
+    stop();
+  });
+
+  it('draws a project entry whose project is null or not an object as failed', () => {
+    const bad: unknown[] = [null, 'x'];
+    for (const project of bad) {
+      const forge = fakeConnection();
+      const seen: HomeRead[] = [];
+      const stop = watchHome(forge.connection).subscribe((read) => seen.push(read));
+      const base = idleHome();
+      answer(forge, {
+        ...base,
+        projects: base.projects.map((row) => ({ ...row, project })),
+      });
+      const failure = seen.at(-1)?.failed ?? '';
+      expect(failure, `project ${JSON.stringify(project)} was accepted`).toContain(
+        'projects[].project was missing or not an object',
+      );
+      expect(seen.at(-1)?.wire, 'a malformed snapshot drew a wire').toBeNull();
+      stop();
+    }
+  });
+
+  it('draws a project whose last_activity is not a readable wire time as failed', () => {
+    const bad = [
+      { secs_since_epoch: -1, nanos_since_epoch: 0 },
+      { secs_since_epoch: 1.5, nanos_since_epoch: 0 },
+    ];
+    for (const at of bad) {
+      const forge = fakeConnection();
+      const seen: HomeRead[] = [];
+      const stop = watchHome(forge.connection).subscribe((read) => seen.push(read));
+      const base = idleHome();
+      answer(forge, {
+        ...base,
+        projects: base.projects.map((row) => ({
+          ...row,
+          project: { ...row.project, last_activity: at },
+        })),
+      });
+      const failure = seen.at(-1)?.failed ?? '';
+      expect(failure, `last_activity ${JSON.stringify(at)} was accepted`).toContain(
+        'projects[].project.last_activity',
+      );
+      expect(seen.at(-1)?.wire, 'a malformed snapshot drew a wire').toBeNull();
+      stop();
+    }
+  });
+
+  it('draws a project whose last_activity is the wrong type as failed', () => {
+    const bad: unknown[] = [
+      { secs_since_epoch: 1 },
+      { secs_since_epoch: '1', nanos_since_epoch: 0 },
+      'x',
+      5,
+    ];
+    for (const at of bad) {
+      const forge = fakeConnection();
+      const seen: HomeRead[] = [];
+      const stop = watchHome(forge.connection).subscribe((read) => seen.push(read));
+      const base = idleHome();
+      answer(forge, {
+        ...base,
+        projects: base.projects.map((row) => ({
+          ...row,
+          project: { ...row.project, last_activity: at },
+        })),
+      });
+      const failure = seen.at(-1)?.failed ?? '';
+      expect(failure, `last_activity ${JSON.stringify(at)} was accepted`).toContain(
+        'projects[].project.last_activity',
+      );
+      expect(seen.at(-1)?.wire, 'a malformed snapshot drew a wire').toBeNull();
+      stop();
+    }
   });
 
   it('clears the failure when a good record lands', async () => {

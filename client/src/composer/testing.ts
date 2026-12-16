@@ -240,7 +240,6 @@ export function terminalHandOffAsk(over: Record<string, unknown> = {}): unknown 
       id: '0192e1c0-0000-7000-8000-0000000000ee',
       reason: 'sudo needs the account password before the reinstall can run.',
       terminal: 1,
-      secret: true,
       ...over,
     },
   };

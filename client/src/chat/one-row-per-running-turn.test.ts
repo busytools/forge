@@ -329,9 +329,10 @@ describe('one row per running turn', () => {
 
   it('opens a row for a prompt once the running row carries its own end', () => {
     // The other side of the same rule, and the reason it is not just "the row
-    // is live": a turn the frames built stays live for good, so a prompt
-    // arriving after its result landed must open the next turn's row rather
-    // than be swallowed by the one that is over.
+    // is live": a turn the frames built stays live until a page or a
+    // `settled_turns` delta settles it, so a prompt arriving after its result
+    // landed must open the next turn's row rather than be swallowed by the
+    // one that is over.
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
     chat.start();

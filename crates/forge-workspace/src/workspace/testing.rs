@@ -17,6 +17,50 @@ use crate::workspace::{KickRequest, PendingInteractionKind, PooledAgent, Workspa
 use forge_gateway::AccountKey;
 use forge_primitives::SessionId;
 
+/// The terminal PATH a test-seeded project starts with: a private per-process
+/// directory (mode 0700) holding only the external command terminal tests
+/// type (`sleep`) and no `sudo`, so a default-seeded terminal never resolves
+/// the host's real sudo. Production never substitutes a PATH: this is only
+/// the test seeding's own env, used when the project declares none.
+pub(crate) fn test_terminal_path() -> String {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = std::env::temp_dir().join(format!("forge-test-terminal-path-{}", std::process::id()));
+    let mut builder = std::fs::DirBuilder::new();
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    let _ = builder.create(&dir);
+    // A stale directory from an earlier run with the same pid could carry a
+    // wider mode, so the mode is set even when the directory already existed.
+    if let Ok(metadata) = std::fs::metadata(&dir) {
+        let mut perms = metadata.permissions();
+        perms.set_mode(0o700);
+        let _ = std::fs::set_permissions(&dir, perms);
+    }
+    let link = dir.join("sleep");
+    if !link.exists() {
+        let source = ["/bin/sleep", "/usr/bin/sleep"].into_iter().find(|candidate| {
+            std::fs::metadata(candidate).is_ok_and(|metadata| {
+                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+            })
+        });
+        if let Some(source) = source {
+            let _ = std::os::unix::fs::symlink(source, &link);
+        }
+    }
+    dir.display().to_string()
+}
+
+/// The env a test-seeded project starts with: a private no-sudo PATH when it
+/// declares none.
+fn seeded_project_env(mut env: HashMap<String, String>) -> HashMap<String, String> {
+    if !env.contains_key("PATH") {
+        env.insert("PATH".to_owned(), test_terminal_path());
+    }
+    env
+}
+
 /// Drive a seat's frame window down, so a fixture reaches the transcript
 /// fallback without emitting a window's worth of frames. The window is
 /// otherwise the constant it ships as, and the module this sits in is the
@@ -384,6 +428,22 @@ impl Workspace {
         Ok(Self::testing_stub_with_slack(config_dir, config, Arc::new(slack), systemone))
     }
 
+    /// A `testing_stub` whose terminal runs `shell`, so terminal tests do not
+    /// follow the developer's `$SHELL`. Test-only.
+    #[cfg(test)]
+    pub(crate) fn testing_stub_with_terminal_shell(
+        shell: &str,
+    ) -> (Arc<Self>, mpsc::UnboundedReceiver<SeatUpdate>) {
+        let mut config = LoadedConfig::empty_for_test();
+        config.terminal.shell = shell.to_owned();
+        Self::testing_stub_with_slack(
+            PathBuf::from("/tmp/forge-testing-stub-terminal-shell"),
+            config,
+            Arc::new(forge_tools::slack::SlackWorkspaces::default()),
+            None,
+        )
+    }
+
     /// `Self::testing_stub_with_config` with the Slack clients supplied
     /// by the caller, so a test can drive a real facade against a double
     /// rather than a live workspace.
@@ -426,7 +486,7 @@ impl Workspace {
         let vault_asks =
             Arc::new(forge_tools::vault::VaultAsks::new(Arc::clone(&vault), emit, sink));
         let browser_handoffs = Arc::new(Mutex::new(HashMap::new()));
-        let terminal_handoffs = Arc::new(Mutex::new(HashMap::new()));
+        let terminal_handoffs = Arc::new(Mutex::new(crate::terminal::TerminalHandOffs::default()));
         let document_handoffs = Arc::new(parking_lot::Mutex::new(HashMap::new()));
         let settings_writes = Arc::new(Mutex::new(HashMap::new()));
         let db: Arc<Mutex<Option<crate::store::Db>>> = Arc::new(Mutex::new(None));
@@ -571,6 +631,8 @@ impl Workspace {
             slack_ports,
             browser_handoffs,
             terminals: Mutex::new(HashMap::new()),
+            terminal_close_epochs: Mutex::new(HashMap::new()),
+            terminal_gates: Arc::new(Mutex::new(HashMap::new())),
             terminal_handoffs,
             next_terminal_id: std::sync::atomic::AtomicU16::new(1),
             settings_writes,
@@ -767,7 +829,7 @@ impl Workspace {
 
     /// Answer a parked terminal hand-off with Done, as the dock's button
     /// would. Test-only.
-    pub fn answer_terminal_hand_off(&self, id: &str, slot: &SessionSlot) {
+    pub fn answer_terminal_hand_off(self: &Arc<Self>, id: &str, slot: &SessionSlot) {
         let Ok(id) = uuid::Uuid::parse_str(id) else { return };
         let _ = self.resolve_terminal_hand_off(
             id,
@@ -788,6 +850,25 @@ impl Workspace {
         self.seed_test_project_inner(
             name,
             path,
+            std::collections::HashMap::new(),
+            None,
+            None,
+            forge_agent::client::EngineSetting::built_in(),
+        );
+    }
+
+    /// [`Workspace::seed_test_project`] with a project env, so a terminal
+    /// test can put a fake `sudo` and a temp HOME on the seat. Test-only.
+    pub fn seed_test_project_with_env(
+        &self,
+        name: &str,
+        path: &str,
+        env: std::collections::HashMap<String, String>,
+    ) {
+        self.seed_test_project_inner(
+            name,
+            path,
+            env,
             None,
             None,
             forge_agent::client::EngineSetting::built_in(),
@@ -811,7 +892,7 @@ impl Workspace {
             accounts: vec!["acct-a".to_owned()],
             fallback_accounts: Vec::new(),
             model: None,
-            env: std::collections::HashMap::new(),
+            env: seeded_project_env(std::collections::HashMap::new()),
             env_file: None,
             max_threads: None,
             permission_mode: forge_primitives::permission::PermissionMode::Auto,
@@ -836,6 +917,7 @@ impl Workspace {
         self.seed_test_project_inner(
             name,
             path,
+            std::collections::HashMap::new(),
             None,
             None,
             forge_agent::client::EngineSetting {
@@ -854,6 +936,7 @@ impl Workspace {
         self.seed_test_project_inner(
             name,
             path,
+            std::collections::HashMap::new(),
             None,
             Some(workspace),
             forge_agent::client::EngineSetting::built_in(),
@@ -867,6 +950,7 @@ impl Workspace {
         self.seed_test_project_inner(
             name,
             path,
+            std::collections::HashMap::new(),
             Some(max_threads),
             None,
             forge_agent::client::EngineSetting::built_in(),
@@ -877,6 +961,7 @@ impl Workspace {
         &self,
         name: &str,
         path: &str,
+        env: std::collections::HashMap<String, String>,
         max_threads: Option<usize>,
         slack_workspace: Option<&str>,
         engine: forge_agent::client::EngineSetting,
@@ -890,7 +975,7 @@ impl Workspace {
             accounts: vec!["acct-a".to_owned()],
             fallback_accounts: Vec::new(),
             model: None,
-            env: std::collections::HashMap::new(),
+            env: seeded_project_env(env),
             env_file: None,
             max_threads,
             permission_mode: forge_primitives::permission::PermissionMode::Auto,
@@ -1204,11 +1289,16 @@ impl Workspace {
                         id: uuid::Uuid::new_v4(),
                         reason: "test".to_owned(),
                         terminal: 1,
-                        secret: false,
                     };
-                    self.terminal_handoffs
-                        .lock()
-                        .insert(handoff.id, (slot.clone(), handoff, sender));
+                    self.terminal_handoffs.lock().insert(
+                        handoff.id,
+                        crate::workspace::ParkedTerminalHandOff {
+                            owner: slot.clone(),
+                            handoff,
+                            sender,
+                            seat_path: None,
+                        },
+                    );
                     self.note_ask(slot);
                 }
             }

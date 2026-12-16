@@ -2308,9 +2308,6 @@
           <button class="btn" onclick={() => terminalHandOff('done', 'dock')}>Done</button>
           <button class="btn d" onclick={() => terminalHandOff('not_now', 'dock')}>Not now</button>
         {/if}
-        {#if ask.request.secret}
-          <span class="fo">typing is hidden: the program is reading a secret</span>
-        {/if}
       </div>
     {/if}
 

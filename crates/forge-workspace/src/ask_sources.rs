@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use crate::documents::ParkedDocument;
 use crate::settings_ask::ParkedSettingsWrite;
-use crate::workspace::{ParkedBrowserHandOff, ParkedTerminalHandOff};
+use crate::workspace::ParkedBrowserHandOff;
 
 /// The core's one registered ask-source list, in the order a dock draws
 /// them.
@@ -33,7 +33,7 @@ use crate::workspace::{ParkedBrowserHandOff, ParkedTerminalHandOff};
 pub(crate) fn registered(
     slack: &Arc<forge_tools::slack::Slack>,
     browser_handoffs: &Arc<Mutex<HashMap<Uuid, ParkedBrowserHandOff>>>,
-    terminal_handoffs: &Arc<Mutex<HashMap<Uuid, ParkedTerminalHandOff>>>,
+    terminal_handoffs: &Arc<Mutex<crate::terminal::TerminalHandOffs>>,
     document_handoffs: &Arc<Mutex<HashMap<Uuid, ParkedDocument>>>,
     vault_asks: &Arc<forge_tools::vault::VaultAsks>,
     settings_writes: &Arc<Mutex<HashMap<Uuid, ParkedSettingsWrite>>>,
@@ -77,24 +77,24 @@ impl AskSource for BrowserHandOffs {
 }
 
 /// Terminal hand-offs parked for the person at a client.
-pub(crate) struct TerminalHandOffs(pub Arc<Mutex<HashMap<Uuid, ParkedTerminalHandOff>>>);
+pub(crate) struct TerminalHandOffs(pub Arc<Mutex<crate::terminal::TerminalHandOffs>>);
 
 impl AskSource for TerminalHandOffs {
     fn asks(&self, seat: &SessionSlot) -> Vec<Ask> {
         self.0
             .lock()
-            .values()
-            .filter(|(owner, _, _)| owner == seat)
-            .map(|(_, handoff, _)| Ask {
-                id: handoff.id,
+            .iter()
+            .filter(|(_, park)| &park.owner == seat)
+            .map(|(_, park)| Ask {
+                id: park.handoff.id,
                 kind: PendingInteractionKind::TerminalHandOff,
-                payload: PendingAsk::TerminalHandOff(Box::new(handoff.clone())),
+                payload: PendingAsk::TerminalHandOff(Box::new(park.handoff.clone())),
             })
             .collect()
     }
 
     fn held(&self, seat: &SessionSlot) -> Vec<(PendingInteractionKind, usize)> {
-        let count = self.0.lock().values().filter(|(owner, _, _)| owner == seat).count();
+        let count = self.0.lock().iter().filter(|(_, park)| &park.owner == seat).count();
         vec![(PendingInteractionKind::TerminalHandOff, count)]
     }
 

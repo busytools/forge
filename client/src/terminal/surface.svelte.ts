@@ -149,8 +149,6 @@ export const handOff = $state<{
   current: {
     id: string;
     reason: string;
-    /** The PTY has ECHO off: what the person types is hidden. */
-    secret: boolean;
     respond: (ending: 'done' | 'not_now') => void;
   } | null;
 }>({ current: null });
@@ -458,12 +456,6 @@ export function terminalStateLine(input: {
   if (input.controller !== null) return 'another client has the keyboard';
   if (held.held) return 'waiting for you';
   if (held.state.running) return 'the agent is running a command';
-  if (
-    held.state.input_expected?.kind === 'password' ||
-    held.state.input_expected?.kind === 'confirm'
-  ) {
-    return 'the agent is waiting for input';
-  }
   return 'view only';
 }
 

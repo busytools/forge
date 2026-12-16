@@ -98,6 +98,15 @@ pub struct Terminal {
 impl Terminal {
     /// Spawn a shell on a fresh PTY.
     pub fn spawn(config: &TerminalConfig) -> Result<Self, Error> {
+        Self::spawn_with(config, read_loop)
+    }
+
+    /// Spawn with the read thread's loop entry named by the caller, so a
+    /// test can drive the real loop body with a substituted poll.
+    fn spawn_with(
+        config: &TerminalConfig,
+        run: fn(Arc<Inner>, tty::Pty, std::sync::mpsc::Receiver<(u16, u16)>),
+    ) -> Result<Self, Error> {
         // **A cwd the PTY cannot enter is refused, not ignored.** The child's
         // chdir failure is silent, which would run the shell in whatever
         // directory forge was launched from.
@@ -111,6 +120,13 @@ impl Terminal {
             return Err(Error::Spawn(format!(
                 "the terminal's cwd {} is not a directory",
                 cwd.display()
+            )));
+        }
+        let shell_path = Path::new(&config.shell);
+        if shell_path.is_absolute() && !shell::executable_file(shell_path) {
+            return Err(Error::Spawn(format!(
+                "the terminal's shell {} cannot be executed",
+                config.shell
             )));
         }
         let plan = shell::plan(&config.shell, &config.env);
@@ -131,10 +147,6 @@ impl Terminal {
             .file()
             .try_clone()
             .map_err(|error| Error::Spawn(format!("the master fd could not be cloned: {error}")))?;
-        let probe = pty
-            .file()
-            .try_clone()
-            .map_err(|error| Error::Spawn(format!("the master fd could not be cloned: {error}")))?;
         let child_pid = i32::try_from(pty.child().id()).unwrap_or(0);
 
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -147,16 +159,11 @@ impl Terminal {
         let initial_lines = u64::try_from(term.grid().total_lines()).unwrap_or(0);
         let (output, _) = broadcast::channel(OUTPUT_BACKLOG);
         let (exit_tx, exit_rx) = watch::channel(false);
-        let (state_tx, state_rx) = watch::channel(State {
-            running: false,
-            input_expected: None,
-            exit: None,
-            source: state::Source::Heuristic,
-        });
+        let (state_tx, state_rx) =
+            watch::channel(State { running: false, exit: None, source: state::Source::Heuristic });
         let (resize_tx, resize_rx) = std::sync::mpsc::channel();
         let inner = Arc::new(Inner {
             writer: Mutex::new(writer),
-            probe: Mutex::new(probe),
             term: FairMutex::new(term),
             events,
             osc: Mutex::new(Osc133::new()),
@@ -173,6 +180,9 @@ impl Terminal {
             history: config.scrollback_lines,
             child_pid,
             closed: AtomicBool::new(false),
+            reaped: Mutex::new(false),
+            #[cfg(test)]
+            kill_attempts: std::sync::atomic::AtomicUsize::new(0),
             alive: AtomicBool::new(true),
             cols: AtomicU16::new(config.cols),
             rows: AtomicU16::new(config.rows),
@@ -197,7 +207,7 @@ impl Terminal {
             let inner = Arc::clone(&inner);
             std::thread::Builder::new()
                 .name("forge-terminal".to_owned())
-                .spawn(move || read_loop(&inner, pty, &resize_rx))
+                .spawn(move || run(inner, pty, resize_rx))
                 .map_err(|error| {
                     Error::Spawn(format!("the read thread could not start: {error}"))
                 })?
@@ -299,6 +309,12 @@ impl Terminal {
         self.inner.alive.load(Ordering::Relaxed)
     }
 
+    /// Whether the terminal has been marked closed, which `close` sets
+    /// before the read thread notices the shell's death.
+    pub fn is_closed(&self) -> bool {
+        self.inner.closed.load(Ordering::Relaxed)
+    }
+
     /// The shell's own exit, once it has one.
     pub fn shell_exit(&self) -> Option<Exit> {
         *self.inner.shell_exit.lock()
@@ -369,7 +385,6 @@ impl Dimensions for Size {
 
 struct Inner {
     writer: Mutex<std::fs::File>,
-    probe: Mutex<std::fs::File>,
     term: FairMutex<Term<Listener>>,
     events: Arc<Mutex<Vec<Event>>>,
     osc: Mutex<Osc133>,
@@ -386,6 +401,14 @@ struct Inner {
     history: usize,
     child_pid: i32,
     closed: AtomicBool,
+    /// Whether the read loop has reaped the shell child. Guarded with
+    /// `close`'s process-group kill so a reaped pid (which the OS may have
+    /// recycled) is never signalled.
+    reaped: Mutex<bool>,
+    /// Test-only count of process-group kill attempts, so the reaped-close
+    /// path can prove it made none.
+    #[cfg(test)]
+    kill_attempts: std::sync::atomic::AtomicUsize,
     alive: AtomicBool,
     cols: AtomicU16,
     rows: AtomicU16,
@@ -424,19 +447,52 @@ impl Inner {
         Err(Error::Write("the PTY did not accept the input".to_owned()))
     }
 
-    fn echo(&self) -> bool {
-        let probe = self.probe.lock();
-        rustix::termios::tcgetattr(&*probe)
-            .map_or(true, |termios| termios.local_modes.contains(rustix::termios::LocalModes::ECHO))
-    }
-
     fn close(&self) {
+        // **Held across the closed check, the kill and a reap look**: a reap
+        // landing on the read loop's thread either finished before this look
+        // or waits until the kill returns, and the read loop's exit guard
+        // marks the child reaped under the same lock, so no close can signal
+        // a reaped pid.
+        let reaped = self.reaped.lock();
         if self.closed.swap(true, Ordering::SeqCst) {
             return;
         }
+        if *reaped {
+            return;
+        }
+        self.signal_process_group();
+    }
+
+    fn signal_process_group(&self) {
         if let Some(pid) = Pid::from_raw(self.child_pid) {
+            #[cfg(test)]
+            self.kill_attempts.fetch_add(1, Ordering::SeqCst);
             let _ = kill_process_group(pid, Signal::KILL);
         }
+    }
+
+    /// End the terminal as the read loop leaves it: a still-live child is
+    /// closed and its process group killed. The child is marked reaped
+    /// because the Pty drops right after the loop and reaps it, so a later
+    /// close can never signal a recycled pid.
+    fn finish_read_loop(&self) {
+        let mut reaped = self.reaped.lock();
+        if !*reaped && !self.closed.load(Ordering::SeqCst) {
+            self.closed.store(true, Ordering::SeqCst);
+            self.signal_process_group();
+        }
+        *reaped = true;
+    }
+
+    /// Take the PTY's next child event while holding the reap lock; an exit
+    /// marks the child reaped before any concurrent `close` can look.
+    fn next_child_event(&self, pty: &mut tty::Pty) -> Option<ChildEvent> {
+        let mut reaped = self.reaped.lock();
+        let event = pty.next_child_event();
+        if matches!(event, Some(ChildEvent::Exited(_))) {
+            *reaped = true;
+        }
+        event
     }
 
     fn publish_state(&self) {
@@ -459,30 +515,34 @@ impl Inner {
         if !self.alive.load(Ordering::Relaxed) {
             let exit =
                 self.shell_exit.lock().map(|exit| Exit { code: exit.code, signal: exit.signal });
-            return State {
-                running: false,
-                input_expected: None,
-                exit,
-                source: state::Source::Exact,
-            };
+            return State { running: false, exit, source: state::Source::Exact };
         }
         let marks = self.osc.lock().marks();
-        let echo = self.echo();
         let quiet = self.last_output.lock().elapsed() > QUIET;
         let last_line = {
             let term = self.term.lock();
             last_nonempty_line(&term)
         };
-        state::classify(ClassifyInput { marks, echo, quiet, last_line: &last_line })
+        state::classify(ClassifyInput { marks, quiet, last_line: &last_line })
     }
 }
 
 /// The read loop: poll, read, tap, parse, respond, and notice the child.
-fn read_loop(
-    inner: &Arc<Inner>,
+fn read_loop(inner: Arc<Inner>, pty: tty::Pty, resize_rx: std::sync::mpsc::Receiver<(u16, u16)>) {
+    read_loop_with_poll(inner, pty, resize_rx, poll);
+}
+
+/// The read loop body with its poll call named, so a test can substitute a
+/// failing poll and exercise the production exit path.
+fn read_loop_with_poll<F>(
+    inner: Arc<Inner>,
     mut pty: tty::Pty,
-    resize_rx: &std::sync::mpsc::Receiver<(u16, u16)>,
-) {
+    resize_rx: std::sync::mpsc::Receiver<(u16, u16)>,
+    mut poll_fn: F,
+) where
+    F: FnMut(&mut [PollFd<'_>], Option<&Timespec>) -> rustix::io::Result<usize>,
+{
+    let exit = ReadLoopExit { inner: &inner };
     let mut parser: Processor = Processor::new();
     let mut buf = vec![0u8; 65536];
     let timeout = Timespec { tv_sec: 0, tv_nsec: 100_000_000 };
@@ -498,30 +558,25 @@ fn read_loop(
 
         let mut fds = [PollFd::new(pty.file(), PollFlags::IN)];
         let mut ended = false;
-        match poll(&mut fds, Some(&timeout)) {
+        match poll_fn(&mut fds, Some(&timeout)) {
             Ok(0) => {}
             Ok(_) => {
                 let flags = fds[0].revents();
                 if flags.contains(PollFlags::IN) {
-                    read_ready(inner, &mut pty, &mut parser, &mut buf);
+                    read_ready(&inner, &mut pty, &mut parser, &mut buf);
                 }
                 ended = poll_ended(flags);
             }
             Err(rustix::io::Errno::INTR) => continue,
             Err(error) => {
-                tracing::debug!(
-                    event_name = "terminal_poll_failed",
-                    pid = inner.child_pid,
-                    %error,
-                    "the terminal's poll failed; the terminal ends"
-                );
+                poll_error_ends_terminal(&inner, error);
                 break;
             }
         }
 
         // **The child's own exit is read before a hangup ends the loop**, or
         // the shell's code would be lost to the same poll that reports it.
-        if let Some(ChildEvent::Exited(status)) = pty.next_child_event() {
+        if let Some(ChildEvent::Exited(status)) = inner.next_child_event(&mut pty) {
             let exit =
                 status.map(|status| Exit { code: status.code(), signal: exit_signal(status) });
             *inner.shell_exit.lock() = exit;
@@ -544,7 +599,7 @@ fn read_loop(
             // ended reports its signal instead.
             let deadline = Instant::now() + Duration::from_millis(200);
             loop {
-                if let Some(ChildEvent::Exited(status)) = pty.next_child_event() {
+                if let Some(ChildEvent::Exited(status)) = inner.next_child_event(&mut pty) {
                     let exit = status
                         .map(|status| Exit { code: status.code(), signal: exit_signal(status) });
                     *inner.shell_exit.lock() = exit;
@@ -564,9 +619,46 @@ fn read_loop(
             break;
         }
     }
-    inner.alive.store(false, Ordering::Relaxed);
-    inner.publish_state();
-    let _ = inner.exit_tx.send(true);
+    drop(exit);
+    drop(inner);
+    drop(resize_rx);
+}
+
+/// Ends the read loop's terminal bookkeeping however the loop leaves,
+/// including an unwind: clears `alive`, publishes the final state, fires the
+/// exit stream, then marks the child reaped. It closes the terminal when the
+/// child has not been marked reaped and the terminal is unclosed: a shell
+/// whose `ChildEvent::Exited` was observed before any hangup stays unclosed,
+/// while the hangup path closes the terminal first. The child is marked
+/// reaped under the same lock as `close`, before the Pty's own drop reaps it.
+struct ReadLoopExit<'a> {
+    inner: &'a Inner,
+}
+
+impl Drop for ReadLoopExit<'_> {
+    fn drop(&mut self) {
+        // The exit is published here so an exit watcher sees the dead-shell
+        // state; running this in the guard gives a normal exit and an unwind
+        // identical teardown.
+        self.inner.alive.store(false, Ordering::Relaxed);
+        self.inner.publish_state();
+        let _ = self.inner.exit_tx.send(true);
+        self.inner.finish_read_loop();
+    }
+}
+
+/// A poll error ends the terminal: close it here so `closed` is set before
+/// the post-loop exit bookkeeping (`alive`, the published state and the exit
+/// channel). `ReadLoopExit` independently closes any still-live unclosed
+/// child on every exit, unwind included.
+fn poll_error_ends_terminal(inner: &Inner, error: rustix::io::Errno) {
+    tracing::debug!(
+        event_name = "terminal_poll_failed",
+        pid = inner.child_pid,
+        %error,
+        "the terminal's poll failed; the terminal ends"
+    );
+    inner.close();
 }
 
 /// Read everything the PTY has, tap it, parse it, and answer the terminal's
@@ -677,6 +769,93 @@ mod tests {
             rows: 24,
             scrollback_lines: 2000,
         }
+    }
+
+    /// The child pids whose read loop logged `terminal_poll_failed`, written
+    /// from the read thread's scoped subscriber.
+    static POLL_FAILED_PIDS: std::sync::OnceLock<Mutex<Vec<i32>>> = std::sync::OnceLock::new();
+
+    /// Captures only the `terminal_poll_failed` event's pid, so a test can
+    /// prove the production poll-error path ran on the read thread.
+    struct PollFailedCapture;
+
+    impl tracing::Subscriber for PollFailedCapture {
+        fn register_callsite(
+            &self,
+            _metadata: &'static tracing::Metadata<'static>,
+        ) -> tracing::subscriber::Interest {
+            tracing::subscriber::Interest::always()
+        }
+
+        fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            struct Visitor {
+                event_name: Option<String>,
+                pid: Option<i32>,
+            }
+            impl tracing::field::Visit for Visitor {
+                fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                    if field.name() == "event_name" {
+                        self.event_name = Some(value.to_owned());
+                    }
+                }
+
+                fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
+                    if field.name() == "pid" {
+                        self.pid = i32::try_from(value).ok();
+                    }
+                }
+
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    if field.name() == "event_name" {
+                        self.event_name = Some(format!("{value:?}"));
+                    }
+                }
+            }
+            let mut visitor = Visitor { event_name: None, pid: None };
+            event.record(&mut visitor);
+            if visitor.event_name.as_deref() == Some("terminal_poll_failed")
+                && let Some(pid) = visitor.pid
+            {
+                POLL_FAILED_PIDS.get_or_init(|| Mutex::new(Vec::new())).lock().push(pid);
+            }
+        }
+
+        fn enter(&self, _span: &tracing::span::Id) {}
+
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    fn failing_poll(
+        _fds: &mut [PollFd<'_>],
+        _timeout: Option<&Timespec>,
+    ) -> rustix::io::Result<usize> {
+        Err(rustix::io::Errno::INVAL)
+    }
+
+    fn run_with_failing_poll(
+        inner: Arc<Inner>,
+        pty: tty::Pty,
+        resize_rx: std::sync::mpsc::Receiver<(u16, u16)>,
+    ) {
+        tracing::subscriber::with_default(PollFailedCapture, || {
+            read_loop_with_poll(inner, pty, resize_rx, failing_poll);
+        });
     }
 
     /// **The whole loop, end to end.** A shell is spawned, a command typed,
@@ -820,6 +999,61 @@ mod tests {
         );
     }
 
+    /// **A shell that cannot be executed is a spawn error naming the
+    /// program**, rather than a shell that starts and exits 127.
+    #[test]
+    fn an_unusable_absolute_shell_is_refused_by_name() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let missing = "/definitely/not/a/forge/shell";
+        let Err(error) = Terminal::spawn(&config(missing)) else {
+            panic!("a missing shell is refused");
+        };
+        assert!(matches!(error, Error::Spawn(_)), "{error}");
+        assert!(error.to_string().contains(missing), "the error names the shell: {error}");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let plain = dir.path().join("not-executable");
+        std::fs::write(&plain, "#!/bin/sh\n").expect("write");
+        let mut perms = std::fs::metadata(&plain).expect("metadata").permissions();
+        perms.set_mode(0o644);
+        std::fs::set_permissions(&plain, perms).expect("chmod");
+        let plain_text = plain.display().to_string();
+        let Err(error) = Terminal::spawn(&config(&plain_text)) else {
+            panic!("a non-executable shell is refused");
+        };
+        assert!(matches!(error, Error::Spawn(_)), "{error}");
+        assert!(error.to_string().contains(&plain_text), "the error names the shell: {error}");
+    }
+
+    /// The shell's own `$$` is the terminal's child pid and its `$0` is the
+    /// configured shell.
+    #[test]
+    fn the_shell_runs_with_the_terminal_child_pid_and_argv() {
+        let terminal = Terminal::spawn(&config("/bin/bash")).expect("a terminal");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && terminal.screen().text.trim().is_empty() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        terminal.write_text("echo PID=$$ ARGV=$0\r").expect("write the pid probe");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut text = String::new();
+        while Instant::now() < deadline {
+            text = terminal.screen().text;
+            if text.contains("PID=") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let pid = text
+            .split_whitespace()
+            .filter_map(|word| word.strip_prefix("PID="))
+            .find_map(|pid| pid.parse::<i32>().ok())
+            .unwrap_or_else(|| panic!("the shell printed its pid: {text:?}"));
+        assert_eq!(pid, terminal.inner.child_pid, "the shell runs as the terminal's child pid");
+        assert!(text.contains("ARGV=/bin/bash"), "the shell kept its configured argv: {text:?}");
+        terminal.close();
+    }
+
     /// **A dead shell is not running and reports its own exit**, not the last
     /// command's marks.
     #[test]
@@ -836,8 +1070,51 @@ mod tests {
         }
         let state = terminal.state();
         assert!(!state.running, "the shell is gone: {state:?}");
-        assert!(state.input_expected.is_none(), "nothing is waiting for input: {state:?}");
         assert_eq!(state.exit, Some(Exit { code: Some(3), signal: None }), "{state:?}");
+    }
+
+    /// **A close after the shell exited naturally never signals the reaped
+    /// child's process group**: that pid can be recycled, so the read loop's
+    /// reap is recorded before close looks. The control shows the counter
+    /// observes a live terminal's kill.
+    #[test]
+    fn a_close_after_a_natural_shell_exit_skips_the_process_group_kill() {
+        let terminal = Terminal::spawn(&config("/bin/sh")).expect("a terminal");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && terminal.screen().text.trim().is_empty() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        terminal.write_text("exit\r").expect("exit the shell");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && terminal.is_alive() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!terminal.is_alive(), "the shell exited");
+        assert!(*terminal.inner.reaped.lock(), "the read loop reaped the shell child");
+        // Whatever the exit path did before the reap, no kill may follow it.
+        terminal.inner.kill_attempts.store(0, Ordering::SeqCst);
+        terminal.close();
+        assert_eq!(
+            terminal.inner.kill_attempts.load(Ordering::SeqCst),
+            0,
+            "close did not signal a reaped process group"
+        );
+
+        let live = Terminal::spawn(&config("/bin/sh")).expect("a live terminal");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && live.screen().text.trim().is_empty() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        live.close();
+        assert_eq!(
+            live.inner.kill_attempts.load(Ordering::SeqCst),
+            1,
+            "close killed the live group"
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && live.is_alive() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// **A hung-up or errored PTY is over.** Polling one again would return
@@ -850,6 +1127,104 @@ mod tests {
         assert!(!poll_ended(PollFlags::IN), "a readable terminal is not over");
     }
 
+    /// **A poll failure closes the terminal before the loop ends and the
+    /// loop's exit guard marks the child reaped**, even on an unwind, so no
+    /// later close can signal a pid the OS may recycle.
+    #[test]
+    fn a_poll_error_closes_the_terminal_and_the_exit_guard_marks_it_reaped() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        let terminal = Terminal::spawn(&config("/bin/sh")).expect("a terminal");
+        let inner = Arc::clone(&terminal.inner);
+        let result = catch_unwind(AssertUnwindSafe(move || {
+            let _exit = ReadLoopExit { inner: &inner };
+            poll_error_ends_terminal(&inner, rustix::io::Errno::INVAL);
+            panic!("simulated read loop unwind");
+        }));
+        assert!(result.is_err(), "the simulated unwind propagated");
+        assert!(terminal.is_closed(), "the poll failure closed the terminal");
+        assert!(*terminal.inner.reaped.lock(), "the exit guard marked the child reaped");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline && terminal.is_alive() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!terminal.is_alive(), "the shell ended after the poll failure");
+    }
+
+    /// **An unwind through the exit guard runs the same teardown as a normal
+    /// exit**: a live terminal whose read loop unwinds without `close` being
+    /// called is closed and killed, its child marked reaped, its exit
+    /// bookkeeping published, and its shell ended.
+    #[test]
+    fn an_unwind_through_the_exit_guard_closes_a_live_terminal_and_fires_its_exit() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        let terminal = Terminal::spawn(&config("/bin/sh")).expect("a terminal");
+        let exit = terminal.exit_stream();
+        let pid = Pid::from_raw(terminal.inner.child_pid).expect("the shell pid");
+        let inner = Arc::clone(&terminal.inner);
+        let result = catch_unwind(AssertUnwindSafe(move || {
+            let _exit = ReadLoopExit { inner: &inner };
+            panic!("simulated read loop unwind");
+        }));
+        assert!(result.is_err(), "the simulated unwind propagated");
+        assert!(terminal.is_closed(), "the exit guard closed the live terminal");
+        assert!(*terminal.inner.reaped.lock(), "the exit guard marked the child reaped");
+        assert!(
+            terminal.inner.kill_attempts.load(Ordering::SeqCst) >= 1,
+            "the exit guard killed the live process group"
+        );
+        assert!(!terminal.is_alive(), "the exit guard cleared `alive`");
+        assert!(*exit.borrow(), "the exit stream fired on the unwind");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while rustix::process::test_kill_process(pid).is_ok() && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(
+            rustix::process::test_kill_process(pid).is_err(),
+            "the shell died after the unwind closed the terminal"
+        );
+    }
+
+    /// **A poll error in the real read loop body closes the terminal, ends
+    /// the loop and logs `terminal_poll_failed`**: a poll substituted with
+    /// `Err(INVAL)` drives the production branch through the spawn's own
+    /// read thread.
+    #[test]
+    fn a_failing_poll_in_the_read_loop_closes_the_terminal_and_fires_the_exit() {
+        let terminal =
+            Terminal::spawn_with(&config("/bin/sh"), run_with_failing_poll).expect("a terminal");
+        let exit = terminal.exit_stream();
+        let pid = Pid::from_raw(terminal.inner.child_pid).expect("the shell pid");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !*exit.borrow() && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(*exit.borrow(), "the exit stream fired for the poll failure");
+        assert!(terminal.is_closed(), "the poll failure closed the terminal");
+        assert!(!terminal.is_alive(), "the poll failure ended the terminal");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !*terminal.inner.reaped.lock() && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(*terminal.inner.reaped.lock(), "the exit guard marked the child reaped");
+        assert!(
+            terminal.inner.kill_attempts.load(Ordering::SeqCst) >= 1,
+            "the poll failure killed the live process group"
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while rustix::process::test_kill_process(pid).is_ok() && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(
+            rustix::process::test_kill_process(pid).is_err(),
+            "the shell ended after the poll failure"
+        );
+        let captured = POLL_FAILED_PIDS.get_or_init(|| Mutex::new(Vec::new())).lock().clone();
+        assert!(
+            captured.contains(&terminal.inner.child_pid),
+            "the production terminal_poll_failed path ran: {captured:?}"
+        );
+    }
+
     /// A closed terminal refuses input rather than writing into a dead PTY.
     #[test]
     fn a_closed_terminal_refuses_input() {
@@ -860,5 +1235,59 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(matches!(terminal.write_text("x"), Err(Error::Closed)));
+    }
+
+    /// **The shell sees the seat's own environment and the same `SHLVL` a
+    /// direct spawn of the same shell with the same env does** - both when the
+    /// seat carries one and when it does not.
+    #[test]
+    fn the_shell_keeps_the_seats_own_environment_and_shlvl() {
+        for shlvl in [Some("7"), None] {
+            let home = tempfile::tempdir().expect("tempdir");
+            let mut env = HashMap::new();
+            env.insert("HOME".to_owned(), home.path().display().to_string());
+            env.insert("PATH".to_owned(), "/usr/bin:/bin".to_owned());
+            env.insert("FORGE_TEST_SEAT".to_owned(), "seat-value".to_owned());
+            if let Some(shlvl) = shlvl {
+                env.insert("SHLVL".to_owned(), shlvl.to_owned());
+            }
+            // /bin/sh implementations differ on whether they touch SHLVL (bash-as-sh adjusts
+            // it, dash leaves it), so the host-independent check is whether the terminal's
+            // shell sees the same SHLVL a direct spawn of the same shell with the same env
+            // does; that direct spawn inherits forge's own env just as the terminal's spawn does.
+            let direct = std::process::Command::new("/bin/bash")
+                .args(["--noprofile", "--norc", "-c", "printf 'SHLVL:%s' \"$SHLVL\""])
+                .envs(&env)
+                .output()
+                .expect("a direct shell spawn");
+            let direct_text = String::from_utf8_lossy(&direct.stdout);
+            let direct_shlvl = direct_text
+                .strip_prefix("SHLVL:")
+                .unwrap_or_else(|| panic!("the direct shell printed {direct_text:?}"));
+            let mut shell_env = config("/bin/bash");
+            shell_env.env = env;
+            let terminal = Terminal::spawn(&shell_env).expect("a terminal");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline && terminal.screen().text.trim().is_empty() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            terminal.write_text("echo \"SEAT:$FORGE_TEST_SEAT:$SHLVL\"\r").expect("write the echo");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut text = String::new();
+            while Instant::now() < deadline {
+                text = terminal.screen().text;
+                if text.contains("SEAT:") {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let expected = format!("SEAT:seat-value:{direct_shlvl}");
+            assert!(
+                text.contains(&expected),
+                "the shell sees the seat's env and the direct spawn's SHLVL \
+                 (SHLVL={shlvl:?}): expected {expected:?} in {text:?}"
+            );
+            terminal.close();
+        }
     }
 }

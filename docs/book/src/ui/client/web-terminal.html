@@ -55,7 +55,6 @@
   .bar.ask { padding: 6px 12px; border-bottom: 1px solid var(--line); flex-wrap: wrap;
     gap: 6px 12px; }
   .bar.ask .why { color: var(--warn); overflow-wrap: anywhere; }
-  .bar.ask .fo { color: var(--muted); }
   .screen { padding: 10px 12px 14px; font-family: var(--mono); font-size: 13px; line-height: 1.45;
     min-height: 260px; white-space: pre-wrap; }
   .p { color: var(--ansi-green); } .c { color: var(--text); }
@@ -91,7 +90,6 @@
   .card h3 { font-size: var(--fs-prose); font-weight: 500; }
   .card .why { color: var(--muted); margin: 6px 0 12px; }
   .card .acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .card .fo { font-family: var(--mono); font-size: var(--fs-label); color: var(--warn); }
 </style>
 </head>
 <body>
@@ -113,7 +111,7 @@
         <span class="act">Not now</span>
       </div>
       <div class="bar ask"><span class="why">sudo needs the account password before the
-        reinstall can run</span><span class="fo">typing is hidden</span></div>
+        reinstall can run</span></div>
       <div class="screen"><span class="p">user@mac:~/Projects/forge $</span> <span class="c">cargo nextest run -p forge-terminal</span>
 <span class="g">   Compiling forge-terminal v1.2.0</span>
 <span class="g">    Finished `test` profile [unoptimized + debuginfo] target(s)</span>
@@ -185,13 +183,15 @@
     <div class="strip">
       <span class="seg"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></svg><span class="ring"></span>terminal <span class="dim">a command is running</span> <span class="go">show</span></span>
       <span class="seg"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></svg><span class="dot warn"></span>terminal <span class="dim">waiting for you</span> <span class="go">hide</span></span>
+      <span class="seg"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></svg><span class="dot idle"></span>terminal <span class="dim">you have control</span> <span class="go">hide</span></span>
       <span class="seg"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></svg><span class="dot idle"></span>terminal <span class="dim">idle</span> <span class="go">show</span></span>
       <span class="seg"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></svg><span class="x">x</span>terminal <span class="dim">exited</span> <span class="go">show</span></span>
       <span class="seg"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></svg><span class="dot idle"></span>terminal <span class="dim">off</span> <span class="go">start</span></span>
       <span class="seg"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></svg>terminal <span class="dim">the seat has no session yet - start it first</span></span>
     </div>
     <div class="tnote">the states are words as well as colour: a running command, a person's input
-      wanted, idle-but-the-agent's, an exited shell, or no terminal yet. <b>Start</b> is the
+      wanted, this page holding the keyboard (<span class="mono">you have control</span>),
+      idle-but-the-agent's, an exited shell, or no terminal yet. <b>Start</b> is the
       person's own door on a seat no agent has opened. A seat with no working tree - its read
       refused - gets no door: the row says why instead.</div>
   </div>
@@ -205,7 +205,6 @@
         <button class="btn p">Open terminal</button>
         <button class="btn">Done</button>
         <button class="btn d">Not now</button>
-        <span class="fo">typing is hidden: the program is reading a secret</span>
       </div>
     </div>
     <div class="tnote">the agent is blind while this is parked: <span class="mono">terminal__read</span> and <span class="mono">terminal__write</span> are refused, and the tool gets the ending only. <b>Open terminal</b> raises the surface as a viewer - take control there to type - and the ending hands the keyboard back to the agent. The keystrokes go to the PTY, not into the agent's turn; the shell may echo them, so a read after the hand-off can carry what was typed.</div>

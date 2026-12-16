@@ -24,9 +24,9 @@ async-trait = { workspace = true }
 forge-mcp = { workspace = true }
 forge-primitives = { workspace = true }
 serde_json = { workspace = true }
-# Safe wrappers for poll, termios and the process-group kill; the workspace
-# forbids unsafe code.
-rustix = { workspace = true, features = ["event", "termios", "process", "fs"] }
+# Safe wrappers for poll, the process-group kill and the tests' fd-flags
+# probe; the workspace forbids unsafe code.
+rustix = { workspace = true, features = ["event", "process", "fs"] }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 tokio = { workspace = true }

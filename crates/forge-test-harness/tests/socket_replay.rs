@@ -265,6 +265,7 @@ census!(ServerMessage,
         Pong unit,
         Settings struct,
         Greeting struct, Snapshot struct, Patch struct, Update struct, Page struct,
+        SettledTurns struct,
         SeatFrames struct,
         CommitDiff struct, FileContent struct, Reply struct,
         BrowserView struct, TerminalView struct, TerminalControl struct,
@@ -943,6 +944,12 @@ fn frames_record() -> Value {
             span: 0,
         },
         ServerMessage::Page { conversation: seat.clone(), turns: Vec::new(), cursor: None },
+        ServerMessage::SettledTurns {
+            slot: seat.clone(),
+            turns: Vec::new(),
+            seq: 0,
+            reread: false,
+        },
         ServerMessage::Reply { reply_to: 1, body: Value::Null },
         ServerMessage::Error {
             what: "what".to_owned(),
@@ -1180,6 +1187,20 @@ fn frames_record() -> Value {
                 })],
             }],
             cursor: Some("message-1".to_owned()),
+        }),
+    );
+    // **The delta a turn end pushes**, whose fields a client reads by hand:
+    // the slot it belongs to, the turns the server's fold settled, the
+    // turn-end seq it follows and the explicit reread cue. A rename of any of
+    // them would fail no census line while the settled delta stopped finding
+    // its seat, its rows or its re-read fallback.
+    payload_sampled.insert(
+        "SettledTurns".to_owned(),
+        shape_of(&ServerMessage::SettledTurns {
+            slot: seat.clone(),
+            turns: Vec::new(),
+            seq: 0,
+            reread: false,
         }),
     );
     // **The vault's own frames.** The client reads `refresh_token` by hand to
@@ -1578,6 +1599,56 @@ fn frames_record() -> Value {
                 reason: "solve the CAPTCHA".to_owned(),
                 tab: 3,
                 target: "page-7".to_owned(),
+            },
+        })),
+    );
+    // **The terminal wire shapes at v51.** The record samples the three
+    // terminal updates so a field the cut removed - `input_expected` on the
+    // state a summary carries, and the hand-off's `secret` - cannot come
+    // back without moving the record. A rename here would leave the strip
+    // and the hand-off card reading fields a frame no longer sends.
+    payload_sampled.insert(
+        "TerminalChanged".to_owned(),
+        shape_of(&an_update(SessionUpdate::TerminalChanged {
+            key: seat.clone(),
+            terminal: Some(forge_primitives::terminal::TerminalSummary {
+                id: 1,
+                seat: seat.clone(),
+                shell: "/bin/zsh".to_owned(),
+                cwd: "/proj".to_owned(),
+                cols: 120,
+                rows: 30,
+                alive: true,
+                state: forge_primitives::terminal::TerminalState {
+                    running: true,
+                    exit: None,
+                    source: forge_primitives::terminal::TerminalSource::Exact,
+                },
+                title: "zsh".to_owned(),
+                held: false,
+            }),
+        })),
+    );
+    payload_sampled.insert(
+        "TerminalHandOffPending".to_owned(),
+        shape_of(&an_update(SessionUpdate::TerminalHandOffPending {
+            key: seat.clone(),
+            handoff: forge_primitives::terminal::TerminalHandOff {
+                id: uuid::Uuid::from_u128(7),
+                reason: "the sudo password".to_owned(),
+                terminal: 1,
+            },
+        })),
+    );
+    payload_sampled.insert(
+        "TerminalHandOffResolved".to_owned(),
+        shape_of(&an_update(SessionUpdate::TerminalHandOffResolved {
+            key: seat.clone(),
+            id: uuid::Uuid::from_u128(7),
+            answer: forge_primitives::terminal::TerminalHandOffAnswer {
+                ending: forge_primitives::browser::HandOffEnding::Done,
+                source: forge_primitives::browser::HandOffSource::Dock,
+                client: Some(9),
             },
         })),
     );

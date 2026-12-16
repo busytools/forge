@@ -110,17 +110,25 @@ impl ViewSurface {
     /// a viewer. **An attach naming a terminal the seat no longer has is
     /// refused**; an attach naming none opens the seat's terminal, which is
     /// the person's door on a seat no agent has touched.
-    pub fn terminal_attach_or_open(
+    ///
+    /// **The lookup and the open run on a blocking task**: opening a seat's
+    /// terminal creates the terminal and its shell shim, which waits on the
+    /// filesystem, so no runtime worker runs the spawn.
+    pub async fn terminal_attach_or_open(
         &self,
         seat: &SessionSlot,
         id: Option<u16>,
     ) -> Result<Arc<forge_workspace::terminal::TerminalEntry>, String> {
-        let entry = match id {
-            Some(id) => self.workspace.terminal_by_id(seat, id)?,
+        let workspace = Arc::clone(&self.workspace);
+        let seat = seat.clone();
+        let entry = tokio::task::spawn_blocking(move || match id {
+            Some(id) => workspace.terminal_by_id(&seat, id),
             // **The person's door on an untouched seat.** An attach that
             // names no terminal opens the seat's, creating it on first use.
-            None => self.workspace.open_terminal(seat)?,
-        };
+            None => workspace.open_terminal(&seat),
+        })
+        .await
+        .map_err(|error| format!("the terminal could not be opened: {error}"))??;
         entry.attached.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(entry)
     }
@@ -196,7 +204,8 @@ impl ViewSurface {
     }
 
     /// The byte cap one frame's `tool_use_result` may reach in a served
-    /// page (#2374): `[server] tool_record_cap_kb`, with `0` meaning whole.
+    /// page or pushed `settled_turns` turn-end delta (#2374):
+    /// `[server] tool_record_cap_kb`, with `0` meaning whole.
     pub fn tool_record_cap_bytes(&self) -> usize {
         cap_bytes(self.workspace.server_config().tool_record_cap_kb)
     }
@@ -208,9 +217,11 @@ impl ViewSurface {
         cap_bytes(self.workspace.server_config().first_frame_cap_kb)
     }
 
-    /// The conversation bytes a `more` page may carry:
-    /// `[server] more_page_cap_kb`, with `0` meaning the turn count alone
-    /// decides the page.
+    /// The conversation bytes a `more` page or a pushed `settled_turns`
+    /// turn-end delta may carry: `[server] more_page_cap_kb`, bounding a
+    /// delta's turns as it bounds a page's, with `0` meaning no byte cut (the
+    /// turn count alone decides a page, and a delta carries all the rows
+    /// added since the previous turn end).
     pub fn more_page_cap_bytes(&self) -> usize {
         cap_bytes(self.workspace.server_config().more_page_cap_kb)
     }

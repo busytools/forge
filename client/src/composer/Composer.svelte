@@ -637,7 +637,6 @@
       handOff.current = {
         id,
         reason: held.request.reason,
-        secret: held.request.secret,
         respond: (ending) => {
           remember(id);
           try {
