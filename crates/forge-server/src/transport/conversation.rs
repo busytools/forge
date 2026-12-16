@@ -1511,6 +1511,18 @@ fn apply_frame_with(
             }
         }
     }
+    // **The span is recorded here, not in the fold's apply**, so a copy
+    // rebuilt from the window (which folds ring frames through
+    // `apply_frame_to`) records the turn-end spans it replays exactly as the
+    // fold path does.
+    if let Some(seq) = seq
+        && matches!(
+            update,
+            SessionUpdate::TurnComplete { .. } | SessionUpdate::TurnCancelled { .. }
+        )
+    {
+        conversation.note_turn_end(seq);
+    }
 }
 
 impl Conversations {
@@ -2490,14 +2502,6 @@ impl Conversations {
                 held.move_stream_epoch(&mut conversation, epoch);
                 apply_frame_with(&mut conversation, update, seq, slot, forged);
                 delta = held.reweigh(&conversation);
-                if let Some(seq) = seq
-                    && matches!(
-                        update,
-                        SessionUpdate::TurnComplete { .. } | SessionUpdate::TurnCancelled { .. }
-                    )
-                {
-                    conversation.note_turn_end(seq);
-                }
             }
         }
         self.adjust_total(delta);

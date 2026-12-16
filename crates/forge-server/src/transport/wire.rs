@@ -3279,10 +3279,12 @@ pub(crate) enum NotReady {
     /// The fill's blocking task did not run to completion, so nothing is
     /// marked either way.
     Failed,
-    /// No current copy is held for the seat's occupant. With `want == 0`
-    /// [`catch_up`] answers Missing without trying the window; with `want > 0`
-    /// the window also cannot rebuild one. A cold read may still seed from the
-    /// transcript; a turn-end delta has nothing to serve.
+    /// No current copy is held for the seat's occupant, answered by
+    /// [`catch_up`] only for `want == 0`. With `want > 0` a seat whose window
+    /// has no front (First-None) takes the fill's `Ok(())` path instead: a
+    /// read seeds from the transcript, and a turn-end build finds no copy
+    /// after catch-up and lands on `settled_turns_copy_missing` with a reread
+    /// cue.
     Missing,
     /// The held copy's stream epoch is no longer the epoch a turn-end build
     /// asked for: either a newer epoch superseded it (stale, silent) or the
@@ -10599,8 +10601,9 @@ mode = \"toggle\"
 
     /// **A stale consumed watermark with no held copy does not pass the
     /// catch-up's fast path.** When the seat's window still exists the fill
-    /// rebuilds the copy from it; when the window is gone the catch-up reports
-    /// Missing visibly instead of answering Ok over nothing.
+    /// rebuilds the copy from it; when the window is gone the fill rebuilds
+    /// nothing and answers `Ok(())`, and the read seeds from the transcript
+    /// instead of taking the stale mark for a copy.
     #[tokio::test]
     async fn a_stale_consumed_watermark_does_not_stand_in_for_a_missing_copy() {
         use crate::transport::{Heartbeat, TransportState, WorkCache};
@@ -10649,8 +10652,9 @@ mode = \"toggle\"
         );
         assert_eq!(state.conversations.consumed_for(&seat), 1, "and covers the number caught up");
 
-        // With the seat's window evicted too, the same stale mark cannot
-        // answer Ok over no copy: catch-up says Missing by name.
+        // With the seat's window evicted too, the same stale mark does not
+        // stand in for a copy: the fill's First-None rebuilds nothing and
+        // answers Ok, so the read seeds from the transcript.
         let state = TransportState {
             surface: fleet.surface(),
             work: Arc::new(WorkCache::new()),
@@ -10850,6 +10854,74 @@ mode = \"toggle\"
             cursor.as_deref(),
             Some("1"),
             "and its page hands the cursor below the rebuilt window",
+        );
+    }
+
+    /// **A rebuilt copy records the turn-end spans it replays.** The fill's
+    /// rebuild path folds ring frames through `apply_frame_to`, so a turn end
+    /// in the replayed window must record its span and move the next span's
+    /// start exactly as the fold's apply does.
+    #[tokio::test]
+    async fn a_rebuilt_copy_records_the_turn_end_spans_it_replays() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = a_budgeted_transport(&fleet, usize::MAX);
+        forge_workspace::set_seat_ring_cap(&fleet.workspace(), 3);
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        state.conversations.insert(&seat, crate::transport::conversation::Conversation::empty());
+        fleet.emit(a_chat(&seat, opens_turn_at(0)));
+        fleet.emit(a_chat(&seat, opens_turn_at(1)));
+        fleet.emit(a_chat(&seat, opens_turn_at(2)));
+        fleet.emit(forge_workspace::SessionUpdate::TurnComplete {
+            key: seat.clone(),
+            terminal_reason: None,
+        });
+        let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
+        assert_eq!(want, 4, "the seat minted four numbered frames");
+        assert_eq!(
+            state.surface.seat_oldest_kept_seq(&seat),
+            Some(2),
+            "the ring keeps the last two turns and the turn end",
+        );
+        super::catch_up(&state, &seat, want, None).await.expect("the held copy recovers");
+        let held = state.conversations.get(&seat).expect("the fill rebuilt the seat's copy");
+        {
+            let conversation = held.lock();
+            assert_eq!(
+                conversation.turn_end_span(4),
+                Some((1, 3)),
+                "the rebuilt tail recorded the replayed turn-end span",
+            );
+            let epoch = conversation.stream_epoch();
+            assert!(
+                matches!(
+                    super::SettledSnapshot::of(&conversation, 4, epoch),
+                    super::SettledRead::Ready(..)
+                ),
+                "the rebuilt copy serves the replayed turn end's snapshot",
+            );
+        }
+        // One more appended row and the next turn end: its span starts where
+        // the replayed turn end settled, not at the tail's base.
+        drive(&state, &fleet, &a_chat(&seat, opens_turn_at(3)));
+        drive(
+            &state,
+            &fleet,
+            &forge_workspace::SessionUpdate::TurnComplete {
+                key: seat.clone(),
+                terminal_reason: None,
+            },
+        );
+        let conversation = held.lock();
+        assert_eq!(
+            conversation.watermark(),
+            6,
+            "precondition: the following turn end applied at seq 6",
+        );
+        assert_eq!(
+            conversation.turn_end_span(6),
+            Some((3, 4)),
+            "the next turn-end span starts at the previous end, not the tail's base",
         );
     }
 

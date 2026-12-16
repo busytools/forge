@@ -7708,17 +7708,31 @@ async fn build_settle_outcome(
             let frames = Arc::new(SettledFrames::new(Arc::from(text)));
             if !state.conversations.cache_settled_delta(&key, generation, Some(Arc::clone(&frames)))
             {
+                // **A superseded epoch is silent; a generation-only move is
+                // not.** Same-epoch generation bumps (a `replace` rebuild or a
+                // discard) can lose the copy with no replacement rows, so the
+                // client still owes a reread cue.
+                let current = epoch_of(&epochs, seat);
+                if current > scheduled_epoch
+                    || copy_epoch_state(state, seat, scheduled_epoch).await == CopyEpoch::Ahead
+                {
+                    return stale_epoch(
+                        state,
+                        "the seat's stream or copy moved to a new epoch before the delta's \
+                         cache write",
+                    );
+                }
                 tracing::debug!(
                     event_name = "settled_turns_stale_generation",
                     slot = %seat.display(),
                     seq,
                     epoch = scheduled_epoch,
                     generation,
-                    "the copy generation moved before this delta's cache write; the stale delta \
-                     is dropped",
+                    "the copy generation moved while the epoch stayed current before this \
+                     delta's cache write; the stale delta is dropped and a reread cue follows",
                 );
                 state.conversations.drop_stale_settled_deltas(seat);
-                return none();
+                return reread_outcome(seat, seq, scheduled_epoch, deflate, state).await;
             }
             let frame = settled_frame(&frames, deflate, seat, seq, state).await;
             SettleOutcome { seat: seat.clone(), seq, epoch: scheduled_epoch, frame }
@@ -18714,8 +18728,9 @@ mod tests {
     }
 
     /// **A build whose copy generation moved before its cache write is
-    /// refused**: the stale frame is neither cached nor sent, and the seat is
-    /// released for later updates.
+    /// refused and answers the reread cue**: the stale frame is neither cached
+    /// nor sent, a generation-only move while the epoch stayed current is not
+    /// silent, and the seat is released for later updates.
     #[tokio::test]
     async fn a_copy_generation_moved_under_a_build_refuses_its_cache_write() {
         let (captured, _guard) = catch_records();
@@ -18760,10 +18775,14 @@ mod tests {
         .await;
         assert_eq!(
             settled_turns_in(&written),
-            0,
-            "the stale-generation write was refused and sent no delta",
+            1,
+            "one reread cue, no delta: the stale-generation write sent none",
         );
-        assert_eq!(settled_rereads_in(&written), 0, "nor a reread cue");
+        assert_eq!(
+            settled_rereads_in(&written),
+            1,
+            "a generation-only move answers the reread cue",
+        );
         let rejected = records(&captured, "settled_turns_stale_generation");
         assert_eq!(
             rejected.len(),
@@ -18771,6 +18790,7 @@ mod tests {
             "the cache write was refused once the copy generation moved: {rejected:?}",
         );
         assert_eq!(rejected[0]["seq"], 4);
+        assert_eq!(rejected[0]["level"], "DEBUG", "a same-epoch generation move is debug");
         let key = SettledDeltaKey::new(
             &seat,
             4,
@@ -20540,8 +20560,11 @@ mod tests {
         assert_eq!(state.conversations.settled_flights(), 0, "the build claim was cleaned up");
     }
 
-    /// **A turn end whose seat holds no conversation copy logs copy-behind and
-    /// answers the reread cue.**
+    /// **A turn end for a seat whose copy was never held logs copy-behind
+    /// (reason `behind`) and answers the reread cue.** The seat was not
+    /// evicted, so its fill must reach back to its first frame and refuses the
+    /// missing stretch; an evicted seat whose ring is gone takes the
+    /// `settled_turns_copy_missing` WARN path instead.
     #[tokio::test]
     async fn a_copy_missing_turn_end_logs_copy_behind_and_answers_a_reread_cue() {
         let (captured, _guard) = catch_records();
@@ -20567,9 +20590,91 @@ mod tests {
         assert_eq!(behind.len(), 1, "the genuine copy-behind is logged once: {behind:?}");
         assert_eq!(behind[0]["slot"], seat.display());
         assert_eq!(behind[0]["seq"], 4);
+        assert_eq!(behind[0]["reason"], "behind", "the never-evicted seat refuses behind");
         assert!(
             records(&captured, "settled_turns_stale_epoch").is_empty(),
             "a missing copy is not a stale epoch",
+        );
+    }
+
+    /// **A turn end for an evicted seat whose ring was shed lands on
+    /// `settled_turns_copy_missing` and answers the reread cue.** The merged
+    /// fill's First-None returns `Ok(())` with nothing rebuilt, so catch-up
+    /// succeeds and the build finds no copy behind it.
+    #[tokio::test]
+    async fn a_missing_copy_turn_end_answers_a_reread_cue() {
+        let (captured, _guard) = catch_records();
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let seat = orchestrator();
+        let other = SessionSlot::orchestrator("TestOrg", "other");
+        // One ringed frame for the seat, so the eviction has a ring to shed.
+        fleet.emit(a_chat_update(&seat, turn_row(1)));
+        assert_eq!(
+            fleet.workspace().seat_oldest_kept_seq(&seat),
+            Some(1),
+            "precondition: the seat's ring holds its frame",
+        );
+        let weight =
+            crate::transport::conversation::Conversation::new(vec![turn_row(1)], 0, 0).bytes();
+        assert!(weight > 0, "precondition: the copy weighs something");
+        let state = Arc::new(TransportState {
+            surface: fleet.surface(),
+            work: Arc::new(WorkCache::new()),
+            conversations: Arc::new(crate::transport::conversation::Conversations::with_budget(
+                weight,
+                Some(fleet.workspace().conversation_evictor()),
+            )),
+            live: std::sync::Mutex::new(crate::live::Live::new()),
+            conversation_reads: TransportState::reads_for(fleet.workspace()),
+            uploads: TransportState::no_uploads(),
+            settings: crate::transport::settings_channel(),
+            browser_host: None,
+            heartbeat: Heartbeat::default(),
+        });
+        state.conversations.insert(
+            &seat,
+            crate::transport::conversation::Conversation::new(vec![turn_row(1)], 0, 0),
+        );
+        state.conversations.insert(
+            &other,
+            crate::transport::conversation::Conversation::new(vec![turn_row(2), turn_row(3)], 0, 0),
+        );
+        assert!(
+            state.conversations.get(&seat).is_none(),
+            "precondition: the budget evicted the seat's copy",
+        );
+        assert_eq!(
+            state.surface.seat_oldest_kept_seq(&seat),
+            None,
+            "precondition: the eviction shed the seat's ring too",
+        );
+        let epochs = Arc::new(std::sync::Mutex::new(HashMap::from([(seat.clone(), 0)])));
+        let outcome = build_settle_outcome(&state, epochs, &seat, 4, 0, false).await;
+        let Message::Text(text) = outcome.frame.expect("a missing copy answers a reread cue")
+        else {
+            panic!("a plain connection receives a text frame")
+        };
+        let ServerMessage::SettledTurns { turns, seq, reread, .. } =
+            serde_json::from_str(&text).expect("the cue decodes")
+        else {
+            panic!("the cue is a settled_turns frame")
+        };
+        assert!(turns.is_empty(), "the cue carries no turns");
+        assert_eq!(seq, 4);
+        assert!(reread);
+        let missing = records(&captured, "settled_turns_copy_missing");
+        assert_eq!(missing.len(), 1, "the missing copy is logged once: {missing:?}");
+        assert_eq!(missing[0]["level"], "WARN", "a lost copy is a warning");
+        assert_eq!(missing[0]["slot"], seat.display());
+        assert_eq!(missing[0]["seq"], 4);
+        assert!(
+            records(&captured, "settled_turns_copy_behind").is_empty(),
+            "an evicted seat's missing copy is not a copy-behind",
+        );
+        assert!(
+            records(&captured, "settled_turns_stale_epoch").is_empty(),
+            "and not a stale epoch",
         );
     }
 
