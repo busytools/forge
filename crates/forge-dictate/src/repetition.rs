@@ -22,8 +22,6 @@ const SHORT_BLOCK_COPIES: usize = 8;
 /// Fewest leading words of a trailing partial copy that mark it as part of
 /// the loop rather than a deliberately repeated fragment.
 const PARTIAL_MIN_WORDS: usize = 4;
-/// Collapse passes are bounded so pathological text cannot loop forever.
-const MAX_COLLAPSE_PASSES: usize = 4;
 
 /// What collapsing a loop produced and the evidence it found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,11 +47,12 @@ struct LoopSpan {
 }
 
 /// Collapse every consecutive repetition loop in `text`, returning `None`
-/// when the text has none.
+/// when the text has none. Passes repeat until no qualifying loop remains;
+/// each splice strictly shortens the text, so the scan terminates.
 pub(crate) fn collapse_loops(text: &str) -> Option<Collapse> {
     let mut current = text.to_owned();
     let mut evidence: Option<(usize, usize)> = None;
-    for _ in 0..MAX_COLLAPSE_PASSES {
+    loop {
         let tokens = tokenize(&current);
         let Some(span) = find_loop(&tokens) else { break };
         evidence = Some((span.block_words, span.copies));
@@ -285,6 +284,41 @@ mod tests {
             None,
             "a collapsed result must have no qualifying run left"
         );
+    }
+
+    #[test]
+    fn five_separate_loops_all_collapse_to_a_fixed_point() {
+        let blocks = [
+            "alpha beta gamma delta epsilon zeta eta theta.",
+            "one two three four five six seven eight.",
+            "red orange yellow green blue indigo violet white.",
+            "north south east west up down left right.",
+            "spring summer autumn winter morning noon evening night.",
+        ];
+        let bridges = ["After one.", "After two.", "After three.", "After four."];
+        let mut text = String::new();
+        let mut expected = String::new();
+        for (index, block) in blocks.iter().enumerate() {
+            if index > 0 {
+                let bridge = bridges[index - 1];
+                text.push(' ');
+                text.push_str(bridge);
+                text.push(' ');
+                expected.push(' ');
+                expected.push_str(bridge);
+                expected.push(' ');
+            }
+            for copy in 0..3 {
+                if copy > 0 {
+                    text.push(' ');
+                }
+                text.push_str(block);
+            }
+            expected.push_str(block);
+        }
+        let collapsed = collapse_loops(&text).expect("all five loops must be detected");
+        assert_eq!(collapsed.text, expected);
+        assert_eq!(collapse_loops(&collapsed.text), None);
     }
 
     #[test]
