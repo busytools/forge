@@ -11982,15 +11982,41 @@ describe('a conversation returned after eviction', () => {
     const chat = new Chat(server.connection, ORCHESTRATOR, true);
     const stop = chat.start();
     expect(server.more(), 'the older fill holds the ask slot').toHaveLength(1);
-    // Drop the older fill so the stale snapshot meets an owed newest-page read with no ask in flight.
-    (chat as unknown as { inFlight: string | null }).inFlight = null;
 
+    // The stale snapshot arrives while the evicted return still owes its
+    // newest-page read behind the fill ask; it is not taken.
     server.send(record([rowAt('tstale', 'stale', '2026-12-16T09:00:00.000Z')], 'c9'));
     expect(words(chat), 'the older snapshot is not taken').not.toContain('stale');
-    expect(newestReads(server), 'the owed newest-page read still goes out once').toBe(1);
+
+    // The fill lands and the owed newest-page read goes out once; its landing
+    // asks no second one.
+    server.send(page([rowAt('t0', 'older', '2026-12-16T08:00:00.000Z')], 'c0'));
+    expect(newestReads(server), 'the owed newest-page read goes out once').toBe(1);
+    expect(words(chat), 'the fill page landed').toContain('older');
 
     server.send(page([rowAt('t2', 'fresh', '2026-12-16T11:00:00.000Z')], null));
     expect(newestReads(server), 'the landing asks no second newest-page read').toBe(1);
+    expect(words(chat), 'the newest page landed').toContain('fresh');
+    stop();
+  });
+
+  it('ignores a stale snapshot when the conversation is loaded with no ask in flight', () => {
+    const server = fakeConnection(
+      seededStore({
+        header: { session_id: 's' },
+        conversation: {
+          turns: [rowAt('t1', 'old', '2026-12-16T10:00:00.000Z')],
+          cursor: null,
+        },
+      }),
+    );
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    expect(server.more(), 'the seed has no older page to ask').toHaveLength(0);
+
+    server.send(record([rowAt('tstale', 'stale', '2026-12-16T09:00:00.000Z')], 'c9'));
+    expect(words(chat), 'the older snapshot is not taken').not.toContain('stale');
+    expect(server.more(), 'and no read is asked for it').toHaveLength(0);
     stop();
   });
 
@@ -12144,10 +12170,12 @@ describe('a seat rebuilt with an eviction journal', () => {
 
     expect(words(chat), 'the seed page is drawn').toContain('seeded');
     expect(words(chat), 'the drained prompt row is drawn').toContain('queued words');
-    expect(
-      (chat as unknown as { waiting: Map<string, { text: string }> }).waiting.get('p2')?.text,
-      'the still-queued prompt is waiting again',
-    ).toBe('still waiting');
+    // The still-queued prompt was re-armed by the replayed announcement: its
+    // lifecycle drain draws the words from the waiting entry it rebuilt.
+    server.update({
+      prompt_lifecycle: { key: ORCHESTRATOR, uuid: 'p2', state: 'sent', source: 'cli' },
+    });
+    expect(words(chat), 'the still-queued prompt is waiting again').toContain('still waiting');
     expect(words(chat), 'the connection failure line is drawn').toContain('the process exited');
     expect(words(chat), 'the service status line is drawn').toContain(
       'Elevated error rates on the Anthropic API',
