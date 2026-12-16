@@ -2166,11 +2166,16 @@ impl TakeSegmenter {
         self.drain_pending();
         // The tail: whatever grew past the last cut. The recording
         // stopped before the finish message was sent, so the span is
-        // stable.
+        // stable. Split an oversized tail into window-sized chunks here,
+        // so every submitted job has exactly one top-level window and its
+        // segment index stays aligned with the worker's window indices
+        // and the diagnostics record's windows.
         let len = self.recording.sample_len();
         if len > self.last_cut {
-            let pcm = self.recording.copy_region(self.last_cut, len);
-            self.submit_region(pcm);
+            let tail = self.recording.copy_region(self.last_cut, len);
+            for (start, end) in window_bounds(&tail) {
+                self.submit_region(tail[start..end].to_vec());
+            }
         }
         let total = self.cuts.len();
         let _ = self.take.progress.send(WindowProgress { done: self.settled, total: Some(total) });
@@ -2919,6 +2924,191 @@ mod tests_engine {
             take.ends_with("take-0000000000042"),
             "the record claims the take's stamped id, got {}",
             take.display()
+        );
+        worker.join().expect("the worker must not panic");
+    }
+
+    /// A tail longer than one window splits into one job per window at
+    /// finish: each job's single top-level window then matches the
+    /// segment's cut and meta window index, instead of the worker
+    /// splitting one oversized job into windows past the meta count.
+    #[test]
+    fn an_oversized_finish_tail_splits_into_one_job_per_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        let (jobs, submitted) = channel::<Job>();
+        let (seen_tx, seen_rx) = channel::<(usize, u64, usize, bool)>();
+        let worker = std::thread::spawn(move || {
+            while let Ok(job) = submitted.recv() {
+                let _ = seen_tx.send((
+                    job.window_base,
+                    job.start_ms,
+                    job.pcm.len(),
+                    job.prejoined.is_some(),
+                ));
+                let parts: Vec<String> = job.prejoined.clone().into_iter().collect();
+                let out = finish_job(
+                    &job,
+                    &parts,
+                    None,
+                    false,
+                    None,
+                    Stages::default(),
+                    None,
+                    crate::normalize::CHUNK_TOKENS,
+                );
+                let _ = job.reply.send(out.answer);
+            }
+        });
+        let recorded = 61 * SAMPLE_RATE as usize;
+        let recording = crate::capture::Recording::new(recorded);
+        recording.push(&vec![0.5; recorded], recorded);
+        let (answer_tx, answer_rx) = channel();
+        let (progress_tx, _progress_rx) = channel();
+        let cfg = ConfigBuilder::new().models_dir(dir.path()).normalizer(None).build();
+        let segmenter = TakeSegmenter {
+            recording: Arc::new(recording),
+            jobs,
+            silence_floor: -50.0,
+            diagnostics_dir: Some(store.clone()),
+            models: Arc::new(diagnostics::TakeModels::from_config(&cfg)),
+            take: TakeShared {
+                cancel: CancelToken::new(),
+                answer: answer_tx,
+                progress: progress_tx,
+            },
+            take_id: 42,
+            last_cut: 0,
+            cuts: Vec::new(),
+            parts: Vec::new(),
+            pending: Vec::new(),
+            settled: 0,
+            first_queued_at: None,
+            first_settled_at: None,
+            recognition_error: None,
+        };
+        segmenter.finish(FinishTake { options: NormalizeOptions::default(), truncated: false });
+        let mut segment_jobs = Vec::new();
+        loop {
+            let seen = seen_rx.recv_timeout(Duration::from_secs(5)).expect("every job is seen");
+            if seen.3 {
+                break;
+            }
+            segment_jobs.push(seen);
+        }
+        assert_eq!(segment_jobs.len(), 2, "a 61 s tail splits into two windows");
+        assert!(
+            segment_jobs.iter().all(|&(_, _, len, _)| len <= WINDOW_TARGET),
+            "every submitted segment job fits one top-level window: {segment_jobs:?}"
+        );
+        assert_eq!(
+            segment_jobs.iter().map(|&(base, _, _, _)| base).collect::<Vec<_>>(),
+            vec![0, 1],
+            "each tail window's base is its segment index"
+        );
+        assert!(
+            matches!(answer_rx.recv().expect("the take answers"), Ok(Outcome::Transcript(_))),
+            "the split tail still lands a transcript"
+        );
+        let take = std::fs::read_dir(&store)
+            .expect("store")
+            .flatten()
+            .next()
+            .expect("the take wrote its record")
+            .path();
+        let meta: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(take.join("meta.json")).unwrap())
+                .expect("meta.json parses");
+        let windows = meta["windows"].as_array().expect("windows is an array");
+        assert_eq!(
+            windows.len(),
+            segment_jobs.len(),
+            "meta windows match the submitted segment windows"
+        );
+        for (index, window) in windows.iter().enumerate() {
+            assert_eq!(
+                window["index"],
+                serde_json::json!(index),
+                "meta window indices stay aligned with the segment indices"
+            );
+        }
+        worker.join().expect("the worker must not panic");
+    }
+
+    /// A tail that fits one window is still submitted as one whole job,
+    /// with the same single cut and window index as before.
+    #[test]
+    fn a_finish_tail_within_one_window_stays_one_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        let (jobs, submitted) = channel::<Job>();
+        let (seen_tx, seen_rx) = channel::<(usize, usize, bool)>();
+        let worker = std::thread::spawn(move || {
+            while let Ok(job) = submitted.recv() {
+                let _ = seen_tx.send((job.window_base, job.pcm.len(), job.prejoined.is_some()));
+                let parts: Vec<String> = job.prejoined.clone().into_iter().collect();
+                let out = finish_job(
+                    &job,
+                    &parts,
+                    None,
+                    false,
+                    None,
+                    Stages::default(),
+                    None,
+                    crate::normalize::CHUNK_TOKENS,
+                );
+                let _ = job.reply.send(out.answer);
+            }
+        });
+        let recorded = 60 * SAMPLE_RATE as usize;
+        let recording = crate::capture::Recording::new(recorded);
+        recording.push(&vec![0.5; recorded], recorded);
+        let (answer_tx, answer_rx) = channel();
+        let (progress_tx, _progress_rx) = channel();
+        let cfg = ConfigBuilder::new().models_dir(dir.path()).normalizer(None).build();
+        let segmenter = TakeSegmenter {
+            recording: Arc::new(recording),
+            jobs,
+            silence_floor: -50.0,
+            diagnostics_dir: Some(store.clone()),
+            models: Arc::new(diagnostics::TakeModels::from_config(&cfg)),
+            take: TakeShared {
+                cancel: CancelToken::new(),
+                answer: answer_tx,
+                progress: progress_tx,
+            },
+            take_id: 43,
+            last_cut: 0,
+            cuts: Vec::new(),
+            parts: Vec::new(),
+            pending: Vec::new(),
+            settled: 0,
+            first_queued_at: None,
+            first_settled_at: None,
+            recognition_error: None,
+        };
+        segmenter.finish(FinishTake { options: NormalizeOptions::default(), truncated: false });
+        let first = seen_rx.recv_timeout(Duration::from_secs(5)).expect("the segment job");
+        assert_eq!(first, (0, recorded, false), "a 60 s tail is one job with one window");
+        let join = seen_rx.recv_timeout(Duration::from_secs(5)).expect("the join job");
+        assert!(join.2, "the join job follows");
+        assert!(
+            matches!(answer_rx.recv().expect("the take answers"), Ok(Outcome::Transcript(_))),
+            "the take lands through the join"
+        );
+        let take = std::fs::read_dir(&store)
+            .expect("store")
+            .flatten()
+            .next()
+            .expect("the take wrote its record")
+            .path();
+        let meta: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(take.join("meta.json")).unwrap())
+                .expect("meta.json parses");
+        assert_eq!(
+            meta["windows"].as_array().expect("windows array").len(),
+            1,
+            "a within-window tail keeps one cut and one meta window"
         );
         worker.join().expect("the worker must not panic");
     }
