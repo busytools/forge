@@ -54,7 +54,15 @@ pub(crate) fn collapse_loops(text: &str) -> Option<Collapse> {
     let mut evidence: Option<(usize, usize)> = None;
     loop {
         let tokens = tokenize(&current);
-        let Some(span) = find_loop(&tokens) else { break };
+        let span = if let Some(span) = find_loop(&tokens) {
+            Some(span)
+        } else if contains_cjk(&current) {
+            let chars = tokenize_chars(&current);
+            find_loop(&chars)
+        } else {
+            None
+        };
+        let Some(span) = span else { break };
         evidence = Some((span.block_words, span.copies));
         current = splice(&current, &span);
     }
@@ -190,6 +198,29 @@ fn push_token(text: &str, start: usize, end: usize, out: &mut Vec<Token>) {
     if !key.is_empty() {
         out.push(Token { end, sentence_end: ends_sentence(raw), key });
     }
+}
+
+/// Whether `text` carries a Hiragana/Katakana, CJK Unified or Hangul
+/// codepoint, the scripts whose loops are measured per character because
+/// they do not separate words with whitespace.
+fn contains_cjk(text: &str) -> bool {
+    text.chars()
+        .any(|ch| matches!(ch, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}'))
+}
+
+/// Tokenize at non-whitespace character boundaries. Each character is its own
+/// token, punctuation included, so collapsing preserves what it repeated.
+fn tokenize_chars(text: &str) -> Vec<Token> {
+    let mut tokens = Vec::new();
+    for (index, ch) in text.char_indices() {
+        if ch.is_whitespace() {
+            continue;
+        }
+        let end = index + ch.len_utf8();
+        let key: String = ch.to_lowercase().collect();
+        tokens.push(Token { end, sentence_end: ends_sentence(&text[index..end]), key });
+    }
+    tokens
 }
 
 fn ends_sentence(raw: &str) -> bool {
@@ -361,6 +392,20 @@ mod tests {
         let collapsed = collapse_loops(&text).expect("an unpunctuated loop must still be detected");
         assert_eq!(collapsed.text, format!("so then {phrase}"));
         assert_eq!((collapsed.block_words, collapsed.copies), (8, 3));
+    }
+
+    #[test]
+    fn a_looped_cjk_sentence_collapses_at_character_granularity() {
+        let text = "これはテストです。".repeat(5);
+        let collapsed = collapse_loops(&text).expect("a looped Japanese sentence must be detected");
+        assert_eq!(collapsed.text, "これはテストです。");
+        assert_eq!((collapsed.block_words, collapsed.copies), (9, 5));
+    }
+
+    #[test]
+    fn clean_japanese_sentences_survive() {
+        assert_eq!(collapse_loops("これはテストです。"), None);
+        assert_eq!(collapse_loops("今日はいい天気ですね。明日も散歩に行きます。"), None);
     }
 
     #[test]
