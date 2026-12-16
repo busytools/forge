@@ -645,6 +645,10 @@ const forgedUnder = (text: string, id: string): unknown => ({
 
 const words = (chat: Chat): string => JSON.stringify(get(chat.value).turns);
 
+/** How many newest-page reads (`before: null`) the connection has been asked for. */
+const newestReads = (server: ReturnType<typeof fakeConnection>): number =>
+  server.more().filter((ask) => (ask as { before?: string | null }).before === null).length;
+
 /** A conversation's rows as key and messages alone, for delta/page parity. */
 const rowShape = (held: {
   turns: Array<{ key: string; messages: unknown[] }>;
@@ -11812,6 +11816,72 @@ describe('a conversation reopened after eviction', () => {
       conversation: ORCHESTRATOR,
       before: null,
     });
+    stop();
+  });
+
+  it('a swap while reopened asks one newest page and does not catch up again', () => {
+    const server = fakeConnection(
+      seededStore({
+        header: { session_id: 's' },
+        conversation: { turns: [turn('t1', 'old')], cursor: 'c0' },
+      }),
+    );
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+    expect(server.more()).toHaveLength(1);
+
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
+    expect(newestReads(server), 'the swap asks the new occupant newest once').toBe(1);
+
+    server.send(page([turn('t0', 'older')], null));
+    server.send(page([turn('n1', 'fresh')], null));
+    expect(newestReads(server), 'the page answer is the catch-up read, not a cue for another').toBe(
+      1,
+    );
+    stop();
+  });
+
+  it('a newest read committed while the fresh-fill ask holds the slot serves the catch-up once', () => {
+    const server = fakeConnection(
+      seededStore({
+        header: { session_id: 's' },
+        conversation: { turns: [turn('t1', 'old')], cursor: 'c0' },
+      }),
+    );
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+    expect(server.more()).toHaveLength(1);
+
+    server.send(rereadFrame());
+    expect(newestReads(server), 'the older fill holds the ask slot').toBe(0);
+
+    server.send(page([turn('t0', 'older')], null));
+    expect(newestReads(server), 'the landing fires the follow-up newest read once').toBe(1);
+
+    server.send(page([turn('t2', 'newer')], null));
+    expect(newestReads(server), 'the landing asks no second catch-up read').toBe(1);
+    stop();
+  });
+
+  it('a deferred return ask that asks newest while reopened spends the catch-up once', () => {
+    const server = fakeConnection(
+      seededStore({
+        header: { session_id: 's' },
+        conversation: { turns: [turn('t1', 'old')], cursor: 'c0' },
+      }),
+    );
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+    chat.leaving();
+    server.send(rereadFrame());
+    chat.showing();
+    expect(newestReads(server), 'the owed ask waits behind the older fill').toBe(0);
+
+    server.send(page([turn('t0', 'older')], null));
+    expect(newestReads(server), 'the return asks newest once').toBe(1);
+
+    server.send(page([turn('t2', 'newer')], null));
+    expect(newestReads(server), 'no second newest read follows').toBe(1);
     stop();
   });
 });
