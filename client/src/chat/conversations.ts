@@ -209,19 +209,22 @@ export function trackShown(connection: Connection, key: string): boolean {
 }
 
 /**
- * Release one seat's conversation: its Chat's listeners stop with it, and
+ * Release one seat's conversation: its live Chat's listeners stop with it, and
  * nothing is left to fold a successor's frames into.
  *
- * **This is the lifecycle release** (a seat's lifetime ending on a closed
- * connection): it stops the Chat and forgets the seat's recency entry and its
- * evicted-return flag. Eviction through
- * `trackShown` is conversation-only - it calls this to stop the Chat, which
- * clears any stale `evicted` entry, then re-adds the victim's own - while the
- * seat stays subscribed and its record current. **Only that seat's entry
- * goes.** The connection's other held conversations are the rest of the
- * working set, and they stay current. The saved place stays too: a reconnect is
- * a new connection over the same conversation, and the reader is owed the row
- * they left.
+ * It stops the Chat, deletes the `live` and `kept` entries, removes the seat
+ * from `recent` and `evicted`, and clears its eviction journal
+ * (`clearJournal`). **Eviction through `trackShown` calls it to stop the
+ * Chat**, then re-marks the seat evicted and opens a fresh empty journal for
+ * it; the seat stays subscribed and its record current. **A seat's lifetime
+ * ending** (its session ending, the connection closing, the server refusing
+ * the seat - `releaseSeat` and `release` in `session/live.ts`) leaves it
+ * released with no journal.
+ *
+ * **Only that seat's entry goes.** The connection's other held conversations
+ * are the rest of the working set, and they stay current. The saved place
+ * stays too: a reconnect is a new connection over the same conversation, and
+ * the reader is owed the row they left.
  */
 export function releaseConversation(connection: Connection, key: string): void {
   clearJournal(connection, key);
