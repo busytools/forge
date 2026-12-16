@@ -4597,6 +4597,43 @@ mod tests_window_outcomes {
         assert!(matches!(action, WindowAction::Truncated(_)), "the take must be marked truncated");
     }
 
+    #[test]
+    fn a_looped_left_sub_piece_at_the_split_floor_collapses_and_truncates() {
+        let pcm = pcm_with_dip(24, 12);
+        let mut calls = 0;
+        let mut run = |_: &[f32]| {
+            calls += 1;
+            let text = match calls {
+                1 | 2 => loop_text(),
+                _ => "right.".to_owned(),
+            };
+            Ok(words(&text))
+        };
+        let cancel = CancelToken::new();
+        let mut stages = Stages::default();
+        let outcome = transcribe_piece(&pcm, &mut run, &cancel, &mut stages, place_for(&pcm));
+        assert_eq!(
+            outcome,
+            PieceOutcome::Truncated(
+                "alpha beta gamma delta epsilon zeta eta theta. right.".to_owned()
+            ),
+            "the looping left piece collapses to one copy joined with the right piece"
+        );
+        assert_eq!(calls, 3, "the left piece cannot split again and the right piece still runs");
+        let action = window_action(outcome, false);
+        assert_eq!(
+            action,
+            WindowAction::Truncated(
+                "alpha beta gamma delta epsilon zeta eta theta. right.".to_owned()
+            ),
+            "the take is marked truncated"
+        );
+        let mut state = TakeState::new(false);
+        assert!(state.apply(action, 0, 0, 24_000));
+        assert!(state.truncated, "the take truncation flag is set");
+        assert!(state.failure.is_none());
+    }
+
     /// A left sub-piece error abandons recovery with the collapsed
     /// whole-window text but carries the error into diagnostics and warns;
     /// the take keeps going.
