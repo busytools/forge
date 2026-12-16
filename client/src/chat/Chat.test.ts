@@ -4138,4 +4138,134 @@ describe('the held conversation working set', () => {
     expect(drawn()).toContain('the old row');
     expect(places.of(key0), 'the restored place remains recorded').toBeDefined();
   });
+
+  it('does not re-arm a futile restore for a place whose row no page carries', async () => {
+    // A place anchored on a client-only notice row has no transcript page to
+    // return it, so a non-null cursor keeps it missing for as long as history
+    // above stays loadable. After the first restore spends its budget above
+    // that row, a later return must not walk the same history again.
+    vi.useFakeTimers();
+    const seats = nineSeats();
+    const key0 = heldKey(0);
+    try {
+      const server = stub();
+      for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
+      for (const [i, slot] of seats.entries()) {
+        const record =
+          i === 0
+            ? {
+                slot,
+                header: { session_id: `s-${i}` },
+                conversation: {
+                  turns: [
+                    { key: 't-0a', messages: [saidWord('seed-0a')] },
+                    { key: 't-0b', messages: [saidWord('seed-0b')] },
+                  ],
+                  cursor: 'c0',
+                },
+              }
+            : {
+                slot,
+                header: { session_id: `s-${i}` },
+                conversation: {
+                  turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
+                  cursor: null,
+                },
+              };
+        server.seed(slot, record);
+      }
+
+      clear();
+      setMeasured(600, 300);
+      const walk = mount(SeatRotation, {
+        target: document.body,
+        props: { connection: server.connection, seats },
+      }) as unknown as { show: (i: number) => void };
+      app = walk;
+      flushSync();
+      expect(drawn(), 'seat 0 draws before the walk').toContain('seed-0a');
+      // A row key only a live-only notice line carries; no page returns it.
+      places.keep(key0, null, { key: 'live:0:f0#notice', into: 10 });
+      for (let i = 1; i < seats.length; i += 1) {
+        walk.show(i);
+        flushSync();
+        await painted();
+      }
+      expect(places.of(key0), 'eviction keeps the saved place').toBeDefined();
+
+      const beforeFirst = server.asks.filter((ask) => ask.kind === 'more').length;
+      walk.show(0);
+      flushSync();
+      await painted();
+      expect(
+        server.asks.filter((ask) => ask.kind === 'more').at(-1),
+        'the evicted return asks its newest page first',
+      ).toMatchObject({ kind: 'more', conversation: seats[0], before: null });
+      server.send({
+        kind: 'page',
+        conversation: seats[0],
+        turns: [
+          { key: 't-0a', messages: [saidWord('seed-0a')] },
+          { key: 't-0b', messages: [saidWord('seed-0b')] },
+        ],
+        cursor: 'c0',
+      });
+      await painted();
+      await painted();
+      expect(
+        server.asks
+          .filter((ask) => ask.kind === 'more')
+          .slice(beforeFirst)
+          .at(-1),
+        'the restore walks older for the missing row',
+      ).toMatchObject({ kind: 'more', conversation: seats[0], before: 'c0' });
+
+      vi.setSystemTime(Date.now() + 1500);
+      server.send({
+        kind: 'page',
+        conversation: seats[0],
+        turns: [{ key: 't-old', messages: [saidWord('older')] }],
+        cursor: 'c1',
+      });
+      await painted();
+      await painted();
+      expect(places.of(key0), 'the budget-kept place survives the first give-up').toBeDefined();
+      expect(places.of(key0)?.missed, 'and is marked as not found').toBe(true);
+
+      for (let i = 1; i < seats.length; i += 1) {
+        walk.show(i);
+        flushSync();
+        await painted();
+      }
+      const beforeSecond = server.asks.filter((ask) => ask.kind === 'more').length;
+      walk.show(0);
+      flushSync();
+      await painted();
+      server.send({
+        kind: 'page',
+        conversation: seats[0],
+        turns: [
+          { key: 't-0a', messages: [saidWord('seed-0a')] },
+          { key: 't-0b', messages: [saidWord('seed-0b')] },
+        ],
+        cursor: 'c0',
+      });
+      await painted();
+      await painted();
+
+      const second = server.asks.filter((ask) => ask.kind === 'more').slice(beforeSecond);
+      expect(
+        second.some((ask) => (ask as { before?: string | null }).before === null),
+        'precondition: the second return still asks its newest page',
+      ).toBe(true);
+      expect(places.of(key0), 'the futile place is not reopened').toBeUndefined();
+      expect(
+        second.filter((ask) => (ask as { before?: string | null }).before !== null),
+        'no older page is walked for a place already given up',
+      ).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
+    }
+  });
 });

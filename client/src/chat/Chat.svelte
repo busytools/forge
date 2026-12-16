@@ -1718,9 +1718,12 @@
       // null cursor. A non-null cursor keeps it because older pages are still
       // loadable. The restore effect waits for any read in flight before
       // deciding, and gives up the place only once no read is in flight and
-      // the window is complete.
+      // the window is complete. **A place whose restore already gave up above
+      // its row is not reopened**: a row no page can carry would otherwise
+      // re-arm the same futile walk on every entry.
       const opensAtPlace =
         place !== null &&
+        !place.missed &&
         (evictedReturn ||
           holdsRow ||
           arriving === undefined ||
@@ -2067,7 +2070,8 @@
    * conversation still has history under is not one it has outlived: the
    * reader is carried to the latest, and the stored place stays for the next
    * return rather than being deleted by a page that merely had not been read
-   * yet.
+   * yet. A kept place is marked missed so a later entry does not re-arm the
+   * same walk when its row was one no page carries.
    */
   function giveUpRestore(keepPlace = false): void {
     restoring = null;
@@ -2077,7 +2081,8 @@
     restoreList = null;
     anchor = null;
     placeKept = keepPlace;
-    if (!keepPlace) rememberPlace();
+    if (keepPlace) places.markMissed(seat);
+    else rememberPlace();
     footHeld = true;
     working?.following(true);
     land();

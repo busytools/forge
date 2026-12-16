@@ -80,6 +80,16 @@ export interface Conversations {
 export interface Place {
   session: string | null;
   anchor: Anchor;
+  /**
+   * Whether a restore attempt has already given up above this place's row.
+   *
+   * A row no transcript page can carry (a client-only notice line) or one a
+   * compaction removed can stay missing for as long as older pages remain
+   * loadable, so re-arming the restore on every entry walks the same history
+   * for nothing. The first give-up keeps the place for that return; this mark
+   * keeps a later entry from reopening it. Recording a new place clears it.
+   */
+  missed: boolean;
 }
 
 /**
@@ -100,7 +110,19 @@ export class Places {
 
   /** Record where the reader of `seat` stopped, in the session it is running. */
   keep(seat: string, session: string | null, anchor: Anchor): void {
-    this.#held.set(seat, { session, anchor });
+    this.#held.set(seat, { session, anchor, missed: false });
+  }
+
+  /**
+   * Record that a restore gave up above this place's row.
+   *
+   * The place stays for the return that gave up, but a later entry must not
+   * re-arm the same walk for a row the loaded pages never carried.
+   */
+  markMissed(seat: string): void {
+    const held = this.#held.get(seat);
+    if (held === undefined) return;
+    this.#held.set(seat, { ...held, missed: true });
   }
 
   /**
