@@ -46,6 +46,7 @@ import {
   promptLifecycleFrame,
   rebindHome,
   tasksChanged,
+  timeAt,
   type HomeWire,
   type WireTime,
 } from '../wire/home';
@@ -104,7 +105,7 @@ const NOTHING: HomeRead = { wire: null, refused: null, failed: null, report: nul
  * defaults the fields an older server omits (a row's `misses`, a page's
  * `unseen`), so a missing or wrong collection is a read this client cannot
  * draw as healthy. The element checks are the ones the fleet rows
- * dereference: a project's `sessions` and a seat's `slot`.
+ * dereference: a project's `last_activity` and a seat's `slot`.
  */
 function malformedOf(data: unknown): string | null {
   if (data === null || typeof data !== 'object') return 'the snapshot was not an object';
@@ -127,11 +128,18 @@ function malformedOf(data: unknown): string | null {
   const dictateWhy = problem(dictate?.snapshot?.models);
   if (dictateWhy !== null) wrong.push(`dictate.snapshot.models ${dictateWhy}`);
   if (Array.isArray(held['projects'])) {
-    const broken = held['projects'].some((entry) => {
-      const project = (entry as { project?: { sessions?: unknown } | null } | null)?.project;
-      return project === undefined || project === null || !Array.isArray(project.sessions);
-    });
-    if (broken) wrong.push('projects[].project.sessions was not a list');
+    const readableTime = (at: unknown): boolean => at === null || timeAt(at) !== null;
+    for (const entry of held['projects']) {
+      const project = (entry as { project?: { last_activity?: unknown } | null } | null)?.project;
+      if (project === undefined || project === null || typeof project !== 'object') {
+        wrong.push('projects[].project was missing or not an object');
+        break;
+      }
+      if (!readableTime(project.last_activity)) {
+        wrong.push('projects[].project.last_activity was not a readable time');
+        break;
+      }
+    }
   }
   if (Array.isArray(held['agents'])) {
     const broken = held['agents'].some((entry) => {
