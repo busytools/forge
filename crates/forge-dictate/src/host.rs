@@ -2193,6 +2193,27 @@ mod dictate_lifecycle_tests {
         );
     }
 
+    /// A truncated transcript keeps its lost-words flag through the wire
+    /// mapping, so a host's "part of the take is missing" copy survives.
+    #[test]
+    fn a_truncated_transcript_maps_to_a_truncated_landed_outcome() {
+        use crate::Outcome;
+
+        let truncated = map_outcome(Outcome::Transcript(crate::Transcript {
+            text: "kept words".to_owned(),
+            asr: "kept words".to_owned(),
+            stages: crate::Stages::default(),
+            truncated: true,
+            normalization: None,
+            recognition_error: None,
+        }));
+        assert_eq!(
+            truncated,
+            DictateOutcome::Landed { text: "kept words".to_owned(), truncated: true },
+            "the lost-words flag must survive the wire mapping"
+        );
+    }
+
     /// Every outcome's label, because a reconstruction greps the log for
     /// `landed`, and a flattening that names the wrong word hides the take it
     /// is looking for. All six are reachable, so all six are pinned.
