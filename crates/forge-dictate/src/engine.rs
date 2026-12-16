@@ -5513,6 +5513,59 @@ mod tests_window_outcomes {
         );
     }
 
+    /// A token already cancelled before the piece starts returns before
+    /// any run starts, leaves Stages untouched and logs no warning.
+    #[test]
+    fn a_pre_cancelled_piece_returns_before_running_or_warning() {
+        let pcm = pcm_with_dip(24, 12);
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let calls = std::cell::Cell::new(0);
+        let mut run = |_: &[f32]| {
+            calls.set(calls.get() + 1);
+            Ok(words(&loop_text()))
+        };
+        let ((outcome, stages), events) = capture(|| {
+            let mut stages = Stages::default();
+            let outcome = transcribe_piece(&pcm, &mut run, &cancel, &mut stages, place_for(&pcm));
+            (outcome, stages)
+        });
+        assert_eq!(outcome, PieceOutcome::Cancelled);
+        assert_eq!(calls.get(), 0, "a cancelled piece never calls the recognizer");
+        assert_eq!(stages, Stages::default(), "a cancelled piece accumulates no stages");
+        assert!(loop_warnings(&events).is_empty(), "a pre-cancelled piece logs no warning");
+    }
+
+    /// A cancel that lands while a clean run is in flight returns
+    /// Cancelled before its timings are folded into Stages.
+    #[test]
+    fn a_cancel_observed_after_a_clean_run_discards_its_timings() {
+        let pcm = short_pcm();
+        let cancel = CancelToken::new();
+        let token = cancel.clone();
+        let mut run = |_: &[f32]| {
+            token.cancel();
+            Ok(transcribe_cpp::Transcript {
+                text: "clean words".to_owned(),
+                timings: transcribe_cpp::Timings {
+                    mel_ms: 1.0,
+                    encode_ms: 2.0,
+                    decode_ms: 3.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        };
+        let mut stages = Stages::default();
+        let outcome = transcribe_piece(&pcm, &mut run, &cancel, &mut stages, place_for(&pcm));
+        assert_eq!(outcome, PieceOutcome::Cancelled);
+        assert_eq!(
+            stages,
+            Stages::default(),
+            "the post-run cancel check returns before add_timings"
+        );
+    }
+
     #[test]
     fn an_aborted_run_is_cancelled() {
         let mut run = |_: &[f32]| {
