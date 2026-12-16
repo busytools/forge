@@ -78,6 +78,84 @@ describe('the stores one connection holds', () => {
   });
 
   /**
+   * **A seat's frames a newest page cannot restore are kept for the return.**
+   * `call_output`, a queued prompt, a refusal line and the other live-only
+   * chat frames are not transcript rows, so a catch-up page cannot bring them
+   * back - the compacted tail keeps them in arrival order beside its two
+   * readers' frames, and still drops the heavy page-restorable traffic.
+   */
+  it('keeps the chat frames a newest page cannot restore after the page has left', () => {
+    const stores = new Stores();
+    const seat = { session: ORCHESTRATOR };
+    const store = stores.open(seat);
+    store.set({ header: { turn_in_flight: false } });
+    const retained = retainedFrames();
+    for (const update of retained) {
+      store.push(fileIndexFrame());
+      store.push(update);
+    }
+    store.push(voiceState(1));
+    store.push(opening('s'));
+    store.compact();
+
+    expect(
+      store.updates().map((update) => variantOf(update)[0]),
+      'retained frames in arrival order, then the newest voice state and edge',
+    ).toEqual([
+      ...retained.map((update) => variantOf(update)[0]),
+      'voice_mode_state',
+      'chat_appended',
+    ]);
+    expect(store.updates().slice(0, retained.length), 'in arrival order').toEqual(retained);
+  });
+
+  it('keeps retained frames pushed while compacted and still answers runningAt', () => {
+    const stores = new Stores();
+    const seat = { session: ORCHESTRATOR };
+    const store = stores.open(seat);
+    store.set({ header: { turn_in_flight: false } });
+    store.compact();
+
+    const retained = retainedFrames();
+    store.push(opening('s'));
+    store.push(spoke('dropped', 1));
+    store.push(fileIndexFrame());
+    store.push(voiceState(1));
+    for (const update of retained) store.push(update);
+    store.push(voiceState(2));
+    store.push(spoke('also dropped', 2));
+
+    expect(store.updates().map((update) => variantOf(update)[0])).toEqual([
+      'chat_appended',
+      ...retained.map((update) => variantOf(update)[0]),
+      'voice_mode_state',
+    ]);
+    expect(store.updates().at(-1), 'the newest voice state was not the one kept').toEqual(
+      voiceState(2),
+    );
+    expect(foldTail(store.updates(), false), 'the newest edge did not answer').toBe(true);
+    expect(
+      runningAt({ store: () => store }, ORCHESTRATOR, false),
+      'runningAt read the stale snapshot',
+    ).toBe(true);
+  });
+
+  it('bounds the retained tail with the same ceiling and dropped count', () => {
+    const stores = new Stores();
+    const seat = { session: ORCHESTRATOR };
+    const store = stores.open(seat);
+    store.set({ header: { turn_in_flight: false } });
+    store.compact();
+    for (let at = 0; at < 600; at += 1) {
+      store.push({ notice: { severity: 'warning', text: `line ${at}` } });
+    }
+
+    expect(store.updates().length, 'the retained tail grew past the ceiling').toBeLessThan(600);
+    expect(store.updates(), 'the tail was emptied rather than bounded').not.toEqual([]);
+    expect(store.dropped(), 'the cap did not count what it dropped').toBeGreaterThan(0);
+  });
+
+  /**
    * **A busy seat is the one whose ceiling has dropped.** The drain must leave
    * a tail `runningAt` still reads: the ceiling's count describes a list that
    * is gone, and a stale snapshot would answer in its place.
@@ -294,6 +372,23 @@ function spoke(text: string, at = 0): SessionUpdate {
       },
     },
   };
+}
+
+/** The live-only chat frames a newest page cannot restore, in arrival order. */
+function retainedFrames(): SessionUpdate[] {
+  return [
+    { prompt_queued: { key: ORCHESTRATOR, uuid: 'p1', text: 'queued', source: 'you' } },
+    { prompt_lifecycle: { key: ORCHESTRATOR, uuid: 'p1', state: 'sent', source: 'cli' } },
+    { prompt_cancel_resolved: { key: ORCHESTRATOR, uuid: 'p2', cancelled: true } },
+    { call_output: { key: ORCHESTRATOR, call_id: 'c1', output: { lines: ['one'] } } },
+    { connection_failed: { key: ORCHESTRATOR, message: 'the process exited' } },
+    { service_status: { severity: 'warning', message: 'slow' } },
+    { turn_error: { key: ORCHESTRATOR, class: 'plan_limit', message: 'limit' } },
+    { notice: { severity: 'warning', text: 'not sent' } },
+    { review_activity_notice: { key: ORCHESTRATOR, branch: 'feat', waiting: 1 } },
+    { set_mode_failed: { key: ORCHESTRATOR, mode: 'plan', message: 'no' } },
+    { set_model_failed: { key: ORCHESTRATOR, model: 'm', message: 'no' } },
+  ];
 }
 
 /** The frame a turn ends on. */

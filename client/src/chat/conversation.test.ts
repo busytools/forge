@@ -25,7 +25,8 @@ import { PRE_RESUME, PRE_RESUME_OPEN, RESUME, RESUME_KEY } from './testing/resum
 import type { ToolLeaf } from './leaves';
 import { echoes } from './echoes.svelte';
 import { outputs } from './outputs.svelte';
-import { refused } from '../refusals';
+import { refused, refusalUpdate, NOT_SENT } from '../refusals';
+import { Stores } from '../stores';
 
 // Every record the class publishes is frozen, so an in-place edit where a
 // record should have been replaced throws here as well as in a mounted column.
@@ -11882,6 +11883,93 @@ describe('a conversation reopened after eviction', () => {
 
     server.send(page([turn('t2', 'newer')], null));
     expect(newestReads(server), 'no second newest read follows').toBe(1);
+    stop();
+  });
+});
+
+describe('a seat rebuilt from a store compacted while evicted', () => {
+  afterEach(() => {
+    outputs.clear(subjectKey({ session: ORCHESTRATOR }));
+  });
+
+  const seeded = (): { stores: Stores; store: ReturnType<Stores['open']> } => {
+    const stores = new Stores();
+    const store = stores.open({ session: ORCHESTRATOR });
+    store.set({
+      header: { session_id: 's' },
+      conversation: { turns: [turn('t1', 'seeded')], cursor: 'c0' },
+    });
+    store.compact();
+    return { stores, store };
+  };
+
+  it('replays the frames a newest page cannot restore', () => {
+    const { store } = seeded();
+    store.push({
+      prompt_queued: { key: ORCHESTRATOR, uuid: 'p1', text: 'queued words', source: 'you' },
+    });
+    store.push({
+      prompt_lifecycle: { key: ORCHESTRATOR, uuid: 'p1', state: 'sent', source: 'cli' },
+    });
+    store.push({
+      call_output: {
+        key: ORCHESTRATOR,
+        call_id: 'tu-1',
+        output: { lines: ['the answer'] },
+      },
+    });
+    store.push({ connection_failed: { key: ORCHESTRATOR, message: 'the process exited' } });
+    store.push({
+      service_status: { severity: 'warning', message: 'Elevated error rates on the Anthropic API' },
+    });
+    store.push({ notice: { severity: 'warning', text: NOT_SENT } });
+    store.push({ notice: { severity: 'warning', text: NOT_SENT } });
+    store.push({
+      prompt_queued: { key: ORCHESTRATOR, uuid: 'p2', text: 'still waiting', source: 'you' },
+    });
+    store.push({ chat_appended: { key: ORCHESTRATOR, msg: said('dropped while evicted') } });
+
+    const server = fakeConnection(() => store);
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+
+    expect(words(chat), 'the seed page is drawn').toContain('seeded');
+    expect(words(chat), 'the drained prompt row is drawn').toContain('queued words');
+    expect(
+      (chat as unknown as { waiting: Map<string, { text: string }> }).waiting.get('p2')?.text,
+      'the still-queued prompt is waiting again',
+    ).toBe('still waiting');
+    expect(words(chat), 'the connection failure line is drawn').toContain('the process exited');
+    expect(words(chat), 'the service status line is drawn').toContain(
+      'Elevated error rates on the Anthropic API',
+    );
+    expect(words(chat).split(NOT_SENT).length - 1, 'two identical refusal lines stay one row').toBe(
+      1,
+    );
+    expect(words(chat), 'a chat frame the compacted store dropped is not replayed').not.toContain(
+      'dropped while evicted',
+    );
+    expect(outputs.of('tu-1'), 'the call output answer is posted').toEqual({
+      kind: 'lines',
+      lines: ['the answer'],
+    });
+    expect(server.more(), 'the reopened catch-up still asks one page').toHaveLength(1);
+    stop();
+  });
+
+  it('replays a refusal pushed into the seat store while evicted', () => {
+    const { store } = seeded();
+    store.push(refusalUpdate());
+    store.push(refusalUpdate());
+
+    const server = fakeConnection(() => store);
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+
+    expect(
+      words(chat).split(NOT_SENT).length - 1,
+      'the refusal line drew once on the returned conversation',
+    ).toBe(1);
     stop();
   });
 });

@@ -35,6 +35,7 @@ import { echoes } from './echoes.svelte';
 import { noteArrival } from './motion';
 import { noteChatMove } from '../perf';
 import { outputs } from './outputs.svelte';
+import type { Store } from '../stores';
 import { stripEscapes } from './text';
 import {
   carriedValue,
@@ -2224,6 +2225,7 @@ export class Chat {
     if (rows.length === 0) {
       this.reopened = false;
       this.askedBySeed();
+      this.replayStore(store);
       return;
     }
     const cursor = typeof conversation.cursor === 'string' ? conversation.cursor : null;
@@ -2231,17 +2233,26 @@ export class Chat {
     // The store's record is the seat's own answer, so its page may steer the
     // walk even with no ask in flight (see takePage's `asked`).
     this.takePage(rows, cursor, 'newest', true, 'seed', named);
-    // **A tail the store dropped the head of is not replayed**, the rule
-    // `runningAt` reads too: the frames left are not the whole story, and only
-    // a page is. The frames the page already carries are dropped by the same
-    // identity every other replay is.
+    // Replay after the page merge, so the page's rows keep their place and the
+    // frames that arrived after it fold on top.
+    this.replayStore(store);
+  }
+
+  /**
+   * Replay the seat's store tail on top of the seeded page.
+   *
+   * A compacted store keeps the live-only chat frames a newest page cannot
+   * restore (`stores.ts`'s retained set), so every update is replayed rather
+   * than `chat_appended` alone. **Not the reader's own send**: these were
+   * written before this column existed, so they must not carry the reader to
+   * the foot (`repaired`). **A tail the store dropped the head of is not
+   * replayed**, the rule `runningAt` reads too: the frames left are not the
+   * whole story, and only a page is. The frames the page already carries are
+   * dropped by the same identity every other replay is.
+   */
+  private replayStore(store: Store): void {
     if (store.dropped() > 0) return;
-    for (const update of store.updates()) {
-      if (variantOf(update) !== 'chat_appended') continue;
-      // **Not the reader's own send**: these were written before this column
-      // existed, so they must not carry the reader to the foot.
-      this.takeUpdate(update, true);
-    }
+    for (const update of store.updates()) this.takeUpdate(update, true);
   }
 
   /**
@@ -4689,7 +4700,7 @@ export class Chat {
         // only: two sends of the same text compare equal by words - and only
         // the echo this announcement names, or a send from another surface
         // would clear the composer's mark and take its refusal.
-        if (echoes.isPending(this.key, uuid)) echoes.take(this.key, uuid);
+        if (!repaired && echoes.isPending(this.key, uuid)) echoes.take(this.key, uuid);
         // **A row the seat already drew is pulled back into the hold.** A page
         // read can carry a prompt's own row while the queue still lists it -
         // the transcript gained it before this view heard the announcement -
@@ -4712,7 +4723,7 @@ export class Chat {
         // the reader's own press from ANOTHER client is nobody here's**: it is
         // `you` on the wire, but the id is not the one this client minted, so
         // it stays where the reader is parked and the badge counts it.
-        if (mine) this.following(true, true);
+        if (mine && !repaired) this.following(true, true);
         this.retract(uuid);
       }
       return;
@@ -4720,7 +4731,7 @@ export class Chat {
     // The seat's rows are the pile's, and nothing about a lifecycle frame is
     // conversation - but its id is what lets a held row go.
     if (variant === 'prompt_lifecycle') {
-      this.advanced(update);
+      this.advanced(update, repaired);
       return;
     }
     // **A confirmed cancel settles the hold on its own.** The CLI's terminal
@@ -4734,7 +4745,7 @@ export class Chat {
       ).prompt_cancel_resolved;
       const uuid = typeof resolved?.uuid === 'string' ? resolved.uuid : null;
       if (uuid === null || resolved?.cancelled !== true) return;
-      echoes.take(this.key, uuid);
+      if (!repaired) echoes.take(this.key, uuid);
       this.waiting.delete(uuid);
       this.drained.delete(uuid);
       this.dropEmptied(uuid);
@@ -4918,13 +4929,17 @@ export class Chat {
       const text = line?.text;
       if (typeof text !== 'string' || text === '') return;
       const id = typeof line?.id === 'string' && line.id !== '' ? line.id : undefined;
-      this.append({
+      const notice = {
         type: 'system',
         subtype: 'forge_notice',
         severity: line?.severity,
         text,
         ...(id === undefined ? {} : { uuid: id }),
-      });
+      };
+      // A line with no id is one of this client's synthetic refusals: two
+      // adjacent identical ones stay one row, on replay as on live.
+      if (id === undefined) this.appendOnce(notice);
+      else this.append(notice);
       return;
     }
     // A thread's review turn ended and the core batched the tally onto this
@@ -5145,15 +5160,16 @@ export class Chat {
    * included, because a row that disappears silently reads as delivered.
    * Anything else keeps the hold.
    */
-  private advanced(update: SessionUpdate): void {
+  private advanced(update: SessionUpdate, repaired = false): void {
     const frame = promptLifecycleFrame(update);
     if (frame === null) return;
     const { uuid, state, origin } = frame;
     if (state.kind === 'unknown' || state.kind === 'queued') return;
     if (state.kind === 'not_sent') {
       // A send this client still holds and the core refused before the pile
-      // ever listed it: the pending row is where its reason lands.
-      echoes.refuse(this.key, uuid, state.reason);
+      // ever listed it: the pending row is where its reason lands. A replayed
+      // frame is old news and must not refuse a send that is still pending.
+      if (!repaired) echoes.refuse(this.key, uuid, state.reason);
       this.waiting.delete(uuid);
       this.drained.delete(uuid);
       this.dropEmptied(uuid);

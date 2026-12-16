@@ -1,4 +1,4 @@
-import { subjectKey } from './protocol';
+import { subjectKey, type SessionUpdate } from './protocol';
 import type { SessionSlot } from './wire/types';
 
 /**
@@ -13,9 +13,9 @@ import type { SessionSlot } from './wire/types';
  * rail's close targets another seat than the column the reader is looking at,
  * and a send refused in a seat whose column is open draws into that kept
  * conversation whether or not the reader is on it; a seat this client never
- * opened has no conversation and the refusal draws nowhere. Nothing is held
- * across the note: like the other live-only notices, a reload does not
- * replay it.
+ * opened has no conversation and the refusal draws nowhere. The line is also
+ * kept in the seat's store ([`refusalUpdate`]), so an evicted conversation
+ * still draws it on return; a reload does not replay it.
  */
 export interface Refusal {
   /** The seat the click was made in, keyed the way a subject keys. */
@@ -56,6 +56,17 @@ export function onRefusal(fn: (line: Refusal) => void): () => void {
  * takes today is the socket being down, and "the socket is not open" is the
  * code's own phrasing, not the reader's.
  */
+/**
+ * The seat update a refused send leaves in its store.
+ *
+ * A live Chat draws the refusal through [`onRefusal`]; the store copy is what
+ * a conversation rebuilt after eviction replays on return (a reload still
+ * does not replay it).
+ */
+export function refusalUpdate(): SessionUpdate {
+  return { notice: { severity: 'warning', text: NOT_SENT } };
+}
+
 export function refused(at: SessionSlot): void {
   const line: Refusal = {
     seat: subjectKey({ session: at }),

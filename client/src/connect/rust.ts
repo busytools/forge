@@ -55,7 +55,7 @@ import {
   type Ask,
 } from '../perf';
 import { READ_BOUND_MS, ReadBounds, SLOW_RETRY_MS } from '../read-bound';
-import { refused } from '../refusals';
+import { refused, refusalUpdate } from '../refusals';
 import { StreamGate } from '../session/stream';
 import {
   ANSWERS_THROUGH_A_REPLY,
@@ -1207,7 +1207,10 @@ class RustConnection implements Connection {
     // Before anything is registered, so a command that never went leaves no
     // promise behind for a later failure to reject.
     if (this.state !== 'open') {
-      if (at !== undefined && !item) refused(at);
+      if (at !== undefined && !item) {
+        refused(at);
+        this.stores.get({ session: at })?.push(refusalUpdate());
+      }
       throw new Error('the socket is not open');
     }
     const reply = ANSWERS_THROUGH_A_REPLY.has(variantOf(command));
@@ -1249,7 +1252,10 @@ class RustConnection implements Connection {
       // a command that did not leave is the loss the person pressed into,
       // whichever half of the connection found out. A prompt's own row is
       // that line, so it is not drawn twice.
-      if (at !== undefined && !item) refused(at);
+      if (at !== undefined && !item) {
+        refused(at);
+        this.stores.get({ session: at })?.push(refusalUpdate());
+      }
     });
     return crossed;
   }

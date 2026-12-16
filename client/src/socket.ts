@@ -11,7 +11,7 @@
  */
 
 import { READ_BOUND_MS, ReadBounds, SLOW_RETRY_MS } from './read-bound';
-import { refused } from './refusals';
+import { refused, refusalUpdate } from './refusals';
 import { StreamGate } from './session/stream';
 import {
   MORE_TURNS,
@@ -1815,7 +1815,10 @@ export function connect(
       // seat is the caller's to state - a command's own payload names its
       // TARGET, which is another seat for a rail's close - and a dispatch the
       // caller gives no seat for (a command no column sent) notes nothing.
-      if (at !== undefined) refused(at);
+      if (at !== undefined) {
+        refused(at);
+        stores.get({ session: at })?.push(refusalUpdate());
+      }
       throw new Error('the socket is not open');
     }
 
