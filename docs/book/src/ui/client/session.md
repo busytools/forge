@@ -486,10 +486,14 @@ the row back the moment the pin lets go, and it draws there again.
 the latest.** A place is the row the reader held and how far into it they
 were, kept per conversation - the seat plus the claude session id it runs as
 - in memory for the app run. Any page that unmounts the session, such as a
-document, the review, the files or the home, leaves the
-connection keeping the conversation, so the mount that comes back puts the
-reader on their row; switching away to another seat and back does the same,
-and so does a seat reopened on a new connection. A new connection's first
+document, the review, the files or the home, leaves the connection keeping
+the conversation, so the mount that comes back puts the reader on their row;
+switching away to another seat and back does the same for the eight most
+recently shown seats, whose folded conversations the connection holds, and so
+does a seat reopened on a new connection. A seat shown again after falling
+outside those eight keeps its subscription and record current but opens its
+newest page with one read; its saved place is kept and restored once the
+pages carrying its row land. A new connection's first
 page holds the newest turns, so it can start below the reader's row; the
 restore asks for the pages above it until the list reaches the row, and a
 page that never carries it inside the restore's budget of about a second
@@ -568,10 +572,14 @@ turns today**: the page above holds a turn's head and the newest page its
 tail, and the list names each piece as its own turn, so one exchange reads as
 a prompt turn and a continuation below it. Merging a turn's pieces into one
 row is owed on this page, and until it lands the seam is stated rather than
-hidden. A long walk
+hidden. The connection holds the folded conversations of the eight
+most recently shown seats; a seat beyond that keeps its subscription and
+record current but its conversation is released, so a show of it opens the
+newest page with one read and scrolling pages the history above. A long walk
 can still hold more than 8 MiB, and when the reader comes back to the latest,
 the oldest pages are dropped until the held set fits 8 MiB; a seat the reader
-has left settles on each page that lands while it is away. Dropping is by whole
+has left whose conversation is still held settles on each page that lands
+while it is away. Dropping is by whole
 page - except the newest page, which may be cut inside down to the live turn -
 and never under the row at the column's top edge: a page's rows share the
 cursor that re-fetches it, so a row cut from inside one would be skipped.

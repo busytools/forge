@@ -20,6 +20,12 @@
  * the column's listeners stop, so a same-slot successor's frames are not
  * folded into a conversation nothing draws. Its place stays: the successor may
  * be the same occupant reconnecting.
+ *
+ * **The held conversations are a working set, not the whole fleet.** Eight
+ * most recently shown seats keep theirs; a seat beyond that keeps its
+ * subscription and narrow record current while its folded conversation is
+ * released by eviction, and a later show of it seeds from the store's newest
+ * page and asks one newest-page read to catch up.
  */
 import { SvelteMap } from 'svelte/reactivity';
 
@@ -34,12 +40,33 @@ export interface HeldChat {
   stop: () => void;
 }
 
+/**
+ * How many shown seats' folded conversations the connection keeps.
+ *
+ * **The folded conversation is the expensive half of a visited seat.** One
+ * conversation holds up to HISTORY_WINDOW_BYTES of message JSON (more where
+ * its newest turn is larger), while the seat's subscription and narrow record
+ * are small and keep the seat current for free. The renderer-kill series of
+ * 16 December 2026 reached the 4 GiB kill threshold because every visited
+ * seat's conversation stayed held for the life of the connection, so the held
+ * conversations are an LRU over shown seats: eight stay, and the ninth
+ * evicts the least recently shown one's conversation only, not its
+ * subscription or record (the 2026-10-25 rule stands). Returning to an
+ * evicted seat seeds from the store's newest page and asks one newest-page
+ * read to catch up.
+ */
+export const HELD_CONVERSATIONS = 8;
+
 /** What one connection holds for its seats. */
 export interface Conversations {
   /** Each seat's last drawn conversation, so a return paints it at once. */
   kept: SvelteMap<string, Conversation>;
   /** Each seat's open conversation, which keeps folding after the page leaves. */
   live: SvelteMap<string, HeldChat>;
+  /** The shown seats whose conversations are held, oldest first. */
+  recent: string[];
+  /** Seats whose conversation an eviction released, owed a catch-up on return. */
+  evicted: Set<string>;
 }
 
 /**
@@ -126,19 +153,49 @@ export function conversationsFor(connection: Connection): Conversations {
   const fresh: Conversations = {
     kept: new SvelteMap(),
     live: new SvelteMap(),
+    recent: [],
+    evicted: new Set(),
   };
   HELD.set(connection, fresh);
   return fresh;
 }
 
 /**
+ * Record that the seat at `key` is on screen, move it to most recently shown,
+ * and release the least recently shown conversations beyond the held set.
+ *
+ * **Eviction is conversation-only.** The seat's subscription and record stay
+ * (the 2026-10-25 rule: a visited seat stays subscribed for the life of the
+ * connection), so frames keep its record current; only the folded
+ * conversation goes through `releaseConversation`. Answers whether `key`
+ * itself is returning after an eviction, which a fresh Chat owes one
+ * newest-page read to catch up what arrived in between.
+ */
+export function trackShown(connection: Connection, key: string): boolean {
+  const held = conversationsFor(connection);
+  const at = held.recent.indexOf(key);
+  if (at >= 0) held.recent.splice(at, 1);
+  held.recent.push(key);
+  const reopened = held.evicted.delete(key);
+  while (held.recent.length > HELD_CONVERSATIONS) {
+    const victim = held.recent.shift();
+    if (victim === undefined) break;
+    if (!held.live.has(victim) && !held.kept.has(victim)) continue;
+    releaseConversation(connection, victim);
+    held.evicted.add(victim);
+  }
+  return reopened;
+}
+
+/**
  * Release one seat's conversation: its column's listeners stop with it, and
  * nothing is left to fold a successor's frames into.
  *
- * **Only that seat's entry goes.** The connection's others are the rest of
- * the fleet the reader has visited, and they stay current. The saved place
- * stays too: a reconnect is a new connection over the same conversation, and
- * the reader is owed the row they left.
+ * **Only that seat's entry goes.** The connection's other held conversations
+ * are the rest of the working set, and they stay current; the recency order
+ * and the evicted-return flag go with this seat. The saved place stays too: a
+ * reconnect is a new connection over the same conversation, and the reader is
+ * owed the row they left.
  */
 export function releaseConversation(connection: Connection, key: string): void {
   const held = HELD.get(connection);
@@ -146,4 +203,7 @@ export function releaseConversation(connection: Connection, key: string): void {
   held.live.get(key)?.stop();
   held.live.delete(key);
   held.kept.delete(key);
+  const at = held.recent.indexOf(key);
+  if (at >= 0) held.recent.splice(at, 1);
+  held.evicted.delete(key);
 }

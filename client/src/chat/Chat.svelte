@@ -28,7 +28,7 @@
     type Conversation,
     type Turn as HeldTurn,
   } from './conversation';
-  import { conversationsFor, places, type Place } from './conversations';
+  import { conversationsFor, places, trackShown, type Place } from './conversations';
   import { readCallOutput } from './call-read';
   import { glideTo as glideToward, wantsMotion } from './glide';
   import { outputs } from './outputs.svelte';
@@ -705,12 +705,17 @@
     readCallOutput(outputs, connection, slot, callId, final);
   }
   /**
-   * Every seat's conversation, kept for the life of the connection.
+   * Every visited seat's conversation, held for the eight most recently shown
+   * seats.
    *
    * **Module state, not the column's** (`chat/conversations.ts`): the column
    * unmounts when the reader leaves the session page, and a Home round trip
    * must not lose what the frames kept current - the seat's subscription
    * outlives the page, so no snapshot comes back to seed a fresh one.
+   *
+   * A seat beyond the held set keeps its subscription and record current
+   * (`trackShown` releases its conversation), so a return seeds from the store
+   * and catches up with one newest-page read.
    *
    * **Nothing draws from either map, and every read of them is untracked**: the
    * seat on screen is `held` above, and a tracked read here would make the
@@ -1552,6 +1557,9 @@
     const open = connection;
     const store = conversations();
     const { kept, live } = store;
+    // Record the visit first: the LRU touches this seat and releases the
+    // conversations beyond the held set before this seat's Chat is built.
+    const returned = untrack(() => trackShown(open, which));
     let entry = untrack(() => live.get(which));
     /** Whether this run carries a conversation the column did not already hold. */
     let fresh = false;
@@ -1564,7 +1572,7 @@
       entry = undefined;
     }
     if (entry === undefined) {
-      const chat = new Chat(open, slot);
+      const chat = new Chat(open, slot, returned);
       const stop = chat.start();
       entry = {
         connection: open,
@@ -1575,13 +1583,15 @@
       fresh = true;
     }
     working = entry.chat;
-    // **Every seat folds; only the shown one draws.** The conversation folds
-    // every frame it receives wherever the seat is (the seat's own
-    // subscription is the client's and outlives the page - the maintainer, 2026-10-25),
-    // so the state never falls behind;
-    // whether the seat is on screen decides only which value this column
+    // **Every held conversation folds; only the shown one draws.** A seat
+    // inside the eight-seat working set folds every frame it receives
+    // wherever it is (the seat's own subscription is the client's and
+    // outlives the page - the maintainer, 2026-10-25), so its state never
+    // falls behind; a seat evicted from the set folds nothing until its
+    // show rebuilds the Chat and catches up with one newest-page read.
+    // Whether the seat is on screen decides only which value this column
     // renders. Written to the seat's own entry rather than straight to
-    // `held`: a conversation kept for a seat the reader has left must not
+    // `held`: a conversation held for a seat the reader has left must not
     // draw.
     entry.chat.showing();
     const unsubscribe = entry.chat.value.subscribe((value) => {
@@ -1698,7 +1708,12 @@
       // **A conversation still loading may hold the row in the page on its
       // way**, so only a loaded one that lacks it is a stale place.
       const holdsRow = place !== null && turning.some((turn) => turnHasRow(turn, place.anchor.key));
-      const reopen = place !== null && (holdsRow || arriving === undefined || !arriving.loaded);
+      // **A reopened seat's seed is its record's newest page, not the held
+      // window it closed with**, so a row absent from it is not stale until
+      // the restore's own pages are asked for. The eviction-return flag keeps
+      // the place for that restore.
+      const reopen =
+        place !== null && (returned || holdsRow || arriving === undefined || !arriving.loaded);
       if (reopen && place !== null) {
         // A returning reader is parked where they left, not at the foot, so
         // the pin's own condition must not carry them down while the row is

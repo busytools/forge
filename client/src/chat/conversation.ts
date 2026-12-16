@@ -1590,12 +1590,20 @@ const PAINT_WATCHDOG_MS = 250;
  * It asks for a page, holds what comes back and follows the seat's frames.
  * `start` is what puts it to work and `stop` takes it off again, so a page
  * that unmounts leaves no listener drawing it behind. **The conversation is
- * kept** (`chat/conversations.ts`): the seat's subscription outlives the page,
- * so a Home round trip finds the frames already applied.
+ * held while its seat is in the working set** (`chat/conversations.ts`): the
+ * seat's subscription outlives the page, so a Home round trip finds the frames
+ * already applied; a seat evicted from the set starts a fresh Chat whose seed
+ * is followed by one newest-page read.
  */
 export class Chat {
   private readonly connection: Connection;
   private readonly slot: SessionSlot;
+  /**
+   * Whether this conversation starts on a seat the held set evicted, so it
+   * owes one newest-page read after seeding to catch up what arrived while
+   * nothing folded the seat's frames.
+   */
+  private reopened = false;
   /** How many readers draw this conversation, which is when a redraw is waited for. */
   private readers = 0;
   /**
@@ -1967,10 +1975,11 @@ export class Chat {
    */
   private walkBelow: Set<string> | null = null;
 
-  constructor(connection: Connection, slot: SessionSlot) {
+  constructor(connection: Connection, slot: SessionSlot, reopened = false) {
     this.connection = connection;
     this.slot = slot;
     this.key = subjectKey({ session: slot });
+    this.reopened = reopened;
   }
 
   /** Write the fold as it stands, dropping the paint it was waiting for. */
@@ -2172,7 +2181,10 @@ export class Chat {
    * **The store's answer and the frames after it are both taken.** The store's
    * snapshot was folded before this column existed, so the frames that landed
    * between the two are replayed on top of the page - without them a mount
-   * draws a stale page and folds nothing the seat has said since.
+   * draws a stale page and folds nothing the seat has said since. A Chat
+   * rebuilt after its conversation was evicted owes one newest-page read after
+   * this seed (`catchUp`), because no Chat folded the frames that arrived in
+   * between.
    */
   private seedFromStore(): void {
     if (this.held.loaded) return;
@@ -2186,7 +2198,10 @@ export class Chat {
       // column been alive to hear it. A loading one is a read still on its
       // way, and asking there would ask a second time for the page already in
       // flight.
-      if (store.state().kind === 'refused') this.askedBySeed();
+      if (store.state().kind === 'refused') {
+        this.reopened = false;
+        this.askedBySeed();
+      }
       return;
     }
     const data = snapshot as { header?: { session_id?: unknown }; conversation?: unknown };
@@ -2198,6 +2213,7 @@ export class Chat {
     // an empty seat on the band's read wait for good: a visited seat keeps its
     // subscription, so no later snapshot would say anything else.
     if (rows.length === 0) {
+      this.reopened = false;
       this.askedBySeed();
       return;
     }
@@ -2217,6 +2233,31 @@ export class Chat {
       // existed, so they must not carry the reader to the foot.
       this.takeUpdate(update, true);
     }
+  }
+
+  /**
+   * Spend the returned conversation's one catch-up read: the newest page
+   * asked once, so rows that arrived while its conversation was out of the
+   * held set are not left to the stale seed.
+   *
+   * **One read in flight at a time, like every page ask.** A fresh-fill
+   * older ask can already hold the slot when the seed lands; the catch-up
+   * then waits for that landing (`takePage` calls this again) instead of
+   * spending itself on a busy ask. **An unshown seat pulls nothing**: a
+   * landing after the reader left leaves the read owed to the next
+   * `showing()` (`deferredAsk`). A socket that cannot carry the ask leaves
+   * `missed`, so the reconnect's `open` status issues the read once.
+   */
+  private catchUp(): void {
+    if (!this.reopened || !this.held.loaded) return;
+    if (!this.shown) {
+      this.reopened = false;
+      this.deferredAsk = true;
+      return;
+    }
+    if (this.inFlight !== null) return;
+    this.reopened = false;
+    if (!this.ask(null)) this.missed = true;
   }
 
   /**
@@ -2268,7 +2309,8 @@ export class Chat {
    * **The subscription is the seat's own and outlives the page** (the maintainer,
    * 2026-10-25): a visited seat stays subscribed for the life of the
    * connection, so a conversation holds nothing and a page leaving it sends
-   * nothing. A kept conversation keeps receiving; the DRAW is what waits.
+   * nothing. A held conversation keeps receiving; the DRAW is what waits. A
+   * seat evicted from the held set has no Chat until it is shown again.
    *
    * **The snapshot carries the newest page and its cursor, so the switch does
    * not ask for it twice** (#2420). The subscribe's own answer is seeded as
@@ -2304,6 +2346,7 @@ export class Chat {
         // so the next snapshot is the only word on those holds - `armed`
         // reads this rather than trusting every snapshot's listing.
         this.missed = true;
+        this.reopened = false;
         const held = this.inFlight !== null;
         // **The walk's ask died with the socket.** Its step line would
         // otherwise have no closing line: the walk is closed here, before the
@@ -2380,6 +2423,7 @@ export class Chat {
       }
       this.clearRetry();
       this.deferredAsk = false;
+      this.reopened = false;
       this.snapshotExpected = false;
       this.settledPending = [];
       this.pendingReread = false;
@@ -2561,10 +2605,12 @@ export class Chat {
     // page; the column's fill walks again when the seat is shown.
     if (this.walkTo !== null) this.stopWalk(this.walkTo, 'hidden');
     // **A seat the reader has left keeps only its newest window** (the maintainer,
-    // 2026-10-23): the conversation goes on folding every frame for the seat,
-    // but the history read on the way up is not worth holding for a page
-    // nobody is drawing. A return re-reads it from the first kept turn's
-    // cursor like any trimmed stretch.
+    // 2026-10-23) while it stays in the held working set: the conversation goes
+    // on folding every frame for the seat, but the history read on the way up
+    // is not worth holding for a page nobody is drawing. A return re-reads it
+    // from the first kept turn's cursor like any trimmed stretch. A seat the
+    // set later evicts stops folding and catches up through one newest-page
+    // read on its next show.
     this.trim();
   }
 
@@ -2938,6 +2984,7 @@ export class Chat {
         // is what the retry below asks for - the want goes with it rather
         // than riding a second ask at the same refused core.
         this.returnWanted = false;
+        this.reopened = false;
         this.fold((held) => ({
           ...held,
           refused: message.why,
@@ -3009,6 +3056,7 @@ export class Chat {
             this.noteSession(occupant);
             this.heard(runningOf(message.data));
             if (this.inFlight === null) {
+              this.reopened = false;
               this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
             }
             this.snapshotExpected = false;
@@ -3033,6 +3081,7 @@ export class Chat {
             // **The record here is the occupant's**: a record naming another
             // one is the swap above, which has already returned. A catch-up
             // record is the seat's own answer, so its page steers the walk.
+            this.reopened = false;
             this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
             if (fresh && (rows.length === 0 || !named)) this.askOrSettle();
           } else if (sameOccupant && fresh) {
@@ -3041,6 +3090,7 @@ export class Chat {
             // sits unloaded while every turn end queues a delta behind it.
             // The page is taken FIRST so the ask survives `takePage`'s
             // in-flight clear.
+            this.reopened = false;
             this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
             if (rows.length === 0 || !named) this.askOrSettle();
           } else if (sameOccupant && rows.length > 0 && this.inFlight === null) {
@@ -3055,6 +3105,7 @@ export class Chat {
             const pageNewest = newestStampMs(rows.flatMap((row) => messagesOf(row)));
             const heldNewest = newestStampMs(this.held.turns.flatMap((turn) => turn.messages));
             if (pageNewest !== null && (heldNewest === null || pageNewest > heldNewest)) {
+              this.reopened = false;
               if (!named) this.askOrSettle();
               else this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
             }
@@ -3063,6 +3114,10 @@ export class Chat {
             this.snapshotExpected = false;
             this.armed(message.data);
           }
+          // A snapshot ignored as stale took no page and asked none, so the
+          // seeded record's catch-up is still owed; an in-flight ask keeps it
+          // for that landing's `takePage`.
+          if (this.reopened && this.inFlight === null) this.catchUp();
         }
         return;
       case 'update':
@@ -4038,6 +4093,7 @@ export class Chat {
     // the reader came back. The shown-and-following case is the column's,
     // which is what knows whether its whole conversation is on screen.
     if (!this.shown) this.trim();
+    this.catchUp();
     return true;
   }
 

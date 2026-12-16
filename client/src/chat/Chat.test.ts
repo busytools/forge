@@ -3,7 +3,7 @@ import { createRawSnippet, flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { Chat as HandedChat, type Conversation } from './conversation';
-import { conversationsFor } from './conversations';
+import { conversationsFor, places } from './conversations';
 import parityEvents from './testing/parity-events.json';
 import { fold, pageFactsOf } from './units';
 import { echoes } from './echoes.svelte';
@@ -20,6 +20,7 @@ import { runningMs } from './report';
 import { subagents } from './subagents.svelte';
 import { PRE_RESUME, RESUME, RESUME_END, RESUME_KEY } from './testing/resume-2503';
 import SeatSwitch from './testing/seat-switch.svelte';
+import SeatWalk from './testing/seat-walk.svelte';
 import { installResizeObserver, resized } from './testing/viewport';
 import {
   clear,
@@ -125,9 +126,12 @@ function stub() {
    * reach on its own - a tail the ceiling dropped, a record never answered.
    */
   const seeded = new Map<string, Store>();
+  const unsubscribed: unknown[] = [];
   const connection = {
     subscribe: () => ({ state: () => ({ kind: 'loading' }) }),
-    unsubscribe: () => undefined,
+    unsubscribe: (what: unknown) => {
+      unsubscribed.push(what);
+    },
     refresh: () => undefined,
     dispatch: (message: ClientMessage) => {
       dispatched.push(message);
@@ -153,6 +157,7 @@ function stub() {
     connection,
     asks,
     dispatched,
+    unsubscribed,
     send(message: ServerMessage): void {
       for (const fn of listeners) fn(message);
       flushSync();
@@ -260,6 +265,16 @@ const typed = (words: string): unknown => ({
   type: 'user',
   uuid: 'u-prompt',
   message: { role: 'user', content: [{ type: 'text', text: words }] },
+});
+
+const saidWord = (text: string): unknown => ({
+  type: 'assistant',
+  message: {
+    id: `m-${text}`,
+    role: 'assistant',
+    model: 'claude-opus-5',
+    content: [{ type: 'text', text }],
+  },
 });
 
 /**
@@ -3181,5 +3196,194 @@ describe('the scroll record a pin writes', () => {
     const more = server.asks.filter((ask) => ask.kind === 'more');
     expect(more.length, 'the return asked once').toBe(before + 1);
     expect(more.at(-1), 'for the newest page').toMatchObject({ before: null });
+  });
+});
+
+describe('the held conversation working set', () => {
+  const nineSeats = (): [SessionSlot, ...SessionSlot[]] =>
+    Array.from({ length: 9 }, (_, i) => ({
+      ...ORCHESTRATOR,
+      label: `held-${i}`,
+    })) as [SessionSlot, ...SessionSlot[]];
+
+  const heldKey = (i: number): string =>
+    subjectKey({ session: { ...ORCHESTRATOR, label: `held-${i}` } });
+
+  it('holds the eight most recently shown conversations, keeps a seat record, and catches up an evicted return', async () => {
+    const server = stub();
+    const seats = nineSeats();
+    const key0 = heldKey(0);
+    const key1 = heldKey(1);
+    const records: unknown[] = [];
+    for (const [i, slot] of seats.entries()) {
+      const record = {
+        slot,
+        header: { session_id: `s-${i}` },
+        conversation: {
+          turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
+          cursor: null,
+        },
+      };
+      records.push(record);
+      server.seed(slot, record);
+    }
+
+    const walk = mount(SeatWalk, {
+      target: document.body,
+      props: { connection: server.connection, seats },
+    }) as unknown as { show: (i: number) => void };
+    app = walk;
+    flushSync();
+
+    for (let i = 1; i < seats.length; i += 1) {
+      walk.show(i);
+      flushSync();
+      await painted();
+    }
+
+    expect(drawn()).toContain('seed-8');
+    const held = conversationsFor(server.connection);
+    expect(held.live.size).toBe(8);
+    expect(held.kept.size).toBe(8);
+    expect(held.live.has(key0)).toBe(false);
+    expect(held.kept.has(key0)).toBe(false);
+    expect(held.live.has(key1)).toBe(true);
+    expect(server.unsubscribed).toHaveLength(0);
+    expect(
+      server.connection.store({ session: seats[0] })?.snapshot(),
+      'the evicted seat record stays',
+    ).toBe(records[0]);
+
+    const beforeCap = server.asks.filter((ask) => ask.kind === 'more').length;
+    walk.show(7);
+    flushSync();
+    await painted();
+    expect(drawn()).toContain('seed-7');
+    expect(
+      server.asks.filter((ask) => ask.kind === 'more'),
+      'an in-cap return asks nothing',
+    ).toHaveLength(beforeCap);
+    expect(held.live.has(key1)).toBe(true);
+
+    walk.show(0);
+    flushSync();
+    const more = server.asks.filter((ask) => ask.kind === 'more');
+    expect(more).toHaveLength(beforeCap + 1);
+    expect(more.at(-1), 'the evicted return asks one newest page').toMatchObject({
+      kind: 'more',
+      conversation: seats[0],
+      before: null,
+    });
+    server.send({
+      kind: 'page',
+      conversation: seats[0],
+      turns: [{ key: 't-back', messages: [saidWord('back again')] }],
+      cursor: null,
+    });
+    await painted();
+    expect(drawn()).toContain('back again');
+    expect(held.live.has(key0)).toBe(true);
+    expect(held.kept.has(key0)).toBe(true);
+    expect(held.live.has(key1)).toBe(false);
+    expect(held.live.size).toBe(8);
+  });
+
+  it('keeps a saved place on a seat returned after eviction', async () => {
+    const server = stub();
+    const seats = nineSeats();
+    const key0 = heldKey(0);
+    for (const [i, slot] of seats.entries()) {
+      const record =
+        i === 0
+          ? {
+              slot,
+              header: { session_id: `s-${i}` },
+              conversation: {
+                turns: [
+                  { key: 't-0a', messages: [saidWord('seed-0a')] },
+                  { key: 't-0b', messages: [saidWord('seed-0b')] },
+                ],
+                cursor: 'c0',
+              },
+            }
+          : {
+              slot,
+              header: { session_id: `s-${i}` },
+              conversation: {
+                turns: [{ key: `t-${i}`, messages: [saidWord(`seed-${i}`)] }],
+                cursor: null,
+              },
+            };
+      server.seed(slot, record);
+    }
+
+    clear();
+    setMeasured(600, 300);
+    const walk = mount(SeatWalk, {
+      target: document.body,
+      props: { connection: server.connection, seats },
+    }) as unknown as { show: (i: number) => void };
+    app = walk;
+    flushSync();
+    for (let i = 1; i < seats.length; i += 1) {
+      walk.show(i);
+      flushSync();
+      await painted();
+    }
+
+    places.keep(key0, null, { key: 't-old:u-old-row#0', into: 10 });
+    walk.show(0);
+    flushSync();
+    await painted();
+
+    expect(places.of(key0), 'the seeded return does not forget the place').toBeDefined();
+    const more = server.asks.filter((ask) => ask.kind === 'more');
+    expect(more, 'the catch-up is the first ask').toHaveLength(1);
+    expect(more.at(-1)).toMatchObject({
+      kind: 'more',
+      conversation: seats[0],
+      before: null,
+    });
+
+    server.send({
+      kind: 'page',
+      conversation: seats[0],
+      turns: [
+        { key: 't-0a', messages: [saidWord('seed-0a')] },
+        { key: 't-0b', messages: [saidWord('seed-0b')] },
+        { key: 't-new', messages: [saidWord('new one')] },
+      ],
+      cursor: 'c0',
+    });
+    await painted();
+    await painted();
+
+    expect(
+      server.asks.filter((ask) => ask.kind === 'more').at(-1),
+      'the restore walks older after the catch-up lands',
+    ).toMatchObject({ kind: 'more', conversation: seats[0], before: 'c0' });
+
+    server.send({
+      kind: 'page',
+      conversation: seats[0],
+      turns: [
+        {
+          key: 't-old',
+          messages: [
+            {
+              type: 'user',
+              uuid: 'u-old-row',
+              message: { role: 'user', content: [{ type: 'text', text: 'the old row' }] },
+            },
+          ],
+        },
+      ],
+      cursor: null,
+    });
+    await painted();
+    await painted();
+
+    expect(drawn()).toContain('the old row');
+    expect(places.of(key0)).toBeDefined();
   });
 });

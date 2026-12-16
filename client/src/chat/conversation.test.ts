@@ -562,6 +562,7 @@ function fakeConnection(
   const listeners = new Set<(message: ServerMessage) => void>();
   const statuses = new Set<(status: ConnectionStatus) => void>();
   const updates: SessionUpdate[] = [];
+  let refuse = false;
 
   const connection = {
     subscribe: () => ({ state: () => ({ kind: 'loading' }) }),
@@ -569,6 +570,7 @@ function fakeConnection(
     refresh: () => undefined,
     dispatch: () => null,
     more: (conversation: SessionSlot, before: string | null, turns: number) => {
+      if (refuse) return false;
       asks.push({ kind: 'more', conversation, before, turns });
       return true;
     },
@@ -605,7 +607,11 @@ function fakeConnection(
     },
     /** Every further ask fails at the socket, as one on a closing link does. */
     refuseAsks(): void {
-      (connection as unknown as { more: () => boolean }).more = () => false;
+      refuse = true;
+    },
+    /** The socket answers asks again. */
+    allowAsks(): void {
+      refuse = false;
     },
     /** A refusal, which is the answer a page is not. */
     refuse(what: string, why: string, seat?: SessionSlot | null, subject?: Subject): void {
@@ -618,6 +624,16 @@ function fakeConnection(
       });
     },
   };
+}
+
+/** A seeded store callback whose answer a case can read as refused. */
+function seededStore(data: unknown, state: 'ready' | 'refused' = 'ready') {
+  return () => ({
+    snapshot: () => (state === 'refused' ? null : data),
+    dropped: () => 0,
+    updates: () => [],
+    state: () => ({ kind: state }),
+  });
 }
 
 /** The core's own turn for words nobody typed, carrying the prompt's id. */
@@ -11654,6 +11670,148 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
       (chat as unknown as { settledPending: unknown[] }).settledPending,
       'the queue drained empty',
     ).toEqual([]);
+    stop();
+  });
+});
+
+describe('a conversation reopened after eviction', () => {
+  it('a reopened conversation asks one newest page after seeding', () => {
+    const server = fakeConnection(
+      seededStore({
+        header: { session_id: 's' },
+        conversation: { turns: [turn('t1', 'old')], cursor: null },
+      }),
+    );
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+    expect(server.more()).toHaveLength(1);
+    expect(server.more()[0]).toMatchObject({
+      kind: 'more',
+      conversation: ORCHESTRATOR,
+      before: null,
+    });
+    server.send(page([turn('t2', 'fresh')], null));
+    expect(words(chat), 'the seed is kept').toContain('old');
+    expect(words(chat), 'and the catch-up merges on top').toContain('fresh');
+    stop();
+  });
+
+  it('a first visit asks nothing extra with a seeded store', () => {
+    const server = fakeConnection(
+      seededStore({
+        header: { session_id: 's' },
+        conversation: { turns: [turn('t1', 'old')], cursor: null },
+      }),
+    );
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    expect(server.more(), 'a first visit asks no extra page').toHaveLength(0);
+    expect(words(chat)).toContain('old');
+    stop();
+  });
+
+  it('an empty seeded return asks one page, not two', () => {
+    const server = fakeConnection(
+      seededStore({
+        header: { session_id: 's' },
+        conversation: { turns: [], cursor: null },
+      }),
+    );
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+    expect(server.more()).toHaveLength(1);
+    expect(server.more()[0]).toMatchObject({
+      kind: 'more',
+      conversation: ORCHESTRATOR,
+      before: null,
+    });
+    stop();
+  });
+
+  it('a refused store on a reopened return asks one recovery page', () => {
+    const server = fakeConnection(seededStore(null, 'refused'));
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+    expect(server.more()).toHaveLength(1);
+    expect(server.more()[0]).toMatchObject({
+      kind: 'more',
+      conversation: ORCHESTRATOR,
+      before: null,
+    });
+    stop();
+  });
+
+  it('a reopened seed defers its catch-up behind a fresh-fill ask', () => {
+    const server = fakeConnection(
+      seededStore({
+        header: { session_id: 's' },
+        conversation: { turns: [turn('t1', 'old')], cursor: 'c0' },
+      }),
+    );
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+    expect(server.more()).toHaveLength(1);
+    expect(server.more()[0], 'the seed fill asks older first').toMatchObject({
+      kind: 'more',
+      conversation: ORCHESTRATOR,
+      before: 'c0',
+    });
+    server.send(page([turn('t0', 'older')], null));
+    expect(server.more()).toHaveLength(2);
+    expect(server.more()[1], 'the catch-up follows that landing').toMatchObject({
+      kind: 'more',
+      conversation: ORCHESTRATOR,
+      before: null,
+    });
+    stop();
+  });
+
+  it('a catch-up deferred while the seat is hidden waits for its return', () => {
+    const server = fakeConnection(
+      seededStore({
+        header: { session_id: 's' },
+        conversation: { turns: [turn('t1', 'old')], cursor: 'c0' },
+      }),
+    );
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+    chat.leaving();
+    server.send(page([turn('t0', 'older')], null));
+    expect(server.more(), 'nothing is asked while unshown').toHaveLength(1);
+    expect(server.more()[0]).toMatchObject({
+      kind: 'more',
+      conversation: ORCHESTRATOR,
+      before: 'c0',
+    });
+    chat.showing();
+    expect(server.more()).toHaveLength(2);
+    expect(server.more()[1], 'the return spends the deferred catch-up').toMatchObject({
+      kind: 'more',
+      conversation: ORCHESTRATOR,
+      before: null,
+    });
+    stop();
+  });
+
+  it('a refused socket leaves the catch-up to the reconnect', () => {
+    const server = fakeConnection(
+      seededStore({
+        header: { session_id: 's' },
+        conversation: { turns: [turn('t1', 'old')], cursor: null },
+      }),
+    );
+    server.refuseAsks();
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+    expect(server.more(), 'a closed socket takes no ask').toHaveLength(0);
+    server.allowAsks();
+    server.reach('open');
+    expect(server.more()).toHaveLength(1);
+    expect(server.more()[0]).toMatchObject({
+      kind: 'more',
+      conversation: ORCHESTRATOR,
+      before: null,
+    });
     stop();
   });
 });

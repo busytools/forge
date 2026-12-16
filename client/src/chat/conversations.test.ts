@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import type { Connection } from '../socket';
 import type { Anchor } from './anchor';
-import { Places } from './conversations';
+import { Places, conversationsFor, releaseConversation, trackShown } from './conversations';
 
 const anchor = (key: string): Anchor => ({ key, into: 10 });
 
@@ -39,5 +40,93 @@ describe('the saved places', () => {
     places.settle('seat', 's1');
 
     expect(places.of('seat'), 'a replacement is the only word it has').toBeUndefined();
+  });
+});
+
+const keyAt = (n: number): string => `session:TestOrg/proj/held-${n}`;
+
+/** Seed one fake held conversation, with its own stop spy. */
+function holdSeat(connection: Connection, key: string): ReturnType<typeof vi.fn> {
+  const held = conversationsFor(connection);
+  const stop = vi.fn();
+  held.live.set(key, { connection, chat: {} as never, stop });
+  held.kept.set(key, {} as never);
+  return stop;
+}
+
+describe('the held conversation working set', () => {
+  it('holds the conversations of the eight most recently shown seats', () => {
+    const connection = {} as unknown as Connection;
+    const stops = Array.from({ length: 8 }, (_, i) => holdSeat(connection, keyAt(i)));
+    for (let i = 0; i < 8; i += 1) {
+      expect(trackShown(connection, keyAt(i))).toBe(false);
+    }
+    const held = conversationsFor(connection);
+    expect(held.live.size).toBe(8);
+    expect(held.kept.size).toBe(8);
+    for (const stop of stops) expect(stop).not.toHaveBeenCalled();
+  });
+
+  it('evicts the least recently shown conversation on the ninth seat', () => {
+    const connection = {} as unknown as Connection;
+    const stops = Array.from({ length: 9 }, (_, i) => holdSeat(connection, keyAt(i)));
+    for (let i = 0; i < 9; i += 1) {
+      expect(trackShown(connection, keyAt(i))).toBe(false);
+    }
+    const held = conversationsFor(connection);
+    expect(held.live.has(keyAt(0))).toBe(false);
+    expect(held.kept.has(keyAt(0))).toBe(false);
+    expect(stops[0]).toHaveBeenCalledOnce();
+    for (let i = 1; i < 9; i += 1) expect(stops[i]).not.toHaveBeenCalled();
+    expect(held.evicted.has(keyAt(0))).toBe(true);
+    expect(held.recent).toEqual([1, 2, 3, 4, 5, 6, 7, 8].map(keyAt));
+  });
+
+  it('a visit moves its seat to most recent', () => {
+    const connection = {} as unknown as Connection;
+    for (let i = 0; i < 8; i += 1) {
+      holdSeat(connection, keyAt(i));
+      trackShown(connection, keyAt(i));
+    }
+    expect(trackShown(connection, keyAt(0))).toBe(false);
+    holdSeat(connection, keyAt(8));
+    expect(trackShown(connection, keyAt(8))).toBe(false);
+    const held = conversationsFor(connection);
+    expect(held.live.has(keyAt(1))).toBe(false);
+    expect(held.live.has(keyAt(0))).toBe(true);
+  });
+
+  it('an evicted seat reports reopened once and is held again', () => {
+    const connection = {} as unknown as Connection;
+    for (let i = 0; i < 9; i += 1) {
+      holdSeat(connection, keyAt(i));
+      trackShown(connection, keyAt(i));
+    }
+    const held = conversationsFor(connection);
+    expect(held.recent).toEqual([1, 2, 3, 4, 5, 6, 7, 8].map(keyAt));
+    expect(held.evicted.has(keyAt(0))).toBe(true);
+
+    expect(trackShown(connection, keyAt(0))).toBe(true);
+    expect(held.recent).toEqual([2, 3, 4, 5, 6, 7, 8, 0].map(keyAt));
+    expect(held.evicted.has(keyAt(1))).toBe(true);
+    expect(held.evicted.has(keyAt(0))).toBe(false);
+
+    holdSeat(connection, keyAt(0));
+    expect(trackShown(connection, keyAt(0))).toBe(false);
+    expect(held.recent).toEqual([2, 3, 4, 5, 6, 7, 8, 0].map(keyAt));
+    expect(held.evicted).toEqual(new Set([keyAt(1)]));
+  });
+
+  it('releaseConversation forgets the recency entry and the evicted flag', () => {
+    const connection = {} as unknown as Connection;
+    for (let i = 0; i < 9; i += 1) {
+      holdSeat(connection, keyAt(i));
+      trackShown(connection, keyAt(i));
+    }
+    const held = conversationsFor(connection);
+    releaseConversation(connection, keyAt(0));
+    expect(held.recent).not.toContain(keyAt(0));
+    expect(held.evicted.has(keyAt(0))).toBe(false);
+    expect(held.live.size).toBe(8);
   });
 });
