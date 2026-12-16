@@ -939,6 +939,34 @@ mod tests {
     }
 
     #[test]
+    fn sentence_end_recognizes_question_and_exclamation_terminators() {
+        for terminator in ['?', '!', '\u{ff01}', '\u{ff1f}'] {
+            assert!(ends_sentence(&format!("done{terminator}")));
+            assert!(ends_sentence(&format!("\"done{terminator}\"")));
+            assert!(ends_sentence(&format!("(done{terminator})")));
+            assert!(ends_sentence(&format!("テストです{terminator}」")));
+            assert!(!ends_sentence(&format!("done{terminator} and")));
+        }
+    }
+
+    #[test]
+    fn a_rotated_question_or_exclamation_loop_anchors_at_the_sentence_boundary() {
+        for terminator in ['?', '!'] {
+            let text = format!(
+                "I am still here{terminator} and now we are going to stop here{terminator} and now we are going to stop here{terminator} and now we are going to stop here{terminator} and now we are going to stop here{terminator} and now we are going."
+            );
+            let collapsed = collapse_loops(&text).expect("a loop must be detected");
+            assert_eq!(
+                collapsed.text,
+                format!(
+                    "I am still here{terminator} and now we are going to stop here{terminator}"
+                )
+            );
+            assert_eq!((collapsed.block_words, collapsed.copies), (8, 4));
+        }
+    }
+
+    #[test]
     fn a_cjk_loop_after_a_period_anchors_at_the_following_phase() {
         let repeated = "前置き。これはテストです。".repeat(4);
         let collapsed = collapse_loops(&repeated).expect("the repeated text must be detected");
