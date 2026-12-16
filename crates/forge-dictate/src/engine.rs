@@ -1263,17 +1263,17 @@ fn transcribe_piece(
     }
     match result {
         Ok(out) => match crate::repetition::collapse_loops(&out.text) {
-            Some(loop_) => recover_looped(pcm, loop_.text, &mut *run, cancel, stages, place),
+            Some(loop_) => recover_looped(pcm, loop_.text, true, &mut *run, cancel, stages, place),
             None => PieceOutcome::Complete(out.text),
         },
         Err(transcribe_cpp::Error::Aborted { .. }) => PieceOutcome::Cancelled,
         Err(transcribe_cpp::Error::OutputRepetition { partial: Some(partial), .. }) => {
             let transcribe_cpp::Transcript { text, .. } = *partial;
-            let collapsed = match crate::repetition::collapse_loops(&text) {
-                Some(loop_) => loop_.text,
-                None => text,
+            let (collapsed, detected) = match crate::repetition::collapse_loops(&text) {
+                Some(loop_) => (loop_.text, true),
+                None => (text, false),
             };
-            recover_looped(pcm, collapsed, &mut *run, cancel, stages, place)
+            recover_looped(pcm, collapsed, detected, &mut *run, cancel, stages, place)
         }
         Err(transcribe_cpp::Error::OutputTruncated { partial: Some(partial), .. }) => {
             PieceOutcome::Truncated(partial.text)
@@ -1292,23 +1292,38 @@ fn transcribe_piece(
 fn recover_looped(
     pcm: &[f32],
     collapsed: String,
+    detected: bool,
     run: &mut impl FnMut(&[f32]) -> Result<transcribe_cpp::Transcript, transcribe_cpp::Error>,
     cancel: &CancelToken,
     stages: &mut Stages,
     place: LoopPlace,
 ) -> PieceOutcome {
     let Some(split) = retry_split(pcm) else {
-        tracing::warn!(
-            event_name = "dictate_window_repetition",
-            take = place.take.unwrap_or(0),
-            window = place.window,
-            window_start_ms = place.window_start_ms,
-            piece_start_ms = place.piece_start_ms,
-            piece_end_ms = place.piece_end_ms,
-            depth = place.depth,
-            action = "collapse",
-            "recognition output looped and cannot be split further; repeats collapsed and take marked truncated"
-        );
+        if detected {
+            tracing::warn!(
+                event_name = "dictate_window_repetition",
+                take = place.take.unwrap_or(0),
+                window = place.window,
+                window_start_ms = place.window_start_ms,
+                piece_start_ms = place.piece_start_ms,
+                piece_end_ms = place.piece_end_ms,
+                depth = place.depth,
+                action = "collapse",
+                "recognition output looped and cannot be split further; repeats collapsed and take marked truncated"
+            );
+        } else {
+            tracing::warn!(
+                event_name = "dictate_window_repetition",
+                take = place.take.unwrap_or(0),
+                window = place.window,
+                window_start_ms = place.window_start_ms,
+                piece_start_ms = place.piece_start_ms,
+                piece_end_ms = place.piece_end_ms,
+                depth = place.depth,
+                action = "native_partial",
+                "recognition stopped on a repetition partial that cannot be split further; partial kept unchanged and take marked truncated"
+            );
+        }
         return PieceOutcome::Truncated(collapsed);
     };
     let split_ms = place.piece_start_ms.saturating_add(audio_ms(split));
@@ -4238,6 +4253,66 @@ mod tests_window_outcomes {
         assert_eq!(field(fields, "piece_start_ms"), Some("5000"));
         assert_eq!(field(fields, "piece_end_ms"), Some("6000"));
         assert_eq!(field(fields, "depth"), Some("0"));
+        let message = field(fields, "message").expect("the warning carries a message");
+        assert!(
+            message.contains("repeats collapsed"),
+            "a detector loop that collapsed claims the collapse: {message}"
+        );
+    }
+
+    /// An unsplittable native repetition partial with no detector loop was
+    /// kept unchanged, so the warning must not claim a collapse.
+    #[test]
+    fn an_unsplittable_native_partial_is_kept_unchanged_and_warns_native_partial() {
+        let pcm = short_pcm();
+        let place = LoopPlace {
+            take: Some(7),
+            window: 4,
+            window_start_ms: 12_000,
+            piece_start_ms: 12_000,
+            piece_end_ms: 13_000,
+            depth: 0,
+        };
+        let mut run = |_: &[f32]| Err(repetition("the words so far"));
+        let (outcome, events) = capture(|| {
+            let cancel = CancelToken::new();
+            let mut stages = Stages::default();
+            transcribe_piece(&pcm, &mut run, &cancel, &mut stages, place)
+        });
+        assert_eq!(
+            outcome,
+            PieceOutcome::Truncated("the words so far".to_owned()),
+            "the native partial is kept as it came"
+        );
+        let warnings = loop_warnings(&events);
+        assert_eq!(warnings.len(), 1, "one warning for the kept native partial");
+        let fields = warnings[0];
+        assert_eq!(field(fields, "action"), Some("native_partial"));
+        let message = field(fields, "message").expect("the warning carries a message");
+        assert!(
+            message.contains("kept unchanged"),
+            "the warning says the partial was kept unchanged: {message}"
+        );
+        assert!(
+            message.contains("take marked truncated"),
+            "the warning says the take was marked truncated: {message}"
+        );
+        assert!(
+            !message.contains("collapsed"),
+            "the warning must not claim a collapse for an unchanged partial: {message}"
+        );
+        assert_eq!(field(fields, "take"), Some("7"));
+        assert_eq!(field(fields, "window"), Some("4"));
+        assert_eq!(field(fields, "window_start_ms"), Some("12000"));
+        assert_eq!(field(fields, "piece_start_ms"), Some("12000"));
+        assert_eq!(field(fields, "piece_end_ms"), Some("13000"));
+        assert_eq!(field(fields, "depth"), Some("0"));
+        for (name, value) in fields {
+            assert!(
+                !value.contains("the words so far"),
+                "field {name} must not leak transcript words"
+            );
+        }
     }
 
     /// A window that fails after earlier windows produced words must not
