@@ -431,10 +431,11 @@ struct Job {
     /// `false` on pipelined jobs: one take writes ONE diagnostics
     /// record, from its segmenter at finish, not one per segment.
     diagnose: bool,
-    /// The take's requested stamp, when the job is the one that normalizes
-    /// or records the take. A fallback warning names it; the diagnostics
-    /// directory may be the next free millisecond name when that stamp is
-    /// already taken (#3294).
+    /// The take's requested stamp, carried by every job of a take: a
+    /// direct job mints its own, and the live path's segment and join jobs
+    /// carry the stamp minted at take start. A fallback warning names it,
+    /// and the diagnostics claim names it; the directory may be the next
+    /// free millisecond name when that stamp is already taken (#3294).
     take_id: Option<u128>,
     cancel: CancelToken,
     reply: Sender<Result<Outcome, Error>>,
