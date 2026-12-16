@@ -83,8 +83,10 @@ pub(crate) struct TakeRecord<'a> {
     pub(crate) normalization: Option<&'a NormalizationSummary>,
     /// `transcript`, `empty` or `recognition_error`.
     pub(crate) outcome: &'a str,
-    /// The window whose recognition failed and the error text, when
-    /// the take ended in a recognition error.
+    /// The window whose recognition failed and the error text. It records
+    /// the first fatal or finalizing recognition error, or the first
+    /// recovered sub-piece error on a transcript or empty outcome; a fatal
+    /// error takes precedence over any earlier recovered one.
     pub(crate) recognition_error: Option<(usize, String)>,
 }
 
