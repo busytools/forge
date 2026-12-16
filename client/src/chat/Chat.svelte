@@ -712,9 +712,9 @@
    * unmounts when the reader leaves the session page, and a Home round trip
    * must not lose what the frames kept current for a held seat - the seat's
    * subscription outlives the page, so no snapshot comes back to seed a fresh
-   * one. An evicted seat returns through the fresh-Chat seed and catch-up
-   * path below: `trackShown` releases its conversation, so a return seeds from
-   * the store and catches up with one newest-page read.
+   * one. An evicted seat returns through the fresh-Chat seed and newest-page
+   * read path below: `trackShown` releases its conversation, so a return seeds
+   * from the store and asks one newest-page read.
    *
    * **Nothing draws from either map, and every read of them is untracked**: the
    * seat on screen is `held` above, and a tracked read here would make the
@@ -1587,7 +1587,7 @@
     // wherever it is (the seat's own subscription is the client's and
     // outlives the page - the maintainer, 2026-10-25), so its state never
     // falls behind; a seat evicted from the set folds nothing until its
-    // show rebuilds the Chat and catches up with one newest-page read.
+    // show rebuilds the Chat and asks one newest-page read.
     // Whether the seat is on screen decides only which value this column
     // renders. Written to the seat's own entry rather than straight to
     // `held`: a conversation held for a seat the reader has left must not

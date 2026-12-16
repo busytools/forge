@@ -3920,7 +3920,7 @@ describe('the held conversation working set', () => {
 
     expect(
       server.asks.filter((ask) => ask.kind === 'more').at(-1),
-      'the return catch-up newest read followed the fill landing',
+      'the evicted return newest-page read followed the fill landing',
     ).toMatchObject({ kind: 'more', conversation: seats[0], before: null });
 
     server.send({
@@ -4014,7 +4014,7 @@ describe('the held conversation working set', () => {
     expect(drawn(), 'the fresh answer landed').toContain('fresh answer');
     expect(
       server.asks.filter((ask) => ask.kind === 'more').at(-1),
-      'the return catch-up newest read followed the fresh answer',
+      'the evicted return newest-page read followed the fresh answer',
     ).toMatchObject({ kind: 'more', conversation: seats[0], before: null });
     expect(pendingAsksFor(server.connection, key0), 'the fresh ask was retired').toBe(1);
 
@@ -4025,7 +4025,10 @@ describe('the held conversation working set', () => {
       cursor: null,
     });
     await painted();
-    expect(pendingAsksFor(server.connection, key0), 'the catch-up ask was retired').toBe(0);
+    expect(
+      pendingAsksFor(server.connection, key0),
+      'the evicted return newest-page ask was retired',
+    ).toBe(0);
     expect(fresh?.asking(), 'the return reads cleared the ask slot').toBe(false);
   });
 

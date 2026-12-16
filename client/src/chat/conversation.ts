@@ -1610,7 +1610,7 @@ export class Chat {
    * `takePage`, an occupant replacement (`replaced`), stop/Chat teardown, and
    * the hand-off paths that move the debt to `deferredAsk` or `missed` so no
    * later landing asks a second time (the seed's refused and empty arms,
-   * `catchUpRead`'s hidden and refused arms, the status non-open branch, and
+   * `evictedReturnRead`'s hidden and refused arms, the status non-open branch, and
    * the refused-`more` arm's retry).
    */
   private evictedReturn = false;
@@ -2193,7 +2193,7 @@ export class Chat {
    * between the two are replayed on top of the page - without them a mount
    * draws a stale page and folds nothing the seat has said since. A Chat
    * rebuilt after its conversation was evicted owes one newest-page read after
-   * this seed (`catchUpRead`), because no Chat folded the frames that arrived
+   * this seed (`evictedReturnRead`), because no Chat folded the frames that arrived
    * in between.
    */
   private seedFromStore(): void {
@@ -2275,7 +2275,7 @@ export class Chat {
    * The read waits for any ask already in flight; an unshown seat or a closed
    * socket hands it to `showing()` or `missed`, so it still goes out once.
    */
-  private catchUpRead(): void {
+  private evictedReturnRead(): void {
     if (!this.evictedReturn || !this.held.loaded) return;
     if (!this.shown) {
       this.evictedReturn = false;
@@ -2596,7 +2596,7 @@ export class Chat {
    * current; the read a return used to make was the old subscription's
    * compensation. A seat evicted from the held set has no Chat until shown
    * again, and its return starts a fresh Chat that seeds from the store and
-   * asks one newest-page read (`catchUpRead`).
+   * asks one newest-page read (`evictedReturnRead`).
    * A DROP is the one case that lost frames, and `missed` is what records
    * it - the status handler asks on the reconnect, and a return meeting
    * the same in-flight ask holds its want. An ask deferred while the seat
@@ -3032,7 +3032,7 @@ export class Chat {
         // **A crossing refusal from a stopped or evicted ask is not this ask's
         // answer**: its ledger token differs from the ask in flight, so it is
         // consumed and the new ask stays in flight, its walk and its
-        // eviction-return read untouched.
+        // evicted-return read untouched.
         if (token !== null && token !== this.inFlightToken) return;
         // **A refused ask leaves the walk with nothing to wait for.** Closing
         // it here is what keeps every step line paired with its closing one:
@@ -3178,7 +3178,7 @@ export class Chat {
           // A snapshot ignored as stale took no page and asked none, so the
           // seeded record's newest-page read is still owed; an in-flight ask
           // keeps it for that landing's `takePage`.
-          if (this.evictedReturn && this.inFlight === null) this.catchUpRead();
+          if (this.evictedReturn && this.inFlight === null) this.evictedReturnRead();
         }
         return;
       case 'update':
@@ -4151,7 +4151,7 @@ export class Chat {
     // the reader came back. The shown-and-following case is the column's,
     // which is what knows whether its whole conversation is on screen.
     if (!this.shown) this.trim();
-    this.catchUpRead();
+    this.evictedReturnRead();
     return true;
   }
 

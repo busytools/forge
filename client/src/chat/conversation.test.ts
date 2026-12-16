@@ -12160,7 +12160,7 @@ describe('a seat rebuilt with an eviction journal', () => {
     journalUpdate(server.connection, {
       prompt_queued: { key: ORCHESTRATOR, uuid: 'p2', text: 'still waiting', source: 'you' },
     });
-    // Page-restorable chat rows are not journaled; the catch-up read restores them.
+    // Page-restorable chat rows are not journaled; the evicted-return read restores them.
     journalUpdate(server.connection, {
       chat_appended: { key: ORCHESTRATOR, msg: said('dropped while evicted') },
     });
