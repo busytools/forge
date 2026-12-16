@@ -4963,8 +4963,10 @@ export class Chat {
     // record's copy of the transcript is not. **The core holds the same line as
     // a message of the seat's conversation**, so this frame and the copy a
     // later read serves are one row: `uuid` is the notice's id, which is what
-    // keys both. A frame that names none is from a core older than the field,
-    // and it draws as the arrival it is.
+    // keys both. A notice with no id comes from a core older than the field or
+    // from this client's synthetic refusal (a refused dispatch journaled in
+    // `eviction-journal.ts`); both go through `appendOnce`, so adjacent
+    // identical lines stay one row.
     if (variant === 'notice') {
       const line = (update as { notice?: { id?: unknown; severity?: unknown; text?: unknown } })
         .notice;
@@ -4978,8 +4980,6 @@ export class Chat {
         text,
         ...(id === undefined ? {} : { uuid: id }),
       };
-      // A line with no id is one of this client's synthetic refusals: two
-      // adjacent identical ones stay one row, on replay as on live.
       if (id === undefined) this.appendOnce(notice);
       else this.append(notice);
       return;
