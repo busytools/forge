@@ -5672,9 +5672,10 @@ fn settle_holds_subject(settles: &Settles, subject: &Subject) -> bool {
 }
 
 /// Start one patch cycle off the loop: drain the dirty subjects, keep the
-/// ones whose read is in flight for the next coalesce, capture each remaining
-/// seed epoch, and hand the encodes to a task. `None` when nothing could be
-/// encoded: the deferred marks arm the next coalesce on their own.
+/// ones whose read is in flight or whose settled-turn delta holds them for the
+/// next coalesce, capture each remaining seed epoch, and hand the encodes to a
+/// task. `None` when nothing could be encoded: the deferred and settle-held
+/// marks arm the next coalesce on their own.
 ///
 /// **One cycle in flight per connection.** The base stays in
 /// `watching.streams` while the cycle runs, so `mark_dirty` still records a
@@ -5735,11 +5736,13 @@ fn start_patch_cycle(
 /// **Nothing is sent for a subject that did not move**, and its number does
 /// not advance. A failed read logs and sends nothing, leaving the base. A
 /// subject released during the cycle has no base and is skipped; a subject
-/// with a read in flight is deferred to the cycle after the seed; a subject
-/// whose seed epoch moved (a re-subscribe seeded while the cycle ran) drops
-/// this answer, because its record was read before the newer seed. The epoch
-/// is checked, not the version: a release then re-subscribe restarts version
-/// at 1.
+/// with a read in flight is deferred to the cycle after the seed; a seat whose
+/// settled-turn delta is in flight, or whose later updates are held behind it,
+/// drops this answer and keeps its mark for the cycle after the delta drains;
+/// a subject whose seed epoch moved (a re-subscribe seeded while the cycle
+/// ran) drops this answer, because its record was read before the newer seed.
+/// The epoch is checked, not the version: a release then re-subscribe restarts
+/// version at 1.
 fn apply_patch_answer(
     watching: &mut Watching,
     caller: Caller,
@@ -5754,9 +5757,9 @@ fn apply_patch_answer(
         let stale = held.epoch != epoch;
         let settle_held = settle_holds_subject(settles, &subject);
         // **A successful encode resets the retry budget even when its answer
-        // is dropped below** by a read in flight or a newer seed: the
-        // subject's read succeeded, so a later failure episode gets its one
-        // automatic retry again.
+        // is dropped below** by a read in flight, a settled-turn delta or a
+        // newer seed: the subject's read succeeded, so a later failure episode
+        // gets its one automatic retry again.
         if outcome.is_ok() {
             watching.patch_retries.remove(&subject);
         }
@@ -5924,10 +5927,11 @@ fn apply_patch_answer(
         });
     }
     if !watching.dirty.is_empty() {
-        // Deferred or in-flight marks try again at the next coalesce - and
-        // their diff then runs against the seeded base. The window is
-        // measured from when the loop can run the next cycle, not from the
-        // mark: a deadline set during a >150 ms flight is already in the past.
+        // Deferred, settle-held or in-flight marks try again at the next
+        // coalesce - and their diff then runs against the seeded base. The
+        // window is measured from when the loop can run the next cycle, not
+        // from the mark: a deadline set during a >150 ms flight is already in
+        // the past.
         watching.patches_due = Some(Instant::now() + PATCH_COALESCE);
     }
     frames
