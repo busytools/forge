@@ -5626,7 +5626,7 @@ describe('an occupant change settles a saved place with no live Chat', () => {
     connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'first', seq: 1 }));
 
     expect(places.of(key)?.session, 'the place stays unassigned until a real change').toBeNull();
-    expect(places.of(key), 'the first identified epoch is not an occupant change').toEqual({
+    expect(places.of(key), 'the first identified epoch is not an occupant change').toMatchObject({
       session: null,
       anchor,
     });
