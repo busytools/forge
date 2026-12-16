@@ -5855,6 +5855,56 @@ mod tests_window_outcomes {
         assert!(state.failure.is_none());
     }
 
+    /// The symmetric right-floor case: a looping right sub-piece collapses
+    /// to one copy joined with the clean left piece, marks the take
+    /// truncated and keeps the take going.
+    #[test]
+    fn a_looped_right_sub_piece_at_the_split_floor_collapses_and_truncates() {
+        let pcm = pcm_with_dip(24, 12);
+        let mut calls = 0;
+        let mut run = |_: &[f32]| {
+            calls += 1;
+            let text = match calls {
+                2 => "left.".to_owned(),
+                _ => loop_text(),
+            };
+            Ok(words(&text))
+        };
+        let (outcome, events) = capture(|| {
+            let cancel = CancelToken::new();
+            let mut stages = Stages::default();
+            transcribe_piece(&pcm, &mut run, &cancel, &mut stages, place_for(&pcm))
+        });
+        assert_eq!(
+            outcome,
+            PieceOutcome::Truncated(
+                "left. alpha beta gamma delta epsilon zeta eta theta.".to_owned()
+            ),
+            "the looping right piece collapses to one copy joined with the left piece"
+        );
+        assert_eq!(calls, 3, "the right piece cannot split again and the left piece ran clean");
+        let warnings = loop_warnings(&events);
+        assert_eq!(warnings.len(), 2, "the top split and the right child's collapse warn");
+        assert_eq!(field(warnings[0], "action"), Some("split"));
+        let collapse = warnings[1];
+        assert_eq!(field(collapse, "action"), Some("collapse"));
+        assert_eq!(field(collapse, "depth"), Some("1"));
+        assert_eq!(field(collapse, "piece_start_ms"), Some("12000"));
+        assert_eq!(field(collapse, "piece_end_ms"), Some("24000"));
+        let action = window_action(outcome, false);
+        assert_eq!(
+            action,
+            WindowAction::Truncated(
+                "left. alpha beta gamma delta epsilon zeta eta theta.".to_owned()
+            ),
+            "the take is marked truncated"
+        );
+        let mut state = TakeState::new(false);
+        assert!(state.apply(action, 0, 0, 24_000));
+        assert!(state.truncated, "the take truncation flag is set");
+        assert!(state.failure.is_none());
+    }
+
     /// A left sub-piece error abandons recovery with the collapsed
     /// whole-window text but carries the error into diagnostics and warns;
     /// the take keeps going.
