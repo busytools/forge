@@ -11,8 +11,10 @@
  */
 
 import { dropAsks, retireFor } from './ask-ledger';
+import { journalRefusal, journalUpdate } from './eviction-journal';
 import { READ_BOUND_MS, ReadBounds, SLOW_RETRY_MS } from './read-bound';
-import { refused, refusalUpdate } from './refusals';
+import { report } from './report';
+import { refused, NOT_SENT } from './refusals';
 import { StreamGate } from './session/stream';
 import {
   MORE_TURNS,
@@ -742,17 +744,7 @@ function browserFrame(bytes: Uint8Array): BrowserFrame | null {
   };
 }
 
-/**
- * One line about something the client could not do.
- *
- * Deliberately not a logging framework: this layer's failures are otherwise
- * silent - a refused subscribe, a socket that dropped, a reply nobody asked
- * for, a store that will not keep an address - and each is a fact a reader of
- * the console can act on.
- */
-export function report(what: string, why: unknown): void {
-  console.warn(`forge client: ${what}`, why);
-}
+export { report } from './report';
 
 export function connect(
   url: string,
@@ -1024,6 +1016,7 @@ export function connect(
    * are worth a read.
    */
   function route(update: SessionUpdate): void {
+    if (connection !== null) journalUpdate(connection, update);
     const slot = slotOf(update);
     if (slot !== null) stores.get({ session: slot })?.push(update);
     if (coversHome(update)) stores.get('home')?.push(update);
@@ -1830,7 +1823,9 @@ export function connect(
       // caller gives no seat for (a command no column sent) notes nothing.
       if (at !== undefined) {
         refused(at);
-        stores.get({ session: at })?.push(refusalUpdate());
+        if (connection !== null) {
+          journalRefusal(connection, subjectKey({ session: at }), NOT_SENT);
+        }
       }
       throw new Error('the socket is not open');
     }

@@ -134,10 +134,9 @@ export interface Store {
    */
   push(update: SessionUpdate): void;
   /**
-   * No page is drawing this seat: from here the tail keeps what its readers
-   * fold - the newest chat edge and the voice states - plus the chat frames a
-   * newest page cannot restore, rather than every frame a busy seat streams
-   * while nobody reads.
+   * No page is drawing this seat: from here the tail keeps only what its two
+   * readers fold - the newest chat edge and the voice states - rather than
+   * every frame a busy seat streams while nobody reads.
    */
   compact(): void;
   /**
@@ -189,51 +188,27 @@ function chatFrame(update: SessionUpdate): unknown {
 }
 
 /**
- * The chat frames a newest page cannot restore.
- *
- * They are live-only: no transcript row carries them, so a seat whose
- * conversation was evicted and catches up through a newest page would lose
- * them unless the compacted tail keeps them. Heavy page-restorable traffic -
- * ordinary chat rows, the file index - stays out.
- */
-const RETAINED: readonly string[] = [
-  'prompt_queued',
-  'prompt_lifecycle',
-  'prompt_cancel_resolved',
-  'call_output',
-  'connection_failed',
-  'service_status',
-  'turn_error',
-  'notice',
-  'review_activity_notice',
-  'set_mode_failed',
-  'set_model_failed',
-];
-
-/**
  * What a seat's store is read for once no page holds the seat.
  *
  * `runningAt` (`chat/conversation.ts`) folds a turn's edges out of the chat
- * frames, the voice control reads the listener count off `voice_mode_state`,
- * and a rebuilt conversation replays the retained live-only frames a newest
- * page cannot restore. Nothing else has a reader.
+ * frames, and the voice control reads the listener count off `voice_mode_state`.
+ * Nothing else has a reader: the chat draws from its own conversation.
  */
-function keptVariant(update: SessionUpdate): 'chat' | 'voice' | 'retained' | null {
+function keptVariant(update: SessionUpdate): 'chat' | 'voice' | null {
   const [name] = variantOf(update);
   if (name === 'chat_appended') return movesInFlight(chatFrame(update)) ? 'chat' : null;
-  if (name === 'voice_mode_state') return 'voice';
-  return name !== null && RETAINED.includes(name) ? 'retained' : null;
+  return name === 'voice_mode_state' ? 'voice' : null;
 }
 
 /**
  * A seat's tail while no page holds the seat.
  *
- * **Two readers and the replay.** `runningAt` moves only on a turn's edge,
- * the voice control reads the newest listener count, and a rebuilt
- * conversation replays the live-only frames in arrival order. The newest
- * edge and newest voice state replace what came before, which is a reshape
- * rather than an append: the voice cursor restarts on the store's generation
- * (`voice/voice.svelte.ts`), so a replaced state is replayed, not skipped.
+ * **Two readers, two frames.** `runningAt` moves only on a turn's edge, and
+ * the voice control reads the newest listener count, so the tail holds the
+ * newest edge and the newest voice state and nothing else. Both replace what
+ * came before, which is a reshape rather than an append: the voice cursor
+ * restarts on the store's generation (`voice/voice.svelte.ts`), so a replaced
+ * state is replayed, not skipped.
  */
 function settledTail(updates: SessionUpdate[], update: SessionUpdate): SessionUpdate[] {
   const kept = keptVariant(update);
@@ -242,21 +217,18 @@ function settledTail(updates: SessionUpdate[], update: SessionUpdate): SessionUp
     return [...rest, update];
   }
   if (kept === null) return updates;
-  if (kept === 'retained') return [...updates, update];
-  // The newest edge supersedes every one before it; the voice state and the
-  // retained live-only frames stay.
+  // The newest edge supersedes every one before it; the voice state stays.
   const withoutChat = updates.filter((waiting) => variantOf(waiting)[0] !== 'chat_appended');
   return [...withoutChat, update];
 }
 
 /** The tail cut to that rule, for a seat whose page has just gone. */
 function compactedTail(updates: SessionUpdate[]): SessionUpdate[] {
-  const retained = updates.filter((waiting) => keptVariant(waiting) === 'retained');
   const voice = updates.filter((waiting) => variantOf(waiting)[0] === 'voice_mode_state');
   const chat = updates.filter(
     (waiting) => variantOf(waiting)[0] === 'chat_appended' && movesInFlight(chatFrame(waiting)),
   );
-  const kept: SessionUpdate[] = [...retained];
+  const kept: SessionUpdate[] = [];
   const newestVoice = voice[voice.length - 1];
   const newestEdge = chat[chat.length - 1];
   if (newestVoice !== undefined) kept.push(newestVoice);

@@ -45,7 +45,8 @@ vi.mock('../perf', async (importOriginal) => {
 
 import { clearAsks, noteSnapshot, noteSubscribeWritten, peekAsk } from '../perf';
 import { subjectKey, type Command, type ServerMessage, type Subject } from '../protocol';
-import { onRefusal, type Refusal } from '../refusals';
+import { onRefusal, NOT_SENT, type Refusal } from '../refusals';
+import { openJournal, takeJournal } from '../eviction-journal';
 import { SILENCE_MS, silenceOf } from '../silence';
 import { ANSWERS_THROUGH_A_REPLY, type BrowserFrame, type Connection } from '../socket';
 import { DEFAULT_SETTINGS, type SessionSlot } from '../wire/types';
@@ -1015,6 +1016,25 @@ describe('a command whose outcome rides the subscription', () => {
     stop();
   });
 
+  it('journals the refusal when a crossing command is rejected for an evicted seat', async () => {
+    const connection = await opened();
+    const key = subjectKey({ session: slot });
+    openJournal(connection, key);
+    invoke.mockImplementation((command: string) => {
+      if (command === 'client_state') return Promise.resolve(OPEN);
+      if (command === 'client_dispatch') return Promise.reject(new Error('the socket is closed'));
+      return Promise.resolve(undefined);
+    });
+    await expect(connection.dispatch({ cancel: { key: slot } }, slot)).rejects.toThrow(
+      'the socket is closed',
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(takeJournal(connection, key)).toEqual([
+      { notice: { severity: 'warning', text: NOT_SENT } },
+    ]);
+  });
+
   /**
    * **A caller that ignores the promise still gets the loss reported.** The
    * catch inside `dispatch` is what keeps a forgotten rejection off the
@@ -1131,6 +1151,25 @@ describe('the commands that answer through a reply', () => {
     ).toThrow('the socket is not open');
     expect(lines.length, 'and the loss is drawn in the seat the click was made in').toBe(1);
     stop();
+  });
+
+  it('journals a live-only update and a closed dispatch refusal for an evicted seat', async () => {
+    const connection = await opened();
+    const key = subjectKey({ session: slot });
+    openJournal(connection, key);
+    const queued = {
+      prompt_queued: { key: slot, uuid: 'p1', text: 'words', source: 'you' },
+    };
+    fire('client://inbound', { kind: 'update', update: queued });
+    connection.close();
+    expect(() => connection.dispatch({ cancel: { key: slot } }, slot)).toThrow(
+      'the socket is not open',
+    );
+
+    expect(takeJournal(connection, key)).toEqual([
+      queued,
+      { notice: { severity: 'warning', text: NOT_SENT } },
+    ]);
   });
 });
 

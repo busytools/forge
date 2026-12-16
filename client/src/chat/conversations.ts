@@ -29,6 +29,7 @@
  */
 import { SvelteMap } from 'svelte/reactivity';
 
+import { clearJournal, openJournal } from '../eviction-journal';
 import type { Connection } from '../socket';
 import type { Anchor } from './anchor';
 import type { Chat, Conversation } from './conversation';
@@ -180,6 +181,7 @@ export function trackShown(connection: Connection, key: string): boolean {
     if (live === undefined && !held.kept.has(victim)) continue;
     releaseConversation(connection, victim);
     held.evicted.add(victim);
+    openJournal(connection, victim);
   }
   return evictedReturn;
 }
@@ -200,6 +202,7 @@ export function trackShown(connection: Connection, key: string): boolean {
  * they left.
  */
 export function releaseConversation(connection: Connection, key: string): void {
+  clearJournal(connection, key);
   const held = HELD.get(connection);
   if (held === undefined) return;
   held.live.get(key)?.stop();

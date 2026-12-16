@@ -23,7 +23,8 @@ import {
   type Connection,
   type ConnectionStatus,
 } from './socket';
-import { onRefusal, type Refusal } from './refusals';
+import { onRefusal, NOT_SENT, type Refusal } from './refusals';
+import { openJournal, takeJournal } from './eviction-journal';
 import {
   PROTOCOL_VERSION,
   slotOf,
@@ -955,6 +956,34 @@ describe('the connection', () => {
     expect(lines[0]?.text, 'plain words, not the throw phrasing').toBe(
       'Not sent - the connection is down.',
     );
+  });
+
+  it('journals a live-only update and a refused dispatch for an evicted seat', async () => {
+    const { server, conn } = await connected();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    openJournal(conn, key);
+    let seen = 0;
+    const off = conn.onMessage((message) => {
+      if (message.kind === 'update') seen += 1;
+    });
+    const queued = {
+      prompt_queued: { key: ORCHESTRATOR, uuid: 'p1', text: 'words', source: 'you' },
+    };
+    const status = { service_status: { severity: 'warning', message: 'slow' } };
+    server.send({ kind: 'update', update: queued });
+    server.send({ kind: 'update', update: status });
+    await until(() => seen === 2, 'both updates');
+    off();
+    conn.close();
+    expect(() => conn.dispatch({ cancel: { key: ORCHESTRATOR } }, ORCHESTRATOR)).toThrow(
+      'the socket is not open',
+    );
+
+    expect(takeJournal(conn, key)).toEqual([
+      queued,
+      status,
+      { notice: { severity: 'warning', text: NOT_SENT } },
+    ]);
   });
 
   it('asks for more turns of one conversation', async () => {

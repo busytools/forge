@@ -25,8 +25,10 @@ import { PRE_RESUME, PRE_RESUME_OPEN, RESUME, RESUME_KEY } from './testing/resum
 import type { ToolLeaf } from './leaves';
 import { echoes } from './echoes.svelte';
 import { outputs } from './outputs.svelte';
-import { refused, refusalUpdate, NOT_SENT } from '../refusals';
+import { refused, NOT_SENT } from '../refusals';
 import { Stores } from '../stores';
+import { journalRefusal, journalUpdate, openJournal, takeJournal } from '../eviction-journal';
+import { conversationsFor, trackShown } from './conversations';
 
 // Every record the class publishes is frozen, so an in-place edit where a
 // record should have been replaced throws here as well as in a mounted column.
@@ -12082,10 +12084,13 @@ describe('a conversation returned after eviction', () => {
   });
 });
 
-describe('a seat rebuilt from a store compacted while evicted', () => {
+describe('a seat rebuilt with an eviction journal', () => {
   afterEach(() => {
     outputs.clear(subjectKey({ session: ORCHESTRATOR }));
+    echoes.clearSeat(subjectKey({ session: ORCHESTRATOR }));
   });
+
+  const key = subjectKey({ session: ORCHESTRATOR });
 
   const seeded = (): { stores: Stores; store: ReturnType<Stores['open']> } => {
     const stores = new Stores();
@@ -12094,37 +12099,46 @@ describe('a seat rebuilt from a store compacted while evicted', () => {
       header: { session_id: 's' },
       conversation: { turns: [turn('t1', 'seeded')], cursor: 'c0' },
     });
-    store.compact();
     return { stores, store };
   };
 
-  it('replays the frames a newest page cannot restore', () => {
+  it('replays the frames journaled while evicted after seeding, and drains once', () => {
     const { store } = seeded();
-    store.push({
+    const server = fakeConnection(() => store);
+    openJournal(server.connection, key);
+    journalUpdate(server.connection, {
       prompt_queued: { key: ORCHESTRATOR, uuid: 'p1', text: 'queued words', source: 'you' },
     });
-    store.push({
+    journalUpdate(server.connection, {
       prompt_lifecycle: { key: ORCHESTRATOR, uuid: 'p1', state: 'sent', source: 'cli' },
     });
-    store.push({
+    journalUpdate(server.connection, {
       call_output: {
         key: ORCHESTRATOR,
         call_id: 'tu-1',
         output: { lines: ['the answer'] },
       },
     });
-    store.push({ connection_failed: { key: ORCHESTRATOR, message: 'the process exited' } });
-    store.push({
+    journalUpdate(server.connection, {
+      connection_failed: { key: ORCHESTRATOR, message: 'the process exited' },
+    });
+    journalUpdate(server.connection, {
       service_status: { severity: 'warning', message: 'Elevated error rates on the Anthropic API' },
     });
-    store.push({ notice: { severity: 'warning', text: NOT_SENT } });
-    store.push({ notice: { severity: 'warning', text: NOT_SENT } });
-    store.push({
+    journalUpdate(server.connection, {
+      notice: { key: ORCHESTRATOR, severity: 'warning', text: NOT_SENT },
+    });
+    journalUpdate(server.connection, {
+      notice: { key: ORCHESTRATOR, severity: 'warning', text: NOT_SENT },
+    });
+    journalUpdate(server.connection, {
       prompt_queued: { key: ORCHESTRATOR, uuid: 'p2', text: 'still waiting', source: 'you' },
     });
-    store.push({ chat_appended: { key: ORCHESTRATOR, msg: said('dropped while evicted') } });
+    // Page-restorable chat rows are not journaled; the catch-up read restores them.
+    journalUpdate(server.connection, {
+      chat_appended: { key: ORCHESTRATOR, msg: said('dropped while evicted') },
+    });
 
-    const server = fakeConnection(() => store);
     const chat = new Chat(server.connection, ORCHESTRATOR, true);
     const stop = chat.start();
 
@@ -12141,7 +12155,7 @@ describe('a seat rebuilt from a store compacted while evicted', () => {
     expect(words(chat).split(NOT_SENT).length - 1, 'two identical refusal lines stay one row').toBe(
       1,
     );
-    expect(words(chat), 'a chat frame the compacted store dropped is not replayed').not.toContain(
+    expect(words(chat), 'a chat frame the journal does not carry is not replayed').not.toContain(
       'dropped while evicted',
     );
     expect(outputs.of('tu-1'), 'the call output answer is posted').toEqual({
@@ -12149,6 +12163,193 @@ describe('a seat rebuilt from a store compacted while evicted', () => {
       lines: ['the answer'],
     });
     expect(server.more(), 'the evicted return still asks one page').toHaveLength(1);
+    stop();
+
+    const again = new Chat(server.connection, ORCHESTRATOR, true);
+    const stopAgain = again.start();
+    expect(takeJournal(server.connection, key), 'the journal drained on the return').toEqual([]);
+    expect(words(again), 'a second start replays nothing new').not.toContain('queued words');
+    expect(words(again), 'nor the failure line').not.toContain('the process exited');
+    expect(words(again).split(NOT_SENT).length - 1, 'nor the refusal line').toBe(0);
+    stopAgain();
+  });
+
+  it('replays a refusal journaled while evicted', () => {
+    const { store } = seeded();
+    const server = fakeConnection(() => store);
+    openJournal(server.connection, key);
+    journalRefusal(server.connection, key, NOT_SENT);
+    journalRefusal(server.connection, key, NOT_SENT);
+
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+
+    expect(
+      words(chat).split(NOT_SENT).length - 1,
+      'the refusal line drew once on the returned conversation',
+    ).toBe(1);
+    stop();
+  });
+
+  it('replays journaled lines when the store is refused or replaced by a whole read', () => {
+    const refused = fakeConnection(seededStore(null, 'refused'));
+    openJournal(refused.connection, key);
+    journalUpdate(refused.connection, {
+      connection_failed: { key: ORCHESTRATOR, message: 'the process exited' },
+    });
+    const refusedChat = new Chat(refused.connection, ORCHESTRATOR, true);
+    const stopRefused = refusedChat.start();
+    expect(words(refusedChat), 'the journal replays on the refused-store arm').toContain(
+      'the process exited',
+    );
+    stopRefused();
+
+    const { store } = seeded();
+    const server = fakeConnection(() => store);
+    openJournal(server.connection, key);
+    journalUpdate(server.connection, {
+      notice: { key: ORCHESTRATOR, severity: 'warning', text: 'journaled line' },
+    });
+    store.set({
+      header: { session_id: 's' },
+      conversation: { turns: [turn('t1', 'reconnected')], cursor: null },
+    });
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+    expect(words(chat), 'the whole read seeded the page').toContain('reconnected');
+    expect(words(chat), 'and the journal survived the store set').toContain('journaled line');
+    stop();
+  });
+
+  it('replays the journal even when the store tail dropped its head', () => {
+    const { store } = seeded();
+    for (let at = 0; at < 600; at += 1) {
+      store.push({ chat_appended: { key: ORCHESTRATOR, msg: said(`busy ${at}`) } });
+    }
+    expect(store.dropped(), 'precondition: the store dropped the head of its tail').toBeGreaterThan(
+      0,
+    );
+    const server = fakeConnection(() => store);
+    openJournal(server.connection, key);
+    journalUpdate(server.connection, {
+      notice: { key: ORCHESTRATOR, severity: 'warning', text: 'journaled line' },
+    });
+
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+    expect(words(chat), 'the journal is not gated on the store dropped count').toContain(
+      'journaled line',
+    );
+    stop();
+  });
+
+  it('evicts a seat, journals while it is away, and replays on the fresh return', () => {
+    const { store } = seeded();
+    const server = fakeConnection(() => store);
+    const held = conversationsFor(server.connection);
+    const stopSpy = vi.fn();
+    held.live.set(key, { connection: server.connection, chat: {} as never, stop: stopSpy });
+    held.kept.set(key, {} as never);
+    trackShown(server.connection, key);
+    for (let at = 0; at < 8; at += 1) {
+      const other = subjectKey({
+        session: { ...ORCHESTRATOR, label: `other-${at}` },
+      });
+      held.live.set(other, {
+        connection: server.connection,
+        chat: {} as never,
+        stop: vi.fn(),
+      });
+      held.kept.set(other, {} as never);
+      trackShown(server.connection, other);
+    }
+    expect(held.evicted.has(key), 'precondition: the ninth seat evicted the first').toBe(true);
+    expect(stopSpy, 'eviction stopped the Chat').toHaveBeenCalledOnce();
+
+    journalUpdate(server.connection, {
+      prompt_queued: { key: ORCHESTRATOR, uuid: 'p1', text: 'queued while away', source: 'you' },
+    });
+    journalUpdate(server.connection, {
+      prompt_lifecycle: { key: ORCHESTRATOR, uuid: 'p1', state: 'sent', source: 'cli' },
+    });
+    journalUpdate(server.connection, {
+      call_output: { key: ORCHESTRATOR, call_id: 'tu-away', output: { lines: ['from away'] } },
+    });
+    journalRefusal(server.connection, key, NOT_SENT);
+
+    expect(trackShown(server.connection, key), 'the return is an evicted return').toBe(true);
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+    expect(words(chat), 'the journaled prompt is drawn on the fresh return').toContain(
+      'queued while away',
+    );
+    expect(words(chat).split(NOT_SENT).length - 1, 'and the refusal once').toBe(1);
+    expect(outputs.of('tu-away'), 'and the call output posted').toEqual({
+      kind: 'lines',
+      lines: ['from away'],
+    });
+    stop();
+  });
+
+  it('settles a replayed prompt echo without arming the follow', () => {
+    const server = fakeConnection(() => seeded().store);
+    openJournal(server.connection, key);
+    echoes.post(key, 'mine-1', 'my words', true, echoes.mint());
+    journalUpdate(server.connection, {
+      prompt_queued: { key: ORCHESTRATOR, uuid: 'mine-1', text: 'my words', source: 'you' },
+    });
+    journalUpdate(server.connection, {
+      prompt_lifecycle: { key: ORCHESTRATOR, uuid: 'mine-1', state: 'sent', source: 'cli' },
+    });
+
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+
+    expect(echoes.isPending(key, 'mine-1'), 'the replayed announcement took the echo').toBe(false);
+    expect(
+      get(chat.value).send_armed,
+      'a replayed queued send does not arm the follow or a send',
+    ).toBe(false);
+    expect(words(chat), 'the replayed prompt drains into its row').toContain('my words');
+    stop();
+  });
+
+  it('refuses a pending send on a replayed not_sent lifecycle', () => {
+    const server = fakeConnection(() => seeded().store);
+    openJournal(server.connection, key);
+    echoes.post(key, 'mine-2', 'refused words', false, echoes.mint());
+    journalUpdate(server.connection, {
+      prompt_lifecycle: {
+        key: ORCHESTRATOR,
+        uuid: 'mine-2',
+        state: { not_sent: { reason: 'the CLI cancelled it before it ran' } },
+        source: 'cli',
+      },
+    });
+
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+
+    const held = echoes.of(key).find((row) => row.uuid === 'mine-2');
+    expect(held?.state, 'the replayed refusal landed on the pending send').toBe('not_sent');
+    expect(held?.reason).toBe('the CLI cancelled it before it ran');
+    stop();
+  });
+
+  it('clears a pending echo on a replayed prompt_cancel_resolved', () => {
+    const server = fakeConnection(() => seeded().store);
+    openJournal(server.connection, key);
+    echoes.post(key, 'mine-3', 'cancelled words', false, echoes.mint());
+    journalUpdate(server.connection, {
+      prompt_cancel_resolved: { key: ORCHESTRATOR, uuid: 'mine-3', cancelled: true },
+    });
+
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+
+    expect(echoes.isPending(key, 'mine-3'), 'the replayed cancel took the pending echo').toBe(
+      false,
+    );
     stop();
   });
 
@@ -12204,22 +12405,6 @@ describe('a seat rebuilt from a store compacted while evicted', () => {
     server.send(page([turn('t2', 'the return read')], null));
     expect(words(chat), 'the newest-page read still lands').toContain('the return read');
     expect(chat.asking(), 'the newest-page answer cleared the ask').toBe(false);
-    stop();
-  });
-
-  it('replays a refusal pushed into the seat store while evicted', () => {
-    const { store } = seeded();
-    store.push(refusalUpdate());
-    store.push(refusalUpdate());
-
-    const server = fakeConnection(() => store);
-    const chat = new Chat(server.connection, ORCHESTRATOR, true);
-    const stop = chat.start();
-
-    expect(
-      words(chat).split(NOT_SENT).length - 1,
-      'the refusal line drew once on the eviction return',
-    ).toBe(1);
     stop();
   });
 });

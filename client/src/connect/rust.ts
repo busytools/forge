@@ -45,6 +45,7 @@ import {
 } from '../protocol';
 import { dropAsks, retireFor } from '../ask-ledger';
 import { playPacket } from '../browser/audio';
+import { journalRefusal, journalUpdate } from '../eviction-journal';
 import { observeForeground } from '../foreground';
 import { cannotPaint } from '../paint';
 import {
@@ -56,7 +57,7 @@ import {
   type Ask,
 } from '../perf';
 import { READ_BOUND_MS, ReadBounds, SLOW_RETRY_MS } from '../read-bound';
-import { refused, refusalUpdate } from '../refusals';
+import { refused, NOT_SENT } from '../refusals';
 import { StreamGate } from '../session/stream';
 import {
   ANSWERS_THROUGH_A_REPLY,
@@ -787,6 +788,7 @@ class RustConnection implements Connection {
         this.streams.patch(message.subject, message.version, message.data);
         break;
       case 'update': {
+        journalUpdate(this, message.update);
         const slot = slotOf(message.update);
         if (slot !== null) this.stores.get({ session: slot })?.push(message.update);
         if (coversHome(message.update)) this.stores.get('home')?.push(message.update);
@@ -1216,7 +1218,7 @@ class RustConnection implements Connection {
     if (this.state !== 'open') {
       if (at !== undefined && !item) {
         refused(at);
-        this.stores.get({ session: at })?.push(refusalUpdate());
+        journalRefusal(this, subjectKey({ session: at }), NOT_SENT);
       }
       throw new Error('the socket is not open');
     }
@@ -1261,7 +1263,7 @@ class RustConnection implements Connection {
       // that line, so it is not drawn twice.
       if (at !== undefined && !item) {
         refused(at);
-        this.stores.get({ session: at })?.push(refusalUpdate());
+        journalRefusal(this, subjectKey({ session: at }), NOT_SENT);
       }
     });
     return crossed;
