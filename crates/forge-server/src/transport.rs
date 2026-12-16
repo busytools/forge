@@ -525,7 +525,7 @@ pub mod wire;
 /// client reading a v51 server simply shows the live frames without a
 /// settle. `baselines/socket/52/` is the record a v52 server emits.
 ///
-/// **v52 bounds the home project and narrows its patch.** `projects[].project`
+/// **v53 bounds the home project and narrows its patch.** `projects[].project`
 /// on the home wire loses the unbounded catalog `sessions` list and gains
 /// `last_activity` (the newest catalog session's `last_activity`: the
 /// transcript's last-modified instant the catalog scan records, or null when
@@ -534,15 +534,15 @@ pub mod wire;
 /// only the fields of `ProjectWire` that moved, with absent meaning unchanged
 /// and a present null clearing `chip`, so a flip of the account pool's
 /// cooldown/cooling state stops re-sending that entry whole and crosses only
-/// its moved fields. A v51 client rejects the missing
-/// `sessions` array and draws its failed home beside the skew warning; a v52
-/// client rejects a v51 project that states no `last_activity` the same way.
-/// `baselines/socket/52/` is the record a v52 server emits.
+/// its moved fields. A v52 client rejects the missing
+/// `sessions` array and draws its failed home beside the skew warning; a v53
+/// client rejects a v52 project that states no `last_activity` the same way.
+/// `baselines/socket/53/` is the record a v53 server emits.
 ///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 52;
+pub const PROTOCOL_VERSION: u32 = 53;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long
