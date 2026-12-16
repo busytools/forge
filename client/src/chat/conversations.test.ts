@@ -134,10 +134,23 @@ describe('the held conversation working set', () => {
       trackShown(connection, keyAt(i));
     }
     const held = conversationsFor(connection);
+    expect(held.recent, 'precondition: the released key is in the recency order').toContain(
+      keyAt(4),
+    );
+
+    releaseConversation(connection, keyAt(4));
+    expect(held.recent, 'the released key leaves the recency order').not.toContain(keyAt(4));
+    expect(held.evicted.has(keyAt(4))).toBe(false);
+    expect(held.live.size).toBe(7);
+
+    holdSeat(connection, keyAt(9));
+    trackShown(connection, keyAt(9));
+    expect(held.live.size, 'the working set still holds eight conversations').toBe(8);
+    expect(held.live.has(keyAt(1)), 'the true oldest stays held').toBe(true);
+    expect(held.recent).toEqual([1, 2, 3, 5, 6, 7, 8, 9].map(keyAt));
+
     releaseConversation(connection, keyAt(0));
-    expect(held.recent).not.toContain(keyAt(0));
-    expect(held.evicted.has(keyAt(0))).toBe(false);
-    expect(held.live.size).toBe(8);
+    expect(held.evicted.has(keyAt(0)), 'a released evicted key loses its flag').toBe(false);
   });
 
   it('carries an evicted conversation pending asks to the fresh one', () => {
