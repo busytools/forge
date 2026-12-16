@@ -19103,6 +19103,101 @@ mod tests {
         let _ = driven.await;
     }
 
+    /// A pool move patches a home project with only the fields that moved. A
+    /// hidden page stays subscribed, so it still receives the patches; before
+    /// this fix a moved home project entry re-sent its whole record, catalog
+    /// included, on each flip of the account pool's cooldown/cooling state
+    /// (governed by the gateway rotation; 233 KB per flip).
+    #[tokio::test]
+    async fn a_home_project_patch_carries_only_the_fields_the_account_pool_moved() {
+        let fleet = crate::testing::Fleet::new_with_project_model(
+            &[("TestOrg", &["proj", "next"])],
+            "claude-sonnet-5",
+        )
+        .expect("the fleet builds");
+        fleet.workspace().seed_test_ready_account("Acct");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed_home(&to_server, &written).await;
+
+        // **Loading, not Bailed**: selection skips a loading account, so both the
+        // binding answer and the chip move; a bailed account stays selectable as
+        // the degraded last resort and `would_bind` would not move.
+        fleet.workspace().seed_test_account_state("Acct", forge_gateway::LoadingState::Loading);
+        fleet.emit(SessionUpdate::AccountsChanged {
+            accounts: fleet.workspace().account_pool_view(),
+        });
+
+        until(
+            || {
+                patches_of(&written, &Subject::Home)
+                    .iter()
+                    .any(|(_, patch)| patch["projects"].is_array())
+            },
+            "the projects patch",
+        )
+        .await;
+        let patches = patches_of(&written, &Subject::Home);
+        let patch = &patches[0].1;
+        let entries = patch["projects"].as_array().expect("the project entries");
+        assert_eq!(entries.len(), 1, "only the modelled project moved: {patch}");
+        let entry = &entries[0];
+        assert_eq!(entry["op"], "set");
+        assert_eq!(
+            entry["id"],
+            serde_json::json!({ "org": "TestOrg", "name": "proj" }),
+            "the modelled project is the one that crossed",
+        );
+        assert!(
+            entries.iter().all(|held| held["id"]["name"] != "next"),
+            "the unmodelled sibling did not move and must not cross: {patch}",
+        );
+        let record = entry["record"].as_object().expect("a partial project record");
+        assert_eq!(
+            record.get("chip"),
+            Some(&serde_json::Value::Null),
+            "the cleared chip crosses as a present null: {entry}",
+        );
+        assert_eq!(
+            record.get("would_bind"),
+            Some(&serde_json::json!(false)),
+            "the moved binding answer crosses: {entry}",
+        );
+        assert!(!record.contains_key("project"), "an unchanged project view crossed: {entry}");
+        assert!(!record.contains_key("work"), "an unchanged tree crossed: {entry}");
+        let projects_bytes =
+            serde_json::to_vec(&patch["projects"]).expect("projects serialize").len();
+        assert!(
+            projects_bytes < 1_000,
+            "the projects patch is {projects_bytes} bytes, not a whole entry: {patch}"
+        );
+        let total_bytes = serde_json::to_vec(patch).expect("patch serializes").len();
+        assert!(
+            total_bytes < 6_000,
+            "the home patch is {total_bytes} bytes, not the old ~233 KB: {patch}"
+        );
+        // The barrier's own record is the fixture's proof: both projects
+        // were on the roster, so the one-entry patch above is a claim that
+        // could have failed.
+        let barrier = subscribed_home_again(&to_server, &written).await;
+        let projects = barrier["projects"].as_array().expect("the barrier's projects");
+        assert_eq!(
+            projects.len(),
+            2,
+            "precondition: both projects were on the roster: {projects:?}",
+        );
+        for name in ["proj", "next"] {
+            assert!(
+                projects.iter().any(|row| row["project"]["name"] == name),
+                "precondition: {name} was on the roster: {projects:?}",
+            );
+        }
+        assert_eq!(home_snapshots(&written), 2, "only the barrier's own read followed the patch");
+
+        drop(to_server);
+        let _ = driven.await;
+    }
+
     /// **An unchanged subject sends nothing, ever.** No beat, no re-send, no
     /// number advancing: half an hour of a watched, untouched subject is its
     /// first read and nothing else.

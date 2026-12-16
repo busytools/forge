@@ -223,10 +223,10 @@ export interface FleetViewRow {
   }[];
   /**
    * When the project last moved: the newest `last_activity` across its seats
-   * and the sessions its catalog remembers, or null when nothing has ever
-   * written. It is the cell the row drew before the fleet - "3h" at a glance
-   * - so a reader can see a project that has gone quiet without opening its
-   * board.
+   * and its `projects[]` entry's `project.last_activity` (the newest catalog
+   * session's), or null when nothing has ever written. It is the cell the row
+   * drew before the fleet - "3h" at a glance - so a reader can see a project
+   * that has gone quiet without opening its board.
    */
   lastActivity: WireTime | null;
   live: number;
@@ -290,7 +290,7 @@ export function fleetRows(wire: HomeWire): FleetViewRow[] {
     // only the seats that were left open come back on their own.
     const lastActivity = [
       ...agents.map((agent) => agent.last_activity),
-      ...(project?.project.sessions.map((session) => session.last_activity) ?? []),
+      project?.project.last_activity ?? null,
     ].reduce<WireTime | null>(
       (newest, at) =>
         at === null
@@ -939,11 +939,6 @@ export function refusal(hasModel: boolean, wouldBind: boolean): string | null {
   return null;
 }
 
-/** The lowest millisecond value a row's time carries, for a max over times. */
-function toMillis(at: WireTime | null): number | null {
-  return at === null ? null : at.secs_since_epoch * 1000 + Math.floor(at.nanos_since_epoch / 1e6);
-}
-
 /**
  * The `where` cell's two parts, kept apart because the sheet weights them
  * apart. A count of zero is not a fact about the tree, so it draws nothing.
@@ -1143,14 +1138,7 @@ export function projectRows(
   const seats = wire.agents.filter(
     (agent) => keyOf(agent.slot.org, agent.slot.project) === keyOf(project.org, project.name),
   );
-  const lastRan = project.sessions.reduce<WireTime | null>(
-    (latest, session) =>
-      toMillis(session.last_activity) !== null &&
-      (latest === null || (toMillis(session.last_activity) ?? 0) > (toMillis(latest) ?? 0))
-        ? session.last_activity
-        : latest,
-    null,
-  );
+  const lastRan = project.last_activity;
 
   // A project's row is its orchestrator, and both pages name it for the
   // project: the orchestrator's label is its identity, not what the row is

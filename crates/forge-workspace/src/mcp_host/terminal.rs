@@ -46,8 +46,8 @@ impl TerminalFacade for ProdTerminalFacade {
         let _gate = workspace.lock_terminal_action(seat).await;
         refuse_when_held(&workspace, seat)?;
         let cwd = request.cwd.as_deref().filter(|cwd| !cwd.trim().is_empty()).map(PathBuf::from);
-        // **Terminal setup runs on a blocking task**: creating the sudo-clear
-        // FIFOs and PTY waits on the filesystem, which must not hold a
+        // **Terminal setup runs on a blocking task**: creating the terminal
+        // and its shell shim waits on the filesystem, which must not hold a
         // runtime worker.
         let entry = open_terminal_entry(&workspace, seat, cwd).await?;
         refuse_when_held(&workspace, seat)?;
@@ -600,6 +600,15 @@ mod tests {
         workspace.seed_test_project_with_env("proj", "/tmp", env);
         let slot = SessionSlot::orchestrator("TestOrg", "proj");
         let entry = workspace.terminal_for(&slot).expect("a terminal");
+        // **Warm the fake sudo script**: macOS's first-run validation of a
+        // newly created executable path takes about half a second, and under
+        // parallel load that can press the 2 s clear timeout, so the test
+        // warms the fake sudo before the resolution clears.
+        let log = dir.path().join("sudo.log");
+        crate::terminal::test_support::wait_for_shell(&entry).await;
+        entry.terminal.write_text("sudo true\r").expect("type sudo");
+        crate::terminal::test_support::wait_for_log(&log, 1).await;
+        crate::terminal::test_support::wait_for_shell(&entry).await;
         let facade = ProdTerminalFacade::from_workspace(&workspace);
         let gate = workspace.lock_terminal_action(&slot).await;
         let task = {
@@ -887,7 +896,7 @@ mod tests {
         workspace.close_terminal(&slot);
     }
 
-    /// **A dropped waiter still clears the tty's sudo timestamp**: the
+    /// **A dropped waiter still clears the cached sudo tickets**: the
     /// `ResolveOnDrop` guard resolves the park with Abandoned on the same
     /// path as an answered hand-off.
     #[tokio::test]
@@ -930,7 +939,7 @@ mod tests {
         }
         let text = std::fs::read_to_string(&log).expect("the sudo log");
         assert!(
-            text.lines().any(|line| line.starts_with("clear ")),
+            text.lines().any(|line| line.starts_with("clear -K ")),
             "the dropped waiter cleared the timestamp: {text}"
         );
         workspace.close_terminal(&slot);
