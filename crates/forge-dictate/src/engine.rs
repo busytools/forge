@@ -1662,6 +1662,41 @@ fn write_direct_record(input: DirectJobRecord<'_>) {
     keep_job_record(job, dir, &record);
 }
 
+/// Select one direct job's diagnostics record fields from the worker's
+/// settled take state and finished job outcome.
+///
+/// Pulled out of the worker so the hand-off - the take state's recognition
+/// error and truncation, the outcome's stages, the join's normalization and
+/// the classified outcome text - is tested without loaded weights.
+fn direct_job_record<'a>(
+    job: &'a Job,
+    state: &'a TakeState,
+    outcome: &'a str,
+    text: &'a str,
+    stages: &'a Stages,
+    normalization: Option<&'a diagnostics::NormalizationSummary>,
+    dir: &'a Path,
+    models: &'a diagnostics::TakeModels,
+    start_lag_ms: u64,
+    processing_ms: u64,
+) -> DirectJobRecord<'a> {
+    DirectJobRecord {
+        job,
+        dir,
+        models,
+        asr_parts: &state.asr_parts,
+        window_records: &state.window_records,
+        outcome,
+        text,
+        stages,
+        start_lag_ms,
+        processing_ms,
+        truncated: state.truncated,
+        normalization,
+        recognition_error: state.recognition_error.clone(),
+    }
+}
+
 /// The take's accumulated state across its windows.
 ///
 /// Extracted from the loop so the side effects of each outcome can be
@@ -1875,6 +1910,7 @@ fn worker(
         // and hands the flag up, where today the whole rest of the take
         // would have been lost with it.
         let mut state = TakeState::new(job.truncated);
+
         let started = Instant::now();
         // How long the take sat before its first window ran: the queue,
         // and for early takes the tail of the model load. The felt lag
@@ -1900,24 +1936,17 @@ fn worker(
                 &mut state,
             );
         }
-        let TakeState {
-            asr_parts,
-            window_records,
-            truncated,
-            failure,
-            recognition_error,
-            recognition_error_fatal: _,
-        } = state;
+        let failure = state.failure.take();
         // The diagnostics record's copy of the stages is taken beside the
         // answer rather than before it: the cleanup pass sets
         // `Stages::normalize` on the way, so a clone made first would
         // report `normalizer_ran` false for a take that ran it.
         let JobOutcome { answer, stages: diag_stages, diag } = finish_job(
             &job,
-            &asr_parts,
+            &state.asr_parts,
             failure,
-            truncated,
-            recognition_error.clone(),
+            state.truncated,
+            state.recognition_error.clone(),
             stages,
             normalizer.as_ref(),
             chunk_tokens,
@@ -1946,25 +1975,23 @@ fn worker(
         // 30-minute capture's wav ever asks anyone to pay. Pipelined
         // jobs never write at all - the take writes ONE record, from
         // its segmenter at finish.
-        if let (Some(dir), Some((outcome, text))) = (&cfg.diagnostics_dir, diag)
-            && job.diagnose
+        if job.diagnose
             && !stopping.load(Ordering::Relaxed)
+            && let Some(dir) = &cfg.diagnostics_dir
+            && let Some((outcome, text)) = diag
         {
-            write_direct_record(DirectJobRecord {
-                job: &job,
+            write_direct_record(direct_job_record(
+                &job,
+                &state,
+                outcome,
+                &text,
+                &diag_stages,
+                normalization.as_deref(),
                 dir,
                 models,
-                asr_parts: &asr_parts,
-                window_records: &window_records,
-                outcome,
-                text: &text,
-                stages: &diag_stages,
                 start_lag_ms,
-                processing_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                truncated,
-                normalization: normalization.as_deref(),
-                recognition_error,
-            });
+                u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            ));
         }
     }
 }
@@ -4394,6 +4421,102 @@ mod tests_engine {
         assert_eq!(
             meta["recognition_error"]["error"], "decode failed",
             "the recognition error reaches meta"
+        );
+    }
+
+    /// The worker-to-record hand-off selects every field from the settled
+    /// take state, the finished job outcome and the join's normalization,
+    /// and writes it through [`write_direct_record`].
+    #[test]
+    fn a_direct_job_record_handoff_carries_state_outcome_and_stages() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        let cfg = ConfigBuilder::new().models_dir(dir.path()).normalizer(None).build();
+        let models = diagnostics::TakeModels::from_config(&cfg);
+        let (reply, _answer) = channel();
+        let job = Job {
+            pcm: vec![0.5; 16],
+            start_sample: 0,
+            window_base: 0,
+            resample: Duration::ZERO,
+            audio: Duration::from_millis(1),
+            truncated: false,
+            normalize: Some(NormalizeOptions::default()),
+            prejoined: None,
+            diagnose: true,
+            take_id: Some(42),
+            cancel: CancelToken::new(),
+            reply,
+            queued_at: Instant::now(),
+        };
+        let mut state = TakeState::new(true);
+        state.asr_parts = vec!["early".to_owned(), "later".to_owned()];
+        state.window_records = vec![
+            diagnostics::WindowRecord { start_ms: 0, end_ms: 500, raw: "early".to_owned() },
+            diagnostics::WindowRecord { start_ms: 500, end_ms: 1000, raw: "later".to_owned() },
+        ];
+        state.recognition_error = Some((1, "decode failed".to_owned()));
+        let stages = Stages {
+            mel: Duration::from_millis(11),
+            normalize: Some(Duration::from_millis(5)),
+            audio: Duration::from_millis(1500),
+            ..Stages::default()
+        };
+        let normalization =
+            diagnostics::NormalizationSummary { chunks: 3, reasons: vec!["budget".to_owned()] };
+        write_direct_record(direct_job_record(
+            &job,
+            &state,
+            "transcript",
+            "normalized words",
+            &stages,
+            Some(&normalization),
+            &store,
+            &models,
+            7,
+            9,
+        ));
+        let take = std::fs::read_dir(&store)
+            .expect("store")
+            .flatten()
+            .next()
+            .expect("the take wrote its record")
+            .path();
+        assert!(take.ends_with("take-0000000000042"), "the job's take stamp names the directory");
+        let meta: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(take.join("meta.json")).unwrap())
+                .expect("meta.json parses");
+        assert_eq!(meta["outcome"], "transcript", "the classified outcome label flows through");
+        assert_eq!(meta["truncated"], true, "the take state's truncation flag flows through");
+        assert_eq!(meta["recognition_error"]["window"], 1);
+        assert_eq!(
+            meta["recognition_error"]["error"], "decode failed",
+            "the take state's recognition error flows into meta"
+        );
+        assert_eq!(meta["duration_ms"], 1500, "the outcome stages' audio flows through");
+        assert_eq!(meta["stages_ms"]["mel"], 11, "the outcome stages' mel timing flows through");
+        assert_eq!(meta["normalizer_ran"], true, "the normalize stage flows through");
+        assert_eq!(meta["normalization"]["chunks"], 3, "the join's normalization summary flows");
+        assert_eq!(meta["normalization"]["fell_back"], 1);
+        assert_eq!(meta["normalization"]["reasons"], serde_json::json!(["budget"]));
+        assert_eq!(meta["start_lag_ms"], 7, "the worker's start lag flows through");
+        assert_eq!(meta["processing_ms"], 9, "the worker's processing time flows through");
+        assert_eq!(meta["windows"].as_array().expect("windows array").len(), 2);
+        assert_eq!(meta["windows"][1]["start_ms"], 500);
+        assert_eq!(
+            std::fs::read_to_string(take.join("joined.txt")).unwrap(),
+            "early later",
+            "the take state's parts join into joined.txt"
+        );
+        assert_eq!(
+            std::fs::read_to_string(take.join("text.txt")).unwrap(),
+            "normalized words",
+            "the classified outcome text lands in text.txt"
+        );
+        assert_eq!(
+            std::fs::read_to_string(take.join("raw/1.txt")).unwrap(),
+            "later",
+            "the take state's window records land in raw files"
         );
     }
 
