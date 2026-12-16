@@ -1605,13 +1605,8 @@ export class Chat {
    * owes exactly one newest-page read after seeding to catch up what arrived
    * while nothing folded the seat's frames.
    *
-   * Cleared once that read commits: any successful newest-page ask
-   * (`ask(null)` with `more` accepted), a newest snapshot page taken by
-   * `takePage`, an occupant replacement (`replaced`), stop/Chat teardown, and
-   * the hand-off paths that move the debt to `deferredAsk` or `missed` so no
-   * later landing asks a second time (the seed's refused and empty arms,
-   * `evictedReturnRead`'s hidden and refused arms, the status non-open branch, and
-   * the refused-`more` arm's retry).
+   * Cleared once that read commits, or when a path hands the debt on to
+   * `deferredAsk` or `missed`, so no later landing asks a second time.
    */
   private evictedReturn = false;
   /** How many readers draw this conversation, which is when a redraw is waited for. */
@@ -2542,9 +2537,8 @@ export class Chat {
   /**
    * Whether a page ask is on the wire, whichever direction it went.
    *
-   * The column's restore needs to tell a busy ask slot from a failed ask:
-   * `older()` answers false for both, and only the busy one will re-run the
-   * restore effect when its answer lands.
+   * `older()` answers false for a busy slot and a failed ask alike; the
+   * column's restore waits only for the busy one, whose answer re-runs it.
    */
   asking(): boolean {
     return this.inFlight !== null;

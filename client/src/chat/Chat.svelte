@@ -1954,17 +1954,16 @@
     }
     if (turnFor(place.anchor.key) === undefined) {
       // **A row outside the loaded window is not a row the conversation has
-      // lost.** While a read is in flight - an evicted return's newest-page
-      // read, the fresh fill's older one, or the restore's own page - its
-      // landing may carry the row and re-runs this effect, so wait for it
-      // without giving up or charging the restore budget.
+      // lost while a read is in flight**: its landing may carry the row and
+      // re-runs this effect, so wait without giving up or charging the restore
+      // budget.
       if (working?.asking() === true) return;
       if (held.cursor !== null && held.loaded) {
         // **Older pages remain loadable**: ask for the page above and wait for
         // the landing that re-runs this effect. **Only a restore ask spends
-        // the restore's budget**; a refused ask gets another pass while the
-        // budget holds, and the give-up below keeps the place for a later
-        // return because history above the row still exists.
+        // the budget**; a refused ask gets another pass while it holds, and
+        // the give-up below keeps the place while history above the row
+        // remains.
         const spent = restoreStarted !== 0 && Date.now() - restoreStarted >= RESTORE_MS;
         if (!spent) {
           if (loadOlder(MORE_TURNS)) {
