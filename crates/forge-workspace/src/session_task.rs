@@ -276,6 +276,24 @@ impl SessionTask {
                     },
                 });
             }
+            // **The Result's own row precedes its turn-end announcement.**
+            // The transport's held conversation records a turn-end span as
+            // the rows appended so far (`note_turn_end`), so the end frame
+            // arriving first cut the terminating `result` frame out of every
+            // settled delta and started the next turn's span inside the
+            // previous turn. It is emitted here, once; the SdkMessage arm
+            // below skips its own emit for `Message::Result`.
+            if let AgentEvent::SdkMessage {
+                msg: msg @ forge_primitives::Message::Result { .. },
+                ..
+            } = &event
+            {
+                self.emit(SessionUpdate::ChatAppended {
+                    key: self.key.clone(),
+                    msg: msg.clone(),
+                    source: None,
+                });
+            }
             if let Some(ended) = &moved.turn_ended {
                 match ended {
                     MovedTurnEnd::Complete { terminal_reason } => {
@@ -1449,11 +1467,16 @@ impl SessionTask {
                     // same statement.
                     // `None` either way: a frame off the wire is the CLI's
                     // own, and carries no sender.
-                    self.emit(SessionUpdate::ChatAppended {
-                        key: self.key.clone(),
-                        msg,
-                        source: None,
-                    });
+                    //
+                    // **A `Result`'s row was emitted before its turn-end
+                    // announcement above**, so it is not emitted twice here.
+                    if !matches!(&msg, forge_primitives::Message::Result { .. }) {
+                        self.emit(SessionUpdate::ChatAppended {
+                            key: self.key.clone(),
+                            msg,
+                            source: None,
+                        });
+                    }
                 }
             }
             AgentEvent::HookObservation {
@@ -13807,6 +13830,178 @@ mod tests {
             }
         }
         assert_eq!(said, ["cancelled"], "the reader's cancel is its own frame");
+    }
+
+    /// **The turn's rows precede its turn-end announcement.**
+    ///
+    /// The transport's held conversation records the span a turn-end frame
+    /// settles as the rows appended so far, so announcing the end before the
+    /// `Result` row cut the terminating `result` frame out of every settled
+    /// delta and started the next turn's span inside the previous turn. The
+    /// `Result`'s own `ChatAppended` lands first, once, stamped and with no
+    /// sender.
+    #[tokio::test]
+    async fn a_results_row_is_emitted_before_the_turn_complete_it_announces() {
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let key = SessionSlot::from_str_for_test("result-row-before-complete");
+        let (mut task, mut update_rx) = review_task_for(&workspace, &key);
+
+        task.translate_event(AgentEvent::SdkMessage {
+            session_id: "result-row-before-complete".to_owned(),
+            msg: result_message("success", false),
+        });
+
+        let updates: Vec<SessionUpdate> = std::iter::from_fn(|| update_rx.try_recv().ok())
+            .map(|frame| std::sync::Arc::unwrap_or_clone(frame.update))
+            .collect();
+        let mut result_rows = Vec::new();
+        let mut turn_ends = Vec::new();
+        for (index, update) in updates.iter().enumerate() {
+            match update {
+                SessionUpdate::ChatAppended {
+                    key: row_key,
+                    msg:
+                        forge_primitives::Message::Result {
+                            session_id, subtype, is_error, extras, ..
+                        },
+                    source,
+                } => result_rows.push((
+                    index,
+                    row_key.clone(),
+                    session_id.clone(),
+                    subtype.clone(),
+                    *is_error,
+                    *source,
+                    extras.contains_key("timestamp"),
+                )),
+                SessionUpdate::TurnComplete { .. } => turn_ends.push(index),
+                SessionUpdate::TurnCancelled { .. } => {
+                    panic!("an uncancelled Result announces complete: {updates:?}");
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(result_rows.len(), 1, "the Result row is emitted exactly once: {updates:?}");
+        let (row_at, row_key, session_id, subtype, is_error, source, stamped) = &result_rows[0];
+        assert_eq!(row_key, &key, "the row carries the seat's key");
+        assert_eq!(session_id, "thread", "the row is the Result that arrived");
+        assert_eq!(subtype, "success");
+        assert!(!*is_error);
+        assert_eq!(*source, None, "a wire frame carries no sender");
+        assert!(*stamped, "the door stamped the frame it emitted");
+        assert_eq!(turn_ends.len(), 1, "one complete frame: {updates:?}");
+        assert!(*row_at < turn_ends[0], "the Result row lands before TurnComplete: {updates:?}");
+    }
+
+    /// The cancelled `Result`'s row lands before `TurnCancelled` for the
+    /// same reason: the held conversation records the span at the turn-end
+    /// frame, so a cancelled turn's settled delta would miss the frame that
+    /// ended it.
+    #[tokio::test]
+    async fn a_cancelled_results_row_is_emitted_before_the_turn_cancelled_it_announces() {
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let key = SessionSlot::from_str_for_test("result-row-before-cancel");
+        let (mut task, mut update_rx) = review_task_for(&workspace, &key);
+
+        task.domain.lock().pending_cancel = true;
+        task.translate_event(AgentEvent::SdkMessage {
+            session_id: "result-row-before-cancel".to_owned(),
+            msg: result_message("error_during_execution", true),
+        });
+
+        let updates: Vec<SessionUpdate> = std::iter::from_fn(|| update_rx.try_recv().ok())
+            .map(|frame| std::sync::Arc::unwrap_or_clone(frame.update))
+            .collect();
+        let mut result_rows = Vec::new();
+        let mut turn_ends = Vec::new();
+        for (index, update) in updates.iter().enumerate() {
+            match update {
+                SessionUpdate::ChatAppended {
+                    key: row_key,
+                    msg:
+                        forge_primitives::Message::Result {
+                            session_id, subtype, is_error, extras, ..
+                        },
+                    source,
+                } => result_rows.push((
+                    index,
+                    row_key.clone(),
+                    session_id.clone(),
+                    subtype.clone(),
+                    *is_error,
+                    *source,
+                    extras.contains_key("timestamp"),
+                )),
+                SessionUpdate::TurnCancelled { .. } => turn_ends.push(index),
+                SessionUpdate::TurnComplete { .. } => {
+                    panic!("a cancelled Result announces TurnCancelled: {updates:?}");
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(
+            result_rows.len(),
+            1,
+            "the cancelled Result row is emitted exactly once: {updates:?}",
+        );
+        let (row_at, row_key, session_id, subtype, is_error, source, stamped) = &result_rows[0];
+        assert_eq!(row_key, &key, "the row carries the seat's key");
+        assert_eq!(session_id, "thread", "the row is the cancelled Result that arrived");
+        assert_eq!(subtype, "error_during_execution");
+        assert!(*is_error);
+        assert_eq!(*source, None, "a wire frame carries no sender");
+        assert!(*stamped, "the door stamped the frame it emitted");
+        assert_eq!(turn_ends.len(), 1, "one cancelled frame: {updates:?}");
+        assert!(*row_at < turn_ends[0], "the Result row lands before TurnCancelled: {updates:?}");
+    }
+
+    /// A failed `Result` that the reader did not cancel is still a `Result`
+    /// shape: its row lands before `TurnComplete`, once.
+    #[tokio::test]
+    async fn an_errored_results_row_is_emitted_before_the_turn_complete_it_announces() {
+        let (workspace, _rx) = crate::Workspace::testing_stub();
+        let key = SessionSlot::from_str_for_test("result-row-before-error-end");
+        let (mut task, mut update_rx) = review_task_for(&workspace, &key);
+
+        task.translate_event(AgentEvent::SdkMessage {
+            session_id: "result-row-before-error-end".to_owned(),
+            msg: result_message_with_errors(&["API Error: 400 ...", "request too large"]),
+        });
+
+        let updates: Vec<SessionUpdate> = std::iter::from_fn(|| update_rx.try_recv().ok())
+            .map(|frame| std::sync::Arc::unwrap_or_clone(frame.update))
+            .collect();
+        let row_at = updates
+            .iter()
+            .position(|update| {
+                matches!(
+                    update,
+                    SessionUpdate::ChatAppended {
+                        msg: forge_primitives::Message::Result { is_error: true, .. },
+                        source: None,
+                        ..
+                    }
+                )
+            })
+            .unwrap_or_else(|| panic!("the failed Result row is emitted: {updates:?}"));
+        let result_rows = updates
+            .iter()
+            .filter(|update| {
+                matches!(
+                    update,
+                    SessionUpdate::ChatAppended {
+                        msg: forge_primitives::Message::Result { .. },
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(result_rows, 1, "the failed Result row is emitted exactly once: {updates:?}");
+        let end_at = updates
+            .iter()
+            .position(|update| matches!(update, SessionUpdate::TurnComplete { .. }))
+            .unwrap_or_else(|| panic!("the turn-complete frame is emitted: {updates:?}"));
+        assert!(row_at < end_at, "the failed Result row lands before TurnComplete: {updates:?}");
     }
 
     /// A cancelled turn reaches the same `Message::Result` arm - the CLI

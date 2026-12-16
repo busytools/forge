@@ -495,10 +495,40 @@ pub mod wire;
 /// shape change moves the number. `baselines/socket/51/` is the record a v51
 /// server emits.
 ///
+/// **v52 pushes a turn's settled rows as a delta.** A `TurnComplete` or
+/// `TurnCancelled` update to a session subscriber is followed by
+/// `ServerMessage::SettledTurns { slot, turns, seq, reread }` when that turn
+/// end settled at least one rendered turn from a current held conversation,
+/// carrying the rows added since the previous turn end; a turn end with
+/// nothing new, a stale epoch, an unsubscribed seat or a turn-end frame with
+/// no seat sequence number sends no delta. `seq` is the seat sequence number
+/// of the turn-end update the frame follows, and `reread` is `false` on a
+/// delta. `reread: true` with `turns` empty is the explicit re-read cue that
+/// is the exception: the server could not build the turn end's settled rows
+/// for a subscribed seat whose turn-end frame carried `seq` (it holds no
+/// current conversation for the seat, the rows added since the previous turn
+/// end were lost, the occupant moved, or the build failed, timed out or
+/// panicked); an occupant move met when catch-up fails is treated as a stale
+/// epoch and sends no cue. The client answers it with exactly one newest-page
+/// `more` (rule 32's data-loss clause). The delta replaces
+/// the newest-page pull (`more` with no cursor) a client used to make on
+/// every turn end; `more` remains for history paging and the newest-page
+/// reads that recover or repair the column: the reconnect's missed read, a
+/// deferred ask for a hidden seat, a snapshot that carried no page or a
+/// refused subscribe or a seatless refusal's ask, a trim or cut re-fetch, a
+/// refused page's retry, and a drawn-seat occupant swap's page ask. A
+/// subscribe snapshot may cross before a frame for the same turn end, and
+/// clients must not wait for one. A v51 client ignores the new frame and
+/// still pulls its page (the desktop client ignores the unknown frame - the
+/// shell forwards it and the page's receive returns on an unknown kind - and
+/// the web transport logs it as an unknown frame and draws nothing); a v52
+/// client reading a v51 server simply shows the live frames without a
+/// settle. `baselines/socket/52/` is the record a v52 server emits.
+///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 51;
+pub const PROTOCOL_VERSION: u32 = 52;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long
@@ -1032,6 +1062,7 @@ fn fold_one_frame<'a>(state: &TransportState, frame: &'a SeatUpdate) -> Option<&
     #[cfg(any(test, feature = "testing"))]
     panic_if_armed(frame);
     let seq = frame.seq;
+    let epoch = frame.epoch;
     let update = &frame.update;
     // **A frame an encode has already folded into the copy is not folded
     // again** - except a sealing one. A seal re-mints from 1, so its number
@@ -1049,24 +1080,28 @@ fn fold_one_frame<'a>(state: &TransportState, frame: &'a SeatUpdate) -> Option<&
         return None;
     }
     crate::live::Live::lock(&state.live).apply(update);
-    state.conversations.apply(update, seq);
     // **The watermark an answer is measured against.** Marked after the
     // apply, and only where there is a copy to take it: a seat nothing has
     // connected on yet holds no frames, so a number marked there would say
     // a copy has something it has not.
     //
-    // **An epoch frame RESETS it instead of marking.** That frame is
-    // numbered on the run it ends and the next run counts from 1 again, so
-    // a watermark left standing would skip the new run's first frames -
-    // exactly the numbers it reuses.
-    if let Some(slot) = update.slot() {
-        if epoch_frame {
-            state.conversations.consumed(slot, 0);
-        } else if let Some(seq) = seq
-            && state.conversations.get(slot).is_some()
-        {
-            state.conversations.consumed(slot, seq);
-        }
+    // **An epoch frame RESETS it instead of marking, before the apply
+    // makes the new epoch visible.** That frame is numbered on the run it
+    // ends and the next run counts from 1 again, so a watermark left
+    // standing would skip the new run's first frames - exactly the numbers
+    // it reuses. Clearing it under the fill lock before `apply_at` moves
+    // the seat's epoch means no catch-up can see the new epoch beside the
+    // previous epoch's watermark.
+    if epoch_frame && let Some(slot) = update.slot() {
+        state.conversations.consumed(slot, 0);
+    }
+    state.conversations.apply_at(update, seq, Some(epoch));
+    if let Some(slot) = update.slot()
+        && !epoch_frame
+        && let Some(seq) = seq
+        && state.conversations.get(slot).is_some()
+    {
+        state.conversations.consumed(slot, seq);
     }
     Some(&frame.update)
 }

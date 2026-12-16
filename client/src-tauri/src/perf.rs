@@ -82,10 +82,13 @@ pub struct ClientPerfRecord {
     /// boundary: a field it does not name is parsed away.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
-    /// Why the page asked for a whole read, on a `subscribe` or `snapshot`:
-    /// `open`, `read`, `refresh`, `reread`, `resubscribe`, or `shell` for a
-    /// read the shell asked on its own. A `snapshot` with no page ask
-    /// outstanding reads `unsolicited`.
+    /// Why the page asked for a whole read or what pushed the frame, on a
+    /// `subscribe` or `snapshot`: `open`, `read`, `refresh`, `reread`,
+    /// `resubscribe`, `shell` for a read the shell asked on its own, `more`
+    /// for a `page` frame - a conversation's history answer, which the
+    /// server builds only for a `more` ask - or `settled` for a
+    /// `settled_turns` delta, a turn end's pushed rows that spend no ask. A
+    /// `snapshot` with no page ask outstanding reads `unsolicited`.
     ///
     /// **This is the field that answers "who asked"** (row aa9ff6bf): a
     /// window that parsed 71 whole seat records in 70 minutes could say how
@@ -98,7 +101,8 @@ pub struct ClientPerfRecord {
     pub via: Option<String>,
     /// The framed message's own kind, on a `snapshot` record: `snapshot` for a
     /// whole record, `page` for a bounded history page (a `more` answer),
-    /// `patch` for a seat patch.
+    /// `patch` for a seat patch, `settled_turns` for a turn end's pushed
+    /// rows.
     ///
     /// **Every framed message with a subject used to read `snapshot`**, which
     /// made a trimmed seat's ~1 MB page re-fetch indistinguishable from a
