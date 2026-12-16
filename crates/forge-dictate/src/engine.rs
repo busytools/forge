@@ -4718,6 +4718,69 @@ mod tests_window_outcomes {
         );
     }
 
+    /// A nested split on the right child keeps the parent split as its
+    /// start, the parent end as its end, depth one, and a take-relative
+    /// split position.
+    #[test]
+    fn a_nested_right_child_split_keeps_the_parent_bounds() {
+        let pcm = vec![0.5; 48 * SAMPLE_RATE as usize];
+        let place = LoopPlace {
+            take: Some(11),
+            window: 2,
+            window_start_ms: 10_000,
+            piece_start_ms: 10_000,
+            piece_end_ms: 58_000,
+            depth: 0,
+        };
+        let mut calls = 0;
+        let mut run = |_: &[f32]| {
+            calls += 1;
+            let text = match calls {
+                1 | 3 => loop_text(),
+                2 => "left.".to_owned(),
+                4 => "right left.".to_owned(),
+                _ => "right right.".to_owned(),
+            };
+            Ok(words(&text))
+        };
+        let (outcome, events) = capture(|| {
+            let cancel = CancelToken::new();
+            let mut stages = Stages::default();
+            transcribe_piece(&pcm, &mut run, &cancel, &mut stages, place)
+        });
+        assert_eq!(outcome, PieceOutcome::Complete("left. right left. right right.".to_owned()));
+        assert_eq!(calls, 5, "top, clean left, looping right, and its two clean children");
+        let splits: Vec<_> = loop_warnings(&events)
+            .into_iter()
+            .filter(|fields| field(fields, "action") == Some("split"))
+            .collect();
+        assert_eq!(splits.len(), 2, "the top split and the nested right split both warn");
+        let top = splits[0];
+        assert_eq!(field(top, "take"), Some("11"));
+        assert_eq!(field(top, "window"), Some("2"));
+        assert_eq!(field(top, "window_start_ms"), Some("10000"));
+        assert_eq!(field(top, "piece_start_ms"), Some("10000"));
+        assert_eq!(field(top, "piece_end_ms"), Some("58000"));
+        assert_eq!(field(top, "depth"), Some("0"));
+        assert_eq!(field(top, "split_ms"), Some("34000"));
+        let nested = splits[1];
+        assert_eq!(field(nested, "take"), Some("11"));
+        assert_eq!(field(nested, "window"), Some("2"));
+        assert_eq!(field(nested, "window_start_ms"), Some("10000"));
+        assert_eq!(
+            field(nested, "piece_start_ms"),
+            Some("34000"),
+            "the right child starts at the parent split"
+        );
+        assert_eq!(
+            field(nested, "piece_end_ms"),
+            Some("58000"),
+            "the right child ends at the parent piece end"
+        );
+        assert_eq!(field(nested, "depth"), Some("1"));
+        assert_eq!(field(nested, "split_ms"), Some("46000"), "the nested split is take-relative");
+    }
+
     /// A job placed mid-take keeps its window indices and start offsets
     /// take-relative: warnings name windows 3 and 4 from a base of 3,
     /// their starts are 30 s plus each window offset, and the
