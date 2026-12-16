@@ -297,6 +297,10 @@ mod tests {
         )
     }
 
+    fn distinct_words(count: usize) -> String {
+        (0..count).map(|index| format!("w{index}")).collect::<Vec<_>>().join(" ")
+    }
+
     #[test]
     fn a_looped_sentence_collapses_to_one_copy_and_drops_a_partial_tail() {
         let collapsed = collapse_loops(&looped_sentence()).expect("a loop must be detected");
@@ -338,6 +342,52 @@ mod tests {
             collapse_loops(&text).expect("three copies of eight words must be detected");
         assert_eq!(collapsed.text, block);
         assert_eq!((collapsed.block_words, collapsed.copies), (8, 3));
+    }
+
+    #[test]
+    fn repetitions_below_the_bar_are_not_loops() {
+        let block12 = distinct_words(12);
+        assert_eq!(
+            collapse_loops(&format!("{block12} {block12}")),
+            None,
+            "two copies of a twelve-word block are under the three-copy bar"
+        );
+        let block7 = distinct_words(7);
+        assert_eq!(
+            collapse_loops(&format!("{block7} {block7} {block7}")),
+            None,
+            "three copies of a seven-word block span only twenty-one words"
+        );
+        assert_eq!(
+            collapse_loops(&["alpha beta"; 7].join(" ")),
+            None,
+            "seven two-word copies are one short of the short-block bar"
+        );
+    }
+
+    #[test]
+    fn a_two_word_block_eight_times_is_a_loop() {
+        let text = ["alpha beta"; 8].join(" ");
+        let collapsed = collapse_loops(&text).expect("eight two-word copies must be detected");
+        assert_eq!(collapsed.text, "alpha beta");
+        assert_eq!((collapsed.block_words, collapsed.copies), (2, 8));
+    }
+
+    #[test]
+    fn a_three_word_partial_of_an_eight_word_block_is_kept() {
+        let block = "alpha beta gamma delta epsilon zeta eta theta.";
+        let text = format!("{} alpha beta gamma", [block; 4].join(" "));
+        let collapsed = collapse_loops(&text).expect("the four copies are a loop");
+        assert_eq!(collapsed.text, format!("{block} alpha beta gamma"));
+    }
+
+    #[test]
+    fn a_four_word_block_six_times_keeps_a_three_word_partial() {
+        let block = "one two three four.";
+        let text = format!("{} one two three", [block; 6].join(" "));
+        let collapsed = collapse_loops(&text).expect("six copies of a four-word block are a loop");
+        assert_eq!(collapsed.text, format!("{block} one two three"));
+        assert_eq!((collapsed.block_words, collapsed.copies), (4, 6));
     }
 
     #[test]
