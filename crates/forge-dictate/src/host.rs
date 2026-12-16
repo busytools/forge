@@ -2153,6 +2153,7 @@ mod dictate_lifecycle_tests {
             stages: crate::Stages::default(),
             truncated: false,
             normalization: None,
+            recognition_error: None,
         }));
         assert_eq!(
             landed,
@@ -2166,6 +2167,7 @@ mod dictate_lifecycle_tests {
             stages: crate::Stages::default(),
             truncated: false,
             normalization: None,
+            recognition_error: None,
         }));
         assert_eq!(empty, DictateOutcome::Empty, "filler-only input normalises to nothing");
 
