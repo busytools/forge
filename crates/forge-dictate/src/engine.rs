@@ -4626,6 +4626,66 @@ mod tests_window_outcomes {
     }
 
     #[test]
+    fn error_partial_timings_are_ignored_when_only_the_error_ran() {
+        let pcm = short_pcm();
+        let mut run = |_: &[f32]| {
+            Err(transcribe_cpp::Error::OutputRepetition {
+                message: "output began repeating".to_owned(),
+                partial: Some(Box::new(transcribe_cpp::Transcript {
+                    text: "the words so far".to_owned(),
+                    timings: transcribe_cpp::Timings {
+                        mel_ms: 1.0,
+                        encode_ms: 2.0,
+                        decode_ms: 3.0,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })),
+            })
+        };
+        let cancel = CancelToken::new();
+        let mut stages = Stages::default();
+        let outcome = transcribe_piece(&pcm, &mut run, &cancel, &mut stages, place_for(&pcm));
+        assert_eq!(outcome, PieceOutcome::Truncated("the words so far".to_owned()));
+        assert_eq!(stages, Stages::default(), "an error partial's timings never reach Stages");
+    }
+
+    #[test]
+    fn error_partial_timings_are_excluded_from_split_retry_totals() {
+        let pcm = pcm_with_dip(24, 12);
+        let timed =
+            |text: &str, mel_ms: f32, encode_ms: f32, decode_ms: f32| transcribe_cpp::Transcript {
+                text: text.to_owned(),
+                timings: transcribe_cpp::Timings {
+                    mel_ms,
+                    encode_ms,
+                    decode_ms,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+        let mut calls = 0;
+        let mut run = |_: &[f32]| {
+            calls += 1;
+            match calls {
+                1 => Err(transcribe_cpp::Error::OutputRepetition {
+                    message: "output began repeating".to_owned(),
+                    partial: Some(Box::new(timed(&loop_text(), 1.0, 2.0, 3.0))),
+                }),
+                2 => Ok(timed("left.", 4.0, 5.0, 6.0)),
+                _ => Ok(timed("right.", 7.0, 8.0, 9.0)),
+            }
+        };
+        let cancel = CancelToken::new();
+        let mut stages = Stages::default();
+        let outcome = transcribe_piece(&pcm, &mut run, &cancel, &mut stages, place_for(&pcm));
+        assert_eq!(outcome, PieceOutcome::Complete("left. right.".to_owned()));
+        assert!((stages.mel.as_secs_f64() - 0.011).abs() < 1e-6, "mel {:?}", stages.mel);
+        assert!((stages.encode.as_secs_f64() - 0.013).abs() < 1e-6, "encode {:?}", stages.encode);
+        assert!((stages.decode.as_secs_f64() - 0.015).abs() < 1e-6, "decode {:?}", stages.decode);
+    }
+
+    #[test]
     fn a_looped_window_is_retried_split_and_recovered() {
         let pcm = pcm_with_dip(24, 12);
         let mut calls = 0;
