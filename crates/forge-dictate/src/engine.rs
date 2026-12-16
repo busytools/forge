@@ -6454,6 +6454,48 @@ mod tests_window_outcomes {
         );
     }
 
+    /// A cancel observed during the right recovery piece, after the left
+    /// piece came back clean, returns cancelled without another run; an
+    /// aborted right run does the same.
+    #[test]
+    fn a_cancel_during_the_right_piece_after_a_clean_left_returns_cancelled() {
+        let pcm = pcm_with_dip(24, 12);
+        for abort in [false, true] {
+            let cancel = CancelToken::new();
+            let token = cancel.clone();
+            let mut calls = 0;
+            let mut run = |_: &[f32]| {
+                calls += 1;
+                match calls {
+                    1 => Ok(words(&loop_text())),
+                    2 => Ok(words("left.")),
+                    _ if abort => Err(transcribe_cpp::Error::Aborted {
+                        message: "aborted".to_owned(),
+                        partial: None,
+                    }),
+                    _ => {
+                        token.cancel();
+                        Ok(words("right."))
+                    }
+                }
+            };
+            let (outcome, events) = capture(|| {
+                let mut stages = Stages::default();
+                transcribe_piece(&pcm, &mut run, &cancel, &mut stages, place_for(&pcm))
+            });
+            assert_eq!(outcome, PieceOutcome::Cancelled, "abort={abort}");
+            assert_eq!(calls, 3, "abort={abort}: the right piece ran once and nothing ran after");
+            let warnings = loop_warnings(&events);
+            assert_eq!(
+                warnings.len(),
+                1,
+                "abort={abort}: only the top split warning precedes the cancel"
+            );
+            assert_eq!(field(warnings[0], "action"), Some("split"));
+            assert_eq!(window_action(outcome, false), WindowAction::Cancelled);
+        }
+    }
+
     /// A cancel already observed when recovery is entered stops before the
     /// unsplittable collapse or split warning is logged or any run starts.
     #[test]
