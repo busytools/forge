@@ -831,4 +831,28 @@ mod tests {
         assert_eq!(collapsed.text, format!("{block} one two three"));
         assert_eq!((collapsed.block_words, collapsed.copies), (6, 4));
     }
+
+    #[test]
+    fn sentence_end_skips_trailing_quotes_and_brackets() {
+        assert!(ends_sentence("\"done.\""));
+        assert!(ends_sentence("(done.)"));
+        assert!(ends_sentence("'done.'"));
+        assert!(ends_sentence("[done.]"));
+        assert!(ends_sentence("done."));
+        assert!(!ends_sentence("\"done\""));
+        assert!(!ends_sentence("(done)"));
+    }
+
+    #[test]
+    fn a_cjk_loop_after_a_period_anchors_at_the_following_phase() {
+        let repeated = "前置き。これはテストです。".repeat(4);
+        let collapsed = collapse_loops(&repeated).expect("the repeated text must be detected");
+        assert_eq!(collapsed.text, "前置き。これはテストです。");
+        assert_eq!((collapsed.block_words, collapsed.copies), (13, 4));
+
+        let prefixed = format!("前置き。{}", "これはテストです。".repeat(4));
+        let collapsed = collapse_loops(&prefixed).expect("the prefixed loop must be detected");
+        assert_eq!(collapsed.text, "前置き。これはテストです。");
+        assert_eq!((collapsed.block_words, collapsed.copies), (9, 4));
+    }
 }
