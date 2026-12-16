@@ -4154,6 +4154,33 @@ mod tests_window_outcomes {
         assert_eq!(field(warnings[0], "action"), Some("collapse"));
     }
 
+    /// A budget-truncated output keeps its partial unchanged and is not
+    /// retried split, even when the window is long enough to split.
+    #[test]
+    fn an_output_truncated_partial_is_kept_unchanged_without_a_split_retry() {
+        let pcm = pcm_with_dip(24, 12);
+        let mut calls = 0;
+        let mut run = |_: &[f32]| {
+            calls += 1;
+            Err(transcribe_cpp::Error::OutputTruncated {
+                message: "output budget exhausted".to_owned(),
+                partial: Some(Box::new(words("budget partial"))),
+            })
+        };
+        let outcome = piece_on(&pcm, &mut run);
+        assert_eq!(
+            outcome,
+            PieceOutcome::Truncated("budget partial".to_owned()),
+            "a budget-truncated partial keeps its text"
+        );
+        assert_eq!(calls, 1, "a budget-truncated partial is not retried split");
+        assert_eq!(
+            window_action(outcome, false),
+            WindowAction::Truncated("budget partial".to_owned()),
+            "the take is marked truncated"
+        );
+    }
+
     /// Every repetition warning carries the take-relative place, so a log
     /// reader locates the audio without any of its words.
     #[test]
