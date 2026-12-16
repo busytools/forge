@@ -855,4 +855,17 @@ mod tests {
         assert_eq!(collapsed.text, "前置き。これはテストです。");
         assert_eq!((collapsed.block_words, collapsed.copies), (9, 4));
     }
+
+    #[test]
+    fn chinese_and_hangul_loops_collapse_per_character() {
+        let chinese = "我们今天去公园。".repeat(5);
+        let collapsed = collapse_loops(&chinese).expect("the Chinese loop must be detected");
+        assert_eq!(collapsed.text, "我们今天去公园。");
+        assert_eq!((collapsed.block_words, collapsed.copies), (8, 5));
+
+        let hangul = "안녕하세요.".repeat(5);
+        let collapsed = collapse_loops(&hangul).expect("the Hangul loop must be detected");
+        assert_eq!(collapsed.text, "안녕하세요.");
+        assert_eq!((collapsed.block_words, collapsed.copies), (6, 5));
+    }
 }
