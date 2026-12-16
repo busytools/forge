@@ -10,7 +10,7 @@ import { echoes } from './echoes.svelte';
 import { git } from './git.svelte';
 import { freeze } from './testing/frozen';
 import { subjectKey } from '../protocol';
-import type { ClientMessage, ServerMessage, SessionUpdate } from '../protocol';
+import type { ClientMessage, ServerMessage, SessionUpdate, Subject } from '../protocol';
 import type { Connection } from '../socket';
 import { Stores, type Store } from '../stores';
 import type { SessionSlot } from '../wire/types';
@@ -128,10 +128,17 @@ function stub() {
    */
   const seeded = new Map<string, Store>();
   const unsubscribed: unknown[] = [];
+  const released: unknown[] = [];
   const connection = {
     subscribe: () => ({ state: () => ({ kind: 'loading' }) }),
     unsubscribe: (what: unknown) => {
       unsubscribed.push(what);
+      stores.close(what as Subject);
+    },
+    holds: (what: Subject) => stores.count(what) > 0,
+    release: (what: unknown) => {
+      released.push(what);
+      while (stores.count(what as Subject) > 0) stores.close(what as Subject);
     },
     refresh: () => undefined,
     dispatch: (message: ClientMessage) => {
@@ -159,6 +166,15 @@ function stub() {
     asks,
     dispatched,
     unsubscribed,
+    released,
+    /** How many subscription holds the stub's store map keeps for a seat. */
+    holds(slot: SessionSlot): number {
+      return stores.count({ session: slot });
+    },
+    /** Every subject the stub's store map still holds. */
+    subjects(): Subject[] {
+      return stores.subjects();
+    },
     send(message: ServerMessage): void {
       for (const fn of listeners) fn(message);
       flushSync();
@@ -3249,7 +3265,16 @@ describe('the held conversation working set', () => {
     expect(held.live.has(key0)).toBe(false);
     expect(held.kept.has(key0)).toBe(false);
     expect(held.live.has(key1)).toBe(true);
-    expect(server.unsubscribed).toHaveLength(0);
+    // SeatWalk mounts only the column; no session/live seat owner runs in
+    // this harness, so the stub's store map is where a subscription or record
+    // release would land. The evicted seat's store and subscription hold must
+    // both survive the walk.
+    expect(server.unsubscribed, 'eviction unsubscribes nothing').toHaveLength(0);
+    expect(server.released, 'eviction releases no seat subscription').toHaveLength(0);
+    expect(server.subjects(), 'every visited seat record stays held').toHaveLength(9);
+    for (const slot of seats) {
+      expect(server.holds(slot), 'the visited seat keeps its subscription').toBe(1);
+    }
     expect(
       server.connection.store({ session: seats[0] })?.snapshot(),
       'the evicted seat record stays',
