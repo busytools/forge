@@ -2993,9 +2993,29 @@ mod dictate_lifecycle_tests {
             .iter()
             .find(|fields| field(fields, "event_name") == Some("dictate_take_ended"))
             .expect("the take ended log");
+        let transcribing = events
+            .iter()
+            .find(|fields| field(fields, "event_name") == Some("dictate_take_transcribing"))
+            .expect("the take transcribing log");
+        let failed = events
+            .iter()
+            .find(|fields| field(fields, "event_name") == Some("dictate_failed"))
+            .expect("the take failed log");
         let take = field(started, "take").expect("the started log names the take stamp");
         assert_eq!(field(started, "slot"), Some(slot.as_str()), "the slot still names the seat");
         assert_eq!(field(ended, "take"), Some(take), "the ended log names the same take stamp");
+        assert_eq!(field(ended, "slot"), Some(slot.as_str()), "the ended log names the seat too");
+        assert_eq!(field(transcribing, "slot"), Some(slot.as_str()));
+        assert_eq!(field(transcribing, "take"), Some(take));
+        assert_eq!(field(failed, "slot"), Some(slot.as_str()));
+        assert_eq!(field(failed, "take"), Some(take));
+        // `dictate_submit_failed` and `dictate_answer_task_unjoined` carry
+        // the same `slot` and `take` fields in `run_recording`, but neither
+        // has a weightless failure seam: `Capture::finish_with` fails only
+        // after the take's segmenter is already gone, and the blocking
+        // `Ticket::recv` the answer task runs does not panic on any path the
+        // runner reaches. Both are noted here rather than reached through a
+        // test-only panic seam.
         let take_id: u128 = take.parse().expect("the take stamp is numeric");
         let directory = std::fs::read_dir(&store)
             .expect("the take wrote its diagnostics record")
