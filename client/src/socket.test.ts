@@ -1002,9 +1002,7 @@ describe('the connection', () => {
     expect(() => conn.dispatch({ cancel: { key: ORCHESTRATOR } }, ORCHESTRATOR)).toThrow(
       'the socket is not open',
     );
-    expect(takeJournal(conn, key)).toEqual([
-      { notice: { severity: 'warning', text: NOT_SENT } },
-    ]);
+    expect(takeJournal(conn, key)).toEqual([{ notice: { severity: 'warning', text: NOT_SENT } }]);
   });
 
   it('adds no journal notice for a closed dispatch when the seat has no journal', async () => {
