@@ -905,6 +905,42 @@ mod tests {
     }
 
     #[test]
+    fn a_halfwidth_katakana_loop_with_an_ideographic_full_stop_collapses_per_character() {
+        let halfwidth = "ｱｲｳ｡".repeat(8);
+        let collapsed =
+            collapse_loops(&halfwidth).expect("halfwidth katakana with ｡ must collapse");
+        assert_eq!(collapsed.text, "ｱｲｳ｡");
+        assert_eq!((collapsed.block_words, collapsed.copies), (4, 8));
+    }
+
+    #[test]
+    fn cjk_extension_c_d_e_f_samples_collapse_per_character() {
+        for sample in [
+            "\u{2a700}\u{2a701}\u{2a702}",
+            "\u{2b740}\u{2b741}\u{2b742}",
+            "\u{2b820}\u{2b821}\u{2b822}",
+            "\u{2ceb0}\u{2ceb1}\u{2ceb2}",
+        ] {
+            let collapsed =
+                collapse_loops(&sample.repeat(8)).expect("CJK extension samples must collapse");
+            assert_eq!(collapsed.text, sample);
+            assert_eq!((collapsed.block_words, collapsed.copies), (3, 8));
+        }
+    }
+
+    #[test]
+    fn the_cjk_extension_range_includes_2fa1f_and_excludes_2fa20() {
+        assert!(contains_cjk("\u{2fa1f}"));
+        let top = "\u{2fa1f}\u{2fa1e}\u{2fa1d}".repeat(8);
+        let collapsed = collapse_loops(&top).expect("U+2FA1F is inside the CJK range");
+        assert_eq!(collapsed.text, "\u{2fa1f}\u{2fa1e}\u{2fa1d}");
+        assert_eq!((collapsed.block_words, collapsed.copies), (3, 8));
+
+        assert!(!contains_cjk("\u{2fa20}"));
+        assert_eq!(collapse_loops(&"\u{2fa20}\u{2fa21}\u{2fa22}".repeat(8)), None);
+    }
+
+    #[test]
     fn a_twelve_word_block_keeps_a_five_word_partial_and_drops_a_six_word_partial() {
         let block = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu.";
         let kept = format!("{} alpha beta gamma delta epsilon", [block; 3].join(" "));
