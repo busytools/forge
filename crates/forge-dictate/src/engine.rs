@@ -1575,6 +1575,60 @@ fn keep_job_record(job: &Job, dir: &Path, record: &diagnostics::TakeRecord<'_>) 
     diagnostics::capture_take(dir, take_id, record, &job.cancel);
 }
 
+/// The inputs one direct job's diagnostics record is built from.
+struct DirectJobRecord<'a> {
+    job: &'a Job,
+    dir: &'a Path,
+    models: &'a diagnostics::TakeModels,
+    asr_parts: &'a [String],
+    window_records: &'a [diagnostics::WindowRecord],
+    outcome: &'a str,
+    text: &'a str,
+    stages: &'a Stages,
+    start_lag_ms: u64,
+    processing_ms: u64,
+    truncated: bool,
+    normalization: Option<&'a diagnostics::NormalizationSummary>,
+    recognition_error: Option<(usize, String)>,
+}
+
+/// Build and write one direct job's diagnostics record, carrying the take
+/// state's recognition error into `meta.json`. Pulled out of the worker so
+/// the wiring can be tested without weights.
+fn write_direct_record(input: DirectJobRecord<'_>) {
+    let DirectJobRecord {
+        job,
+        dir,
+        models,
+        asr_parts,
+        window_records,
+        outcome,
+        text,
+        stages,
+        start_lag_ms,
+        processing_ms,
+        truncated,
+        normalization,
+        recognition_error,
+    } = input;
+    let joined = join_window_texts(asr_parts);
+    let record = diagnostics::TakeRecord {
+        audio: &job.pcm,
+        windows: window_records,
+        joined: &joined,
+        text,
+        stages,
+        models,
+        start_lag_ms,
+        processing_ms,
+        truncated,
+        normalization,
+        outcome,
+        recognition_error,
+    };
+    keep_job_record(job, dir, &record);
+}
+
 /// The take's accumulated state across its windows.
 ///
 /// Extracted from the loop so the side effects of each outcome can be
@@ -1863,21 +1917,21 @@ fn worker(
             && job.diagnose
             && !stopping.load(Ordering::Relaxed)
         {
-            let record = diagnostics::TakeRecord {
-                audio: &job.pcm,
-                windows: &window_records,
-                joined: &join_window_texts(&asr_parts),
+            write_direct_record(DirectJobRecord {
+                job: &job,
+                dir,
+                models,
+                asr_parts: &asr_parts,
+                window_records: &window_records,
+                outcome,
                 text: &text,
                 stages: &diag_stages,
-                models,
                 start_lag_ms,
                 processing_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 truncated,
                 normalization: normalization.as_deref(),
-                outcome,
                 recognition_error,
-            };
-            keep_job_record(&job, dir, &record);
+            });
         }
     }
 }
@@ -3931,6 +3985,72 @@ mod tests_engine {
         };
         keep_job_record(&job, &store, &record);
         assert!(no_take_was_stored(&store), "an abandoned direct take writes no record");
+    }
+
+    /// A direct job's diagnostics record carries the take state's
+    /// recognition error into meta.json: the worker record site is
+    /// unreachable without weights, so the record builder is pinned
+    /// directly.
+    #[test]
+    fn a_direct_jobs_recognition_error_reaches_meta() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        let cfg = ConfigBuilder::new().models_dir(dir.path()).normalizer(None).build();
+        let models = diagnostics::TakeModels::from_config(&cfg);
+        let (reply, _answer) = channel();
+        let job = Job {
+            pcm: vec![0.5; 16],
+            start_ms: 0,
+            window_base: 0,
+            resample: Duration::ZERO,
+            audio: Duration::from_millis(1),
+            truncated: true,
+            normalize: Some(NormalizeOptions::default()),
+            prejoined: None,
+            diagnose: true,
+            take_id: Some(42),
+            cancel: CancelToken::new(),
+            reply,
+            queued_at: Instant::now(),
+        };
+        let asr_parts = vec!["early".to_owned()];
+        let windows =
+            vec![diagnostics::WindowRecord { start_ms: 0, end_ms: 1, raw: "early".to_owned() }];
+        let stages = Stages::default();
+        write_direct_record(DirectJobRecord {
+            job: &job,
+            dir: &store,
+            models: &models,
+            asr_parts: &asr_parts,
+            window_records: &windows,
+            outcome: "transcript",
+            text: "early",
+            stages: &stages,
+            start_lag_ms: 0,
+            processing_ms: 0,
+            truncated: true,
+            normalization: None,
+            recognition_error: Some((1, "decode failed".to_owned())),
+        });
+        let take = std::fs::read_dir(&store)
+            .expect("store")
+            .flatten()
+            .next()
+            .expect("the take wrote its record")
+            .path();
+        assert!(
+            take.ends_with("take-0000000000042"),
+            "the record claims the job's take stamp, got {}",
+            take.display()
+        );
+        let meta: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(take.join("meta.json")).unwrap())
+                .expect("meta.json parses");
+        assert_eq!(meta["recognition_error"]["window"], 1, "the failed window index reaches meta");
+        assert_eq!(
+            meta["recognition_error"]["error"], "decode failed",
+            "the recognition error reaches meta"
+        );
     }
 
     /// The worker's own half of the boundary, driven over a prejoined job
