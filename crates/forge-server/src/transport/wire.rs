@@ -199,6 +199,48 @@ pub struct LspCheckWire {
     pub on_path: bool,
 }
 
+/// One project on the home wire.
+///
+/// **The catalog session list does not cross.** The workspace's [`ProjectView`]
+/// carries every transcript on disk for the project (528 rows for one live
+/// project, 189 KB); a home row reads only the instant the project last moved,
+/// so the wire carries the newest catalog session's `last_activity` - the
+/// transcript's last-modified instant the catalog scan records, never a seat's
+/// `AgentWire.last_activity` - and nothing else of the list.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct HomeProjectWire {
+    pub key: forge_workspace::ProjectKey,
+    pub name: String,
+    pub org: String,
+    pub path: std::path::PathBuf,
+    pub display_path: String,
+    pub accounts: Vec<String>,
+    pub fallback_accounts: Vec<String>,
+    pub has_model: bool,
+    pub last_activity: Option<SystemTime>,
+}
+
+impl From<&ProjectView> for HomeProjectWire {
+    fn from(project: &ProjectView) -> Self {
+        Self {
+            key: project.key.clone(),
+            name: project.name.clone(),
+            org: project.org.clone(),
+            path: project.path.clone(),
+            display_path: project.display_path.clone(),
+            accounts: project.accounts.clone(),
+            fallback_accounts: project.fallback_accounts.clone(),
+            has_model: project.has_model,
+            last_activity: project
+                .sessions
+                .iter()
+                .filter_map(|session| session.last_activity)
+                .max(),
+        }
+    }
+}
+
 /// One project row: the project, and the per-row reads the home draws it from.
 ///
 /// The cells beside the project are what the row states, and each is reached
@@ -209,7 +251,7 @@ pub struct LspCheckWire {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct ProjectWire {
-    pub project: ProjectView,
+    pub project: HomeProjectWire,
     /// The branch and the count for the project's own tree.
     ///
     /// **Keyed by the project's ORCHESTRATOR slot, which exists for every declared
@@ -277,8 +319,11 @@ pub struct ProjectArchivedWire {
 /// One project's identity: the key a patch entry places a project by, and all
 /// a board row needs to place it.
 ///
-/// The rest of [`ProjectView`] - its sessions, its accounts, its paths - is
-/// the home's: the board neither hears nor draws it (#2517).
+/// All the remaining fields of [`ProjectView`] - `key`, `path`, `display_path`,
+/// `accounts`, `fallback_accounts`, `has_model`, and the newest catalog
+/// session's `last_activity` in place of the catalog list - cross on the home
+/// wire as [`HomeProjectWire`]; the board neither hears nor draws any of it
+/// (#2517).
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct ProjectIdentity {
@@ -3035,7 +3080,7 @@ async fn home(state: &TransportState, surface: &ViewSurface) -> HomeWire {
             work: state.work.snapshot(&seat, &project.path).await,
             would_bind: roster.would_bind(&project.key),
             chip: roster.chip_for(&project.key),
-            project: project.clone(),
+            project: HomeProjectWire::from(project),
         });
     }
 
@@ -4167,16 +4212,32 @@ pub enum PatchEntry<Id, Record> {
     Removed { id: Id },
 }
 
+/// One home project's moved fields: absent means unchanged, and a present
+/// `null` clears an optional field.
+#[derive(Serialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub struct HomeProjectPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<HomeProjectWire>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work: Option<WorkState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub would_bind: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chip: Option<Option<forge_workspace::SessionChipInfo>>,
+}
+
 /// One home change: only the fields that moved.
 ///
 /// Home's three lists travel by id ([`PatchEntry`]): a project by its org and
-/// name, a seat by its slot, a fleet row by its project name. `unseen` and
-/// the whole fields are replaced when they change.
+/// name, a seat by its slot, a fleet row by its project name. A project travels
+/// as its moved fields ([`HomeProjectPatch`]); `unseen` and the whole fields
+/// are replaced when they change.
 #[derive(Serialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub struct HomePatch {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub projects: Option<Vec<PatchEntry<ProjectIdentity, ProjectWire>>>,
+    pub projects: Option<Vec<PatchEntry<ProjectIdentity, HomeProjectPatch>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agents: Option<Vec<PatchEntry<SessionSlot, AgentWire>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -4514,18 +4575,7 @@ fn home_patch(old: &Value, new: &Value) -> Option<Value> {
     let mut patch = serde_json::Map::new();
     for (key, value) in new {
         let changed = match key.as_str() {
-            "projects" => entry_field(old.get(key), value, |entry| {
-                // **The identity is org and name, not the whole project
-                // view.** A session opening inside `ProjectView.sessions`
-                // moves the view, and keying on it would read one project as
-                // removed and another added - resending the row and moving
-                // it in the list for a change that belongs to the agents.
-                let project = entry.get("project")?;
-                Some(serde_json::json!({
-                    "org": project.get("org")?,
-                    "name": project.get("name")?,
-                }))
-            }),
+            "projects" => project_entries_field(old.get(key), value),
             "agents" => entry_field(old.get(key), value, |entry| entry.get("slot").cloned()),
             "fleet" => entry_field(old.get(key), value, |entry| entry.get("project").cloned()),
             _ => whole_field(old.get(key), value),
@@ -4658,6 +4708,50 @@ fn whole_board_detail(entry: &Value) -> Value {
     )
 }
 
+/// A project entry's identity: its org and name, never the whole view.
+fn project_identity(entry: &Value) -> Option<Value> {
+    let project = entry.get("project")?;
+    Some(serde_json::json!({
+        "org": project.get("org")?,
+        "name": project.get("name")?,
+    }))
+}
+
+/// The projects list: a project the base holds crosses as the fields that
+/// moved, a new project crosses whole, and a vanished one is a removal.
+///
+/// Before this change a whole-entry `set` here sent the whole record, catalog
+/// included, of each project entry that moved, on every flip of the account
+/// pool's cooldown/cooling state (governed by the gateway rotation); a hidden
+/// page stays subscribed and still receives the patches (measured 2026-12-16:
+/// a cooling toggle cost ~233 KB; sustained flip bursts pulled ~118 MB/h).
+fn project_entries_field(old: Option<&Value>, new: &Value) -> Option<Value> {
+    let old = old.and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let new = new.as_array()?;
+    let old_by_id = by_id(old, project_identity);
+    let mut entries = Vec::new();
+    let mut kept = std::collections::HashSet::new();
+    for entry in new {
+        let Some(entry_id) = project_identity(entry) else { continue };
+        let key = id_key(&entry_id);
+        kept.insert(key.clone());
+        let record = match old_by_id.get(&key) {
+            Some((_, held)) => match whole_fields(held, entry) {
+                Some(moved) => moved,
+                None => continue,
+            },
+            None => entry.clone(),
+        };
+        entries.push(serde_json::json!({ "op": "set", "id": entry_id, "record": record }));
+    }
+    for (key, (entry_id, _)) in &old_by_id {
+        if !kept.contains(key) {
+            entries.push(serde_json::json!({ "op": "removed", "id": entry_id }));
+        }
+    }
+    (!entries.is_empty()).then_some(Value::Array(entries))
+}
+
 /// One list field's delta: a `set` for an entry that is new or moved, a
 /// `removed` for an id the new list no longer holds.
 fn entry_field(
@@ -4742,6 +4836,42 @@ mod patches {
     use super::*;
     use forge_workspace::catalogue::DictateModelsSnapshot;
 
+    fn whole_home_project(project: ProjectView) -> HomeProjectWire {
+        let ProjectView {
+            key,
+            name,
+            org,
+            path,
+            display_path,
+            accounts,
+            fallback_accounts,
+            has_model,
+            sessions,
+        } = project;
+        let last_activity = sessions.iter().filter_map(|session| session.last_activity).max();
+        HomeProjectWire {
+            key,
+            name,
+            org,
+            path,
+            display_path,
+            accounts,
+            fallback_accounts,
+            has_model,
+            last_activity,
+        }
+    }
+
+    fn whole_project(record: ProjectWire) -> HomeProjectPatch {
+        let ProjectWire { project, work, would_bind, chip } = record;
+        HomeProjectPatch {
+            project: Some(project),
+            work: Some(work),
+            would_bind: Some(would_bind),
+            chip: Some(chip),
+        }
+    }
+
     fn whole_home(record: HomeWire) -> HomePatch {
         let HomeWire {
             projects,
@@ -4768,7 +4898,7 @@ mod patches {
                             org: row.project.org.clone(),
                             name: row.project.name.clone(),
                         },
-                        record: row,
+                        record: whole_project(row),
                     })
                     .collect(),
             ),
@@ -4935,6 +5065,16 @@ mod patches {
     #[test]
     fn the_home_patch_carries_every_home_field() {
         let _: fn(HomeWire) -> HomePatch = whole_home;
+    }
+
+    #[test]
+    fn the_home_project_patch_carries_every_project_field() {
+        let _: fn(ProjectWire) -> HomeProjectPatch = whole_project;
+    }
+
+    #[test]
+    fn the_home_project_wire_carries_every_project_view_field() {
+        let _: fn(ProjectView) -> HomeProjectWire = whole_home_project;
     }
 
     #[test]
@@ -5438,14 +5578,14 @@ mod patches {
         assert_eq!(patch_projection(&Subject::Dictate, &Value::Null), Value::Null);
     }
 
-    /// **A home project's identity is its org and name.** A session opening
-    /// inside the project's view must not read as one project removed and
-    /// another added.
+    /// A home project's identity is its org and name. A field moving inside the
+    /// project view must not read as one project removed and another added.
     #[test]
-    fn a_home_project_keeps_its_identity_when_a_session_moves_inside_it() {
+    fn a_home_project_keeps_its_identity_when_a_field_moves_inside_it() {
         let old = a_home();
         let mut new = old.clone();
-        new["projects"][0]["project"]["sessions"] = serde_json::json!([{ "label": "w1" }]);
+        new["projects"][0]["project"]["last_activity"] =
+            serde_json::json!({ "secs_since_epoch": 7, "nanos_since_epoch": 0 });
         let patch = patch_for_record(&Subject::Home, &old, &new).expect("a patch");
         let entries = patch["projects"].as_array().expect("the project entries");
         assert_eq!(entries.len(), 1, "one project read as two: {patch}");
@@ -5454,6 +5594,114 @@ mod patches {
             entries[0]["id"],
             serde_json::json!({ "org": "TestOrg", "name": "proj" }),
             "the identity is the org and name pair",
+        );
+        assert_eq!(
+            entries[0]["record"],
+            serde_json::json!({ "project": new["projects"][0]["project"] }),
+            "only the project view that moved crosses",
+        );
+    }
+
+    /// A chip and binding-answer move sends those two fields and nothing else of
+    /// the project entry; a cleared chip crosses as a present null.
+    #[test]
+    fn a_home_project_patch_carries_only_the_fields_that_moved() {
+        let old = a_home();
+        let mut new = old.clone();
+        new["projects"][0]["would_bind"] = serde_json::json!(false);
+        new["projects"][0]["chip"] =
+            serde_json::json!({ "account_name": "Acct", "state": "rate_limited" });
+        let patch = patch_for_record(&Subject::Home, &old, &new).expect("a patch");
+        assert_eq!(
+            patch,
+            serde_json::json!({
+                "projects": [{
+                    "op": "set",
+                    "id": { "org": "TestOrg", "name": "proj" },
+                    "record": {
+                        "would_bind": false,
+                        "chip": { "account_name": "Acct", "state": "rate_limited" },
+                    },
+                }],
+            }),
+            "a project's chip and binding cross alone; the rest of the entry stays home",
+        );
+
+        let mut cleared = new.clone();
+        cleared["projects"][0]["chip"] = serde_json::json!(null);
+        let patch = patch_for_record(&Subject::Home, &new, &cleared).expect("a patch");
+        assert_eq!(
+            patch,
+            serde_json::json!({
+                "projects": [{
+                    "op": "set",
+                    "id": { "org": "TestOrg", "name": "proj" },
+                    "record": { "chip": null },
+                }],
+            }),
+            "a cleared chip is a present null; absent means unchanged",
+        );
+        assert_eq!(
+            patch_for_record(&Subject::Home, &new, &new),
+            None,
+            "an unchanged project sends nothing",
+        );
+    }
+
+    /// A move inside the project's work state sends the whole work object and
+    /// nothing else of the project entry.
+    #[test]
+    fn a_home_project_patch_carries_a_moved_work_field_alone() {
+        let old = a_home();
+        let mut new = old.clone();
+        new["projects"][0]["work"]["branch"] = serde_json::json!("feature");
+        let patch = patch_for_record(&Subject::Home, &old, &new).expect("a patch");
+        assert_eq!(
+            patch,
+            serde_json::json!({
+                "projects": [{
+                    "op": "set",
+                    "id": { "org": "TestOrg", "name": "proj" },
+                    "record": { "work": new["projects"][0]["work"] },
+                }],
+            }),
+            "a moved work field crosses whole, and the rest of the entry stays home",
+        );
+    }
+
+    /// A project the connection's base does not hold crosses whole; one it held
+    /// and no longer sees is a removal.
+    #[test]
+    fn a_home_project_patch_carries_a_new_project_whole_and_names_a_removal() {
+        let old = a_home();
+        let fresh = serde_json::json!({
+            "project": { "org": "TestOrg", "name": "next", "last_activity": null },
+            "work": { "branch": "main", "changed": 0, "gate": "in_repo" },
+            "would_bind": true,
+            "chip": null,
+        });
+        let mut new = old.clone();
+        new["projects"].as_array_mut().expect("projects").push(fresh.clone());
+        let patch = patch_for_record(&Subject::Home, &old, &new).expect("a patch");
+        assert_eq!(
+            patch,
+            serde_json::json!({ "projects": [{
+                "op": "set",
+                "id": { "org": "TestOrg", "name": "next" },
+                "record": fresh,
+            }]}),
+            "a project the connection has never read crosses whole",
+        );
+
+        let mut gone = old.clone();
+        gone["projects"] = serde_json::json!([]);
+        let patch = patch_for_record(&Subject::Home, &old, &gone).expect("a patch");
+        assert_eq!(
+            patch,
+            serde_json::json!({ "projects": [{
+                "op": "removed",
+                "id": { "org": "TestOrg", "name": "proj" },
+            }]}),
         );
     }
 
@@ -7460,6 +7708,120 @@ provider = "anthropic"
             normalise(&mut encoded, &forms);
             std::fs::write(&fixture, serde_json::to_string_pretty(&encoded).expect("render"))
                 .expect("write");
+        }
+    }
+
+    /// The home project carries the newest catalog session's `last_activity`,
+    /// and its wire bytes do not grow with the catalog's row count.
+    #[test]
+    fn a_home_project_takes_the_newest_catalog_activity_and_no_more() {
+        use forge_workspace::SessionView;
+        let base = std::time::UNIX_EPOCH;
+        let at = |secs: u64| Some(base + std::time::Duration::from_secs(secs));
+        let session = |last_activity| {
+            SessionView::new_for_test(
+                forge_primitives::SessionId::new("s".to_owned()),
+                "s",
+                false,
+                last_activity,
+            )
+        };
+        let project = |sessions| {
+            ProjectView::new_for_test(
+                forge_workspace::ProjectKey::new("k".to_owned()),
+                "proj",
+                "/tmp/proj",
+                sessions,
+            )
+        };
+
+        let three = project(vec![session(at(10)), session(at(30)), session(at(20)), session(None)]);
+        let wire = HomeProjectWire::from(&three);
+        assert_eq!(
+            wire.last_activity,
+            at(30),
+            "the newest catalog session wins, not first or last"
+        );
+
+        let none = HomeProjectWire::from(&project(Vec::new()));
+        assert_eq!(none.last_activity, None, "no catalog sessions is no activity");
+
+        let all_none = HomeProjectWire::from(&project(vec![session(None), session(None)]));
+        assert_eq!(
+            all_none.last_activity, None,
+            "a catalog whose sessions all lack activity is no activity"
+        );
+
+        // Same second, different nanos: the later instant sits first in the
+        // list so a secs-only comparator picking the last maximum reads the
+        // earlier one and this assertion fails.
+        let early =
+            base + std::time::Duration::from_secs(30) + std::time::Duration::from_millis(200);
+        let late =
+            base + std::time::Duration::from_secs(30) + std::time::Duration::from_millis(700);
+        let sub_second =
+            HomeProjectWire::from(&project(vec![session(Some(late)), session(Some(early))]));
+        assert_eq!(
+            sub_second.last_activity,
+            Some(late),
+            "the newer sub-second instant wins within one second"
+        );
+
+        // One session at the newest instant and a catalog of 501 sessions (that
+        // one plus 500 older ones) serialize to the same project bytes.
+        let one = HomeProjectWire::from(&project(vec![session(at(30))]));
+        let mut many_sessions = vec![session(at(30))];
+        many_sessions.extend((0..500u64).map(|i| session(at(i % 30))));
+        let many = HomeProjectWire::from(&project(many_sessions));
+        assert_eq!(
+            serde_json::to_value(&one).expect("one"),
+            serde_json::to_value(&many).expect("many"),
+            "the project wire is independent of the catalog's row count",
+        );
+        assert_eq!(
+            serde_json::to_value(&many).expect("many")["last_activity"],
+            serde_json::json!({ "secs_since_epoch": 30, "nanos_since_epoch": 0 }),
+        );
+    }
+
+    /// The home project carries no session catalog: `last_activity` crosses as
+    /// null before any session and as a WireTime pair once one is recorded, and
+    /// no project row carries a `sessions` key.
+    #[tokio::test]
+    async fn a_home_project_carries_only_the_newest_catalog_activity() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        fleet.start("TestOrg", "proj").expect("the project starts");
+        let state = TransportState {
+            surface: fleet.surface(),
+            work: Arc::new(WorkCache::new()),
+            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
+            live: Mutex::new(crate::live::Live::new()),
+            conversation_reads: TransportState::reads_for(fleet.workspace()),
+            uploads: TransportState::no_uploads(),
+            settings: crate::transport::settings_channel(),
+            browser_host: None,
+            heartbeat: Heartbeat::default(),
+        };
+        let empty = encode_subject(&state, &Subject::Home).await.expect("encode");
+        let project = &empty["projects"][0]["project"];
+        assert_eq!(project["last_activity"], serde_json::json!(null), "no catalog is no activity");
+        assert!(
+            project.get("sessions").is_none(),
+            "the home project still carries a catalog: {project}",
+        );
+
+        let slot = SessionSlot::orchestrator("TestOrg", "proj");
+        let cwd = fleet.workspace().cwd_for_session(&slot).expect("the project's directory");
+        fleet.workspace().record_connected_session(&cwd, "first-session", Some("one".to_owned()));
+        let seeded = encode_subject(&state, &Subject::Home).await.expect("encode");
+        let at = &seeded["projects"][0]["project"]["last_activity"];
+        assert!(
+            at.get("secs_since_epoch").is_some() && at.get("nanos_since_epoch").is_some(),
+            "the catalog session's time crosses as a WireTime pair: {at}",
+        );
+        for row in seeded["projects"].as_array().expect("projects") {
+            assert!(row["project"].get("sessions").is_none(), "a catalog crossed: {row}");
         }
     }
 

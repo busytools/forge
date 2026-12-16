@@ -126,7 +126,7 @@ for anything:
 ```json
 {
   "kind": "greeting",
-  "version": 52,
+  "version": 53,
   "forge_version": "1.1.25 · abc1234",
   "forge_version_short": "1.1.25+abc1234",
   "settings": {
@@ -1115,7 +1115,16 @@ answers file-gone. Nothing is parsed out of prose on either side.
   record type's own patch: **an absent field means unchanged**, a present
   `null` clears an optional value, and a list field crosses as `set` or
   `removed` entries addressed by id (`{"op": "set", "id": …, "record": …}`
-  and `{"op": "removed", "id": …}`). `version` is the next number of the
+  and `{"op": "removed", "id": …}`). A home project patch entry's `id` is
+  `{"org": …, "name": …}` (the partial record it carries may state
+  neither; match the held entry by that identity, not the record).
+  **A home `projects` `set` entry's
+  `record` is a partial record of only the fields that moved** (`project`,
+  `work`, `would_bind`, `chip`): merge it over the entry the client already
+  holds rather than replacing the entry with it - an absent key means
+  unchanged, a present `null` clears `chip`, a project the client's list
+  does not hold arrives whole, and the home's `agents` and `fleet` entries
+  still cross whole. `version` is the next number of the
   subject's stream; a client applies it only as exactly one past the version
   its store holds. **A patch that lands before the subject's first answer is
   held with the store and that answer seeds it**; any other number out of
@@ -1161,9 +1170,11 @@ answers file-gone. Nothing is parsed out of prose on either side.
   rows, the settled flag, the listener, a probe failure or the selection
   signal - `at_cap` and `cooling` on each pool row - reaches the page in the
   home's patch as well, because the server re-derives each project row's
-  `would_bind` and chip from it. A card left at `0 ready, probing` looks like
-  a slow probe rather than like a page that stopped listening, which is why
-  the frame carries the state rather than staying a bare wake-up.
+  `would_bind` and chip from it; a project row that moves there crosses only
+  its moved fields, not the entry whole. A card left at `0 ready, probing`
+  looks like a slow probe rather than like a page that stopped listening,
+  which is why the frame carries the state rather than staying a bare
+  wake-up.
 
   **An update is news, not an instruction to read.** The frame still crosses
   whenever the CLI or the core emitted one, but the subscription's own
@@ -1208,7 +1219,8 @@ answers file-gone. Nothing is parsed out of prose on either side.
   `reread: true` with `turns` empty is the explicit cue when the server could
   not build the turn end's settled rows (it holds no current conversation for
   the seat, or the build failed); the client answers it with exactly one
-  newest-page `more` (rule 32's data-loss clause). A subscribe snapshot may
+  newest-page `more` (the whole re-read allowed when the server says the
+  client lost data). A subscribe snapshot may
   cross before the delta for the same turn end; clients must not wait for one.
   The server's own fold of those turns, built as a page's are (same fold,
   pruning, caps and byte budget) and with no cursor: it replaces the
@@ -1340,7 +1352,7 @@ facts a row is drawn from.
 
 | Field                                  | What it is                                                                                                                                                                                                                                                                                                                                                                                                   |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `projects`                             | One row per project: `project` (name, org, path, sessions, `has_model`), `work` (branch, changed, gate) read at the project's own path, `would_bind`, and `chip` - the account the row binds and its state. The board's own detail - rows, schedules and connector sets - is the `board` subject's (#2517). |
+| `projects`                             | One row per project: `project` (name, org, key, path, display_path, accounts, fallback_accounts, `has_model`, `last_activity` - the newest catalog session's last activity, or null), `work` (branch, changed, gate) read at the project's own path, `would_bind`, and `chip` - the account the row binds and its state. The board's own detail - rows, schedules and connector sets - is the `board` subject's (#2517). |
 | `fleet`                                | One glance per project, for the home's own fleet row: how many seats are live against the project's cap, the queue (ready and unowned), the rows waiting on the user, the project's total row count, and the project's own misses by name.                                                                                                                                                                   |
 | `fleet_refused`                        | Why the fleet's task-derived values could not be read, in the server's own words: the durable task table failed to load at boot, so the fleet's counts, waits and misses would read as none over a live board. **Absent, not null, when they were read**, which keeps a healthy snapshot the shape it always had. The rows still ride `fleet` with their seat facts and doors, and their task-derived misses are not derived at all in this state; only what comes from tasks is unknown.                                                                                                                                                          |
 | `agents`                               | Every seat's row: slot, label, lifecycle, whether it has background work, what it is waiting on (the ask's kind, how many wait behind it, and the ask's own sequence), when it was last active, why it failed if it did, `tree` (the seat's own directory, home-shortened, only when the thread runs somewhere other than its project's), and `work` (branch, changed, gate) read at that seat's OWN directory, which for a thread is its worktree and not its project.                                                                                                                             |

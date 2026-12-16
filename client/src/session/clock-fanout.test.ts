@@ -76,7 +76,7 @@ function asleepHome(): HomeWire {
   orchestrator.last_activity = { secs_since_epoch: STAMP, nanos_since_epoch: 0 };
   const project = home.projects[0];
   if (project === undefined) throw new Error('the fixture holds no project');
-  project.project.sessions = [];
+  project.project.last_activity = null;
   return home;
 }
 

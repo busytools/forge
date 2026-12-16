@@ -99,7 +99,7 @@ export const project: ProjectView = {
   accounts: [],
   fallback_accounts: [],
   has_model: true,
-  sessions: [],
+  last_activity: null,
 };
 
 /** The page's action props, each recording what it was handed. */

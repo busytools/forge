@@ -117,7 +117,10 @@ impl Fleet {
     ) -> Result<Self, FixtureError> {
         let forge = config_dir.join("forge");
         std::fs::create_dir_all(&forge)?;
-        std::fs::write(forge.join("forge.toml"), config(config_dir, orgs, server, env, false))?;
+        std::fs::write(
+            forge.join("forge.toml"),
+            config(config_dir, orgs, server, env, false, None),
+        )?;
         Self::open(config_dir)
     }
 
@@ -128,7 +131,26 @@ impl Fleet {
         let dir = tempfile::tempdir()?;
         let forge = dir.path().join("forge");
         std::fs::create_dir_all(&forge)?;
-        std::fs::write(forge.join("forge.toml"), config(dir.path(), orgs, "", &[], true))?;
+        std::fs::write(forge.join("forge.toml"), config(dir.path(), orgs, "", &[], true, None))?;
+        let mut fleet = Self::open(dir.path())?;
+        fleet.owned_dir = Some(dir);
+        Ok(fleet)
+    }
+
+    /// A fleet whose first project in each org declares `model`, so that project's
+    /// row carries a chip and a binding answer the account pool can move while its
+    /// sibling stays unmodelled and unchanged.
+    pub fn new_with_project_model(
+        orgs: &[(&str, &[&str])],
+        model: &str,
+    ) -> Result<Self, FixtureError> {
+        let dir = tempfile::tempdir()?;
+        let forge = dir.path().join("forge");
+        std::fs::create_dir_all(&forge)?;
+        std::fs::write(
+            forge.join("forge.toml"),
+            config(dir.path(), orgs, "", &[], false, Some(model)),
+        )?;
         let mut fleet = Self::open(dir.path())?;
         fleet.owned_dir = Some(dir);
         Ok(fleet)
@@ -615,6 +637,7 @@ fn config(
     server: &str,
     env: &[(&str, &str)],
     tts_enabled: bool,
+    project_model: Option<&str>,
 ) -> String {
     let mut sections: Vec<String> = Vec::new();
     if !server.is_empty() {
@@ -622,12 +645,17 @@ fn config(
     }
     for (org, projects) in orgs {
         sections.push(format!("[[orgs]]\nname = \"{org}\"\naccounts = [\"Acct\"]\n\n"));
-        for project in *projects {
+        for (at, project) in projects.iter().enumerate() {
             let path = config_dir.join(project);
             sections.push(format!(
                 "[[orgs.projects]]\nname = \"{project}\"\npath = \"{}\"\n",
                 path.display()
             ));
+            if at == 0
+                && let Some(model) = project_model
+            {
+                sections.push(format!("model = \"{model}\"\n"));
+            }
             if !env.is_empty() {
                 sections.push("[orgs.projects.env]\n".to_owned());
                 for (key, value) in env {

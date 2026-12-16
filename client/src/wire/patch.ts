@@ -3,9 +3,11 @@
  *
  * The server writes a patch as the fields that moved: **an absent field means
  * unchanged**, a present `null` clears an optional value, and home's and the
- * board's lists cross as `set`/`removed` entries addressed by id. The patch is
- * applied to the bytes the whole read delivered, before any page narrows them,
- * so every narrowing keeps seeing one shape.
+ * board's lists cross as `set`/`removed` entries addressed by id. A home
+ * project's entry carries only the fields of its record that moved, merged
+ * over the entry it patches; the home's `agents` and `fleet` entries still
+ * cross whole. The patch is applied to the bytes the whole read delivered,
+ * before any page narrows them, so every narrowing keeps seeing one shape.
  *
  * **A `null` return means this client cannot read the patch.** The socket
  * holds it as unexpected and asks for one whole read - rule 25: a patch this
@@ -144,6 +146,19 @@ function asRecord(value: unknown, _existing: Bag | null): unknown {
 }
 
 /**
+ * A partial project record is written over the entry it patches.
+ * One level deep: the server sends each nested field (`project`, `work`,
+ * `chip`) whole whenever it moves, never a partial nested object. A `set`
+ * for a project the list does not hold arrives whole and is appended as it
+ * stands. Entries the patch does not name are left untouched by
+ * `applyEntries`; a later patch merges onto this result.
+ */
+function mergeRecord(value: unknown, existing: Bag | null): unknown {
+  if (!isBag(value)) return null;
+  return existing === null ? value : { ...existing, ...value };
+}
+
+/**
  * The home: its three lists travel by id, every other field is replaced whole.
  *
  * Ids are the ones the records themselves carry - a project by its org and
@@ -160,12 +175,13 @@ function homePatch(snapshot: unknown, patch: unknown): unknown {
           next['projects'],
           value,
           // **The identity is org and name**, the pair the server keys a
-          // project entry by. The project view also carries sessions, paths
-          // and accounts, and any of those moving must not make the entry
-          // read as a different project.
+          // project entry by. The project view also carries its catalog
+          // `last_activity` (the newest catalog session's time), paths and
+          // accounts, and any of those moving must not make the entry read as
+          // a different project.
           (row) => projectIdentity(row['project']),
           RECORD_ENTRY,
-          asRecord,
+          mergeRecord,
         );
         if (projects === null) return null;
         next['projects'] = projects;
