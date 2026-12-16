@@ -64,17 +64,18 @@ pub(crate) fn collapse_loops(text: &str) -> Option<Collapse> {
         let span = {
             let words = tokenize(current.as_ref());
             if let Some(span) = find_loop(current.as_ref(), &words, TokenMode::Words) {
-                Some(span)
+                Some((span, TokenMode::Words))
             } else if contains_cjk(current.as_ref()) {
                 let chars = tokenize_chars(current.as_ref());
                 find_loop(current.as_ref(), &chars, TokenMode::Chars)
+                    .map(|span| (span, TokenMode::Chars))
             } else {
                 None
             }
         };
-        let Some(span) = span else { break };
+        let Some((span, mode)) = span else { break };
         evidence = Some((span.block_words, span.copies));
-        current = Cow::Owned(splice(current.as_ref(), &span));
+        current = Cow::Owned(splice(current.as_ref(), &span, mode));
     }
     evidence.map(|(block_words, copies)| Collapse {
         text: current.into_owned(),
@@ -260,12 +261,13 @@ fn is_loop(block_words: usize, copies: usize) -> bool {
         || (block_words <= SHORT_BLOCK_WORDS && copies >= SHORT_BLOCK_COPIES)
 }
 
-fn splice(text: &str, span: &LoopSpan) -> String {
+fn splice(text: &str, span: &LoopSpan, mode: TokenMode) -> String {
     let mut out = String::with_capacity(text.len());
     out.push_str(&text[..span.first_end]);
     let rest = &text[span.drop_end..];
     if !rest.trim().is_empty() {
-        let glue = !out.chars().last().is_some_and(char::is_whitespace)
+        let glue = matches!(mode, TokenMode::Words)
+            && !out.chars().last().is_some_and(char::is_whitespace)
             && !rest.chars().next().is_some_and(char::is_whitespace);
         if glue {
             out.push(' ');
@@ -758,5 +760,24 @@ mod tests {
         let collapsed = collapse_loops(&text).expect("the mixed-script loop must be detected");
         assert_eq!(collapsed.text, "We said Okay. テストです。」");
         assert_eq!((collapsed.block_words, collapsed.copies), (2, 8));
+    }
+
+    #[test]
+    fn a_cjk_collapse_splices_without_inserting_a_space() {
+        let partial = format!("{}テス", "テスト".repeat(8));
+        let collapsed = collapse_loops(&partial).expect("the loop with a partial must be detected");
+        assert_eq!(collapsed.text, "テストテス");
+        assert_eq!((collapsed.block_words, collapsed.copies), (3, 8));
+
+        let mid_text = format!("まえ{}あと", "テスト".repeat(8));
+        let collapsed = collapse_loops(&mid_text).expect("the mid-text loop must be detected");
+        assert_eq!(collapsed.text, "まえテストあと");
+        assert_eq!((collapsed.block_words, collapsed.copies), (3, 8));
+
+        let tail = format!("{}そのあと", "テスト".repeat(8));
+        let collapsed =
+            collapse_loops(&tail).expect("the loop before trailing text must be detected");
+        assert_eq!(collapsed.text, "テストそのあと");
+        assert_eq!((collapsed.block_words, collapsed.copies), (3, 8));
     }
 }
