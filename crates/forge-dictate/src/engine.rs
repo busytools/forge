@@ -4128,6 +4128,32 @@ mod tests_window_outcomes {
         );
     }
 
+    /// A native repetition stop whose partial itself carries a detector loop
+    /// collapses to one copy and marks the take truncated.
+    #[test]
+    fn a_looping_native_repetition_partial_collapses_to_one_copy() {
+        let pcm = short_pcm();
+        let mut calls = 0;
+        let mut run = |_: &[f32]| {
+            calls += 1;
+            Err(repetition(&loop_text()))
+        };
+        let (outcome, events) = capture(|| {
+            let cancel = CancelToken::new();
+            let mut stages = Stages::default();
+            transcribe_piece(&pcm, &mut run, &cancel, &mut stages, place_for(&pcm))
+        });
+        assert_eq!(
+            outcome,
+            PieceOutcome::Truncated("alpha beta gamma delta epsilon zeta eta theta.".to_owned()),
+            "a looping native repetition partial collapses to its first copy"
+        );
+        assert_eq!(calls, 1, "an unsplittable partial is not retried");
+        let warnings = loop_warnings(&events);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(field(warnings[0], "action"), Some("collapse"));
+    }
+
     /// Every repetition warning carries the take-relative place, so a log
     /// reader locates the audio without any of its words.
     #[test]
