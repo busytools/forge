@@ -2590,13 +2590,16 @@ export class Chat {
   }
 
   /**
-   * The seat's page has come on screen, which resumes the DRAW. The state
-   * never waited: every frame folded wherever the seat was, so a return
-   * draws what is already held.
+   * The seat's page has come on screen, which resumes the DRAW. For a held
+   * conversation the state never waited: every frame folded wherever the
+   * seat was, so a return draws what is already held.
    *
-   * **A return reads nothing of its own.** The subscription outlives the
-   * page, so the frames never stopped and what is held is current; the
-   * read a return used to make was the old subscription's compensation.
+   * **A return to a held seat reads nothing of its own.** The subscription
+   * outlives the page, so the frames never stopped and what is held is
+   * current; the read a return used to make was the old subscription's
+   * compensation. A seat evicted from the held set has no Chat until shown
+   * again, and its return starts a fresh Chat that seeds from the store and
+   * asks one newest-page read (`catchUpRead`).
    * A DROP is the one case that lost frames, and `missed` is what records
    * it - the status handler asks on the reconnect, and a return meeting
    * the same in-flight ask holds its want. An ask deferred while the seat
@@ -3168,14 +3171,17 @@ export class Chat {
         }
         return;
       case 'update':
-        // **Every frame folds, whatever the seat is doing** (the maintainer,
-        // 2026-10-09): the state is lossless for every seat, and whether a
-        // seat is shown gates only what is DRAWN - the column hands a left
-        // seat's value to `kept` rather than to the screen. Dropping frames
-        // for an unshown seat made its state the place a conversation was
-        // lost: the frames that crossed while a page was suspended or a
-        // seat was away were gone, and the return's reads could not restore
-        // what the bounded window had itself already dropped.
+        // **Every frame folds for seats whose conversation is held** (the
+        // maintainer, 2026-10-09): the state is lossless for every held seat,
+        // and whether a seat is shown gates only what is DRAWN - the column
+        // hands a left seat's value to `kept` rather than to the screen.
+        // Dropping frames for an unshown seat made its state the place a
+        // conversation was lost: the frames that crossed while a page was
+        // suspended or a seat was away were gone, and the return's reads
+        // could not restore what the bounded window had itself already
+        // dropped. For an evicted seat, transcript rows are restored by its
+        // return's newest-page read, and the live-only frames a page cannot
+        // restore stay in the compacted store tail and replay on the seed.
         this.takeUpdate(message.update);
         return;
       case 'seat_frames':
