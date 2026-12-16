@@ -485,15 +485,19 @@ the row back the moment the pin lets go, and it draws there again.
 **A conversation with a saved place opens at it; everything else opens at
 the latest.** A place is the row the reader held and how far into it they
 were, kept per conversation - the seat plus the claude session id it runs as
-- in memory for the app run. Any page that unmounts the session, such as a
-document, the review, the files or the home, leaves the connection keeping
-the conversation, so the mount that comes back puts the reader on their row;
-switching away to another seat and back does the same for the eight most
-recently shown seats, whose folded conversations the connection holds, and so
-does a seat reopened on a new connection. A seat shown again after falling
-outside those eight keeps its subscription and record current but opens its
-newest page with one read; its saved place is kept and restored once the
-pages carrying its row land. A new connection's first
+- in memory for the app run. An unmount return (a document, the review, the
+files or the home) or a switch away to another seat and back puts the reader
+on their row while the seat is one of the eight most recently shown seats,
+whose folded conversations the connection holds; a seat opened again on another
+connection does the same. A seat shown again after its folded conversation was
+released (outside those eight) keeps its subscription and narrow record
+current (header, strip, file index, diff), seeds its conversation from the
+newest page its record holds, and asks one newest-page read to catch up what
+arrived while it was not folding (a show can ask the seed's own fill page
+before that read where the seed carries a running turn and older history). It
+may show rows a moment later than a held seat, and scrolling pages the history
+above. Its saved place is kept while older pages remain loadable and restored
+once the pages carrying its row land. A new connection's first
 page holds the newest turns, so it can start below the reader's row; the
 restore asks for the pages above it until the list reaches the row, and a
 page that never carries it inside the restore's budget of about a second
@@ -574,8 +578,9 @@ a prompt turn and a continuation below it. Merging a turn's pieces into one
 row is owed on this page, and until it lands the seam is stated rather than
 hidden. The connection holds the folded conversations of the eight
 most recently shown seats; a seat beyond that keeps its subscription and
-record current but its conversation is released, so a show of it opens the
-newest page with one read and scrolling pages the history above. A long walk
+narrow record current but its conversation is released, so a show of it seeds
+from the newest page its record holds and asks one newest-page read, possibly
+after a seed fill page, and scrolling pages the history above. A long walk
 can still hold more than 8 MiB, and when the reader comes back to the latest,
 the oldest pages are dropped until the held set fits 8 MiB; a seat the reader
 has left whose conversation is still held settles on each page that lands
