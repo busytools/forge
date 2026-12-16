@@ -31,4 +31,4 @@ pub use keys::Key;
 pub use osc::{Mark, Marks, Osc133};
 pub use screen::{Cursor, ReadResult, Screen};
 pub use state::{Exit, Source, State};
-pub use terminal::{Error, OutputChunk, SudoClearError, Terminal, TerminalConfig};
+pub use terminal::{Error, OutputChunk, Terminal, TerminalConfig};
