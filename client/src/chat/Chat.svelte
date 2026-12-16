@@ -705,17 +705,16 @@
     readCallOutput(outputs, connection, slot, callId, final);
   }
   /**
-   * Every visited seat's conversation, held for the eight most recently shown
-   * seats.
+   * The eight most recently shown seats' conversations, held across page
+   * mounts.
    *
    * **Module state, not the column's** (`chat/conversations.ts`): the column
    * unmounts when the reader leaves the session page, and a Home round trip
-   * must not lose what the frames kept current - the seat's subscription
-   * outlives the page, so no snapshot comes back to seed a fresh one.
-   *
-   * A seat beyond the held set keeps its subscription and record current
-   * (`trackShown` releases its conversation), so a return seeds from the store
-   * and catches up with one newest-page read.
+   * must not lose what the frames kept current for a held seat - the seat's
+   * subscription outlives the page, so no snapshot comes back to seed a fresh
+   * one. An evicted seat returns through the fresh-Chat seed and catch-up
+   * path below: `trackShown` releases its conversation, so a return seeds from
+   * the store and catches up with one newest-page read.
    *
    * **Nothing draws from either map, and every read of them is untracked**: the
    * seat on screen is `held` above, and a tracked read here would make the
@@ -1611,7 +1610,8 @@
     });
     // The placement belonged to the conversation that is going, and the two
     // clauses are the two ways one goes. `fresh` is a conversation this run
-    // opened: a seat's first visit, or a seat re-opened on another connection.
+    // opened: a seat's first visit, a seat re-opened on another connection, or
+    // a seat returned to after its conversation was evicted from the held set.
     // The seat compare is a kept conversation - one this column still holds
     // from an earlier visit - coming back on screen with a placement measured
     // on the seat the reader just left, which left standing would be another
@@ -1635,8 +1635,9 @@
     // coalesced publish is indistinguishable from an ordinary one, and it
     // relies on the mount clear alone.
     // **The same predicate is what a conversation OPEN is** (#2374): a first
-    // visit, a seat reopened on another connection, or a kept seat coming
-    // back on screen. Every way into a seat - a click, a deep link, a reload,
+    // visit, a seat reopened on another connection, a kept seat coming back on
+    // screen, or a seat returning after its conversation was evicted from the
+    // held set. Every way into a seat - a click, a deep link, a reload,
     // a reconnect, a palette move - passes through this effect, so the perf
     // log's open is marked from here rather than from a route change: a route
     // change alone is no conversation, and a board route must write nothing.
@@ -1736,13 +1737,13 @@
         // **A fresh open and a place the conversation has outlived land at the
         // latest**, so the reader is at the foot before the first pin rather
         // than an arrival moving them to one. **And so is the follow**: a
-        // seat's conversation is kept, and its follow flag was kept with it -
-        // so an entry that did not take a place must re-arm it. A place the
-        // conversation has outlived is dropped: its row is gone, and a later
-        // entry must not reopen it. The window is settled by the follow
-        // effect below, which runs on the arriving conversation's own publish
-        // - this call would hand the outgoing seat's row key to the incoming
-        // chat's trim.
+        // held conversation's follow flag was kept with it, and a rebuilt
+        // conversation starts fresh, so an entry that did not take a place
+        // must re-arm it. A place the conversation has outlived is dropped:
+        // its row is gone, and a later entry must not reopen it. The window
+        // is settled by the follow effect below, which runs on the arriving
+        // conversation's own publish - this call would hand the outgoing
+        // seat's row key to the incoming chat's trim.
         footHeld = true;
         working?.following(true);
         if (place !== null) places.forget(which);
