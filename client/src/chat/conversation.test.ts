@@ -11679,8 +11679,8 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 });
 
-describe('a conversation reopened after eviction', () => {
-  it('a reopened conversation asks one newest page after seeding', () => {
+describe('a conversation returned after eviction', () => {
+  it('a conversation returned after eviction asks one newest page after seeding', () => {
     const server = fakeConnection(
       seededStore({
         header: { session_id: 's' },
@@ -11697,7 +11697,7 @@ describe('a conversation reopened after eviction', () => {
     });
     server.send(page([turn('t2', 'fresh')], null));
     expect(words(chat), 'the seed is kept').toContain('old');
-    expect(words(chat), 'and the catch-up merges on top').toContain('fresh');
+    expect(words(chat), 'and the newest-page read merges on top').toContain('fresh');
     stop();
   });
 
@@ -11746,11 +11746,11 @@ describe('a conversation reopened after eviction', () => {
     expect(closed.more(), 'a closed socket takes no seed ask').toHaveLength(0);
     closed.allowAsks();
     closed.send(page([turn('t2', 'fresh')], null));
-    expect(newestReads(closed), 'the failed seed ask leaves no catch-up owed').toBe(0);
+    expect(newestReads(closed), 'the failed seed ask leaves no newest-page read owed').toBe(0);
     stopFailed();
   });
 
-  it('a refused store on a reopened return asks one recovery page', () => {
+  it('a refused store on an evicted return asks one recovery page', () => {
     const server = fakeConnection(seededStore(null, 'refused'));
     const chat = new Chat(server.connection, ORCHESTRATOR, true);
     const stop = chat.start();
@@ -11771,11 +11771,11 @@ describe('a conversation reopened after eviction', () => {
     expect(closed.more(), 'a closed socket takes no recovery ask').toHaveLength(0);
     closed.allowAsks();
     closed.send(page([turn('t1', 'recovered')], null));
-    expect(newestReads(closed), 'the failed recovery ask leaves no catch-up owed').toBe(0);
+    expect(newestReads(closed), 'the failed recovery ask leaves no newest-page read owed').toBe(0);
     stopFailed();
   });
 
-  it('a reopened seed defers its catch-up behind a fresh-fill ask', () => {
+  it('an evicted seed defers its newest-page read behind a fresh-fill ask', () => {
     const server = fakeConnection(
       seededStore({
         header: { session_id: 's' },
@@ -11792,7 +11792,7 @@ describe('a conversation reopened after eviction', () => {
     });
     server.send(page([turn('t0', 'older')], null));
     expect(server.more()).toHaveLength(2);
-    expect(server.more()[1], 'the catch-up follows that landing').toMatchObject({
+    expect(server.more()[1], 'the newest-page read follows that landing').toMatchObject({
       kind: 'more',
       conversation: ORCHESTRATOR,
       before: null,
@@ -11800,7 +11800,7 @@ describe('a conversation reopened after eviction', () => {
     stop();
   });
 
-  it('a catch-up deferred while the seat is hidden waits for its return', () => {
+  it('a newest-page read deferred while the seat is hidden waits for its return', () => {
     const server = fakeConnection(
       seededStore({
         header: { session_id: 's' },
@@ -11819,7 +11819,7 @@ describe('a conversation reopened after eviction', () => {
     });
     chat.showing();
     expect(server.more()).toHaveLength(2);
-    expect(server.more()[1], 'the return spends the deferred catch-up').toMatchObject({
+    expect(server.more()[1], 'the return spends the deferred newest-page read').toMatchObject({
       kind: 'more',
       conversation: ORCHESTRATOR,
       before: null,
@@ -11827,7 +11827,7 @@ describe('a conversation reopened after eviction', () => {
     stop();
   });
 
-  it('a refused socket leaves the catch-up to the reconnect', () => {
+  it('a refused socket leaves the newest-page read to the reconnect', () => {
     const server = fakeConnection(
       seededStore({
         header: { session_id: 's' },
@@ -11849,7 +11849,7 @@ describe('a conversation reopened after eviction', () => {
     stop();
   });
 
-  it('a swap while reopened asks one newest page and does not catch up again', () => {
+  it('a swap on an evicted return asks one newest page and reads it once', () => {
     const server = fakeConnection(
       seededStore({
         header: { session_id: 's' },
@@ -11865,13 +11865,14 @@ describe('a conversation reopened after eviction', () => {
 
     server.send(page([turn('t0', 'older')], null));
     server.send(page([turn('n1', 'fresh')], null));
-    expect(newestReads(server), 'the page answer is the catch-up read, not a cue for another').toBe(
-      1,
-    );
+    expect(
+      newestReads(server),
+      'the page answer is the newest-page read, not a cue for another',
+    ).toBe(1);
     stop();
   });
 
-  it('a newest read committed while the fresh-fill ask holds the slot serves the catch-up once', () => {
+  it('a newest read committed while the fresh-fill ask holds the slot serves the newest-page read once', () => {
     const server = fakeConnection(
       seededStore({
         header: { session_id: 's' },
@@ -11889,11 +11890,11 @@ describe('a conversation reopened after eviction', () => {
     expect(newestReads(server), 'the landing fires the follow-up newest read once').toBe(1);
 
     server.send(page([turn('t2', 'newer')], null));
-    expect(newestReads(server), 'the landing asks no second catch-up read').toBe(1);
+    expect(newestReads(server), 'the landing asks no second newest-page read').toBe(1);
     stop();
   });
 
-  it('a deferred return ask that asks newest while reopened spends the catch-up once', () => {
+  it('a deferred return ask that asks newest on an evicted return spends the newest-page read once', () => {
     const server = fakeConnection(
       seededStore({
         header: { session_id: 's' },
@@ -11936,17 +11937,17 @@ describe('a conversation reopened after eviction', () => {
     stop();
   });
 
-  it('a fresh snapshot carrying the newest page spends the catch-up without a read', () => {
+  it('a fresh snapshot carrying the newest page spends the newest-page read without a read', () => {
     const server = fakeConnection(seededStore(null, 'loading'));
     const chat = new Chat(server.connection, ORCHESTRATOR, true);
     const stop = chat.start();
 
     server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
-    expect(server.more(), 'the record page is the catch-up read').toHaveLength(0);
+    expect(server.more(), 'the record page is the newest-page read').toHaveLength(0);
     stop();
   });
 
-  it('a reconciled catch-up snapshot spends the owed catch-up without a newest read', () => {
+  it('a reconciled catch-up snapshot serves the evicted return without a newest read', () => {
     const server = fakeConnection(
       seededStore({
         header: { session_id: 's' },
@@ -11962,11 +11963,11 @@ describe('a conversation reopened after eviction', () => {
     expect(words(chat), 'the record page is drawn').toContain('fresh');
 
     server.send(page([turn('t3', 'later')], null));
-    expect(newestReads(server), 'the landing asks no catch-up read').toBe(0);
+    expect(newestReads(server), 'the landing asks no newest-page read').toBe(0);
     stop();
   });
 
-  it('a stale snapshot ignored while reopened leaves the owed catch-up to go out once', () => {
+  it('a stale snapshot ignored on an evicted return leaves the owed newest-page read to go out once', () => {
     const server = fakeConnection(
       seededStore({
         header: { session_id: 's' },
@@ -11979,19 +11980,19 @@ describe('a conversation reopened after eviction', () => {
     const chat = new Chat(server.connection, ORCHESTRATOR, true);
     const stop = chat.start();
     expect(server.more(), 'the older fill holds the ask slot').toHaveLength(1);
-    // Drop the older fill so the stale snapshot meets an owed catch-up with no ask in flight.
+    // Drop the older fill so the stale snapshot meets an owed newest-page read with no ask in flight.
     (chat as unknown as { inFlight: string | null }).inFlight = null;
 
     server.send(record([rowAt('tstale', 'stale', '2026-12-16T09:00:00.000Z')], 'c9'));
     expect(words(chat), 'the older snapshot is not taken').not.toContain('stale');
-    expect(newestReads(server), 'the owed catch-up still goes out once').toBe(1);
+    expect(newestReads(server), 'the owed newest-page read still goes out once').toBe(1);
 
     server.send(page([rowAt('t2', 'fresh', '2026-12-16T11:00:00.000Z')], null));
-    expect(newestReads(server), 'the landing asks no second catch-up read').toBe(1);
+    expect(newestReads(server), 'the landing asks no second newest-page read').toBe(1);
     stop();
   });
 
-  it('a socket close while the catch-up is pending spends one newest read on reopen', () => {
+  it('a socket close while the newest-page read is pending spends it once on reopen', () => {
     const server = fakeConnection(
       seededStore({
         header: { session_id: 's' },
@@ -12005,7 +12006,7 @@ describe('a conversation reopened after eviction', () => {
 
     server.reach('closed');
     server.reach('open');
-    expect(newestReads(server), 'the reconnect spends the owed catch-up once').toBe(1);
+    expect(newestReads(server), 'the reconnect spends the owed newest-page read once').toBe(1);
 
     server.send(page([turn('t2', 'fresh')], null));
     expect(newestReads(server), 'the landing asks no second newest page').toBe(1);
@@ -12027,7 +12028,7 @@ describe('a conversation reopened after eviction', () => {
     stopLate();
   });
 
-  it('a refused catch-up read retries once and the landing asks no second newest page', () => {
+  it('a refused newest-page read retries once and the landing asks no second newest page', () => {
     vi.useFakeTimers();
     try {
       const server = fakeConnection(
@@ -12038,7 +12039,7 @@ describe('a conversation reopened after eviction', () => {
       );
       const chat = new Chat(server.connection, ORCHESTRATOR, true);
       const stop = chat.start();
-      expect(newestReads(server), 'the catch-up read is the one ask').toBe(1);
+      expect(newestReads(server), 'the newest-page read is the one ask').toBe(1);
 
       server.refuse('more', 'the read failed', ORCHESTRATOR);
       expect(newestReads(server), 'the refusal asks nothing until its retry beat').toBe(1);
@@ -12054,7 +12055,7 @@ describe('a conversation reopened after eviction', () => {
     }
   });
 
-  it('a refused fill leaves no catch-up owed when a page lands before the retry', () => {
+  it('a refused fill leaves no newest-page read owed when a page lands before the retry', () => {
     vi.useFakeTimers();
     try {
       const server = fakeConnection(
@@ -12066,11 +12067,11 @@ describe('a conversation reopened after eviction', () => {
       const chat = new Chat(server.connection, ORCHESTRATOR, true);
       const stop = chat.start();
       expect(server.more()).toHaveLength(1);
-      expect(newestReads(server), 'the deferred catch-up stays owed').toBe(0);
+      expect(newestReads(server), 'the deferred newest-page read stays owed').toBe(0);
 
       server.refuse('more', 'the read failed', ORCHESTRATOR);
       server.send(page([turn('t0', 'older')], null));
-      expect(newestReads(server), 'the landing does not spend a catch-up read').toBe(0);
+      expect(newestReads(server), 'the landing does not spend a newest-page read').toBe(0);
 
       vi.advanceTimersByTime(2_000);
       expect(newestReads(server), 'the landing answered the refusal so no retry asks').toBe(0);
@@ -12147,11 +12148,11 @@ describe('a seat rebuilt from a store compacted while evicted', () => {
       kind: 'lines',
       lines: ['the answer'],
     });
-    expect(server.more(), 'the reopened catch-up still asks one page').toHaveLength(1);
+    expect(server.more(), 'the evicted return still asks one page').toHaveLength(1);
     stop();
   });
 
-  it('consumes an evicted conversation old answer before the catch-up page lands', () => {
+  it('consumes an evicted conversation old answer before the newest-page read lands', () => {
     const server = fakeConnection(
       seededStore({
         header: { session_id: 's' },
@@ -12165,13 +12166,13 @@ describe('a seat rebuilt from a store compacted while evicted', () => {
     server.send(page([turn('t0', 'from the old ask')], null));
     expect(words(chat), 'the old page was not merged as newest').not.toContain('from the old ask');
 
-    server.send(page([turn('t2', 'the catch-up')], 'c1'));
-    expect(words(chat), 'the catch-up page applies').toContain('the catch-up');
+    server.send(page([turn('t2', 'the return read')], 'c1'));
+    expect(words(chat), 'the newest-page read applies').toContain('the return read');
     expect(words(chat), 'the old page stays out').not.toContain('from the old ask');
     stop();
   });
 
-  it('keeps the catch-up ask in flight when the evicted conversation old ask is refused', () => {
+  it('keeps the newest-page ask in flight when the evicted conversation old ask is refused', () => {
     const server = fakeConnection(
       seededStore({
         header: { session_id: 's' },
@@ -12184,10 +12185,10 @@ describe('a seat rebuilt from a store compacted while evicted', () => {
 
     server.refuse('more', 'the conversation is gone', ORCHESTRATOR);
     expect(get(chat.value).refused, 'the crossing refusal did not land on the new ask').toBeNull();
-    expect(chat.refresh(), 'the catch-up ask still holds the slot').toBe(false);
+    expect(chat.refresh(), 'the newest-page ask still holds the slot').toBe(false);
 
-    server.send(page([turn('t2', 'the catch-up')], 'c1'));
-    expect(words(chat), 'the catch-up page still lands').toContain('the catch-up');
+    server.send(page([turn('t2', 'the return read')], 'c1'));
+    expect(words(chat), 'the newest-page read still lands').toContain('the return read');
     stop();
   });
 
@@ -12202,7 +12203,7 @@ describe('a seat rebuilt from a store compacted while evicted', () => {
 
     expect(
       words(chat).split(NOT_SENT).length - 1,
-      'the refusal line drew once on the returned conversation',
+      'the refusal line drew once on the eviction return',
     ).toBe(1);
     stop();
   });

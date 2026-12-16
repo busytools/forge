@@ -3366,7 +3366,7 @@ describe('the held conversation working set', () => {
 
     expect(places.of(key0), 'the seeded return does not forget the place').toBeDefined();
     const more = server.asks.filter((ask) => ask.kind === 'more');
-    expect(more, 'the catch-up is the first ask').toHaveLength(1);
+    expect(more, 'the newest-page read is the first ask').toHaveLength(1);
     expect(more.at(-1)).toMatchObject({
       kind: 'more',
       conversation: seats[0],
@@ -3388,7 +3388,7 @@ describe('the held conversation working set', () => {
 
     expect(
       server.asks.filter((ask) => ask.kind === 'more').at(-1),
-      'the restore walks older after the catch-up lands',
+      'the restore walks older after the newest-page read lands',
     ).toMatchObject({ kind: 'more', conversation: seats[0], before: 'c0' });
 
     server.send({
@@ -3415,11 +3415,11 @@ describe('the held conversation working set', () => {
     expect(places.of(key0)).toBeDefined();
   });
 
-  it('does not spend the restore budget on a catch-up ask still in flight', async () => {
-    // **A restore behind another ask is not a failed restore.** The catch-up
-    // newest page can outlive RESTORE_MS, and the older ask the saved place
-    // needs cannot go out until that slot frees; charging the budget while it
-    // is busy gave up a row the pages still held.
+  it('does not spend the restore budget on an evicted return newest-page ask still in flight', async () => {
+    // **A restore behind another ask is not a failed restore.** The evicted
+    // return's newest page can outlive RESTORE_MS, and the older ask the
+    // saved place needs cannot go out until that slot frees; charging the
+    // budget while it is busy gave up a row the pages still held.
     vi.useFakeTimers();
     try {
       const server = stub();
@@ -3475,14 +3475,14 @@ describe('the held conversation working set', () => {
       expect(places.of(key0), 'the seeded return keeps the place').toBeDefined();
       const more = server.asks.filter((ask) => ask.kind === 'more');
       expect(more).toHaveLength(1);
-      expect(more.at(-1), 'the catch-up is the first ask').toMatchObject({
+      expect(more.at(-1), 'the newest-page read is the first ask').toMatchObject({
         kind: 'more',
         conversation: seats[0],
         before: null,
       });
 
-      // The catch-up newest page outlives the whole restore budget before its
-      // answer arrives.
+      // The evicted return's newest page outlives the whole restore budget
+      // before its answer arrives.
       vi.setSystemTime(Date.now() + 1500);
       const pinsBefore = pinned().length;
 
@@ -3499,7 +3499,7 @@ describe('the held conversation working set', () => {
 
       expect(
         server.asks.filter((ask) => ask.kind === 'more').at(-1),
-        'the restore walks older once the catch-up slot frees',
+        'the restore walks older once the newest-page read slot frees',
       ).toMatchObject({ kind: 'more', conversation: seats[0], before: 'c0' });
       expect(
         pinned().slice(pinsBefore),
@@ -3534,9 +3534,9 @@ describe('the held conversation working set', () => {
   });
 
   it('keeps the restore budget when a seed fill holds the ask slot past it', async () => {
-    // **The seed's own fresh fill is the same busy slot as the catch-up**: it
-    // goes out before the catch-up newest ask, and its landing is what frees
-    // the slot for the restore's older page.
+    // **The seed's own fresh fill is the same busy slot as the evicted
+    // return's read**: it goes out before the newest-page ask, and its
+    // landing is what frees the slot for the restore's older page.
     vi.useFakeTimers();
     try {
       const server = stub();
@@ -3622,7 +3622,7 @@ describe('the held conversation working set', () => {
       ).toHaveLength(0);
 
       const afterFill = server.asks.filter((ask) => ask.kind === 'more');
-      expect(afterFill, 'the catch-up newest ask follows the fill landing').toHaveLength(
+      expect(afterFill, 'the return newest-page ask follows the fill landing').toHaveLength(
         beforeSeedFill + 1,
       );
       expect(afterFill.at(-1)).toMatchObject({
@@ -3640,7 +3640,7 @@ describe('the held conversation working set', () => {
 
       expect(
         server.asks.filter((ask) => ask.kind === 'more').at(-1),
-        'the restore walks older once the catch-up slot frees',
+        'the restore walks older once the newest-page read slot frees',
       ).toMatchObject({ kind: 'more', conversation: seats[0], before: 'c0' });
 
       server.send({
@@ -3724,7 +3724,7 @@ describe('the held conversation working set', () => {
     await painted();
     expect(
       server.asks.filter((ask) => ask.kind === 'more').at(-1),
-      'precondition: the return catch-up is in flight',
+      'precondition: the evicted-return newest-page read is in flight',
     ).toMatchObject({ kind: 'more', conversation: seats[0], before: null });
 
     // Leave before the restore's older page can land, then come back while

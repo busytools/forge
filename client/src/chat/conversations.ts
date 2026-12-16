@@ -65,14 +65,14 @@ export interface Conversations {
   live: SvelteMap<string, HeldChat>;
   /** The shown seats whose conversations are held, oldest first. */
   recent: string[];
-  /** Seats whose conversation an eviction released, owed a catch-up on return. */
+  /** Seats whose conversation an eviction released, owed a newest-page read on return. */
   evicted: Set<string>;
   /**
    * Asks an evicted conversation left on the wire, by seat.
    *
    * An evicted Chat's listener is stopped but its `more` answers still come
    * back, so the fresh Chat consumes them as abandoned rather than reading
-   * them as answers to its own catch-up ask.
+   * them as answers to its own newest-page read.
    */
   abandoned: Map<string, number>;
 }
@@ -189,15 +189,15 @@ export function takeAbandoned(connection: Connection, key: string): number {
  * (the 2026-10-25 rule: a visited seat stays subscribed for the life of the
  * connection), so frames keep its record current; only the folded
  * conversation goes through `releaseConversation`. Answers whether `key`
- * itself is returning after an eviction, which a fresh Chat owes one
- * newest-page read to catch up what arrived in between.
+ * itself is an evicted return, which a fresh Chat owes one newest-page read
+ * to catch up what arrived in between.
  */
 export function trackShown(connection: Connection, key: string): boolean {
   const held = conversationsFor(connection);
   const at = held.recent.indexOf(key);
   if (at >= 0) held.recent.splice(at, 1);
   held.recent.push(key);
-  const reopened = held.evicted.delete(key);
+  const evictedReturn = held.evicted.delete(key);
   while (held.recent.length > HELD_CONVERSATIONS) {
     const victim = held.recent.shift();
     if (victim === undefined) break;
@@ -211,7 +211,7 @@ export function trackShown(connection: Connection, key: string): boolean {
     if (earlier + pending > 0) held.abandoned.set(victim, earlier + pending);
     held.evicted.add(victim);
   }
-  return reopened;
+  return evictedReturn;
 }
 
 /**

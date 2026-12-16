@@ -1559,7 +1559,7 @@
     const { kept, live } = store;
     // Record the visit first: the LRU touches this seat and releases the
     // conversations beyond the held set before this seat's Chat is built.
-    const returned = untrack(() => trackShown(open, which));
+    const evictedReturn = untrack(() => trackShown(open, which));
     let entry = untrack(() => live.get(which));
     /** Whether this run carries a conversation the column did not already hold. */
     let fresh = false;
@@ -1573,7 +1573,7 @@
     }
     if (entry === undefined) {
       const pending = untrack(() => takeAbandoned(open, which));
-      const chat = new Chat(open, slot, returned, pending);
+      const chat = new Chat(open, slot, evictedReturn, pending);
       const stop = chat.start();
       entry = {
         connection: open,
@@ -1709,21 +1709,21 @@
       // **A conversation still loading may hold the row in the page on its
       // way**, so only a loaded one that lacks it is a stale place.
       const holdsRow = place !== null && turning.some((turn) => turnHasRow(turn, place.anchor.key));
-      // **A reopened seat's seed is its record's newest page, not the held
+      // **An evicted seat's seed is its record's newest page, not the held
       // window it closed with**, so a row absent from it is not stale until
       // the restore's own pages are asked for. **A non-null cursor is not
       // stale either**: older pages are still loadable, so only a window with
       // no cursor above and lacking the row has the conversation outlived it.
-      // The eviction-return flag stays because a returned seed with a null
-      // cursor can still lack newer rows its catch-up read will bring.
-      const reopen =
+      // The `evictedReturn` flag stays because a returned seed with a null
+      // cursor can still lack newer rows its newest-page read will bring.
+      const opensAtPlace =
         place !== null &&
-        (returned ||
+        (evictedReturn ||
           holdsRow ||
           arriving === undefined ||
           !arriving.loaded ||
           arriving.cursor !== null);
-      if (reopen && place !== null) {
+      if (opensAtPlace && place !== null) {
         // A returning reader is parked where they left, not at the foot, so
         // the pin's own condition must not carry them down while the row is
         // being drawn back. The follow flag goes off with it, as it was when
@@ -1954,8 +1954,8 @@
       // conversation outliving the reader's place.
       if (held.cursor !== null && held.loaded) {
         // **Only a restore ask spends the restore's budget.** The one ask slot
-        // may already be held by a non-restore read - a returned seat's
-        // catch-up newest page, or the fresh fill's older one - and `older()`
+        // may already be held by a non-restore read - an evicted return's
+        // newest-page read, or the fresh fill's older one - and `older()`
         // answers false for a busy slot just as it does for a refused ask.
         // Wait for a busy slot without charging the budget; a restore of its
         // own that has spent the budget gives up below.

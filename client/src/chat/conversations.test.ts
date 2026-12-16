@@ -106,7 +106,7 @@ describe('the held conversation working set', () => {
     expect(held.live.has(keyAt(0))).toBe(true);
   });
 
-  it('an evicted seat reports reopened once and is held again', () => {
+  it('an evicted seat reports an evicted return once and is held again', () => {
     const connection = {} as unknown as Connection;
     for (let i = 0; i < 9; i += 1) {
       holdSeat(connection, keyAt(i));
