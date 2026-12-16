@@ -1363,7 +1363,7 @@ fn recover_looped(
             PieceOutcome::TruncatedWithError { text, error } => (text, true, Some(error)),
             PieceOutcome::Cancelled => return PieceOutcome::Cancelled,
             PieceOutcome::Error(message) => {
-                warn_recovery_failed(place, &message);
+                warn_recovery_failed(left_place, &message);
                 return PieceOutcome::TruncatedWithError { text: collapsed, error: message };
             }
         };
@@ -1374,8 +1374,8 @@ fn recover_looped(
             PieceOutcome::TruncatedWithError { text, error } => (text, true, Some(error)),
             PieceOutcome::Cancelled => return PieceOutcome::Cancelled,
             PieceOutcome::Error(message) => {
-                warn_recovery_failed(place, &message);
                 let error = left_error.unwrap_or(message);
+                warn_recovery_failed(right_place, &error);
                 return PieceOutcome::TruncatedWithError { text: collapsed, error };
             }
         };
@@ -5159,8 +5159,12 @@ mod tests_window_outcomes {
         assert_eq!(field(fields, "window"), Some("1"));
         assert_eq!(field(fields, "window_start_ms"), Some("5000"));
         assert_eq!(field(fields, "piece_start_ms"), Some("5000"));
-        assert_eq!(field(fields, "piece_end_ms"), Some("29000"));
-        assert_eq!(field(fields, "depth"), Some("0"));
+        assert_eq!(
+            field(fields, "piece_end_ms"),
+            Some("17000"),
+            "the warning places the failing left child, ending at the parent split"
+        );
+        assert_eq!(field(fields, "depth"), Some("1"));
         assert_eq!(field(fields, "error"), Some("decode failed"), "the warning names the error");
         for (name, value) in fields {
             assert!(!value.contains("alpha"), "field {name} must not leak transcript words");
@@ -5228,6 +5232,20 @@ mod tests_window_outcomes {
             .copied()
             .find(|fields| field(fields, "action") == Some("recovery_failed"))
             .expect("the recovery failure must warn");
+        assert_eq!(field(fields, "take"), Some("0"));
+        assert_eq!(field(fields, "window"), Some("0"));
+        assert_eq!(field(fields, "window_start_ms"), Some("0"));
+        assert_eq!(
+            field(fields, "piece_start_ms"),
+            Some("12000"),
+            "the warning places the failing right child, starting at the parent split"
+        );
+        assert_eq!(
+            field(fields, "piece_end_ms"),
+            Some("24000"),
+            "the failing right child ends at the parent piece end"
+        );
+        assert_eq!(field(fields, "depth"), Some("1"));
         assert_eq!(field(fields, "error"), Some("right failed"), "the warning names the error");
         let action = window_action(outcome, false);
         let mut state = TakeState::new(false);
@@ -5235,6 +5253,89 @@ mod tests_window_outcomes {
         assert_eq!(state.recognition_error, Some((2, "right failed".to_owned())));
         assert!(state.truncated);
         assert!(state.failure.is_none());
+    }
+
+    /// A right-piece failure after a left recovered error warns with the
+    /// failing child's place and the diagnostic-selected error (the first
+    /// recovered one), so the log and meta cannot disagree.
+    #[test]
+    fn a_right_recovery_error_after_a_left_recovered_error_logs_the_selected_error_and_child_place()
+    {
+        let mut pcm = vec![0.5; 48 * SAMPLE_RATE as usize];
+        for dip in [12, 24] {
+            let start = dip * SAMPLE_RATE as usize;
+            pcm[start..start + ENERGY_FRAME].fill(0.0);
+        }
+        let place = LoopPlace {
+            take: Some(5),
+            window: 2,
+            window_start_ms: 10_000,
+            piece_start_ms: 10_000,
+            piece_end_ms: 58_000,
+            depth: 0,
+        };
+        let mut calls = 0;
+        let mut run = |_: &[f32]| {
+            calls += 1;
+            match calls {
+                1 | 2 => Ok(words(&loop_text())),
+                3 => Err(transcribe_cpp::Error::Other("left failed".to_owned())),
+                _ => Err(transcribe_cpp::Error::Other("right failed".to_owned())),
+            }
+        };
+        let (outcome, events) = capture(|| {
+            let cancel = CancelToken::new();
+            let mut stages = Stages::default();
+            transcribe_piece(&pcm, &mut run, &cancel, &mut stages, place)
+        });
+        assert_eq!(
+            outcome,
+            PieceOutcome::TruncatedWithError {
+                text: "alpha beta gamma delta epsilon zeta eta theta.".to_owned(),
+                error: "left failed".to_owned(),
+            },
+            "the first recovered error is the one the diagnostic carries"
+        );
+        assert_eq!(calls, 4, "top, left, left-left, then right");
+        let recovery_warnings: Vec<_> = loop_warnings(&events)
+            .into_iter()
+            .filter(|fields| field(fields, "action") == Some("recovery_failed"))
+            .collect();
+        assert_eq!(
+            recovery_warnings.len(),
+            2,
+            "the nested left failure and the right failure both warn"
+        );
+        let left = recovery_warnings[0];
+        assert_eq!(field(left, "error"), Some("left failed"));
+        assert_eq!(field(left, "window"), Some("2"));
+        assert_eq!(field(left, "window_start_ms"), Some("10000"));
+        assert_eq!(field(left, "piece_start_ms"), Some("10000"));
+        assert_eq!(
+            field(left, "piece_end_ms"),
+            Some("22000"),
+            "the nested left child ends at the left split"
+        );
+        assert_eq!(field(left, "depth"), Some("2"));
+        let right = recovery_warnings[1];
+        assert_eq!(
+            field(right, "error"),
+            Some("left failed"),
+            "the warning names the diagnostic-selected error, not the right piece's own message"
+        );
+        assert_eq!(field(right, "window"), Some("2"));
+        assert_eq!(field(right, "window_start_ms"), Some("10000"));
+        assert_eq!(
+            field(right, "piece_start_ms"),
+            Some("34000"),
+            "the right child starts at the parent split"
+        );
+        assert_eq!(
+            field(right, "piece_end_ms"),
+            Some("58000"),
+            "the right child ends at the parent piece end"
+        );
+        assert_eq!(field(right, "depth"), Some("1"));
     }
 
     /// Multiple recognition errors: the first recovered error wins among
