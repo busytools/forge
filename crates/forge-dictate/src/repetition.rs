@@ -75,7 +75,7 @@ pub(crate) fn collapse_loops(text: &str) -> Option<Collapse> {
             }
         };
         let Some((span, mode)) = span else { break };
-        evidence = Some((span.block_words, span.copies));
+        evidence.get_or_insert((span.block_words, span.copies));
         current = Cow::Owned(splice(current.as_ref(), &span, mode));
     }
     evidence.map(|(block_words, copies)| Collapse {
@@ -528,6 +528,16 @@ mod tests {
         let text = format!("{} and {}", [one; 4].join(" "), [two; 4].join(" "));
         let collapsed = collapse_loops(&text).expect("both loops must be detected");
         assert_eq!(collapsed.text, format!("{one} and {two}"));
+    }
+
+    #[test]
+    fn two_disjoint_loops_keep_the_first_loops_evidence() {
+        let first = "alpha beta gamma delta epsilon zeta eta theta.";
+        let second = "one two three.";
+        let text = format!("{} and {}", [first; 4].join(" "), [second; 8].join(" "));
+        let collapsed = collapse_loops(&text).expect("both loops must be detected");
+        assert_eq!(collapsed.text, format!("{first} and {second}"));
+        assert_eq!((collapsed.block_words, collapsed.copies), (8, 4));
     }
 
     #[test]
