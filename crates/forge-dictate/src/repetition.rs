@@ -304,12 +304,22 @@ fn push_token(text: &str, start: usize, end: usize, out: &mut Vec<Token>) {
     }
 }
 
-/// Whether `text` carries a Hiragana/Katakana, CJK Unified or Hangul
-/// codepoint, the scripts whose loops are measured per character because
-/// they do not separate words with whitespace.
+/// Whether `text` carries a Hiragana/Katakana (including halfwidth), CJK
+/// Unified or its Extensions B-F, or Hangul (syllables and compatibility
+/// jamo) codepoint, the scripts whose loops are measured per character
+/// because they do not separate words with whitespace.
 fn contains_cjk(text: &str) -> bool {
-    text.chars()
-        .any(|ch| matches!(ch, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}'))
+    text.chars().any(|ch| {
+        matches!(
+            ch,
+            '\u{3040}'..='\u{30ff}'
+                | '\u{3130}'..='\u{318f}'
+                | '\u{3400}'..='\u{9fff}'
+                | '\u{ac00}'..='\u{d7af}'
+                | '\u{ff66}'..='\u{ff9d}'
+                | '\u{20000}'..='\u{2fa1f}'
+        )
+    })
 }
 
 /// Tokenize at non-whitespace character boundaries. Each character is its own
@@ -778,6 +788,24 @@ mod tests {
         let collapsed =
             collapse_loops(&tail).expect("the loop before trailing text must be detected");
         assert_eq!(collapsed.text, "テストそのあと");
+        assert_eq!((collapsed.block_words, collapsed.copies), (3, 8));
+    }
+
+    #[test]
+    fn loops_in_halfwidth_katakana_ext_b_and_hangul_jamo_collapse_per_character() {
+        let halfwidth = "ｱｲｳ".repeat(8);
+        let collapsed = collapse_loops(&halfwidth).expect("halfwidth katakana must collapse");
+        assert_eq!(collapsed.text, "ｱｲｳ");
+        assert_eq!((collapsed.block_words, collapsed.copies), (3, 8));
+
+        let extension_b = "\u{20000}\u{20001}\u{20002}".repeat(8);
+        let collapsed = collapse_loops(&extension_b).expect("CJK extension B must collapse");
+        assert_eq!(collapsed.text, "\u{20000}\u{20001}\u{20002}");
+        assert_eq!((collapsed.block_words, collapsed.copies), (3, 8));
+
+        let jamo = "ㅏㅑㅓ".repeat(8);
+        let collapsed = collapse_loops(&jamo).expect("Hangul compatibility jamo must collapse");
+        assert_eq!(collapsed.text, "ㅏㅑㅓ");
         assert_eq!((collapsed.block_words, collapsed.copies), (3, 8));
     }
 }
