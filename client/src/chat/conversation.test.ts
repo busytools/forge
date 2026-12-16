@@ -627,10 +627,10 @@ function fakeConnection(
   };
 }
 
-/** A seeded store callback whose answer a case can read as refused. */
-function seededStore(data: unknown, state: 'ready' | 'refused' = 'ready') {
+/** A seeded store callback whose answer a case can read as refused or still loading. */
+function seededStore(data: unknown, state: 'ready' | 'refused' | 'loading' = 'ready') {
   return () => ({
-    snapshot: () => (state === 'refused' ? null : data),
+    snapshot: () => (state === 'ready' ? data : null),
     dropped: () => 0,
     updates: () => [],
     state: () => ({ kind: state }),
@@ -11913,6 +11913,171 @@ describe('a conversation reopened after eviction', () => {
     server.send(page([turn('t2', 'newer')], null));
     expect(newestReads(server), 'no second newest read follows').toBe(1);
     stop();
+  });
+
+  it('a fresh snapshot naming no handle asks its newest page once', () => {
+    const server = fakeConnection(seededStore(null, 'loading'));
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+    expect(server.more(), 'a loading seed asks nothing').toHaveLength(0);
+
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      data: {
+        header: { session_id: 's' },
+        conversation: { turns: [turn('t1', 'fresh')], compaction_count: 0, handoff: null },
+      },
+    });
+    expect(newestReads(server), 'the record names no handle so its newest page is asked').toBe(1);
+
+    server.send(page([turn('t2', 'newer')], null));
+    expect(newestReads(server), 'the landing asks no second newest page').toBe(1);
+    stop();
+  });
+
+  it('a fresh snapshot carrying the newest page spends the catch-up without a read', () => {
+    const server = fakeConnection(seededStore(null, 'loading'));
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+
+    server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    expect(server.more(), 'the record page is the catch-up read').toHaveLength(0);
+    stop();
+  });
+
+  it('a reconciled catch-up snapshot spends the owed catch-up without a newest read', () => {
+    const server = fakeConnection(
+      seededStore({
+        header: { session_id: 's' },
+        conversation: { turns: [turn('t1', 'old')], cursor: 'c0' },
+      }),
+    );
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+    expect(server.more()).toHaveLength(1);
+
+    server.send(catchUp([turn('t1', 'old'), turn('t2', 'fresh')], 'c1'));
+    expect(newestReads(server), 'the catch-up record serves the debt').toBe(0);
+    expect(words(chat), 'the record page is drawn').toContain('fresh');
+
+    server.send(page([turn('t3', 'later')], null));
+    expect(newestReads(server), 'the landing asks no catch-up read').toBe(0);
+    stop();
+  });
+
+  it('a stale snapshot ignored while reopened leaves the owed catch-up to go out once', () => {
+    const server = fakeConnection(
+      seededStore({
+        header: { session_id: 's' },
+        conversation: {
+          turns: [rowAt('t1', 'old', '2026-12-16T10:00:00.000Z')],
+          cursor: 'c0',
+        },
+      }),
+    );
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+    expect(server.more(), 'the older fill holds the ask slot').toHaveLength(1);
+    // Drop the older fill so the stale snapshot meets an owed catch-up with no ask in flight.
+    (chat as unknown as { inFlight: string | null }).inFlight = null;
+
+    server.send(record([rowAt('tstale', 'stale', '2026-12-16T09:00:00.000Z')], 'c9'));
+    expect(words(chat), 'the older snapshot is not taken').not.toContain('stale');
+    expect(newestReads(server), 'the owed catch-up still goes out once').toBe(1);
+
+    server.send(page([rowAt('t2', 'fresh', '2026-12-16T11:00:00.000Z')], null));
+    expect(newestReads(server), 'the landing asks no second catch-up read').toBe(1);
+    stop();
+  });
+
+  it('a socket close while the catch-up is pending spends one newest read on reopen', () => {
+    const server = fakeConnection(
+      seededStore({
+        header: { session_id: 's' },
+        conversation: { turns: [turn('t1', 'old')], cursor: 'c0' },
+      }),
+    );
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+    expect(server.more(), 'the older fill is the first ask').toHaveLength(1);
+    expect(newestReads(server)).toBe(0);
+
+    server.reach('closed');
+    server.reach('open');
+    expect(newestReads(server), 'the reconnect spends the owed catch-up once').toBe(1);
+
+    server.send(page([turn('t2', 'fresh')], null));
+    expect(newestReads(server), 'the landing asks no second newest page').toBe(1);
+    stop();
+
+    const late = fakeConnection(
+      seededStore({
+        header: { session_id: 's' },
+        conversation: { turns: [turn('t1', 'old')], cursor: 'c0' },
+      }),
+    );
+    const lateChat = new Chat(late.connection, ORCHESTRATOR, true);
+    const stopLate = lateChat.start();
+    late.reach('closed');
+    late.send(page([turn('t0', 'late')], null));
+    expect(newestReads(late), 'a landing on the closed socket asks nothing').toBe(0);
+    late.reach('open');
+    expect(newestReads(late), 'the reconnect still spends one newest read').toBe(1);
+    stopLate();
+  });
+
+  it('a refused catch-up read retries once and the landing asks no second newest page', () => {
+    vi.useFakeTimers();
+    try {
+      const server = fakeConnection(
+        seededStore({
+          header: { session_id: 's' },
+          conversation: { turns: [turn('t1', 'old')], cursor: null },
+        }),
+      );
+      const chat = new Chat(server.connection, ORCHESTRATOR, true);
+      const stop = chat.start();
+      expect(newestReads(server), 'the catch-up read is the one ask').toBe(1);
+
+      server.refuse('more', 'the read failed', ORCHESTRATOR);
+      expect(newestReads(server), 'the refusal asks nothing until its retry beat').toBe(1);
+
+      vi.advanceTimersByTime(2_000);
+      expect(newestReads(server), 'the retry asks the newest page once').toBe(2);
+
+      server.send(page([turn('t2', 'fresh')], null));
+      expect(newestReads(server), 'the landing asks no extra newest page').toBe(2);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a refused fill leaves no catch-up owed when a page lands before the retry', () => {
+    vi.useFakeTimers();
+    try {
+      const server = fakeConnection(
+        seededStore({
+          header: { session_id: 's' },
+          conversation: { turns: [turn('t1', 'old')], cursor: 'c0' },
+        }),
+      );
+      const chat = new Chat(server.connection, ORCHESTRATOR, true);
+      const stop = chat.start();
+      expect(server.more()).toHaveLength(1);
+      expect(newestReads(server), 'the deferred catch-up stays owed').toBe(0);
+
+      server.refuse('more', 'the read failed', ORCHESTRATOR);
+      server.send(page([turn('t0', 'older')], null));
+      expect(newestReads(server), 'the landing does not spend a catch-up read').toBe(0);
+
+      vi.advanceTimersByTime(2_000);
+      expect(newestReads(server), 'the landing answered the refusal so no retry asks').toBe(0);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
