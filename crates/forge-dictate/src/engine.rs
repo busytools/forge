@@ -2336,8 +2336,20 @@ impl TakeSegmenter {
         let len = self.recording.sample_len();
         if len > self.last_cut {
             let tail = self.recording.copy_region(self.last_cut, len);
-            for (start, end) in window_bounds(&tail) {
-                self.submit_region(tail[start..end].to_vec());
+            let bounds = window_bounds(&tail);
+            if bounds.len() == 1 {
+                // A single-window tail moves its one copy straight into the
+                // segmenter instead of copying it a second time.
+                self.submit_region(tail);
+            } else {
+                drop(tail);
+                // Each split window copies its own span once from the
+                // recording rather than slicing a copy of the whole tail.
+                for (start, end) in bounds {
+                    let window =
+                        self.recording.copy_region(self.last_cut + start, self.last_cut + end);
+                    self.submit_region(window);
+                }
             }
         }
         let total = self.cuts.len();
