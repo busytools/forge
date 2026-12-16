@@ -5736,11 +5736,12 @@ fn start_patch_cycle(
 /// **Nothing is sent for a subject that did not move**, and its number does
 /// not advance. A failed read logs and sends nothing, leaving the base. A
 /// subject released during the cycle has no base and is skipped; a subject
-/// with a read in flight is deferred to the cycle after the seed; a seat whose
-/// settled-turn delta is in flight, or whose later updates are held behind it,
-/// drops this answer and keeps its mark for the cycle after the delta drains;
-/// a subject whose seed epoch moved (a re-subscribe seeded while the cycle
-/// ran) drops this answer, because its record was read before the newer seed.
+/// with a read in flight is deferred to the cycle after the seed; a subject
+/// whose seed epoch moved (a re-subscribe seeded while the cycle ran) drops
+/// this answer without re-marking it, because its record was read before the
+/// newer seed; a seat whose seed epoch still matches and whose settled-turn
+/// delta is in flight, or whose later updates are held behind it, drops this
+/// answer and keeps its mark for the cycle after the delta drains.
 /// The epoch is checked, not the version: a release then re-subscribe restarts
 /// version at 1.
 fn apply_patch_answer(
