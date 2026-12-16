@@ -1,12 +1,12 @@
 /**
- * The conversations one connection is holding, kept for its life, and the
- * places its readers parked at, kept for the app run.
+ * The conversations one connection holds for its working set of shown seats,
+ * and the places its readers parked at, kept for the app run.
  *
  * **Module state, not the column's.** The Chat column unmounts when the
- * reader leaves the session page, and the folded conversation must not go
- * with it: a return is owed what the frames kept current, with no read of
- * the seat. Keyed by the connection because a held conversation belongs to
- * the socket whose frames fold into it - a new connection starts its own.
+ * reader leaves the session page, and a held conversation must not go with
+ * it: a return to a held seat is owed what the frames kept current, with no
+ * read of the seat. Keyed by the connection because a held conversation belongs
+ * to the socket whose frames fold into it - a new connection starts its own.
  *
  * **A saved place outlives the connection as well as the column.** A place is
  * a fact about a conversation rather than about a socket: a reconnect builds a
@@ -24,8 +24,8 @@
  * **The held conversations are a working set, not the whole fleet.** Eight
  * most recently shown seats keep theirs; a seat beyond that keeps its
  * subscription and narrow record current while its folded conversation is
- * released by eviction, and a later show of it seeds from the store's newest
- * page and asks one newest-page read to catch up.
+ * released by eviction. A later show of it returns through a fresh Chat that
+ * seeds from the store's newest page and asks one newest-page read to catch up.
  */
 import { SvelteMap } from 'svelte/reactivity';
 
@@ -59,9 +59,9 @@ export const HELD_CONVERSATIONS = 8;
 
 /** What one connection holds for its seats. */
 export interface Conversations {
-  /** Each seat's last drawn conversation, so a return paints it at once. */
+  /** Each held seat's last drawn conversation, so a return paints it at once. */
   kept: SvelteMap<string, Conversation>;
-  /** Each seat's open conversation, which keeps folding after the page leaves. */
+  /** Each held seat's open conversation, which keeps folding after the page leaves. */
   live: SvelteMap<string, HeldChat>;
   /** The shown seats whose conversations are held, oldest first. */
   recent: string[];
@@ -215,14 +215,19 @@ export function trackShown(connection: Connection, key: string): boolean {
 }
 
 /**
- * Release one seat's conversation: its column's listeners stop with it, and
+ * Release one seat's conversation: its Chat's listeners stop with it, and
  * nothing is left to fold a successor's frames into.
  *
- * **Only that seat's entry goes.** The connection's other held conversations
- * are the rest of the working set, and they stay current; the recency order,
- * the evicted-return flag and any carried abandoned-ask count go with this
- * seat. The saved place stays too: a reconnect is a new connection over the
- * same conversation, and the reader is owed the row they left.
+ * **This is the lifecycle release** (a seat's lifetime ending on a closed
+ * connection): it stops the Chat and forgets the seat's recency entry, its
+ * evicted-return flag and any carried abandoned-ask count. Eviction through
+ * `trackShown` is conversation-only - it calls this to stop the Chat, which
+ * clears any stale `evicted` entry, then re-adds the victim's own - while the
+ * seat stays subscribed and its record current. **Only that seat's entry
+ * goes.** The connection's other held conversations are the rest of the
+ * working set, and they stay current. The saved place stays too: a reconnect is
+ * a new connection over the same conversation, and the reader is owed the row
+ * they left.
  */
 export function releaseConversation(connection: Connection, key: string): void {
   const held = HELD.get(connection);
