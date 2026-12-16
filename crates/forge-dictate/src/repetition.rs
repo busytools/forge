@@ -116,7 +116,7 @@ fn find_loop(text: &str, tokens: &[Token], mode: TokenMode) -> Option<LoopSpan> 
             {
                 region_start -= 1;
             }
-            let canonical = canonical_phase(tokens, region_start, block);
+            let canonical = canonical_phase(text, tokens, region_start, block);
             if let Some(span) = recount_from(text, mode, tokens, canonical, block) {
                 return Some(span);
             }
@@ -125,15 +125,65 @@ fn find_loop(text: &str, tokens: &[Token], mode: TokenMode) -> Option<LoopSpan> 
     None
 }
 
-/// Earliest phase in the periodic region that begins a sentence, falling back
-/// to the region start when the run is unpunctuated. Anchoring the loop at a
-/// sentence boundary keeps a rotated sub-block from deciding the bar or
-/// cutting words out of the first copy.
-fn canonical_phase(tokens: &[Token], region_start: usize, block: usize) -> usize {
+/// Earliest sentence-aligned phase in the periodic region, falling back to
+/// the region start when no phase is aligned. A phase is aligned at text
+/// start, or when the block's last token ends a sentence and either the
+/// preceding token ends a sentence or the phase token itself does; a phase
+/// starting on a closing quote or bracket is never aligned.
+fn canonical_phase(text: &str, tokens: &[Token], region_start: usize, block: usize) -> usize {
     (0..block)
         .map(|phase| region_start + phase)
-        .find(|&index| index == 0 || tokens[index - 1].sentence_end)
+        .find(|&index| {
+            let phase_token = &tokens[index];
+            if starts_on_closer(text, phase_token) {
+                return false;
+            }
+            if index == 0 {
+                return true;
+            }
+            let block_last = &tokens[index + block - 1];
+            if !block_last.sentence_end {
+                return false;
+            }
+            let preceding_ends = if index == region_start {
+                // The block wraps: phase 0's predecessor in the repeated run
+                // is the block's last token, even when the prefix before the
+                // region ends mid-sentence.
+                block_last.sentence_end
+                    || (region_start > 0 && tokens[region_start - 1].sentence_end)
+            } else {
+                tokens[index - 1].sentence_end
+            };
+            preceding_ends || phase_token.sentence_end
+        })
         .unwrap_or(region_start)
+}
+
+fn starts_on_closer(text: &str, token: &Token) -> bool {
+    text[token.start..token.end].chars().all(is_closing_punctuation)
+}
+
+fn is_closing_punctuation(ch: char) -> bool {
+    matches!(
+        ch,
+        '"' | '\''
+            | ')'
+            | ']'
+            | '}'
+            | '\u{201d}'
+            | '\u{2019}'
+            | '\u{ff02}'
+            | '\u{ff07}'
+            | '\u{300d}'
+            | '\u{300f}'
+            | '\u{ff09}'
+            | '\u{3011}'
+            | '\u{300b}'
+            | '\u{3009}'
+            | '\u{3015}'
+            | '\u{ff3d}'
+            | '\u{ff5d}'
+    )
 }
 
 /// Copies and trailing partial counted from the anchored phase; the run only
@@ -556,5 +606,94 @@ mod tests {
             None,
             "blocks longer than the 64-word cap are not searched"
         );
+    }
+
+    #[test]
+    fn a_loop_with_an_internal_sentence_boundary_anchors_at_the_block_start() {
+        let text = format!("So I said {}", ["Okay. let us go."; 7].join(" "));
+        let collapsed = collapse_loops(&text).expect("the loop must be detected");
+        assert_eq!(collapsed.text, "So I said Okay. let us go.");
+        assert_eq!((collapsed.block_words, collapsed.copies), (4, 7));
+    }
+
+    #[test]
+    fn a_loop_whose_prefix_shares_the_block_tail_keeps_its_partial_and_words() {
+        let block = "one two three four five six seven eight.";
+        let text = format!("We are done. eight. {} one two three", [block; 3].join(" "));
+        let collapsed = collapse_loops(&text).expect("the loop must be detected");
+        assert_eq!(collapsed.text, format!("We are done. eight. {block} one two three"));
+        assert_eq!((collapsed.block_words, collapsed.copies), (8, 3));
+    }
+
+    #[test]
+    fn a_loop_with_mixed_sentence_punctuation_keeps_the_first_copy() {
+        let text =
+            format!("We said alpha beta. gamma delta {}", ["alpha beta, gamma delta"; 6].join(" "));
+        let collapsed = collapse_loops(&text).expect("the loop must be detected");
+        assert_eq!(collapsed.text, "We said alpha beta. gamma delta");
+        assert_eq!((collapsed.block_words, collapsed.copies), (4, 7));
+    }
+
+    #[test]
+    fn short_sentence_loops_anchor_at_the_block_start() {
+        let yes = format!("We said {}", ["Yes. sir."; 8].join(" "));
+        let collapsed = collapse_loops(&yes).expect("the two-word loop must be detected");
+        assert_eq!(collapsed.text, "We said Yes. sir.");
+        assert_eq!((collapsed.block_words, collapsed.copies), (2, 8));
+
+        let three = format!("We said {}", ["One. Two. Three."; 8].join(" "));
+        let collapsed = collapse_loops(&three).expect("the three-word loop must be detected");
+        assert_eq!(collapsed.text, "We said One. Two. Three.");
+        assert_eq!((collapsed.block_words, collapsed.copies), (3, 8));
+    }
+
+    #[test]
+    fn a_rotated_phase_below_the_bar_does_not_fall_back_to_a_non_aligned_phase() {
+        let mut words: Vec<String> = (0..64).map(|index| format!("w{index}")).collect();
+        words[0].push('.');
+        let block = words.join(" ");
+        let text = format!("We said {}", [block.as_str(); 3].join(" "));
+        assert_eq!(
+            collapse_loops(&text),
+            None,
+            "the earliest aligned phase drops below the copy bar and does not fall back"
+        );
+    }
+
+    #[test]
+    fn an_unpunctuated_prefix_before_a_multi_sentence_block_anchors_at_the_block_start() {
+        let short = format!("prefix {}", ["Hello. World."; 8].join(" "));
+        let collapsed = collapse_loops(&short).expect("the short loop must be detected");
+        assert_eq!(collapsed.text, "prefix Hello. World.");
+        assert_eq!((collapsed.block_words, collapsed.copies), (2, 8));
+
+        let block = "alpha beta. gamma delta epsilon zeta eta theta.";
+        let three = format!("prefix {}", [block; 3].join(" "));
+        let collapsed = collapse_loops(&three).expect("the three-copy loop must be detected");
+        assert_eq!(collapsed.text, format!("prefix {block}"));
+        assert_eq!((collapsed.block_words, collapsed.copies), (8, 3));
+
+        let four = format!("prefix {}", [block; 4].join(" "));
+        let collapsed = collapse_loops(&four).expect("the four-copy loop must be detected");
+        assert_eq!(collapsed.text, format!("prefix {block}"));
+        assert_eq!((collapsed.block_words, collapsed.copies), (8, 4));
+    }
+
+    #[test]
+    fn a_quoted_prefix_and_quoted_sentence_loops_anchor_at_the_block_start() {
+        let block = "and ran. He said \"stop.\"";
+        let text = format!("then {}", [block; 5].join(" "));
+        let collapsed = collapse_loops(&text).expect("the quoted loop must be detected");
+        assert_eq!(collapsed.text, format!("then {block}"));
+        assert_eq!((collapsed.block_words, collapsed.copies), (5, 5));
+
+        let repeated = ["He said \"stop.\" and left."; 5].join(" ");
+        let collapsed = collapse_loops(&repeated).expect("the repeated sentence must be detected");
+        assert_eq!(collapsed.text, "He said \"stop.\" and left.");
+
+        let quoted_short = format!("We said {}", ["\"Yes.\" sir."; 8].join(" "));
+        let collapsed =
+            collapse_loops(&quoted_short).expect("the quoted short loop must be detected");
+        assert_eq!(collapsed.text, "We said \"Yes.\" sir.");
     }
 }
