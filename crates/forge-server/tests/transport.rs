@@ -4599,8 +4599,8 @@ async fn an_unreadable_command_is_answered_as_a_dispatch_refusal() {
 /// **A v41 client's settings save is refused as an unknown message.** The
 /// save wire is gone at v42, so the frame decodes as nothing this server
 /// knows: the refusal names `client_message`, the one a client's console
-/// reports, and the connection stays up for the save the client no longer
-/// has a page to send from.
+/// reports, names the restart for an older client, and the connection stays
+/// up for the save the client no longer has a page to send from.
 #[tokio::test]
 async fn a_v41_settings_save_is_answered_as_an_unknown_client_message() {
     let mut socket = connected().await;
@@ -4617,7 +4617,11 @@ async fn a_v41_settings_save_is_answered_as_an_unknown_client_message() {
         panic!("an unknown client message is answered, not dropped");
     };
     assert_eq!(what, "client_message", "the refusal a client console reports: {why}");
-    assert_eq!(why, "that is not a message this server knows");
+    assert_eq!(
+        why,
+        "that is not a message this server knows; if this client's build is older than the \
+         server's, restart the client so both speak the same protocol",
+    );
 
     // The refusal is not a disconnect: the next frame is answered.
     send(&mut socket, ClientMessage::Ping).await;

@@ -3280,9 +3280,9 @@ where
         // dispatch refusal is what draws the reason where the answer came
         // from instead.
         let raw = serde_json::from_str::<serde_json::Value>(&text).ok();
-        let command =
-            raw.as_ref().and_then(|frame| frame.get("kind")).and_then(serde_json::Value::as_str)
-                == Some("command");
+        let kind =
+            raw.as_ref().and_then(|frame| frame.get("kind")).and_then(serde_json::Value::as_str);
+        let command = kind == Some("command");
         let (what, why) = if command {
             (
                 "dispatch",
@@ -3291,18 +3291,40 @@ where
                  it answered is still waiting",
             )
         } else {
-            ("client_message", "that is not a message this server knows")
+            (
+                "client_message",
+                "that is not a message this server knows; if this client's build is older than \
+                 the server's, restart the client so both speak the same protocol",
+            )
         };
         // **The refusal is forge's own problem: two halves of one install
         // disagree.** The client draws the sentence, but the page reports it
         // only to its console, so the log is what tells an operator which
-        // build sent a frame this one cannot read - and which command.
-        let tag = raw.as_ref().and_then(|frame| {
-            frame
-                .get("command")
-                .and_then(serde_json::Value::as_object)
-                .and_then(|held| held.keys().next().cloned())
-        });
+        // build sent a frame this one cannot read - and which command, or
+        // which frame kind when the frame was no command at all.
+        if command {
+            let tag = raw.as_ref().and_then(|frame| {
+                frame
+                    .get("command")
+                    .and_then(serde_json::Value::as_object)
+                    .and_then(|held| held.keys().next().cloned())
+            });
+            tracing::warn!(
+                target: "forge_server::transport",
+                event_name = "command_unreadable",
+                client = me,
+                command = tag.as_deref().unwrap_or("<unreadable>"),
+                "a client command frame did not decode; the refusal names the restart",
+            );
+        } else {
+            tracing::warn!(
+                target: "forge_server::transport",
+                event_name = "client_frame_unreadable",
+                client = me,
+                frame = kind.unwrap_or("<unreadable>"),
+                "a client frame did not decode; the refusal names the restart",
+            );
+        }
         // **A non-command frame that named an ask has it echoed**, so the
         // client attributes the refusal to the ask it sent rather than to
         // the oldest one still awaiting. A command refusal answers through
@@ -3312,13 +3334,6 @@ where
         } else {
             raw.as_ref().and_then(|frame| frame.get("ask")).and_then(serde_json::Value::as_u64)
         };
-        tracing::warn!(
-            target: "forge_server::transport",
-            event_name = "command_unreadable",
-            client = me,
-            command = tag.as_deref().unwrap_or("<unreadable>"),
-            "a client command frame did not decode; the refusal names the restart",
-        );
         return send(
             socket,
             ServerMessage::Error {
@@ -9921,6 +9936,66 @@ mod tests {
             .await,
             "a command refusal echoed no ask",
         );
+
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **An undecodable non-command frame logs as a frame, not a command**,
+    /// and the frame kind it named is on the record: at v51 the mixed-install
+    /// skew path sends a v50 subscribe or seat_range, and the log must not
+    /// call it a command. A command frame keeps its own event and tag.
+    #[tokio::test]
+    async fn an_undecodable_frame_logs_its_own_kind() {
+        let (written, _guard) = catch_records();
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let (to_server, fed, driven) = a_driven_connection(&state);
+
+        to_server
+            .send(Message::Text(r#"{"kind":"subscribe","what":"home"}"#.to_owned().into()))
+            .expect("the v50 subscribe goes");
+        assert!(
+            until_frame(&fed, |message| matches!(
+                message,
+                ServerMessage::Error { what, ask: None, .. } if what == "client_message"
+            ))
+            .await,
+            "the v50 subscribe was refused",
+        );
+        let line = record(&written, "client_frame_unreadable");
+        assert_eq!(line["level"], "WARN", "an unreadable frame is forge's own problem: {line}");
+        assert_eq!(line["frame"], "subscribe", "the record names the frame kind: {line}");
+        assert!(line["client"].as_u64().is_some(), "the record names the connection: {line}");
+        assert!(
+            line["message"].as_str().is_some_and(|message| !message.contains("command")),
+            "the record does not call a non-command frame a command: {line}",
+        );
+        assert!(
+            records(&written, "command_unreadable").is_empty(),
+            "a non-command frame writes no command_unreadable record",
+        );
+
+        // A command frame keeps the command event and its command tag.
+        to_server
+            .send(Message::Text(
+                r#"{"kind":"command","command":{"no_such_command":{}},"reply_to":null}"#
+                    .to_owned()
+                    .into(),
+            ))
+            .expect("the unreadable command goes");
+        assert!(
+            until_frame(&fed, |message| matches!(
+                message,
+                ServerMessage::Error { what, .. } if what == "dispatch"
+            ))
+            .await,
+            "the unreadable command was refused as a dispatch",
+        );
+        let command = record(&written, "command_unreadable");
+        assert_eq!(command["level"], "WARN", "{command}");
+        assert_eq!(command["command"], "no_such_command", "{command}");
 
         drop(to_server);
         let _ = driven.await;
