@@ -2667,15 +2667,12 @@ describe('the review sets the strip draws', () => {
     const sets = reviewSets(
       held(
         [
-          thread(
-            't1',
-            'r1',
-            2,
-            'open',
-            { line: 2, movedFrom: null },
-            null,
-            ['one', 'two', 'three', 'four'],
-          ),
+          thread('t1', 'r1', 2, 'open', { line: 2, movedFrom: null }, null, [
+            'one',
+            'two',
+            'three',
+            'four',
+          ]),
           thread('t2', 'r2', 99, 'resolved'),
         ],
         [
@@ -2724,17 +2721,7 @@ describe('the review sets the strip draws', () => {
     // is, naming the move as the canvas does.
     const sets = reviewSets(
       held(
-        [
-          thread(
-            't1',
-            'r1',
-            7,
-            'open',
-            { line: 4, movedFrom: 7 },
-            null,
-            ['two', 'three', 'four'],
-          ),
-        ],
+        [thread('t1', 'r1', 7, 'open', { line: 4, movedFrom: 7 }, null, ['two', 'three', 'four'])],
         [{ id: 'r1', number: 1, summary: null, created_at: '2026-10-15T00:00:00Z' }],
       ),
       Date.parse('2026-10-15T02:00:00Z'),
@@ -2760,15 +2747,9 @@ describe('the review sets the strip draws', () => {
     const sets = reviewSets(
       held(
         [
-          thread(
-            't1',
-            'r1',
-            2,
-            'open',
-            { line: 2, movedFrom: null },
-            'deadbeef',
-            ['server window'],
-          ),
+          thread('t1', 'r1', 2, 'open', { line: 2, movedFrom: null }, 'deadbeef', [
+            'server window',
+          ]),
         ],
         [{ id: 'r1', number: 1, summary: null, created_at: '2026-10-15T00:00:00Z' }],
       ),
@@ -2794,10 +2775,7 @@ describe('the review sets the strip draws', () => {
       Date.parse('2026-10-15T02:00:00Z'),
     );
 
-    expect(sets?.[0]?.threads[0]?.code, 'no excerpt').toEqual([
-      'captured old a',
-      'captured old b',
-    ]);
+    expect(sets?.[0]?.threads[0]?.code, 'no excerpt').toEqual(['captured old a', 'captured old b']);
     expect(sets?.[0]?.threads[0]?.inDiff).toBe(false);
     expect(sets?.[0]?.threads[1]?.code, 'an empty excerpt').toEqual([
       'captured old a',
