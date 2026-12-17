@@ -137,10 +137,16 @@ interface Seat {
    * against the record in hand.
    *
    * **Mirrors the ordering gate's unanchored state.** While this is set,
-   * record-backed frames are frozen, held takes and moments wait, patches are
-   * dropped and no range ask goes out; a fresh answer (tracked ask, handoff,
-   * fresh replacement/catch_up, anchor or numbered seal) anchors the seat at
-   * its own epoch and count and clears it. The record the seat holds is
+   * record-backed frames are frozen (the highest numbered frame seen is
+   * counted in `unanchoredSeen`), takes, moments and patches are held rather
+   * than dropped, and no range ask goes out. A tracked fresh answer, handoff,
+   * fresh replacement/catch_up, anchor or numbered seal anchors the seat at
+   * its own epoch and count, owes back the frozen stretch above that encode
+   * point, replays the held takes, moments and patches in arrival order, and
+   * clears it. A stale page answer (`provenance.fresh === false`) or an
+   * untracked provenance-less snapshot leaves it unanchored; a stale page
+   * answer that spends the refusal's read asks again on the beat (or serves a
+   * latched want), never in a tight loop. The record the seat holds is
    * treated as stale for frames without being marked `wireStale`, so a
    * same-epoch fresh answer still adopts and clears it.
    */
@@ -149,15 +155,16 @@ interface Seat {
    * The highest number this seat saw frozen while `unanchored`, cleared on
    * every run reset and on the anchoring answer that spends it.
    *
-   * **A refused seat freezes numbered frames without drawing or tracking
+   * **A refused seat freezes numbered frames without drawing or applying
    * them.** Once a same-epoch fresh answer names the seat's encode point,
    * everything above that point that was seen while unanchored is missing
-   * from the record and is owed back as a range ask.
+   * from the record and is owed back as a range ask; a different epoch drops
+   * the count.
    */
   unanchoredSeen: number;
   /**
-   * Take lifecycles that arrived while `wire` was stale, oldest first,
-   * waiting for the fresh record to land.
+   * Take lifecycles that arrived while `wire` was stale or the seat was
+   * unanchored, oldest first, waiting for the fresh record to land.
    *
    * **Coalesced by take, not a raw frame FIFO.** A live take streams
    * `dictate_level` at 20Hz, so a frame cap evicted `dictate_started` and
@@ -173,8 +180,8 @@ interface Seat {
    */
   heldTakes: HeldTake[];
   /**
-   * Non-record-backed updates that arrived while `wire` was stale, waiting
-   * for the fresh record to land.
+   * Non-record-backed updates that arrived while `wire` was stale or the
+   * seat was unanchored, waiting for the fresh record to land.
    *
    * **The record does not rebuild these** - `mcp_operation_error` and
    * variants this client does not know - so they replay in `publish`, merged
@@ -264,12 +271,19 @@ interface Seat {
    *
    * A separate older ask's answer can land mid-flight (a pre-reset ask whose
    * mark outlived a handoff or reset); clearing `asking` for that wait would
-   * let a wanted read launch a second whole encode beside the live ask. The
-   * wait ends - and `askingAsk` clears with it - when that ask's answer
-   * lands or its ask is lost (or an unattributable answer ends it), or on a
-   * handoff, a fresh replacement/catch_up, a subscribe refusal or untaken
-   * subscription, a socket drop or the seat's release; the mark itself stays
-   * across a reset as pre-reset until its own answer or loss consumes it.
+   * let a wanted read launch a second whole encode beside the live ask.
+   * **The newest ask's answer ends the wait and clears `askingAsk` with it**;
+   * an older current-generation answer keeps the wait, retargeted to the
+   * newest current-generation mark still pending (or ended when none
+   * remains). A superseded ask's loss leaves the wait on the renewal; the
+   * renewal's own loss ends it, and a lost ask with no current-generation
+   * mark left ends it too. A stale page answer (`provenance.fresh === false`)
+   * consumes its mark and ends or retargets the wait the same way, then
+   * serves a latched want when no current-generation ask remains; an
+   * unattributable answer ends it, as do a handoff, a fresh
+   * replacement/catch_up, a subscribe refusal or untaken subscription, a
+   * socket drop and the seat's release. The mark itself stays across a reset
+   * as pre-reset until its own answer or loss consumes it.
    */
   askingAsk: number | null;
   /**
@@ -1529,7 +1543,9 @@ function createSeat(
    *
    * The re-ask differs by what stands behind the seat: a refused one has a
    * subscription, so a read goes out on it; an unheld one has none, so the
-   * seat is opened.
+   * seat is opened. A refused seat whose read came back stale for the shell
+   * is still unanchored, so the beat re-asks it on its own; streaming frames
+   * never multiply the beat.
    */
   function retrySeat(): void {
     if (retry !== null || released) return;
@@ -2098,7 +2114,9 @@ function createSeat(
             // **A renewal ask carries the asking wait.** The read bound
             // re-asks a loading seat with a replacement subscribe ask while
             // the first is still out; the wait belongs to the newest ask
-            // sent, so its answer ends the wait and its release leaves it.
+            // sent, so the newest ask's answer ends the wait, a superseded
+            // ask's release leaves the wait on the renewal, and the
+            // renewal's own loss ends it.
             if (seat.asking) seat.askingAsk = event.ask;
           } else {
             seat.rangeAsks.set(event.ask, seat.generation);
@@ -2114,9 +2132,11 @@ function createSeat(
           seat.asking &&
           (seat.askingAsk === event.ask || !pendingMarks())
         ) {
-          // The ask the asking wait tracked is gone, so no answer is coming
-          // for it; a latched want is served rather than staying behind it,
-          // with pre-reset marks from an earlier run not counted as pending.
+          // The ask the asking wait tracked is gone (or no current-generation
+          // mark remains for a wait whose tracked ask outlived a reset), so
+          // no answer is coming for it; a latched want is served rather than
+          // staying behind it, with pre-reset marks from an earlier run not
+          // counted as pending.
           clearAsking();
           if (!pendingMarks()) serveWanted();
         }
