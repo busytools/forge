@@ -1070,12 +1070,17 @@ class RustConnection implements Connection {
         break;
       case 'snapshot':
         if (message.provenance?.fresh === false) {
-          // **A stale shell answer must not replace the record or disarm the
-          // read bound.** The frames have outrun this shell-initiated read,
-          // so only its four read-only slices - which no frame carries - are
-          // merged into the held snapshot. A store still loading stays
-          // loading: its fresh answer comes from its own read or the next
-          // reply.
+          // **A stale answer must not replace the record or disarm the read
+          // bound.** The shell stamps `fresh: false` on stale answers from
+          // both origins: a shell-initiated read (`replacement`, `catch_up`)
+          // whose frames have outrun it, and a page-origin answer the shell
+          // judged stale for its folded record. Only its four read-only
+          // slices - which no frame carries - are merged into the held
+          // snapshot, and only within one occupant (`readOnly`). A store
+          // still loading stays loading: a shell-initiated read's fresh answer
+          // comes from its own read or the next reply, and a page-origin
+          // stale answer's fresh record comes from the seat's own record/read
+          // path and next reply; it never seeds an unseeded store.
           this.stores.get(message.subject)?.readOnly?.(message.data);
           break;
         }
