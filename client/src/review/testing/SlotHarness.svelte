@@ -6,10 +6,11 @@
   /**
    * The review page with a seat it can be handed to.
    *
-   * **The page is mounted once with an unkeyed `slot` prop** and the shell
-   * hands it another seat on a step, so a slot change is what the page's own
-   * teardown is read at - remounting would clear the state the cleanup exists
-   * to reset.
+   * **The page is mounted once with an unkeyed `slot` prop** and the Router
+   * changes the seat it passes when the route's seat changes, so a slot change
+   * is what the page's own teardown is read at - remounting would clear the
+   * state the cleanup exists to reset: the pending ask timer, the last-ask
+   * floor and the stamp baseline.
    */
   let {
     connection,
