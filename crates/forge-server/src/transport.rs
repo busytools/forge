@@ -468,12 +468,12 @@ pub mod wire;
 ///
 /// **v51 is explicit ask identity.** `subscribe` and `seat_range` carry a
 /// client-minted `ask` id: unique among the asks the client mints and
-/// strictly increasing. A fresh client starts at 1; the web socket restarts
-/// at 1 on each new connection while the desktop shell keeps one counter
-/// across its reconnects, so a replacement socket's ids continue above the
-/// previous connection's. The server treats the id opaquely and echoes it:
-/// the `snapshot` and `seat_frames` answers carry it, and an `error` echoes
-/// it (`ask`) for a subscribe or `seat_range` refusal - beside the `epoch` a
+/// strictly increasing. A fresh client and a fresh web connection object
+/// start at 1; the web connection keeps one counter across its automatic
+/// redials, and the desktop shell keeps one bridge-wide counter across its
+/// reconnects. The server treats the id opaquely and echoes it: the
+/// `snapshot` and `seat_frames` answers carry it, and an `error` echoes it
+/// (`ask`) for a subscribe or `seat_range` refusal - beside the `epoch` a
 /// `seat_range` ask named. A v50 subscribe carries no `ask` and no longer
 /// decodes; it is answered as a `client_message` refusal and the skew notice
 /// names the halves. `baselines/socket/51/` is the record a v51 server
