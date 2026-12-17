@@ -166,7 +166,10 @@ function frameOf(payload: ShellFrame): BrowserFrame | null {
 interface DesktopRefusal {
   key: string;
   why: string;
-  /** The wire ask id the refusal answers, when the shell names one. */
+  /**
+   * The wire ask id a page-origin refusal answers. A shell-origin refusal
+   * omits the key, and a value that is not a number names no ask.
+   */
   ask?: number;
 }
 
@@ -718,11 +721,16 @@ class RustConnection implements Connection {
   private refuse(payload: DesktopRefusal): void {
     const refused = subjectFromKey(payload.key);
     const seat = refused === null ? null : seatOfSubject(refused);
+    // **A shell-origin refusal names no ask.** The shell's own replacement
+    // read can be refused before the page ever minted an ask, and a value
+    // that is not a number names none either; only a numeric ask has a mark
+    // to drop or a loss to report.
+    const ask = typeof payload.ask === 'number' ? payload.ask : null;
     // **The refused ask will get no snapshot**, so its pending mark goes -
     // by the wire ask id the shell echoed, when it named one.
-    if (payload.ask !== undefined && seat !== null) {
-      this.gate.askLost(seat, payload.ask);
-      this.emitAsk({ seat, ask: payload.ask, kind: 'subscribe', state: 'lost' });
+    if (ask !== null && seat !== null) {
+      this.gate.askLost(seat, ask);
+      this.emitAsk({ seat, ask, kind: 'subscribe', state: 'lost' });
     }
     const store = this.stores.byKey(payload.key);
     if (store === undefined) {
@@ -749,7 +757,7 @@ class RustConnection implements Connection {
       why: payload.why,
       seat,
       subject: refused,
-      ...(payload.ask !== undefined ? { ask: payload.ask } : {}),
+      ...(ask !== null ? { ask } : {}),
     });
   }
 

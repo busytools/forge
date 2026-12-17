@@ -1283,6 +1283,81 @@ describe('frames from the bridge', () => {
   });
 
   /**
+   * **A shell-origin refusal names no ask.** The shell's own replacement read
+   * refused before the page ever asked sends no `ask` key, and a value that
+   * is not a number names no ask either: the store is still refused and the
+   * error frame still reaches the page, without an `ask` and without an
+   * ask-lost event or a gate mark dropped for an ask the page never minted.
+   */
+  it('refuses a shell-origin or ask-less refusal without touching an ask', async () => {
+    const payloads: Record<string, unknown>[] = [
+      { key: subjectKey(subject), why: 'no session there' },
+      { key: subjectKey(subject), why: 'no session there', ask: null },
+      { key: subjectKey(subject), why: 'no session there', ask: 'four' },
+    ];
+    for (const payload of payloads) {
+      const connection = await opened();
+      await vi.waitFor(() => expect(connection.status()).toBe('open'));
+      const store = connection.subscribe(subject);
+      // The gate anchors, then receives a mark for an ask the page tracks.
+      fire('client://inbound', {
+        kind: 'seat_anchors',
+        seats: [{ slot, session_id: 'occ', seq: 6 }],
+      });
+      const events: AskEvent[] = [];
+      connection.onAsk((event) => events.push(event));
+      const seen: ServerMessage[] = [];
+      connection.onMessage((message) => seen.push(message));
+      fire('client://ask', { seat: slot, ask: 4, kind: 'subscribe' });
+      const before = events.length;
+
+      fire('client://refused', payload);
+
+      expect(store.state(), 'the refusal did not refuse its store').toEqual({
+        kind: 'refused',
+        why: 'no session there',
+      });
+      const frame = seen.at(-1);
+      expect(frame, 'the refusal frame did not reach the page').toEqual({
+        kind: 'error',
+        what: 'subscribe',
+        why: 'no session there',
+        seat: slot,
+        subject,
+      });
+      expect(frame !== undefined && 'ask' in frame, 'the error frame carried an ask').toBe(false);
+      expect(events.slice(before), 'an ask-lost event was emitted').toEqual([]);
+
+      // The ask 4 mark is still in the gate: an answer naming it is tracked,
+      // and a lowering answer with no frame moved since the ask restarts the
+      // run, which a later frame above the hole reads as a missing stretch.
+      invoke.mockClear();
+      fire('client://inbound', {
+        kind: 'snapshot',
+        subject,
+        ask: 4,
+        data: { header: { session_id: 'occ', seq: 1 } },
+      });
+      fire('client://inbound', {
+        kind: 'update',
+        seq: 2,
+        span: 1,
+        update: {
+          chat_appended: {
+            key: slot,
+            msg: { type: 'user', uuid: 'u2', message: { role: 'user', content: 'm2' } },
+          },
+        },
+      });
+      expect(
+        invoke.mock.calls.filter(([command]) => command === 'client_seat_range'),
+        'the refusal dropped the gate mark for ask 4',
+      ).toEqual([['client_seat_range', { slot, epoch: 'occ', from: 1, to: 1 }]]);
+      connection.close();
+    }
+  });
+
+  /**
    * **The shell reports every wire ask through `client://ask` / `client://ask_lost`.**
    * A tracked answer ahead of the held count is adopted and fills the stretch;
    * a lost ask's answer is untracked and leaves the hole open.
