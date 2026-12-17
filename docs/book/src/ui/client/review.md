@@ -103,8 +103,10 @@ Leaving the page cancels a pending ask and removes the visibility listener.
 Every other read of
 a seat with a session serves what the stores hold and never waits on the base
 (a seat with none still looks its PR up on the read - see the socket page -
-which is that read's own network call), and it carries no `diff`; the page
-keeps the pending line and draws nothing it cannot back.
+which is that read's own network call), and it carries no `diff`: an ordinary
+answer never supplies one and never clears one the page already holds, so the
+pending line stands only while the held record carries no `diff`, and the
+page draws nothing it cannot back.
 When the fetch cannot run, the page says so above the canvas instead of
 drawing the files as the branch's change: plainly that the base could not be
 checked, and, once the failed check lands, the fetch's own words for why. A
