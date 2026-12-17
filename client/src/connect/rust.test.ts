@@ -1799,6 +1799,165 @@ describe('frames from the bridge', () => {
   });
 
   /**
+   * **The connection-notice fence tells the seat store which marks it dropped.**
+   * On a reconnect flap the page stays `connecting` while a brief open lands
+   * between two connects: an ask reported around the brief open sits in the
+   * seat store's marks at the current generation, and the notice fence clears
+   * the gate's marks and `sentAsks` without a status move to clear the store.
+   * Left reported, the orphan mark blocks `serveWanted`, so a read latched
+   * behind the dropped ask never goes out after reconnect.
+   */
+  it('reports an ask lost when the connection fence drops it, so a latched read is served after reconnect', async () => {
+    const shell: State = { status: 'open', generation: 1, connection: 1, greeting: null };
+    const connection = await opened(shell);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const view = watchSession(connection, slot, false);
+    const stopView = view.subscribe(() => {});
+    const events: AskEvent[] = [];
+    connection.onAsk((event) => events.push(event));
+    // The page's seat subscribed; the shell reports the wire ask and seeds it.
+    fire('client://ask', { seat: slot, ask: 1, kind: 'subscribe' });
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 1,
+      data: { slot, state: { scan_cwd: '/tmp' }, header: { session_id: 'occ', seq: 1 } },
+    });
+    await vi.waitFor(() => expect(connection.store(subject)?.state()).toEqual({ kind: 'ready' }));
+
+    // A review refresh is in flight and a second read latches behind it.
+    rereadSeat(connection, slot);
+    fire('client://ask', { seat: slot, ask: 2, kind: 'subscribe' });
+    rereadSeat(connection, slot, { review: true });
+    invoke.mockClear();
+
+    // The socket drops; the page moves to connecting and keeps the latched want.
+    shell.status = 'connecting';
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('connecting'));
+
+    // A brief open between two connects: the shell reports an ask on it while
+    // the page stays connecting, then the next notice replaces the socket
+    // before the state read ever sees open.
+    fire('client://ask', { seat: slot, ask: 3, kind: 'subscribe' });
+    fire('client://connection', undefined);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(events, 'the fence did not tell the seat store the ask it dropped').toContainEqual({
+      seat: slot,
+      ask: 3,
+      kind: 'subscribe',
+      state: 'lost',
+    });
+
+    // Reconnect: the relist ask is reported and lost; the latched review read
+    // is served rather than blocked behind the leaked mark.
+    shell.status = 'open';
+    shell.generation = 2;
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_relist', {
+        what: subject,
+        answering: false,
+        review: true,
+        instance: SOCKET,
+      }),
+    );
+    fire('client://ask', { seat: slot, ask: 4, kind: 'subscribe' });
+    fire('client://ask_lost', { seat: slot, ask: 4, kind: 'subscribe' });
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_refresh', {
+        what: subject,
+        review: true,
+        instance: SOCKET,
+      }),
+    );
+    stopView();
+    connection.close();
+  });
+
+  /**
+   * **A mark reported after the notice keeps its mark.** The fence clears what
+   * was reported before the notice; an ask reported after it belongs to the
+   * arriving socket, so its mark survives the notice's state read and its
+   * snapshot is adopted.
+   */
+  it('keeps a post-notice fresh ask and adopts its snapshot', async () => {
+    const shell: State = { status: 'open', generation: 1, connection: 1, greeting: null };
+    const connection = await opened(shell);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const view = watchSession(connection, slot, false);
+    const stopView = view.subscribe(() => {});
+    const events: AskEvent[] = [];
+    connection.onAsk((event) => events.push(event));
+    fire('client://ask', { seat: slot, ask: 1, kind: 'subscribe' });
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 1,
+      data: { slot, state: { scan_cwd: '/tmp' }, header: { session_id: 'occ', seq: 1 } },
+    });
+    await vi.waitFor(() => expect(connection.store(subject)?.state()).toEqual({ kind: 'ready' }));
+
+    // The page is connecting; a pre-notice ask is reported and dropped at the
+    // notice, and a fresh ask reported after it belongs to the next socket.
+    shell.status = 'connecting';
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('connecting'));
+    fire('client://ask', { seat: slot, ask: 2, kind: 'subscribe' });
+    fire('client://connection', undefined);
+    fire('client://ask', { seat: slot, ask: 3, kind: 'subscribe' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // The fresh ask's answer is tracked and adopted; the dropped one was told lost.
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 3,
+      data: { slot, state: { scan_cwd: '/tmp' }, header: { session_id: 'occ', seq: 2 } },
+    });
+    await vi.waitFor(() =>
+      expect(connection.store(subject)?.snapshot()).toMatchObject({
+        header: { session_id: 'occ', seq: 2 },
+      }),
+    );
+    expect(events.filter((event) => event.ask === 2 && event.state === 'lost')).toHaveLength(1);
+    expect(events.filter((event) => event.ask === 3 && event.state === 'lost')).toEqual([]);
+    stopView();
+    connection.close();
+  });
+
+  /**
+   * **A dropped ask is reported lost once.** The fence reports its own drop and
+   * the shell may report the same ask again through `ask_lost`; a second lost
+   * event would reach the seat store's lost handler twice.
+   */
+  it('does not report a fenced ask lost twice', async () => {
+    const shell: State = { status: 'open', generation: 1, connection: 1, greeting: null };
+    const connection = await opened(shell);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const events: AskEvent[] = [];
+    connection.onAsk((event) => events.push(event));
+
+    // A pre-notice ask dropped by the state read's epoch fence, then reported
+    // lost by the shell after.
+    fire('client://ask', { seat: slot, ask: 1, kind: 'subscribe' });
+    shell.status = 'connecting';
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('connecting'));
+    fire('client://ask_lost', { seat: slot, ask: 1, kind: 'subscribe' });
+    expect(events.filter((event) => event.ask === 1 && event.state === 'lost')).toHaveLength(1);
+
+    // A pre-notice ask dropped synchronously by the next notice while still
+    // connecting, then reported lost by the shell after.
+    fire('client://ask', { seat: slot, ask: 2, kind: 'subscribe' });
+    fire('client://connection', undefined);
+    fire('client://ask_lost', { seat: slot, ask: 2, kind: 'subscribe' });
+    expect(events.filter((event) => event.ask === 2 && event.state === 'lost')).toHaveLength(1);
+    connection.close();
+  });
+
+  /**
    * **A refused ask is reported lost after the refusal lands.** A seat with
    * a review read latched behind the in-flight ask keys off the refused
    * store in its error arm; if the ask_lost event lands first, the lost

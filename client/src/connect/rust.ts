@@ -180,6 +180,14 @@ interface AskPayload {
   kind: 'subscribe' | 'range';
 }
 
+/** One ask the shell reported written, as the notice fence tracks it. */
+interface TrackedAsk {
+  seat: SessionSlot;
+  /** The connection-notice epoch the shell reported the ask under. */
+  epoch: number;
+  kind: 'subscribe' | 'range';
+}
+
 /** One forwarded snapshot's frame facts, as the shell half measured them. */
 interface FramedPayload {
   subject: Subject;
@@ -359,7 +367,17 @@ class RustConnection implements Connection {
    * confirms a socket change drops the marks the shell reported earlier.
    */
   private connectionEpoch = 0;
-  private readonly sentAsks = new Map<number, { seat: SessionSlot; epoch: number }>();
+  private readonly sentAsks = new Map<number, TrackedAsk>();
+  /**
+   * Ask ids already reported lost to the page's ask listeners.
+   *
+   * **One loss, one event.** A connection-notice fence and the shell's own
+   * `ask_lost` can both report the same ask; a second lost event would reach
+   * the seat store's lost handler twice, where an ask already gone could
+   * clear a fresh waiting ask. Ask ids are unique per connection, so the set
+   * is cleared only when the connection closes.
+   */
+  private readonly lostAsks = new Set<number>();
   /**
    * Set when a notice cleared the gate's marks before its state read, so a
    * following notice with no state change behind it - the greeting notice -
@@ -623,10 +641,11 @@ class RustConnection implements Connection {
    * socket arriving. While the page is not open the gate's marks and
    * range-ask entries are dropped here, synchronously, before the state read
    * is awaited; the state read then confirms which notices were real socket
-   * changes and drops the earlier marks for the rest. **Only the gate's own
-   * marks are cleared here**: the seat store clears its own marks and
-   * range-ask entries on the non-open status move (`session/live.ts`), and an
-   * ask event leaked in while connecting is not cleared from that store here.
+   * changes and drops the earlier marks for the rest. **Every ask the fence
+   * drops is reported lost to the ask listeners too**, so the seat store
+   * drops the same marks (`session/live.ts`); reported around a brief open
+   * while the page stays connecting, a mark would otherwise outlive the
+   * socket and block the seat's latched reads.
    */
   private connectionNotice(): void {
     this.connectionEpoch += 1;
@@ -634,7 +653,10 @@ class RustConnection implements Connection {
     if (this.state !== 'open' && !this.clearedOnNotice) {
       this.clearedOnNotice = true;
       this.gate.asksLost();
-      this.sentAsks.clear();
+      for (const [ask, mark] of [...this.sentAsks]) {
+        this.sentAsks.delete(ask);
+        this.reportAskLost(mark.seat, ask, mark.kind);
+      }
     }
     void this.scheduleStateMoved(epoch);
   }
@@ -654,13 +676,26 @@ class RustConnection implements Connection {
     return next;
   }
 
-  /** Drop the gate's marks the shell reported before `epoch`, and only those. */
-  private dropStaleAsks(epoch: number): void {
+  /**
+   * Take the tracked asks the shell reported before `epoch` out of the map,
+   * returning them so the caller reports their loss after the status move.
+   */
+  private dropStaleAsks(epoch: number): { ask: number; mark: TrackedAsk }[] {
+    const dropped: { ask: number; mark: TrackedAsk }[] = [];
     for (const [ask, mark] of [...this.sentAsks]) {
       if (mark.epoch >= epoch) continue;
       this.sentAsks.delete(ask);
-      this.gate.askLost(mark.seat, ask);
+      dropped.push({ ask, mark });
     }
+    return dropped;
+  }
+
+  /** Report one ask lost to the gate and the ask listeners, at most once. */
+  private reportAskLost(seat: SessionSlot, ask: number, kind: 'subscribe' | 'range'): void {
+    this.gate.askLost(seat, ask);
+    if (this.lostAsks.has(ask)) return;
+    this.lostAsks.add(ask);
+    this.emitAsk({ seat, ask, kind, state: 'lost' });
   }
 
   /** Forget the tracked marks of a seat this connection let go. */
@@ -732,7 +767,12 @@ class RustConnection implements Connection {
           generation !== null &&
           this.generation !== null &&
           generation > this.generation);
-      if (changed) this.dropStaleAsks(epoch);
+      const dropped = changed ? this.dropStaleAsks(epoch) : [];
+      const reportDropped = (): void => {
+        for (const { ask, mark } of dropped.splice(0)) {
+          this.reportAskLost(mark.seat, ask, mark.kind);
+        }
+      };
       if (replaced) {
         this.loseSeatWants();
         if (generation !== null) this.generation = generation;
@@ -756,6 +796,7 @@ class RustConnection implements Connection {
           this.generation = generation;
           if (missed) {
             this.move('connecting');
+            reportDropped();
             this.move('open');
           }
           // **Cleared AFTER the pair.** The synthesized `connecting` sets
@@ -766,7 +807,20 @@ class RustConnection implements Connection {
           this.transition = false;
         }
       }
-      this.move(state.status);
+      if (state.status === 'open') {
+        // **Report the dropped marks while the seat store is not waiting on
+        // the arriving socket.** A move to `open` starts the seat's new ask;
+        // a lost event after it could clear that fresh wait. The connecting
+        // move above, where the pair runs, already cleared the store's marks.
+        reportDropped();
+        this.move(state.status);
+      } else {
+        // **Report them after the non-open move.** That move is what clears
+        // the seat store's marks; reported before it, the lost handler would
+        // serve a latched want onto the connection that is leaving.
+        this.move(state.status);
+        reportDropped();
+      }
       // **The replacement's pair is delivered once `open` is on the page.** The
       // forced `connecting` set `transition`; leaving it set would make the
       // NEXT slept-through reconnect read as watched and skip its own pair.
@@ -797,9 +851,10 @@ class RustConnection implements Connection {
       this.crossing.clear();
       // No answer to an outstanding ask can arrive on a link that left open:
       // the connection notice's epoch fence drops every mark reported before
-      // the change (connectionNotice clears them while the page is not open,
-      // stateMoved drops the earlier epochs for a change it confirms), so an
-      // ask reported after the notice keeps its mark.
+      // the change and reports it lost to the seat store too (connectionNotice
+      // clears them while the page is not open, stateMoved drops the earlier
+      // epochs for a change it confirms), so an ask reported after the notice
+      // keeps its mark.
       // **The drop took the seat subscriptions with it.** The shell's retry
       // keeps only the string subjects (`socket.rs` retains them and lets
       // every seat go with the socket that carried it), and the page is what
@@ -814,6 +869,7 @@ class RustConnection implements Connection {
     if (next === 'closed') {
       this.gate.reset();
       this.sentAsks.clear();
+      this.lostAsks.clear();
       this.bounds.stop();
     }
     // **A connection that opens after a bound fired owes its loading subjects
@@ -850,8 +906,8 @@ class RustConnection implements Connection {
     // by the wire ask id the shell echoed, when it named one.
     const lost = (): void => {
       if (ask === null || seat === null) return;
-      this.gate.askLost(seat, ask);
-      this.emitAsk({ seat, ask, kind: 'subscribe', state: 'lost' });
+      this.sentAsks.delete(ask);
+      this.reportAskLost(seat, ask, 'subscribe');
     };
     const store = this.stores.byKey(payload.key);
     if (store === undefined) {
@@ -896,14 +952,14 @@ class RustConnection implements Connection {
     const { seat, ask, kind } = payload;
     if (kind !== 'subscribe' && kind !== 'range') return;
     if (state === 'sent') {
-      this.sentAsks.set(ask, { seat, epoch: this.connectionEpoch });
+      this.sentAsks.set(ask, { seat, epoch: this.connectionEpoch, kind });
       if (kind === 'subscribe') this.gate.askSent(seat, ask);
       else this.gate.rangeAskSent(seat, ask);
-    } else {
-      this.sentAsks.delete(ask);
-      this.gate.askLost(seat, ask);
+      this.emitAsk({ seat, ask, kind, state });
+      return;
     }
-    this.emitAsk({ seat, ask, kind, state });
+    this.sentAsks.delete(ask);
+    this.reportAskLost(seat, ask, kind);
   }
 
   /** Tell the page's ask listeners one event; one throwing must not silence the rest. */
