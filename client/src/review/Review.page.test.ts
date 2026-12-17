@@ -1859,6 +1859,37 @@ describe('the steppers', () => {
   });
 
   /**
+   * **An unmeasured seat has nothing to disagree with.** The heal compares
+   * the diff's unverified base against what the seat's row measured; a row
+   * that has not measured yet holds no value to compare, so no read is asked
+   * on the strength of a missing measurement.
+   */
+  it('does not ask when the first answer is unverified and the seat has measured no base', () => {
+    seat.rereads = [];
+    seat.watched = [];
+    seat.cleared = [];
+    seat.listeners.clear();
+    app = mount(Review, {
+      target: document.body,
+      props: { connection: connection(), slot: SLOT, dictation: true },
+    });
+    flushSync();
+    vi.useFakeTimers();
+    push({
+      wire: record(IDLE, [], [], DIFF, [], 0, { state: 'unverified' }, 'main', null),
+      refused: null,
+      review: true,
+    });
+    flushSync();
+    expect(seat.rereads, 'the debounce runs first').toEqual([]);
+    vi.advanceTimersByTime(10_001);
+    flushSync();
+    expect(seat.rereads, 'an unmeasured base asked a read for a check it could not owe').toEqual(
+      [],
+    );
+  });
+
+  /**
    * **A failed check's words are news even when its state is not.** A page that
    * drew the base unchecked has to hear the reason the watch's refresh could
    * not run; `unverified` alone is the state it already drew, so the words are
