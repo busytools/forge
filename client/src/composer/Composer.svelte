@@ -29,7 +29,7 @@
   import Field from './Field.svelte';
   import Hold from './Hold.svelte';
   import LiveRow from './LiveRow.svelte';
-  import { composerRest, restingHeight } from './rest.svelte';
+  import { composerRest, liveExtent, restingHeight } from './rest.svelte';
   import TakeoverBar from './TakeoverBar.svelte';
   import { LIST_ID, offer, rowId, type Sources } from './autocomplete';
   import { axesFor, deviceFor, rememberAxes, rememberDevice } from './dictation';
@@ -459,16 +459,28 @@
    * The composer root's live box height, published per seat so the queue pile
    * clears every transient lane the composer draws, not only the resting
    * surface. The `.composer` wrapper's 2px foot padding is part of that box.
+   *
+   * **Open popovers reach above the box's own rect** - the `/` autocomplete
+   * (`.ac`, inside `.surf`) and the dictation panel (`.pop`, off `.comp`) - so
+   * the extent runs to whichever of the box top and their tops is highest.
    */
   const FOOT_PAD_PX = 2;
   let compBox = $state<HTMLElement | null>(null);
+  function measureLive(): void {
+    const el = compBox;
+    if (el === null) return;
+    const box = el.getBoundingClientRect();
+    const popTops = [...el.querySelectorAll<HTMLElement>('.ac, .pop')]
+      .map((node) => node.getBoundingClientRect())
+      .filter((rect) => rect.bottom > rect.top)
+      .map((rect) => rect.top);
+    const height = liveExtent(box.top, box.bottom, popTops, FOOT_PAD_PX);
+    if (height > 0) composerRest.setLive(restKey, height);
+  }
   $effect(() => {
     const el = compBox;
     if (el === null) return;
-    const read = (): void => {
-      const height = el.clientHeight;
-      if (height > 0) composerRest.setLive(restKey, height + FOOT_PAD_PX);
-    };
+    const read = (): void => measureLive();
     read();
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(read);
@@ -951,6 +963,23 @@
   }
   const held = $derived(offer(box.draft, sources));
   const list = $derived(box.closed === box.draft ? null : held);
+
+  // **An open popover extends the composer's published live box**, so the
+  // queue pile clears the `/` list and the dictation panel too. The
+  // ResizeObserver on the box sees neither (both are out of flow), so measure
+  // again once the render that draws or removes them has landed.
+  $effect(() => {
+    void list;
+    void dictate.panel;
+    let live = true;
+    measureLive();
+    void tick().then(() => {
+      if (live) measureLive();
+    });
+    return () => {
+      live = false;
+    };
+  });
 
   // A new query is a new list, so a key starts at its first row again.
   $effect(() => {

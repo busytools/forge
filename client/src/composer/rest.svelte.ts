@@ -45,3 +45,23 @@ export const REST_CHROME = 5;
 export function restingHeight(liveHeight: number, lineRest: number): number {
   return liveHeight > 0 && lineRest > 0 ? liveHeight + lineRest + REST_CHROME : 0;
 }
+
+/**
+ * The live composer extent above the column foot for the queue pile: the
+ * composer box's height plus its foot padding, reaching up to the top of the
+ * highest open popover (`popTops`, the `.ac` list or `.pop` dictation panel).
+ *
+ * A box with no measured height answers 0, so nothing is published before
+ * layout exists (jsdom's zero rects).
+ */
+export function liveExtent(
+  boxTop: number,
+  boxBottom: number,
+  popTops: readonly number[],
+  foot: number,
+): number {
+  if (!(boxBottom > boxTop)) return 0;
+  let top = boxTop;
+  for (const at of popTops) if (at < top) top = at;
+  return Math.round(boxBottom - top) + foot;
+}

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { subjectKey } from '../protocol';
 import type { SessionSlot } from '../wire/types';
-import { composerRest, REST_CHROME, restingHeight } from './rest.svelte';
+import { composerRest, liveExtent, REST_CHROME, restingHeight } from './rest.svelte';
 
 /**
  * The popover's virtualiser is a stub here, as in Composer.test.ts: the
@@ -79,6 +79,23 @@ describe('the resting composer height', () => {
   });
 });
 
+describe('the live composer extent', () => {
+  it('is the box plus the foot padding with no popover open', () => {
+    expect(liveExtent(500, 632, [], 2)).toBe(134);
+  });
+
+  it('reaches the top of the highest open popover', () => {
+    expect(liveExtent(500, 632, [400], 2)).toBe(234);
+    expect(liveExtent(500, 632, [380, 420], 2)).toBe(254);
+    expect(liveExtent(500, 632, [620], 2), 'a popover below the box top adds nothing').toBe(134);
+  });
+
+  it('reports nothing when the box has no measured height', () => {
+    expect(liveExtent(0, 0, [], 2)).toBe(0);
+    expect(liveExtent(0, 0, [400], 2)).toBe(0);
+  });
+});
+
 /** What the composer's observers are watching, and whether they are still live. */
 class WatchingResizeObserver {
   static all: WatchingResizeObserver[] = [];
@@ -106,6 +123,22 @@ function fire(node: Element): void {
 function heightOf(node: Element | null, get: () => number): void {
   if (!(node instanceof HTMLElement)) throw new Error('the composer drew no node to measure');
   Object.defineProperty(node, 'clientHeight', { configurable: true, get });
+}
+
+/** A box's rect, as the layout would hand it back. */
+function rectOf(node: Element | null, top: number, bottom: number): void {
+  if (!(node instanceof HTMLElement)) throw new Error('the composer drew no node to measure');
+  node.getBoundingClientRect = () => ({
+    top,
+    bottom,
+    height: bottom - top,
+    width: 0,
+    left: 0,
+    right: 0,
+    x: 0,
+    y: 0,
+    toJSON: () => ({}),
+  });
 }
 
 describe('the composer measurement', () => {
@@ -189,17 +222,56 @@ describe('the composer measurement', () => {
 
     const comp = document.querySelector('.comp');
     if (comp === null) throw new Error('the composer drew no root box');
-    let box = 132;
-    heightOf(comp, () => box);
+    rectOf(comp, 500, 632);
     fire(comp);
     flushSync();
     expect(composerRest.liveOf(key), 'the live box includes the wrapper foot padding').toBe(
       132 + 2,
     );
 
-    box = 210;
+    rectOf(comp, 500, 710);
     fire(comp);
     flushSync();
     expect(composerRest.liveOf(key), 'a taller transient lane moves the live height').toBe(210 + 2);
+  });
+
+  it('reaches an open popover above the composer box', () => {
+    const slot: SessionSlot = { org: 'Busytools', project: 'forge', label: 'live-pop' };
+    const key = subjectKey({ session: slot });
+    app = mount(Harness, {
+      target: document.body,
+      props: { wire: wire(), initial: { slot }, dictation: false },
+    }) as Record<string, unknown>;
+    flushSync();
+
+    const comp = document.querySelector('.comp');
+    if (comp === null) throw new Error('the composer drew no root box');
+    rectOf(comp, 500, 632);
+    const ac = document.createElement('div');
+    ac.className = 'ac';
+    rectOf(ac, 420, 520);
+    comp.appendChild(ac);
+    const hidden = document.createElement('div');
+    hidden.className = 'pop';
+    rectOf(hidden, 0, 0);
+    comp.appendChild(hidden);
+    fire(comp);
+    flushSync();
+    expect(composerRest.liveOf(key), 'the open list lifts the live height').toBe(632 - 420 + 2);
+
+    const pop = document.createElement('div');
+    pop.className = 'pop';
+    rectOf(pop, 380, 520);
+    comp.appendChild(pop);
+    fire(comp);
+    flushSync();
+    expect(composerRest.liveOf(key), 'the higher dictation panel wins').toBe(632 - 380 + 2);
+
+    ac.remove();
+    pop.remove();
+    hidden.remove();
+    fire(comp);
+    flushSync();
+    expect(composerRest.liveOf(key), 'closing the popovers returns to the box alone').toBe(132 + 2);
   });
 });
