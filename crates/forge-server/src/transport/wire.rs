@@ -606,17 +606,15 @@ pub struct SessionWire {
     /// without the `PR #N -> closes #M` row a view leads it with.
     pub pr: Option<forge_primitives::git::GitPrInfo>,
     pub closes: Vec<forge_primitives::git::GitIssueRef>,
-    /// The changed files with their raw hunks, bounded and flagged: what a
-    /// review surface draws a branch from, as data and never as a
-    /// rendering.
+    /// The changed files with their raw hunks, bounded and flagged; `null` on
+    /// every read that is not the review page's own (`review: true`).
     ///
-    /// Read beside `work` rather than pushed with it: the row above moves
-    /// with the tree, while this is taken once per read that encodes a
-    /// record - a cold load, a reconnect, a seat swap - the way a view's
-    /// `/diff` scans once on open. Its caps and flags live in
-    /// `forge-env`'s `git_diff::content`, which is where the read's shape
-    /// is decided.
-    pub diff: DiffContent,
+    /// The review page's own read is the only read that scans the content:
+    /// an ordinary record read, a reconnect or a seat swap leaves `diff`
+    /// `null` rather than scanning the tree for hunks no seat page draws. Its
+    /// caps and flags live in `forge-env`'s `git_diff::content`, which is
+    /// where the read's shape is decided.
+    pub diff: Option<DiffContent>,
 }
 
 /// One session a seat can resume, as `/resume`'s list draws it: the id a pick
@@ -842,6 +840,11 @@ pub struct ReviewedThreadWire {
     /// when the read has no lines to place against - a document whose bytes
     /// are not text.
     pub resolution: Option<ThreadResolutionWire>,
+    /// Up to five lines from the branch hunks around the placed line, the
+    /// window the chat review excerpt draws; absent when this read placed
+    /// nothing in a hunk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excerpt: Option<Vec<String>>,
 }
 
 /// Where an anchor sits, as a view draws it: the line in the anchor's own
@@ -864,8 +867,31 @@ pub enum OutdatedReasonWire {
     Ambiguous { matches: usize },
 }
 
+/// How many lines either side of a placed line the chat's excerpt carries.
+const EXCERPT_AROUND: usize = 2;
+
+/// The hunk lines around `line` on the anchor's side, in the window the chat
+/// drew from the record's diff before the diff came only on a review read.
+fn excerpt_around(anchor: &ReviewAnchor, files: &[FileContent], line: u32) -> Option<Vec<String>> {
+    let file = files.iter().find(|file| file.path == anchor.path)?;
+    for hunk in &file.hunks {
+        let at = hunk.lines.iter().position(|held| match anchor.side {
+            ReviewSide::New => held.new_line == Some(line),
+            ReviewSide::Old => held.old_line == Some(line),
+        });
+        if let Some(at) = at {
+            let from = at.saturating_sub(EXCERPT_AROUND);
+            let to = (at + EXCERPT_AROUND + 1).min(hunk.lines.len());
+            return Some(hunk.lines[from..to].iter().map(|held| held.text.clone()).collect());
+        }
+    }
+    None
+}
+
 /// Every thread with its landing against `content` - the same content the
-/// record ships, so a page draws a thread where this answer says.
+/// record ships, so a page draws a thread where this answer says - and the
+/// hunk excerpt around a placed line. `content` is `None` on a read that
+/// skipped the scan, which leaves every thread unplaced and excerptless.
 ///
 /// **Only a thread numbered against this diff's own base is placed.** A
 /// whole-diff anchor records the base it was written against, and a
@@ -876,14 +902,14 @@ pub enum OutdatedReasonWire {
 /// draws as itself rather than parking it on a guess.
 fn reviewed_threads(
     threads: Vec<ReviewThread>,
-    content: &DiffContent,
+    content: Option<&DiffContent>,
     default_branch: Option<&str>,
     whole: &WholeFiles,
 ) -> Vec<ReviewedThreadWire> {
-    let files = match &content.branch_ahead {
+    let files = content.and_then(|content| match &content.branch_ahead {
         LayerState::Populated(files) => Some(files.as_slice()),
         LayerState::Clean | LayerState::ScanFailed => None,
-    };
+    });
     threads
         .into_iter()
         .map(|thread| {
@@ -901,7 +927,15 @@ fn reviewed_threads(
                 }
                 _ => None,
             };
-            ReviewedThreadWire { thread, resolution }
+            let excerpt = match (&resolution, files) {
+                (Some(ThreadResolutionWire::Placed { line, .. }), Some(files))
+                    if thread.commit.is_none() =>
+                {
+                    excerpt_around(&thread.anchor, files, *line)
+                }
+                _ => None,
+            };
+            ReviewedThreadWire { thread, resolution, excerpt }
         })
         .collect()
 }
@@ -950,12 +984,13 @@ fn line_carried(anchor: &ReviewAnchor, files: &[FileContent]) -> bool {
 /// thread this record's own diff can draw is read for: another base's
 /// thread, or a commit-scoped one whose line counts in its own commit, keeps
 /// the resolver's answer. A read that fails leaves the anchor to the bounded
-/// content, as before.
+/// content, as before. `content` is `None` on a read that skipped the scan,
+/// which needs no whole-file read either.
 async fn whole_files_for(
     cwd: &std::path::Path,
     ceiling: u64,
     threads: &[ReviewThread],
-    content: &DiffContent,
+    content: Option<&DiffContent>,
     default_branch: Option<&str>,
     // The revision the old side resolves against: the sha the diff was pinned
     // to when the read refreshed its base, else the ref's name. A pinned diff
@@ -963,9 +998,11 @@ async fn whole_files_for(
     // diff does not describe.
     base_rev: Option<&str>,
 ) -> WholeFiles {
-    let files = match &content.branch_ahead {
-        LayerState::Populated(files) => files.as_slice(),
-        LayerState::Clean | LayerState::ScanFailed => return WholeFiles::new(),
+    let Some(files) = content.and_then(|content| match &content.branch_ahead {
+        LayerState::Populated(files) => Some(files.as_slice()),
+        LayerState::Clean | LayerState::ScanFailed => None,
+    }) else {
+        return WholeFiles::new();
     };
     let mut whole = WholeFiles::new();
     // Resolved once per encode, and only if an old-side anchor asks for it.
@@ -3855,6 +3892,44 @@ fn stated_base<'a>(
     }
 }
 
+/// Counts the content scans this process ran, so a test can prove that an
+/// ordinary read with no branch thread skips the scan the review page alone
+/// needs.
+#[cfg(any(test, feature = "testing"))]
+static CONTENT_SCANS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Record one diff-content scan. Production compiles to nothing.
+#[cfg(any(test, feature = "testing"))]
+fn note_content_scan() {
+    CONTENT_SCANS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(not(any(test, feature = "testing")))]
+fn note_content_scan() {}
+
+#[cfg(test)]
+fn content_scans() -> usize {
+    CONTENT_SCANS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[cfg(test)]
+fn reset_content_scans() {
+    CONTENT_SCANS.store(0, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether this read needs the diff content scanned: the review page's own
+/// read, or a branch review thread that has to be placed against it.
+fn needs_diff_content(
+    review: bool,
+    threads: Option<&[ReviewThread]>,
+    default_branch: Option<&str>,
+) -> bool {
+    review
+        || threads.is_some_and(|threads| {
+            threads.iter().any(|thread| default_branch == Some(thread.anchor.base_ref.as_str()))
+        })
+}
+
 /// One session's record, from the reads a session-scoped view makes.
 async fn session(
     state: &TransportState,
@@ -4053,9 +4128,25 @@ async fn session(
         },
     };
     timings.rescan_ms = slice_ms(at);
-    // The content read, beside the stats one: bounded, and taken here
-    // rather than stored with the row because a record read is a cold load,
-    // a reconnect or a seat swap - not a frame a moving tree pushes.
+    // The row, the git view and the review rows come from the held scan and
+    // the branch it names - none of them reads the diff content, so they are
+    // taken ahead of the content read the placement gate may skip.
+    let (row_base, row_base_error) =
+        stated_base(refresh.as_ref(), held.base, held.base_error.as_deref());
+    // The tree behind the row's depth, from the same held scan and through
+    // the same constructor the pushed frame goes through - one derivation,
+    // so a client that applies the update lands on the record's own answer.
+    let at = std::time::Instant::now();
+    let work = work_from_scan(&held.diff, &held.cwd);
+    let git = git_work_view(&held.diff, row_base, row_base_error);
+    timings.work_ms += slice_ms(at);
+    let branch = work.branch.clone().unwrap_or_default();
+    let at = std::time::Instant::now();
+    let reviews = surface.reviews(slot.project(), &branch);
+    let reviews_read_ms = slice_ms(at);
+    // The content read, bounded: taken only when this read needs it - the
+    // review page's own read, or a branch review thread to place - because an
+    // ordinary record read draws no diff and ships no hunks.
     let base = match &refresh {
         // The drawn diff reads the ref the refresh left: the gate's pinned
         // scan, or the local re-read at the same sha; only a refresh that
@@ -4075,34 +4166,36 @@ async fn session(
     // placeholder refresh names the store's own check rather than forge's
     // words for a run that never reported.
     let base_error = diff_base_error(refresh.as_ref(), held.base_error.as_deref());
+    let needs_content = needs_diff_content(
+        review,
+        reviews.threads.as_ref().ok().map(Vec::as_slice),
+        held.diff.default_branch.as_deref(),
+    );
     let at = std::time::Instant::now();
-    let diff = scan_content(&held.cwd, &held.diff, base, base_ref, base_error).await;
+    let diff = if needs_content {
+        note_content_scan();
+        Some(scan_content(&held.cwd, &held.diff, base, base_ref, base_error).await)
+    } else {
+        None
+    };
     timings.content_ms = slice_ms(at);
     timings.pr_age_s = held
         .diff
         .pr_fetched_at
         .and_then(|at| std::time::SystemTime::now().duration_since(at).ok())
         .map(|age| age.as_secs_f64());
-    let work = work_from_scan(&held.diff, &held.cwd);
-    // The tree behind the row's depth, from the same held scan and through
-    // the same constructor the pushed frame goes through - one derivation,
-    // so a client that applies the update lands on the record's own answer.
-    let (row_base, row_base_error) =
-        stated_base(refresh.as_ref(), held.base, held.base_error.as_deref());
-    let git = git_work_view(&held.diff, row_base, row_base_error);
-    let branch = work.branch.clone().unwrap_or_default();
-    let at = std::time::Instant::now();
-    let reviews = surface.reviews(slot.project(), &branch);
     // The whole files for anchors the bounded content cannot place: read
     // only for a comment this record's own diff carries the file of, and
-    // zero reads when every anchor sits inside its hunks.
+    // zero reads when every anchor sits inside its hunks or no content was
+    // scanned.
+    let at = std::time::Instant::now();
     let whole = match &reviews.threads {
         Ok(threads) => {
             whole_files_for(
                 &held.cwd,
                 surface.document_max_bytes(),
                 threads,
-                &diff,
+                diff.as_ref(),
                 held.diff.default_branch.as_deref(),
                 // The sha this diff was pinned to, when the read refreshed and
                 // pinned one; the name stands in when it did not.
@@ -4112,7 +4205,7 @@ async fn session(
         }
         Err(_) => WholeFiles::new(),
     };
-    timings.reviews_ms = slice_ms(at);
+    timings.reviews_ms = reviews_read_ms + slice_ms(at);
     // The seat's tree half, placed against the working files: the reads
     // are files off disk, so they run off the reactor like the walk below.
     // Zero tree threads means zero reads. A panicked read answers Err, so
@@ -4212,7 +4305,12 @@ async fn session(
         },
         reviews: ReviewsWire {
             threads: ReadWire::from(reviews.threads.map(|threads| {
-                reviewed_threads(threads, &diff, held.diff.default_branch.as_deref(), &whole)
+                reviewed_threads(
+                    threads,
+                    diff.as_ref(),
+                    held.diff.default_branch.as_deref(),
+                    &whole,
+                )
             })),
             reviews: ReadWire::from(reviews.reviews),
         },
@@ -4223,6 +4321,7 @@ async fn session(
                     .map(|held| ReviewedThreadWire {
                         thread: held.thread,
                         resolution: held.placement.map(placement_wire),
+                        excerpt: None,
                     })
                     .collect()
             })),
@@ -4261,7 +4360,7 @@ async fn session(
         git,
         pr: held.diff.pr,
         closes: held.diff.closes,
-        diff,
+        diff: if review { diff } else { None },
     };
     // The tail clock opened before the process read and the resume read falls
     // inside its window, so its slice is the elapsed less that read: the
@@ -4476,8 +4575,6 @@ pub struct SessionPatch {
     pub pr: Option<Option<forge_primitives::git::GitPrInfo>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub closes: Option<Vec<forge_primitives::git::GitIssueRef>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub diff: Option<DiffContent>,
 }
 
 /// One models-page change: only the fields that moved.
@@ -4576,11 +4673,13 @@ pub(crate) fn patch_for_record(subject: &Subject, old: &Value, new: &Value) -> O
 /// conversation, the asks, the processes, the index, the working tree - and
 /// the patch exists for what no frame announces: the resolved composer
 /// (`machine_turn`'s abort says only "not a handoff"), the review rows, the
-/// `/resume` list and the branch diff. Diffing the whole record would re-send
-/// whatever a run of frames moved since the base, and for `conversation`
-/// alone that is the entire window - the megabytes the frames already drew.
-const SEAT_PATCH_FIELDS: &[&str] =
-    &["composer", "reviews", "tree_reviews", "resume_sessions", "diff"];
+/// tree placements and the `/resume` list. Those four are live-patched;
+/// `diff` is the review page's own read (`review: true`) and is never a patch
+/// field, so a tree move never ships the branch's hunks to every subscriber.
+/// Diffing the whole record would re-send whatever a run of frames moved
+/// since the base, and for `conversation` alone that is the entire window -
+/// the megabytes the frames already drew.
+const SEAT_PATCH_FIELDS: &[&str] = &["composer", "reviews", "tree_reviews", "resume_sessions"];
 
 /// What a patch for this subject can carry, as the base keeps it.
 ///
@@ -4632,45 +4731,6 @@ pub(crate) fn project_patch(subject: &Subject, record: Value) -> Value {
         }
         Subject::Dictate | Subject::Usage | Subject::Archived => Value::Null,
         _ => record,
-    }
-}
-
-/// **A patch re-read does not check the base, so it must not claim one.**
-///
-/// The seat patch re-encodes with `review = false`, and that read answers
-/// `unverified` beside any branch layer - the state of a read that did not
-/// look. Carried into a patch, it overwrites the checked pair a review page's
-/// own read produced, and the page's base line then draws a caveat nothing
-/// measured, for as long as the base it measured stays put: its own effect
-/// early-returns when the measured base is unchanged. So the pair the
-/// connection already holds is what the patch states - only the read that
-/// checked a base may name one.
-pub(crate) fn carry_checked_base(subject: &Subject, old: &Value, new: &mut Value) {
-    if !matches!(subject, Subject::Session(_)) {
-        return;
-    }
-    let Some(old_diff) = old.get("diff").and_then(Value::as_object) else {
-        return;
-    };
-    let Some(new_diff) = new.get_mut("diff").and_then(Value::as_object_mut) else {
-        return;
-    };
-    // **No branch layer, no base claim.** The pair describes a layer that is
-    // there to be measured; a diff with nothing ahead of its base carries
-    // neither, and putting one back draws a base line for a layer the record
-    // does not have.
-    if new_diff.get("base").is_none_or(Value::is_null) {
-        return;
-    }
-    for field in ["base", "base_error"] {
-        match old_diff.get(field) {
-            Some(held) => {
-                new_diff.insert(field.to_owned(), held.clone());
-            }
-            None => {
-                new_diff.remove(field);
-            }
-        }
     }
 }
 
@@ -5117,7 +5177,7 @@ mod patches {
             git,
             pr,
             closes,
-            diff,
+            diff: _,
         } = record;
         SessionPatch {
             slot: Some(slot),
@@ -5143,7 +5203,6 @@ mod patches {
             git: Some(git),
             pr: Some(pr),
             closes: Some(closes),
-            diff: Some(diff),
         }
     }
 
@@ -5209,6 +5268,9 @@ mod patches {
         let _: fn(BoardWire) -> BoardPatch = whole_board;
     }
 
+    /// **Every session field but `diff`, which no patch may carry.** `diff` is
+    /// the one session field a patch never carries: it belongs to the
+    /// review-scoped read alone.
     #[test]
     fn the_session_patch_carries_every_session_field() {
         let _: fn(SessionWire) -> SessionPatch = whole_session;
@@ -5622,6 +5684,20 @@ mod patches {
         new["conversation"] = serde_json::json!({ "turns": [{ "messages": [] }] });
         assert_eq!(seat_patch(&old, &new), None, "a conversation-only change is not a patch");
 
+        // The review diff is a read, never a patch: a diff-only change sends
+        // nothing to any subscriber.
+        let mut old = a_session();
+        old["diff"] = serde_json::json!({
+            "worktree": "clean",
+            "branch_ahead": "clean",
+            "base": null,
+            "base_error": null,
+            "truncated": false,
+        });
+        let mut new = old.clone();
+        new["diff"]["truncated"] = serde_json::json!(true);
+        assert_eq!(seat_patch(&old, &new), None, "a diff-only change is not a patch");
+
         let mut new = old.clone();
         new["reviews"] = serde_json::json!({
             "threads": { "outcome": "read", "value": [] },
@@ -5634,63 +5710,21 @@ mod patches {
         );
     }
 
-    /// **A patch states the base its connection holds, and only where a
-    /// branch layer exists to describe.** The re-read behind a patch checks
-    /// no base, so the pair it answers is overwritten with the checked one -
-    /// as the whole field a seat patch sends, and as the base stored for the
-    /// next diff, which is the same value.
-    #[test]
-    fn a_patch_carries_the_checked_base_and_only_over_a_branch_layer() {
-        let subject = Subject::Session(fixture_seat());
-        let projected = |base: Value, error: Value| {
-            serde_json::json!({
-                "diff": {
-                    "worktree": "clean",
-                    "branch_ahead": "clean",
-                    "base": base,
-                    "base_error": error,
-                    "truncated": false,
-                },
-            })
-        };
-        let held = projected(serde_json::json!("local"), Value::Null);
-
-        let mut fresh = projected(serde_json::json!("unverified"), Value::Null);
-        carry_checked_base(&subject, &held, &mut fresh);
-        assert_eq!(
-            fresh["diff"]["base"],
-            serde_json::json!("local"),
-            "the checked state did not cross",
-        );
-
-        let held_failed = projected(serde_json::json!("current"), serde_json::json!("earlier"));
-        let mut failed = projected(serde_json::json!("unverified"), serde_json::json!("boom"));
-        carry_checked_base(&subject, &held_failed, &mut failed);
-        assert_eq!(failed["diff"]["base"], serde_json::json!("current"));
-        assert_eq!(
-            failed["diff"]["base_error"],
-            serde_json::json!("earlier"),
-            "the words did not cross with the state",
-        );
-
-        // A diff with no branch layer has no base to describe, and one over
-        // it draws a line for a layer the record does not carry.
-        let mut bare = projected(Value::Null, Value::Null);
-        carry_checked_base(&subject, &held, &mut bare);
-        assert_eq!(bare["diff"]["base"], Value::Null, "a bare diff grew a base claim");
-
-        let mut home = serde_json::json!({ "diff": { "base": "unverified" } });
-        carry_checked_base(&Subject::Home, &held, &mut home);
-        assert_eq!(home["diff"]["base"], "unverified", "a non-seat subject's diff was rewritten");
-    }
-
     /// **The base a patch is diffed against is the projection, not the
     /// record.** A seat's base holds the fields its patch can name and none of
     /// the megabytes no patch can carry; the subjects with no patch hold
     /// nothing.
     #[test]
     fn a_seat_base_is_the_projection_a_patch_can_carry() {
-        let projected = patch_projection(&Subject::Session(fixture_seat()), &a_session());
+        let mut record = a_session();
+        record["diff"] = serde_json::json!({
+            "worktree": "clean",
+            "branch_ahead": "clean",
+            "base": null,
+            "base_error": null,
+            "truncated": false,
+        });
+        let projected = patch_projection(&Subject::Session(fixture_seat()), &record);
         let fields = projected.as_object().expect("a seat's projection is an object");
         for field in fields.keys() {
             assert!(
@@ -5701,6 +5735,10 @@ mod patches {
         for present in ["composer", "resume_sessions"] {
             assert!(fields.contains_key(present), "the projection dropped {present}");
         }
+        assert!(
+            !fields.contains_key("diff"),
+            "the projection carried diff, which no patch may send"
+        );
         assert_eq!(patch_projection(&Subject::Usage, &usage()), Value::Null);
         assert_eq!(patch_projection(&Subject::Dictate, &Value::Null), Value::Null);
     }
@@ -5730,6 +5768,10 @@ mod patches {
         for present in SEAT_PATCH_FIELDS {
             assert!(fields.contains_key(*present), "the projection dropped {present}");
         }
+        assert!(
+            !fields.contains_key("diff"),
+            "the projection carries diff, which no patch may send"
+        );
         assert_eq!(
             fields.get("composer"),
             Some(&serde_json::json!({ "machine": null })),
@@ -9070,8 +9112,186 @@ provider = "anthropic"
         );
     }
 
-    /// The record carries the changed files' hunks, bounded and flagged: a
-    /// review surface has no other read of them.
+    /// **The content scan's gate is exact**: the review page's own read, or a
+    /// branch review thread whose base is the diff's default branch.
+    #[test]
+    fn needs_diff_content_says_which_reads_scan_the_content() {
+        let thread = |base: &str, commit: Option<&str>| forge_primitives::review::ReviewThread {
+            id: "t".to_owned(),
+            anchor: forge_primitives::review::ReviewAnchor {
+                path: "branch.txt".to_owned(),
+                side: forge_primitives::review::ReviewSide::New,
+                line: 1,
+                content_hash: 1,
+                context: Vec::new(),
+                base_ref: base.to_owned(),
+            },
+            comments: Vec::new(),
+            status: forge_primitives::review::ReviewStatus::Open,
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+            updated_at: "2026-01-01T00:00:00Z".to_owned(),
+            commit: commit.map(str::to_owned),
+        };
+
+        assert!(needs_diff_content(true, None, None), "the review page's read always scans");
+        let branch = [thread("main", None)];
+        assert!(
+            needs_diff_content(false, Some(&branch), Some("main")),
+            "a branch thread against the diff's own base needs the content",
+        );
+        let scoped = [thread("main", Some("abc123"))];
+        assert!(
+            needs_diff_content(false, Some(&scoped), Some("main")),
+            "a commit-scoped thread against the same base is placed here too",
+        );
+        assert!(!needs_diff_content(false, Some(&[]), Some("main")), "no threads needs no scan");
+        let other = [thread("HEAD", None)];
+        assert!(
+            !needs_diff_content(false, Some(&other), Some("main")),
+            "a thread numbered against another base is never placed here",
+        );
+        assert!(
+            !needs_diff_content(false, None, Some("main")),
+            "an Err threads read scans nothing"
+        );
+    }
+
+    /// **An ordinary read carries no diff; the review-scoped read carries
+    /// it.** The same seat encodes to `diff: null` on an ordinary read and to
+    /// the two layers' files on the review page's own.
+    #[tokio::test]
+    async fn only_a_review_read_carries_the_diff() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let state = fixture_state(root.path()).await;
+        let seat = fixture_seat();
+        let subject = Subject::Session(seat.clone());
+
+        let encoded = encode_subject(&state, &subject).await.expect("the seat encodes");
+        assert!(encoded["diff"].is_null(), "an ordinary read carries no diff: {encoded}");
+
+        let (reviewed, _) =
+            encode_subject_timed(&state, &subject, true).await.expect("the review read encodes");
+        let worktree = reviewed["diff"]["worktree"]["populated"]
+            .as_array()
+            .expect("the worktree layer is populated");
+        assert!(
+            worktree.iter().any(|file| file["path"] == "added.txt"),
+            "the worktree file crosses: {reviewed}",
+        );
+        let ahead = reviewed["diff"]["branch_ahead"]["populated"]
+            .as_array()
+            .expect("the branch layer is populated");
+        assert!(
+            ahead.iter().any(|file| file["path"] == "branch.txt"),
+            "the branch file crosses: {reviewed}",
+        );
+        assert_eq!(reviewed["diff"]["truncated"], false, "nothing was withheld");
+    }
+
+    /// **An ordinary read with no branch thread skips the content scan.** The
+    /// review page's own read still scans once and carries the hunks.
+    #[tokio::test]
+    async fn an_ordinary_read_skips_the_content_scan_without_branch_threads() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let state = fixture_state(root.path()).await;
+
+        reset_content_scans();
+        let ordinary = encode_subject(&state, &Subject::Session(fixture_seat()))
+            .await
+            .expect("the seat encodes");
+        assert!(ordinary["diff"].is_null(), "an ordinary read carries no diff: {ordinary}");
+        assert_eq!(
+            content_scans(),
+            0,
+            "an ordinary read with no branch thread scanned the content",
+        );
+
+        reset_content_scans();
+        let (reviewed, _) = encode_subject_timed(&state, &Subject::Session(fixture_seat()), true)
+            .await
+            .expect("the review read encodes");
+        assert_eq!(content_scans(), 1, "the review read scans the content once");
+        let ahead = reviewed["diff"]["branch_ahead"]["populated"]
+            .as_array()
+            .expect("the review read carries the branch hunks");
+        assert!(
+            ahead.iter().any(|file| file["path"] == "branch.txt"),
+            "the branch file crosses: {reviewed}",
+        );
+    }
+
+    /// **An ordinary read still places a branch thread and carries its
+    /// excerpt**, with the same answer the review page's own read gives: the
+    /// content scan is gated per read, not per seat.
+    #[tokio::test]
+    async fn an_ordinary_read_places_branch_threads_as_a_review_read_does() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let state = fixture_state_seeded(root.path(), |fleet| {
+            let thread = forge_primitives::review::ReviewThread {
+                id: "placed".to_owned(),
+                anchor: forge_primitives::review::ReviewAnchor {
+                    path: "branch.txt".to_owned(),
+                    side: forge_primitives::review::ReviewSide::New,
+                    line: 1,
+                    content_hash: forge_workspace::env::git_diff::resolver::anchor_hash(
+                        "committed on the branch",
+                    ),
+                    context: Vec::new(),
+                    base_ref: "main".to_owned(),
+                },
+                comments: vec![forge_primitives::review::ReviewComment {
+                    author: forge_primitives::review::ReviewAuthor::User,
+                    text: "c".to_owned(),
+                    at: "2026-01-01T00:00:00Z".to_owned(),
+                    review_id: None,
+                }],
+                status: forge_primitives::review::ReviewStatus::Open,
+                created_at: "2026-01-01T00:00:00Z".to_owned(),
+                updated_at: "2026-01-01T00:00:00Z".to_owned(),
+                commit: None,
+            };
+            assert!(
+                fleet.workspace().upsert_review_thread("proj", "worktree-pr", thread),
+                "the branch thread stores",
+            );
+        })
+        .await;
+
+        reset_content_scans();
+        let ordinary = encode_subject(&state, &Subject::Session(fixture_seat()))
+            .await
+            .expect("the seat encodes");
+        assert_eq!(content_scans(), 1, "the ordinary read with a branch thread scanned once");
+        assert!(ordinary["diff"].is_null(), "and carries no diff: {ordinary}");
+
+        reset_content_scans();
+        let (reviewed, _) = encode_subject_timed(&state, &Subject::Session(fixture_seat()), true)
+            .await
+            .expect("the review read encodes");
+        assert_eq!(content_scans(), 1, "the review read scanned once too");
+
+        let ordinary_threads =
+            ordinary["reviews"]["threads"]["value"].as_array().expect("the threads read");
+        let reviewed_threads =
+            reviewed["reviews"]["threads"]["value"].as_array().expect("the threads read");
+        assert_eq!(ordinary_threads.len(), 1, "the stored thread crossed: {ordinary}");
+        assert_eq!(
+            ordinary_threads[0]["resolution"],
+            serde_json::json!({"state": "placed", "line": 1, "moved_from": null}),
+            "the ordinary read places the thread: {ordinary}",
+        );
+        assert_eq!(
+            ordinary_threads[0]["resolution"], reviewed_threads[0]["resolution"],
+            "the ordinary read and the review read place the thread alike",
+        );
+        assert_eq!(
+            ordinary_threads[0]["excerpt"], reviewed_threads[0]["excerpt"],
+            "and carry the same excerpt",
+        );
+    }
+
+    /// The review read carries the changed files' hunks, bounded and flagged:
+    /// a review surface has no other read of them.
     ///
     /// Its own fleet and its own repository rather than `fixture_state`'s: what
     /// this pins is the hunk shape of a three-file diff, and the shared
@@ -9114,7 +9334,8 @@ provider = "anthropic"
             heartbeat: Heartbeat::default(),
         };
 
-        let encoded = encode_subject(&state, &Subject::Session(seat)).await.expect("encode");
+        let (encoded, _) =
+            encode_subject_timed(&state, &Subject::Session(seat), true).await.expect("encode");
 
         let files = encoded["diff"]["worktree"]["populated"]
             .as_array()
@@ -9244,7 +9465,8 @@ provider = "anthropic"
             heartbeat: Heartbeat::default(),
         };
 
-        let encoded = encode_subject(&state, &Subject::Session(seat)).await.expect("encode");
+        let (encoded, _) =
+            encode_subject_timed(&state, &Subject::Session(seat), true).await.expect("encode");
 
         let threads =
             encoded["reviews"]["threads"]["value"].as_array().expect("the threads read answered");
@@ -9254,6 +9476,17 @@ provider = "anthropic"
             serde_json::json!({"state": "placed", "line": 1, "moved_from": null}),
             "an anchored line still carrying its text lands where it was written: {encoded}",
         );
+        assert_eq!(
+            of("placed")["excerpt"],
+            serde_json::json!(["committed on the branch", "second line", "third line"]),
+            "the placed thread carries the hunk window around its line: {encoded}",
+        );
+        for excerptless in ["gone", "scoped", "scoped-moved", "scoped-gone", "other-base"] {
+            assert!(
+                of(excerptless).get("excerpt").is_none(),
+                "the {excerptless} thread carries no excerpt: {encoded}",
+            );
+        }
         assert_eq!(
             of("gone")["resolution"],
             serde_json::json!({"state": "outdated", "reason": "gone"}),
@@ -9653,18 +9886,30 @@ provider = "anthropic"
         )];
         let key = ("wide.txt".to_owned(), ReviewSide::Old);
 
-        let pinned =
-            whole_files_for(repo.path(), 1 << 20, &threads, &content, Some("main"), Some(&base))
-                .await;
+        let pinned = whole_files_for(
+            repo.path(),
+            1 << 20,
+            &threads,
+            Some(&content),
+            Some("main"),
+            Some(&base),
+        )
+        .await;
         assert!(pinned.contains_key(&key), "the pinned base places the anchor");
         assert!(
             pinned[&key].lines.iter().any(|line| line.as_str() == "wide 2"),
             "and the file it read is the merge-base's",
         );
 
-        let by_name =
-            whole_files_for(repo.path(), 1 << 20, &threads, &content, Some("main"), Some(&moved))
-                .await;
+        let by_name = whole_files_for(
+            repo.path(),
+            1 << 20,
+            &threads,
+            Some(&content),
+            Some("main"),
+            Some(&moved),
+        )
+        .await;
         assert_eq!(
             by_name[&key].lines.get(1).map(String::as_str),
             Some("wide 1"),
@@ -9823,7 +10068,7 @@ provider = "anthropic"
             repo.path(),
             10 * 1024 * 1024,
             &threads,
-            &content,
+            Some(&content),
             Some("main"),
             Some("main"),
         )

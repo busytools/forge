@@ -368,6 +368,79 @@ async fn seat_patch_carrying(
     }
 }
 
+/// Consume frames until the watch announces the seat's `WorkChanged`,
+/// asserting no diff patch and no whole read crosses on the way.
+async fn await_work_changed(socket: &mut Client, seat: &SessionSlot) {
+    let deadline = Instant::now() + WATCH_WAIT;
+    loop {
+        assert!(Instant::now() < deadline, "the seat's WorkChanged never crossed");
+        let left = deadline.saturating_duration_since(Instant::now());
+        let Some(frame) =
+            next_server_within(socket, u64::try_from(left.as_millis()).unwrap_or(u64::MAX)).await
+        else {
+            panic!("the seat's WorkChanged never crossed");
+        };
+        match frame {
+            ServerMessage::Update { update, .. } if matches!(&*update, SessionUpdate::WorkChanged { key, .. } if key == seat) =>
+            {
+                return;
+            }
+            ServerMessage::Patch { subject: Subject::Session(patched), data, .. }
+                if patched == *seat =>
+            {
+                assert!(data.get("diff").is_none(), "a tree move patched a diff: {data}");
+            }
+            ServerMessage::Snapshot { subject: Subject::Session(ref read), .. } if read == seat => {
+                panic!("a tree move bought a whole read: {frame:?}");
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Wait out the seat patch coalesce, fence the loop with a Ping, and assert
+/// no seat patch carries a `diff` key and no whole seat read arrives.
+/// Answers how many seat patches crossed.
+async fn settle_without_diff_patch(socket: &mut Client, seat: &SessionSlot) -> usize {
+    // The patch coalesce is 150 ms; leave room for it and the encode.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    send(socket, ClientMessage::Ping).await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut patches = 0usize;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let left_ms = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
+        let Some(frame) = next_server_within(socket, left_ms).await else {
+            panic!("the ping after the patch window never answered");
+        };
+        match frame {
+            ServerMessage::Pong => break,
+            ServerMessage::Patch { subject: Subject::Session(got), data, .. } if got == *seat => {
+                patches += 1;
+                assert!(data.get("diff").is_none(), "a seat patch carried a diff: {data}");
+            }
+            ServerMessage::Snapshot { subject: Subject::Session(ref read), .. } if read == seat => {
+                panic!("a whole seat read arrived where no read was owed: {frame:?}");
+            }
+            _ => {}
+        }
+    }
+    // Anything staged after the ping still lands before this drain ends.
+    while let Some(frame) = next_server_within(socket, 400).await {
+        match frame {
+            ServerMessage::Patch { subject: Subject::Session(got), data, .. } if got == *seat => {
+                patches += 1;
+                assert!(data.get("diff").is_none(), "a seat patch carried a diff: {data}");
+            }
+            ServerMessage::Snapshot { subject: Subject::Session(ref read), .. } if read == seat => {
+                panic!("a whole seat read arrived where no read was owed: {frame:?}");
+            }
+            _ => {}
+        }
+    }
+    patches
+}
+
 /// The server's next message as raw text, or `None` inside `ms`.
 ///
 /// For the messages the typed reader refuses: a `no_audio` outcome carries a
@@ -8222,11 +8295,11 @@ async fn base_measured(
 }
 
 /// **The review read draws the check the seat's watch landed, and the count
-/// moves with it.** An ordinary record read serves the stored state and says
-/// its base was not checked; once the watch's own refresh has measured the
-/// base, the review-scoped read draws that check - the base current and the
-/// count and file list moved onto it - so the file list and the "N commits"
-/// describe one base. The refresh that measured it ran off the read.
+/// moves with it.** An ordinary record read carries no diff and serves the
+/// stored state; once the watch's own refresh has measured the base, the
+/// review-scoped read draws that check - the base current and the count and
+/// file list moved onto it - so the file list and the "N commits" describe
+/// one base. The refresh that measured it ran off the read.
 #[tokio::test]
 async fn a_review_read_draws_the_checked_base_and_the_count_with_it() {
     let root = tempfile::tempdir().expect("tempdir");
@@ -8281,9 +8354,9 @@ async fn a_review_read_draws_the_checked_base_and_the_count_with_it() {
     )
     .await;
     let (_, cached, _) = snapshot_answering(&mut plain).await;
-    assert_eq!(
-        cached["diff"]["base"], "unverified",
-        "an ordinary read does not claim a base: {cached}",
+    assert!(
+        cached["diff"].is_null(),
+        "an ordinary read carries no diff and claims no base: {cached}",
     );
     assert_eq!(
         cached["git"]["ahead"]["commit_count"], 2,
@@ -8612,7 +8685,7 @@ async fn a_review_read_names_why_the_base_fetch_failed() {
     );
     forge_workspace::env::git_diff::clear_git_point_for_tests(&repo);
 
-    // An ordinary read has not checked the base, so it names no failure.
+    // An ordinary read carries no diff, so it names no base and no failure.
     let mut plain = connect(&url).await;
     send(
         &mut plain,
@@ -8624,12 +8697,9 @@ async fn a_review_read_names_why_the_base_fetch_failed() {
     )
     .await;
     let (_, cached, _) = snapshot_answering(&mut plain).await;
-    // **The ordinary read performs no check of its own**: whatever words the
-    // store carries, the base it states is unchecked.
-    assert_eq!(
-        cached["diff"]["base"], "unverified",
-        "an ordinary read claims no base it did not check: {cached}",
-    );
+    // **The ordinary read carries no diff at all**: no base, no failure, and
+    // none of the store's stale words cross to it.
+    assert!(cached["diff"].is_null(), "an ordinary read carries no diff: {cached}");
 }
 
 /// **A review read never holds its connection.** That read waits on the seat's
@@ -9084,14 +9154,13 @@ async fn an_update_during_a_first_read_is_held_behind_its_answer() {
     );
 }
 
-/// **A branch move reaches a subscribed seat as a patch, and only as a
-/// patch.** `WorkChanged` carries the count, the chain and the base state;
-/// what it cannot carry is the diff those are read against. A page left open
-/// across a commit, a checkout or a landed base fetch must see the `diff`
-/// slice move without a whole read - otherwise it draws a fresh chain beside
-/// the files of an older base, labelled current.
+/// **A branch move patches no diff and buys no whole read.** `WorkChanged`
+/// carries the count, the chain and the base state; the diff those are read
+/// against belongs to the review page's own read (`review: true`), so a page
+/// subscribed with its own read hears the frame and no diff patch. With no
+/// review rows moved either, no patch crosses at all.
 #[tokio::test]
-async fn a_branch_move_patches_the_diff_without_a_whole_read() {
+async fn a_branch_move_patches_no_diff_without_a_whole_read() {
     let root = tempfile::tempdir().expect("tempdir");
     let upstream = tempfile::tempdir().expect("upstream");
     let fleet = Fleet::in_dir_with_server_and_env(root.path(), &[("TestOrg", &["proj"])], "", &[])
@@ -9108,14 +9177,14 @@ async fn a_branch_move_patches_the_diff_without_a_whole_read() {
         ClientMessage::Subscribe {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
-            review: false,
+            review: true,
         },
     )
     .await;
     let (_, plain, _) = snapshot_answering(&mut conn).await;
     assert!(
         matches!(plain["diff"]["branch_ahead"], serde_json::Value::Object(_)),
-        "precondition: the record draws a branch layer to go stale: {plain}",
+        "precondition: the review read draws a branch layer: {plain}",
     );
 
     // The branch the seat measures moves under it, and the watch stores and
@@ -9127,21 +9196,9 @@ async fn a_branch_move_patches_the_diff_without_a_whole_read() {
     moved.read_at = std::time::Instant::now();
     fleet.workspace().store_work_snapshot(&orchestrator_seat(), moved);
 
-    let patch = seat_patch_carrying(&mut conn, &orchestrator_seat(), "diff", 5_000)
-        .await
-        .expect("the seat's diff never crossed as a patch");
-    assert_ne!(
-        patch["diff"]["branch_ahead"], plain["diff"]["branch_ahead"],
-        "the branch layer moved and the patch did not carry it: {patch}",
-    );
-
-    // A patch, not a second read dressed as one.
-    while let Some(frame) = next_server_within(&mut conn, 400).await {
-        assert!(
-            !matches!(frame, ServerMessage::Snapshot { subject: Subject::Session(_), .. }),
-            "the branch move bought a whole read: {frame:?}",
-        );
-    }
+    await_work_changed(&mut conn, &orchestrator_seat()).await;
+    let patches = settle_without_diff_patch(&mut conn, &orchestrator_seat()).await;
+    assert_eq!(patches, 0, "a branch move with no review rows patched nothing");
 }
 
 /// **Another session's connect patches the `/resume` list.** An orchestrator's list is
@@ -9372,12 +9429,12 @@ async fn another_seats_tree_scope_write_does_not_patch_this_seat() {
     }
 }
 
-/// **A review page's checked base survives a seat patch.** The patch's own
-/// re-read checks no base, so it must not restate the checked one as
-/// unverified - the page would draw "could not be checked" for a base its own
-/// read had just checked, and keep drawing it until the measured base moved.
+/// **A review page's diff survives a seat patch.** A seat patch carries no
+/// diff at all - the diff and its checked base belong to the page's own
+/// review-scoped read - so the patch for a review write leaves the diff the
+/// page landed untouched.
 #[tokio::test]
-async fn a_review_pages_checked_base_survives_a_seat_patch() {
+async fn a_review_pages_diff_survives_a_seat_patch() {
     let root = tempfile::tempdir().expect("tempdir");
     let fleet = Fleet::in_dir(root.path(), &[("TestOrg", &["proj"])]).expect("the fleet builds");
     fleet.start("TestOrg", "proj").expect("the project starts");
@@ -9418,19 +9475,21 @@ async fn a_review_pages_checked_base_survives_a_seat_patch() {
     let patch = seat_patch_carrying(&mut conn, &orchestrator_seat(), "reviews", 5_000)
         .await
         .expect("the review write never crossed as a patch");
+    assert!(patch.get("diff").is_none(), "a seat patch carried a diff: {patch}");
     let record =
         drain_seat_patches(&mut conn, &orchestrator_seat(), merged(plain, &patch), 400).await;
     assert_eq!(
         record["diff"]["base"], "local",
-        "the patch restated a base it never checked: {record}",
+        "the patch disturbed the diff the review read landed: {record}",
     );
 }
 
-/// **A checked base survives a branch move too.** The chain moving re-reads
-/// the seat for its new diff; the base beside it is still the one the page's
-/// read checked, not the unverified state of a read that did not look.
+/// **A branch move leaves a review subscriber's diff to its own read.** The
+/// chain moving re-reads the seat for its review rows and placements, but the
+/// diff the page holds came from its own review-scoped read and stays; a
+/// second review read draws the moved chain and its checked base.
 #[tokio::test]
-async fn a_review_pages_checked_base_survives_a_branch_move() {
+async fn a_branch_move_leaves_a_review_subscribers_diff_to_its_own_read() {
     let root = tempfile::tempdir().expect("tempdir");
     let fleet = Fleet::in_dir(root.path(), &[("TestOrg", &["proj"])]).expect("the fleet builds");
     fleet.start("TestOrg", "proj").expect("the project starts");
@@ -9455,14 +9514,8 @@ async fn a_review_pages_checked_base_survives_a_branch_move() {
         "precondition: the review read checked a local base: {plain}",
     );
 
-    // **Two moves, drained one after the other.** The second patch is diffed
-    // against the base the first one stored, so a heal that fixed only the
-    // outgoing patch and kept the raw one would turn the base unverified on
-    // the second. Each patch's re-read serves the scan the seat holds - the
-    // review read stores one, and the watch's own pass may replace it - while
-    // the content read runs git at the branch tip, so the chain that crosses
-    // is the repository's.
-    let mut record = plain;
+    // Two moves, each announced by a WorkChanged frame: the seat is re-read
+    // for its review rows and placements, and no diff patch crosses.
     for (name, ahead) in [("W more", 2u32), ("V more", 3)] {
         std::fs::write(repo.join(format!("{name}.txt")), format!("{name}\n")).expect("write");
         git_at(&repo, &["add", "-A"]);
@@ -9488,21 +9541,27 @@ async fn a_review_pages_checked_base_survives_a_branch_move() {
             pr: None,
             closes: Vec::new(),
         });
-
-        let patch = seat_patch_carrying(&mut conn, &orchestrator_seat(), "diff", 5_000)
-            .await
-            .unwrap_or_else(|| panic!("the move to {name} never crossed as a patch"));
-        assert_ne!(
-            patch["diff"]["branch_ahead"], record["diff"]["branch_ahead"],
-            "the patch carried the chain the record already held: {patch}",
-        );
-        record =
-            drain_seat_patches(&mut conn, &orchestrator_seat(), merged(record, &patch), 400).await;
-        assert_eq!(
-            record["diff"]["base"], "local",
-            "the move to {name} reset a base the page had checked: {record}",
-        );
+        await_work_changed(&mut conn, &orchestrator_seat()).await;
+        settle_without_diff_patch(&mut conn, &orchestrator_seat()).await;
     }
+
+    // A second review-scoped read draws the moved chain and the checked base.
+    let mut again = connect(&url).await;
+    send(
+        &mut again,
+        ClientMessage::Subscribe {
+            what: Subject::Session(orchestrator_seat()),
+            answering: true,
+            review: true,
+        },
+    )
+    .await;
+    let (_, fresh, _) = snapshot_answering(&mut again).await;
+    assert_ne!(
+        fresh["diff"]["branch_ahead"], plain["diff"]["branch_ahead"],
+        "the second review read draws the moved chain: {fresh}",
+    );
+    assert_eq!(fresh["diff"]["base"], "local", "and the checked base: {fresh}");
 }
 
 /// **A worktree-only move patches the tree half.** The files page's threads
