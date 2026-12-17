@@ -4104,7 +4104,9 @@ const BRANCH_SCAN_CACHE_SLOTS: usize = 16;
 /// (a branch switch, a new commit, a changed base or default branch, or a
 /// changed layer state) replaces it. **Bounded by recency**: when the cache
 /// is full a store evicts the least-recently-used seat, and a cache hit
-/// refreshes a seat's recency so a hot seat outlives an idle one. A review
+/// refreshes a seat's recency so a hot seat outlives an idle one. A failed
+/// scan is neither stored nor served, so a transient `scan_branch` failure
+/// retries on the next ordinary read. A review
 /// read never reads or writes this cache: it scans both layers fresh every
 /// time.
 pub struct BranchScanCache {
@@ -4207,13 +4209,16 @@ impl BranchScanCache {
     }
 
     /// The cached branch-layer scan for `slot`, when `key` is the identity
-    /// the held scan was taken under.
+    /// the held scan was taken under. A cached `ScanFailed` result is a miss
+    /// so the next ordinary read retries the scan.
     fn cached(&self, slot: &SessionSlot, key: &BranchScanKey) -> Option<Arc<BranchScanEntry>> {
         if key.layer.is_unidentified() {
             return None;
         }
         let mut inner = self.inner();
-        if !inner.entries.get(slot).is_some_and(|held| &held.entry.key == key) {
+        if !inner.entries.get(slot).is_some_and(|held| {
+            &held.entry.key == key && !matches!(held.entry.layer.as_ref(), LayerState::ScanFailed)
+        }) {
             return None;
         }
         let tick = inner.tick.saturating_add(1);
@@ -4227,14 +4232,15 @@ impl BranchScanCache {
 
     /// Keep `layer` for `slot` under `key`, replacing the seat's previous
     /// scan and evicting the least-recently-used seat's entry when the cache
-    /// is full. An unidentified key is not stored.
+    /// is full. An unidentified key and a `ScanFailed` result are not stored.
     fn store(
         &self,
         slot: &SessionSlot,
         key: BranchScanKey,
         layer: Arc<LayerState<Vec<FileContent>>>,
     ) -> Arc<BranchScanEntry> {
-        let cacheable = !key.layer.is_unidentified();
+        let cacheable =
+            !key.layer.is_unidentified() && !matches!(layer.as_ref(), LayerState::ScanFailed);
         let entry = Arc::new(BranchScanEntry {
             key,
             layer,
@@ -10269,6 +10275,39 @@ provider = "anthropic"
         assert!(
             cache.cached(&slots[BRANCH_SCAN_CACHE_SLOTS], &key).is_some(),
             "the seat just stored is held",
+        );
+    }
+
+    /// **A `ScanFailed` branch scan is neither stored nor served from the
+    /// cache**, so a transient scan failure retries on the next ordinary read
+    /// while a clean or populated layer stays cached.
+    #[test]
+    fn a_failed_branch_scan_is_not_cached_or_served() {
+        let cache = BranchScanCache::new();
+        let slot = fixture_seat();
+        let key = scan_key(Path::new("/tmp/scan-key-repo"), populated_layer(1, &[("tip", 10)], 1));
+        let failed: Arc<LayerState<Vec<FileContent>>> = Arc::new(LayerState::ScanFailed);
+        let _ = cache.store(&slot, key.clone(), failed);
+        assert!(cache.cached(&slot, &key).is_none(), "a failed scan is not served from the cache",);
+        assert!(cache.inner().entries.is_empty(), "a failed scan is not stored");
+
+        let clean: Arc<LayerState<Vec<FileContent>>> = Arc::new(LayerState::Clean);
+        cache.store(&slot, key.clone(), clean);
+        assert!(cache.cached(&slot, &key).is_some(), "a clean scan is cached");
+        let populated: Arc<LayerState<Vec<FileContent>>> =
+            Arc::new(LayerState::Populated(Vec::new()));
+        cache.store(&slot, key.clone(), populated);
+        assert!(cache.cached(&slot, &key).is_some(), "a populated scan is cached");
+
+        let entry = Arc::new(BranchScanEntry {
+            key: key.clone(),
+            layer: Arc::new(LayerState::ScanFailed),
+            whole: std::sync::Mutex::new(WholeFileCache::default()),
+        });
+        cache.inner().entries.insert(slot.clone(), CachedBranchScan { entry, last_used: 1 });
+        assert!(
+            cache.cached(&slot, &key).is_none(),
+            "a cached failed scan reads as a miss even if one is present",
         );
     }
 
