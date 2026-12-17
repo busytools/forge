@@ -2628,7 +2628,9 @@ impl Bridge {
                 // asked: an outrun page answer keeps the folded record too
                 // (absorbing only the read-only slices), so frames folded
                 // after the ask are never rewound. Its provenance stays
-                // `page`, so the page's own marks still judge its view.
+                // `page`, carrying the verdict beside it, so the page's own
+                // marks still judge its view while a stale answer does not
+                // seed the page store.
                 let fresh = match &wire {
                     Some(wire) => shell_answer_fresh(&state, &key, wire, &data),
                     None => true,
@@ -2676,14 +2678,18 @@ impl Bridge {
                 if let Some(occupant) = owed_now {
                     self.replacement_read(socket_id, &key, occupant.as_deref());
                 }
-                // **The desktop-only provenance names the answer kind**:
-                // the page's gate and seat store judge freshness by it. The
-                // wire ask stays on the frame so the page matches a page
-                // answer to its mark.
+                // **The desktop-only provenance names the answer kind and,
+                // for a shell read, its freshness verdict**: the page's gate
+                // and seat store judge by them. The wire ask stays on the
+                // frame so the page matches a page answer to its mark, and a
+                // stale page answer carries `fresh: false` so the store does
+                // not seed from it.
                 let mut frame = message;
                 if let Some(object) = frame.as_object_mut() {
                     let provenance = match &origin {
-                        AskOrigin::Page | AskOrigin::Range => json!({ "kind": "page" }),
+                        AskOrigin::Page | AskOrigin::Range => {
+                            json!({ "kind": "page", "fresh": fresh })
+                        }
                         AskOrigin::Replacement { occupant } => json!({
                             "kind": "replacement",
                             "fresh": fresh,
@@ -4383,9 +4389,9 @@ mod tests {
     }
 
     /// **A page's own answer is forwarded with the ask id it answers and the
-    /// `page` provenance.** The wire ask stays on the frame so the page's
-    /// mark matches it; the removed `reconciled`/`restarted` markers are
-    /// gone.
+    /// `page` provenance, carrying its freshness verdict.** The wire ask
+    /// stays on the frame so the page's mark matches it; the removed
+    /// `reconciled`/`restarted` markers are gone.
     #[tokio::test]
     async fn a_page_ask_answer_is_forwarded_with_its_ask_and_page_provenance() {
         let (bridge, mut rx) = bridge();
@@ -4414,9 +4420,10 @@ mod tests {
         };
         assert_eq!(first["ask"], json!(ask), "the page's ask is echoed: {first}");
         assert_eq!(first["provenance"]["kind"], json!("page"), "stamped page: {first}");
-        assert!(
-            first["provenance"].get("fresh").is_none(),
-            "a page answer carries no freshness verdict: {first}",
+        assert_eq!(
+            first["provenance"]["fresh"],
+            json!(true),
+            "a current page answer carries its freshness verdict: {first}",
         );
         assert!(first.get("reconciled").is_none(), "no removed marker rides it: {first}");
         assert!(first.get("restarted").is_none(), "no removed marker rides it: {first}");
@@ -4844,8 +4851,9 @@ mod tests {
     /// **A page answer outrun by folded frames is stale too.** Frames folded
     /// past an outstanding page ask's answer keep the folded record on a
     /// same-epoch reply, absorb only the read-only slices and bump no run; the
-    /// frame still crosses with `page` provenance so the page judges it by its
-    /// own mark. A normal page answer is still adopted.
+    /// frame still crosses with `page` provenance, now carrying `fresh: false`
+    /// so the page store does not seed from it, while the page's own mark
+    /// still matches it. A normal page answer is still adopted.
     #[tokio::test]
     async fn a_page_answer_behind_folded_frames_keeps_the_folded_record() {
         let (bridge, mut rx) = bridge();
@@ -4898,7 +4906,11 @@ mod tests {
         };
         assert_eq!(stale["ask"], json!(page_ask));
         assert_eq!(stale["provenance"]["kind"], json!("page"));
-        assert!(stale["provenance"].get("fresh").is_none(), "page provenance stays bare: {stale}");
+        assert_eq!(
+            stale["provenance"]["fresh"],
+            json!(false),
+            "a stale page answer carries its verdict: {stale}",
+        );
         {
             let guard = bridge.lock();
             let record = guard.records.read(&key).expect("held").expect("record");
@@ -6115,9 +6127,10 @@ mod tests {
             json!("page"),
             "the page's own answer is not the shell's catch-up: {answer}",
         );
-        assert!(
-            answer["provenance"].get("fresh").is_none(),
-            "a page answer carries no freshness verdict: {answer}",
+        assert_eq!(
+            answer["provenance"]["fresh"],
+            json!(true),
+            "the page's own current answer carries its freshness verdict: {answer}",
         );
         assert!(!bridge.lock().behind.contains(&key), "the park's mark is spent");
         assert!(!bridge.lock().catch_up_failed.contains(&key), "the page's answer ends the retry");
