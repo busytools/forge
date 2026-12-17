@@ -706,6 +706,11 @@ class RustConnection implements Connection {
     // taken with no socket is the shell's to carry (`Bridge::connect` asks for
     // it), so nothing is re-asked from this side.
     if (next === 'open') {
+      // **A fresh connection owes no answer to a mark from before it.** An
+      // ask event that leaked in while the socket was not open names a wire
+      // ask the new connection will never answer; drop every mark and
+      // range-ask entry before anything can judge an answer against them.
+      this.gate.asksLost();
       this.bounds.rearmLoading();
       // Before the listeners, as the web's `onopen` does: a surface that
       // draws on `open` reads the stamp.

@@ -1617,6 +1617,79 @@ describe('frames from the bridge', () => {
     connection.close();
   });
 
+  /**
+   * **A fresh open clears the gate marks and range asks it inherited, and
+   * still re-arms the read bound.** An ask event can leak in before the
+   * socket opens; moving to open wipes those stale entries, then re-arms a
+   * loading subject whose bound expired while connecting.
+   */
+  it('clears gate marks and range asks on open and still rearms a loading bound', async () => {
+    vi.useFakeTimers();
+    const state: State = { status: 'connecting', generation: 1, connection: 1, greeting: null };
+    const connection = await opened(state, 12, 1_000);
+    const store = connection.subscribe(subject);
+    const LOADING: Subject = 'extensions';
+    const loading = connection.subscribe(LOADING);
+    const gate = (connection as unknown as { gate: StreamGate }).gate;
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 1,
+      data: { header: { session_id: 'occ', seq: 5 } },
+    });
+    expect(store.state(), 'precondition: the snapshot seeded the store').toEqual({
+      kind: 'ready',
+    });
+    fire('client://ask', { seat: slot, ask: 9, kind: 'subscribe' });
+    fire('client://ask', { seat: slot, ask: 10, kind: 'range' });
+    expect(gate.generation(slot), 'precondition: the gate is at generation 0').toBe(0);
+
+    // The loading subject's bound expires while connecting: its refresh
+    // cannot go, so the timer dies.
+    vi.advanceTimersByTime(1_000);
+    await vi.waitFor(() =>
+      expect(invoke).not.toHaveBeenCalledWith('client_refresh', {
+        what: LOADING,
+        instance: SOCKET,
+      }),
+    );
+
+    state.status = 'open';
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+
+    // The stale entries are gone: a pre-open range refusal is spent and a
+    // pre-open subscribe mark judges nothing.
+    fire('client://inbound', {
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed since those numbers were minted",
+      seat: slot,
+      ask: 10,
+    });
+    expect(gate.generation(slot), 'a pre-open range ask was still active').toBe(0);
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 9,
+      data: { header: { session_id: 'occ', seq: 4 } },
+    });
+    expect(gate.generation(slot), 'a pre-open subscribe mark still judged an answer').toBe(0);
+
+    // The open re-armed the still-loading read: its bound asks again now the
+    // socket is open.
+    vi.advanceTimersByTime(1_000);
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_refresh', {
+        what: LOADING,
+        instance: SOCKET,
+      }),
+    );
+    expect(loading.state(), 'nothing has answered the loading subject').toEqual({
+      kind: 'loading',
+    });
+  });
+
   describe('the parked stream resumed with anchors', () => {
     const answer = (seq: number, ask: number): void => {
       fire('client://inbound', {
