@@ -3321,14 +3321,41 @@ describe('the record a page holds over an update stream', () => {
     const connection = drivable();
     const view = watchSession(connection, ORCHESTRATOR, true, { review: true });
     const stop = view.subscribe(() => {});
-    connection.land(snapshotOf(ORCHESTRATOR, { diff: reviewDiff }, { epoch: 'e1', seq: 1 }));
+    connection.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, diff: reviewDiff },
+        { epoch: 'e1', seq: 1 },
+      ),
+    );
     expect(get(view).wire?.diff?.base, 'precondition: the diff is held').toEqual({
+      state: 'local',
+    });
+    connection.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('hello') } }, 1));
+    paint();
+
+    // A review read goes out and a frame carries the record past its encode
+    // point: the answer lands as an outrun one, keeping the held diff.
+    rereadSeat(connection, ORCHESTRATOR, { review: true });
+    connection.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('more', 'u2') } }, 2));
+    paint();
+    connection.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, diff: null },
+        { epoch: 'e1', seq: 1 },
+      ),
+    );
+    paint();
+
+    expect(get(view).wire?.diff?.base, 'precondition: the outrun absorb kept the diff').toEqual({
       state: 'local',
     });
     expect(
       get(view).review,
       'precondition: the review answer marked the record as a review read',
     ).toBe(true);
+    expect(get(view).outran, 'precondition: the outrun answer marked the seat').toBe(true);
 
     clearReview(connection, ORCHESTRATOR);
 
