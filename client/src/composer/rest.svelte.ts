@@ -26,6 +26,12 @@ class ComposerRest {
     if (px <= 0) return;
     this.#live.set(key, px);
   }
+  /** Forget every seat's heights and the last resting fallback. */
+  reset(): void {
+    this.#held.clear();
+    this.#live.clear();
+    this.#last = 0;
+  }
 }
 
 export const composerRest = new ComposerRest();

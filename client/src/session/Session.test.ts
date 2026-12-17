@@ -5,8 +5,9 @@ import { render } from 'svelte/server';
 import { describe, expect, it, vi } from 'vitest';
 
 import { surface } from '../browser/surface.svelte';
+import { composerRest } from '../composer/rest.svelte';
 import { homeWire } from '../dev/fixture.data';
-import { PROTOCOL_VERSION } from '../protocol';
+import { PROTOCOL_VERSION, subjectKey } from '../protocol';
 import { repoPath } from '../repo';
 import type { Connection } from '../socket';
 import type { AgentRow, HomeWire } from '../wire/home';
@@ -834,6 +835,32 @@ describe('the app grid', () => {
     expect(Number.isFinite(stack), 'the composer declares a z-index').toBe(true);
     expect(Number.isFinite(circle), 'the follow button declares a z-index').toBe(true);
     expect(stack, 'composer chrome paints over the follow button').toBeGreaterThan(circle);
+  });
+
+  /**
+   * **The page publishes the composer's two heights for the seat it shows.**
+   * The shared store is the only source they have: the scroller reserves the
+   * resting height through `--composer-rest`, and the queue pile clears the
+   * composer's live box through `--composer-live`.
+   */
+  it('carries the composer reserve and live box from the store onto the page', () => {
+    const key = subjectKey({ session: ORCHESTRATOR });
+    composerRest.set(key, 92);
+    composerRest.setLive(key, 148);
+    try {
+      const html = draw();
+      const page = /<div[^>]*class="session-page[^"]*"[^>]*>/.exec(html)?.[0] ?? '';
+      const style = /style="([^"]*)"/.exec(page)?.[1] ?? '';
+      const compact = style.replace(/\s+/g, '');
+      expect(compact, 'the page drew no composer reserve from the store').toContain(
+        '--composer-rest:92px',
+      );
+      expect(compact, 'the page drew no live composer height from the store').toContain(
+        '--composer-live:148px',
+      );
+    } finally {
+      composerRest.reset();
+    }
   });
 });
 
