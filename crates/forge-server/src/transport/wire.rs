@@ -609,11 +609,13 @@ pub struct SessionWire {
     /// The changed files with their raw hunks, bounded and flagged; `null` on
     /// every read that is not the review page's own (`review: true`).
     ///
-    /// The review page's own read is the only read that scans the content:
-    /// an ordinary record read, a reconnect or a seat swap leaves `diff`
-    /// `null` rather than scanning the tree for hunks no seat page draws. Its
-    /// caps and flags live in `forge-env`'s `git_diff::content`, which is
-    /// where the read's shape is decided.
+    /// The review page's own read is the only read that ships the hunks: an
+    /// ordinary record read, a reconnect or a seat swap leaves `diff` `null`
+    /// rather than handing out hunks no seat page draws. An ordinary read
+    /// still scans the content when a branch review thread needs placement or
+    /// an excerpt and the branch layer is populated, then drops the hunks
+    /// from `diff`. Its caps and flags live in `forge-env`'s
+    /// `git_diff::content`, which is where the read's shape is decided.
     pub diff: Option<DiffContent>,
 }
 
