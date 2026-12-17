@@ -157,12 +157,15 @@ function runningOf(data: unknown): boolean {
 /**
  * Whether a snapshot is the desktop shell's catch-up record: the folded
  * record handed over after a park (`handoff`), or the shell's over-bound
- * catch-up read (`catch_up`). The web build carries no provenance and is
- * never a catch-up.
+ * catch-up read (`catch_up`) while that read is still current (`fresh` not
+ * `false`). The web build carries no provenance and is never a catch-up.
  */
 function caughtUp(message: Extract<ServerMessage, { kind: 'snapshot' }>): boolean {
-  const kind = message.provenance?.kind;
-  return kind === 'handoff' || kind === 'catch_up';
+  const provenance = message.provenance;
+  return (
+    provenance?.kind === 'handoff' ||
+    (provenance?.kind === 'catch_up' && provenance.fresh !== false)
+  );
 }
 
 /**
@@ -2769,6 +2772,10 @@ export class Chat {
           // occupant this conversation has left is a wipe, not a merge** - the
           // rule `session/live.ts` keeps by epoch.
           const fresh = !this.held.loaded;
+          // A shell answer the shell itself marked stale (`fresh: false`) is
+          // outrun by frames it folded since the ask: it must not rewrite this
+          // record, its running state, the queue hold or the walk.
+          const stale = message.provenance?.fresh === false;
           const header = (message.data as { header?: { session_id?: unknown } } | null)?.header;
           const occupant =
             typeof header?.session_id === 'string' && header.session_id !== ''
@@ -2776,7 +2783,7 @@ export class Chat {
               : null;
           const sameOccupant =
             occupant === null || this.held.sessionId === null || occupant === this.held.sessionId;
-          if (sameOccupant) {
+          if (sameOccupant && !stale) {
             this.noteSession(occupant);
             this.heard(runningOf(message.data));
           }
@@ -2805,7 +2812,7 @@ export class Chat {
           if (!sameOccupant && caughtUp(message) && occupant !== null) {
             this.replaced(occupant);
             this.noteSession(occupant);
-            this.heard(runningOf(message.data));
+            if (!stale) this.heard(runningOf(message.data));
             if (this.inFlight === null) this.takePage(rows, cursor, 'newest', true);
             return;
           }
@@ -2830,10 +2837,15 @@ export class Chat {
             // one is the swap above, which has already returned. A catch-up
             // record is the seat's own answer, so its page steers the walk.
             this.takePage(rows, cursor, 'newest', true);
-          } else if (sameOccupant && fresh) {
+          } else if (sameOccupant && fresh && !stale) {
             if (rows.length === 0 || !named) this.ask(null);
             else this.takePage(rows, cursor, 'newest', true);
-          } else if (sameOccupant && rows.length > 0 && this.inFlight === null) {
+          } else if (
+            sameOccupant &&
+            rows.length > 0 &&
+            this.inFlight === null &&
+            (!stale || this.held.loaded)
+          ) {
             // **This is what keeps a stale answer out.** `takePage` places the
             // page after everything held, and a snapshot can be a picture the
             // server built before frames this column already has - taken, it
@@ -2845,11 +2857,12 @@ export class Chat {
             const pageNewest = newestStampMs(rows.flatMap((row) => messagesOf(row)));
             const heldNewest = newestStampMs(this.held.turns.flatMap((turn) => turn.messages));
             if (pageNewest !== null && (heldNewest === null || pageNewest > heldNewest)) {
-              if (!named) this.ask(null);
-              else this.takePage(rows, cursor, 'newest', true);
+              if (!named) {
+                if (!stale) this.ask(null);
+              } else this.takePage(rows, cursor, 'newest', !stale);
             }
           }
-          if (sameOccupant) this.armed(message.data);
+          if (sameOccupant && !stale) this.armed(message.data);
         }
         return;
       case 'update':

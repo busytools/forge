@@ -204,6 +204,30 @@ const catchUpOf = (
   return { ...caught, provenance: { kind: 'catch_up' } };
 };
 
+/** The same catch-up read marked stale by the shell (`fresh: false`). */
+const staleCatchUpOf = (
+  session: string,
+  turns: PageTurn[],
+  cursor: string | null = null,
+  running = false,
+): ServerMessage => {
+  const caught = recordOf(session, turns, cursor, running);
+  if (caught.kind !== 'snapshot') throw new Error('a record is a snapshot');
+  return { ...caught, provenance: { kind: 'catch_up', fresh: false } };
+};
+
+/** The same catch-up read marked current by the shell (`fresh: true`). */
+const freshCatchUpOf = (
+  session: string,
+  turns: PageTurn[],
+  cursor: string | null = null,
+  running = false,
+): ServerMessage => {
+  const caught = recordOf(session, turns, cursor, running);
+  if (caught.kind !== 'snapshot') throw new Error('a record is a snapshot');
+  return { ...caught, provenance: { kind: 'catch_up', fresh: true } };
+};
+
 /** The same answer, for the occupant its header names. */
 const recordOf = (
   session: string,
@@ -2405,6 +2429,169 @@ describe('the conversation the chat draws', () => {
       server.more().some((ask) => ask.before === null),
       'the page is asked',
     ).toBe(true);
+    stop();
+  });
+
+  /**
+   * **A stale catch-up record naming another occupant is not the swap.** The
+   * shell still forwards the answer an outrun catch-up read gave it
+   * (`fresh: false`), which can name the occupant this seat has already left;
+   * taking it for the current record wipes the live conversation and takes its
+   * id back.
+   */
+  it('drops a stale catch-up record naming another occupant without swapping', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('t1', 'old words')], null));
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'occupant-B' } });
+    server.send(recordOf('occupant-B', [turn('t2', 'current words')], null));
+    const asked = server.more().length;
+
+    server.send(staleCatchUpOf('occupant-A', [turn('t3', 'stale words')], null, true));
+
+    const drawn = words(chat);
+    expect(drawn, 'the current conversation stays').toContain('current words');
+    expect(drawn, 'and the stale record draws nothing').not.toContain('stale words');
+    expect(get(chat.value).sessionId, 'the occupant does not move').toBe('occupant-B');
+    expect(server.more().length, 'and no read is asked').toBe(asked);
+    stop();
+  });
+
+  /**
+   * **A stale catch-up record for the same occupant changes nothing.** It may
+   * not clear the ask in flight, take its older page as the newest, or write
+   * its `turn_in_flight` onto the held turn - the shell kept its own record
+   * because frames outran this answer.
+   */
+  it('keeps the held page, ask and running state on a stale catch-up record', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    // One stamped turn, with a cursor so the first load's fill leaves an older
+    // ask in flight.
+    server.send(recordOf('occupant-A', [rowAt('t2', 'current', '2026-10-01T10:05:00Z')], 'c2'));
+    const asked = server.more().length;
+    expect(server.more().at(-1)?.before, 'precondition: the fill asked older').toBe('c2');
+
+    server.send(
+      staleCatchUpOf(
+        'occupant-A',
+        [rowAt('t1', 'stale older', '2026-10-01T09:00:00Z')],
+        'c1',
+        true,
+      ),
+    );
+
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the stale page does not land or reorder',
+    ).toEqual(['t2']);
+    expect(get(chat.value).turns.at(-1)?.running, 'nor is its running state taken').toBeUndefined();
+    expect(get(chat.value).askedFor, 'the older ask in flight is still the one awaited').toBe('c2');
+    expect(server.more().length, 'and no walk or read is armed').toBe(asked);
+    expect(chat.older(), 'a second ask cannot go out while the first is in flight').toBe(false);
+
+    // The answer to that ask still lands as the older page.
+    server.send(page([rowAt('t1', 'older answer', '2026-10-01T09:00:00Z')], 'c2'));
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the awaited older answer splices above the held turn',
+    ).toEqual(['t1', 't2']);
+    stop();
+  });
+
+  /**
+   * **A stale catch-up page older than the held turn is ignored by the age
+   * guard.** With no ask in flight the timestamp check is the only thing
+   * keeping its rows from being taken as the newest window.
+   */
+  it('ignores a stale catch-up page older than the held turn', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [rowAt('t2', 'current', '2026-10-01T10:05:00Z')], null));
+    const asked = server.more().length;
+
+    server.send(
+      staleCatchUpOf(
+        'occupant-A',
+        [rowAt('t1', 'stale older', '2026-10-01T09:00:00Z')],
+        'c1',
+        true,
+      ),
+    );
+
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the stale page is not taken as newer',
+    ).toEqual(['t2']);
+    expect(get(chat.value).turns.at(-1)?.running, 'nor is its running state taken').toBeUndefined();
+    expect(server.more().length, 'and no walk or read is armed').toBe(asked);
+    stop();
+  });
+
+  /**
+   * **A fresh catch-up read is still the shell's live record.** `fresh: true`
+   * passes the same swap recovery and running note as a handoff.
+   */
+  it('takes a fresh catch-up read naming another occupant as the swap', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('t1', 'old words')], null));
+    server.send(freshCatchUpOf('occupant-B', [turn('t2', 'new words')], null, true));
+    expect(get(chat.value).sessionId, 'the fresh occupant is noted').toBe('occupant-B');
+    expect(server.more().at(-1)?.before, 'the swap asks for the new occupant page').toBe(null);
+    server.send(page([turn('t2', 'new words')], null));
+    const drawn = words(chat);
+    expect(drawn, 'the new occupant draws').toContain('new words');
+    expect(drawn, 'and the old one is gone').not.toContain('old words');
+    expect(get(chat.value).turns.at(-1)?.running, 'the fresh running state is kept').toBe(true);
+    stop();
+  });
+
+  /**
+   * **A stale catch-up record does not seed a fresh conversation or arm its
+   * history walk.** The first-load branch takes a same-occupant snapshot as
+   * the newest page; stale data must fall through to the timestamp guard,
+   * which refuses a page it cannot prove newer than nothing held.
+   */
+  it('does not seed a first load or arm the history walk from a stale catch-up record', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(staleCatchUpOf('occupant-A', [turn('t1', 'stale first')], 'c1'));
+
+    expect(get(chat.value).turns, 'the stale page is not seeded').toEqual([]);
+    expect(get(chat.value).loaded, 'and the conversation stays unloaded').toBe(false);
+    expect(server.more(), 'and no fill or walk ask went out').toEqual([]);
+    stop();
+  });
+
+  /**
+   * **A stale catch-up record does not arm the queue hold.** Its `state.queue`
+   * predates frames the page may already carry; arming from it would hold back
+   * or retract a settled prompt's row.
+   */
+  it('does not arm the queue hold from a stale catch-up record', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 0,
+      provenance: { kind: 'catch_up', fresh: false },
+      data: {
+        header: { session_id: 'occupant-A', turn_in_flight: false },
+        state: { queue: [{ uuid: 'p1', source: 'you', text: 'stale words' }] },
+        conversation: { turns: [], cursor: null, compaction_count: 0, handoff: null },
+      },
+    });
+    server.send(page([{ key: 't1', messages: [forgedUnder('stale words', 'p1')] }], null));
+
+    expect(words(chat), 'the stale listing did not arm the hold').toContain('stale words');
     stop();
   });
 
