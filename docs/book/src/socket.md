@@ -392,7 +392,10 @@ is.
 
 **`subscribe {what, answering, review, ask}`** - answered with a `snapshot` of the
 whole subject and the `version` it is at. `ask` is the client's own id for
-this read: unique per connection and monotonic from 1. The `snapshot`
+this read: unique among the asks the client mints and strictly increasing. A
+fresh client starts at 1; the web socket restarts at 1 on each new connection
+while the desktop shell keeps one counter across its reconnects, so a
+replacement socket's ids continue above the previous connection's. The `snapshot`
 answering it carries the same `ask`, and every error answering it (a
 refusal, a bound refusal and a `RELEASED_BEFORE_ANSWER` alike) echoes it in
 the error's `ask`, so a client matches each answer to the ask it sent by id
@@ -696,9 +699,11 @@ schedule registered without one. The same field rides the session snapshot's
 
 **`seat_range {slot, epoch, from, to, ask}`** - the frames a seat's stream emitted
 between two numbers, for a client that read a gap in them. `ask` is the
-client's id for this read, from the same per-connection counter as
-`subscribe`'s: the `seat_frames` answer echoes it, and so does a
-`seat_range` error. Every numbered
+client's id for this read, from the same counter as `subscribe`'s - unique
+among the asks the client mints and strictly increasing, starting at 1 on a
+fresh client, restarting at 1 on each new web connection while the desktop
+shell keeps one counter across its reconnects: the `seat_frames` answer echoes
+it, and so does a `seat_range` error. Every numbered
 frame the workspace emits for a seat is numbered on that seat's own counter
 (the unsequenced seat-bearing frames the workspace fanout emits are the
 `voice_audio` clip and the five take frames - `dictate_started`,
@@ -716,9 +721,12 @@ or one whose occupant has changed since those numbers were minted - a repair
 across two epochs would splice one conversation onto another. That error
 echoes the range ask's `ask` and the `epoch` that ask named (absent when the
 ask named none). A client judges which of its asks a refusal answers by the
-range ask id's entry in its ledger - the generation the ask was sent under -
-and does not consult the echoed `epoch`; the wire type carries it for the
-record and diagnostics.
+range ask's entry in its own record of the range asks it sent: each entry is
+stamped with the run generation - the client's own count of stream resets -
+that was current when the ask went out. A refusal is active only when its ask
+id is still in that record at the current generation; a refusal answering an
+ask sent before a reset is spent and ignored. The client does not consult the
+echoed `epoch`; the wire type carries it for the record and diagnostics.
 
 **A page that cannot be answered is REFUSED rather than answered empty.** An
 empty page carries `cursor: null`, which a client reads as "nothing above" and

@@ -429,7 +429,12 @@ export type ClientMessage =
        * stores and never checks the base.
        */
       review: boolean;
-      /** Client-minted ask id, unique per connection and monotonic from 1. */
+      /**
+       * Client-minted ask id: unique among the asks the client mints and
+       * strictly increasing. A fresh client starts at 1; the web socket
+       * restarts at 1 on each new connection while the desktop shell keeps
+       * one counter across its reconnects.
+       */
       ask: number;
     }
   | { kind: 'unsubscribe'; what: Subject }
@@ -468,7 +473,10 @@ export type ClientMessage =
       epoch: string | null;
       from: number;
       to: number;
-      /** Client-minted ask id, from the same per-connection counter. */
+      /**
+       * Client-minted ask id, from the same counter as `subscribe`'s:
+       * unique among the asks the client mints and strictly increasing.
+       */
       ask: number;
     }
   /**
