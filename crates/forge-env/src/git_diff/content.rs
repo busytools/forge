@@ -3,9 +3,17 @@
 //!
 //! The sibling of [`super::scan`], not a layer inside it: the stats scan
 //! is polled (1 Hz on a moving tree, 10 s when still) and its `prev` is
-//! the PR-lookup cache, while this read is taken for a seat's record on
-//! the reads that encode one - a cold load, a reconnect, a seat swap -
-//! and never polled.
+//! the PR-lookup cache, while this read is taken only for a seat's record
+//! reads and never polled.
+//!
+//! **The review page's own read (`review: true`) always scans both layers**
+//! and ships them as the record's `diff`. **An ordinary record read** scans
+//! only the branch layer - never the worktree layer - when a review thread
+//! anchored against the diff's default branch needs placement or an excerpt
+//! over a populated branch layer (see [`scan_branch`]); it then ships
+//! `diff: null`, keeping only the placements and excerpts the scan produced.
+//! Every other ordinary read skips the scan. [`scan_branch`] and the
+//! branch-ahead half of [`scan`] share one layer reader and the same caps.
 //!
 //! One parser for both readers: the hunks and statuses are
 //! [`super::hunks`]' own, and only the caps below are this read's. A
@@ -13,7 +21,7 @@
 //! may carry an unbounded diff, and every cap has a flag beside it
 //! rather than a silence.
 //!
-//! Both layers the snapshot carries are read with the refs the caller has
+//! The layers the snapshot carries are read with the refs the caller has
 //! just established - `HEAD` for the worktree layer, and the base the drawing
 //! read refreshed for the branch-ahead one - so a file's row and its content
 //! describe one tree, with `base` saying how current that base is.
