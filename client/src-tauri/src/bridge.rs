@@ -2674,7 +2674,7 @@ impl Bridge {
                 }
                 drop(state);
                 if let Some(occupant) = owed_now {
-                    self.replacement_read(&key, occupant.as_deref());
+                    self.replacement_read(socket_id, &key, occupant.as_deref());
                 }
                 // **The desktop-only provenance names the answer kind**:
                 // the page's gate and seat store judge freshness by it. The
@@ -2799,7 +2799,7 @@ impl Bridge {
                     self.forward_locked(&mut state, message, None);
                     (refresh, occupant)
                 };
-                self.acted(refresh, occupant.as_deref());
+                self.acted(socket_id, refresh, occupant.as_deref());
             }
             // **A repaired stretch is folded into the copy too.** The server
             // answers a range ask with frames the page missed; the page folds
@@ -2849,7 +2849,7 @@ impl Bridge {
                 self.forward_locked(&mut state, message, None);
                 drop(state);
                 for (refresh, occupant) in acted {
-                    self.acted(refresh, occupant.as_deref());
+                    self.acted(socket_id, refresh, occupant.as_deref());
                 }
             }
             // Consumed here alone, provably unusable by the page: a reply is
@@ -3295,9 +3295,9 @@ impl Bridge {
     /// its own on this transport (`answersReplacements`), and the answer this
     /// asks for is forwarded to it as the ordinary snapshot frame; a burst of
     /// REPLACES frames for one swap joins the read already out.
-    fn acted(&self, refresh: Vec<String>, occupant: Option<&str>) {
+    fn acted(&self, socket_id: u64, refresh: Vec<String>, occupant: Option<&str>) {
         for key in refresh {
-            self.replacement_read(&key, occupant);
+            self.replacement_read(socket_id, &key, occupant);
         }
     }
 
@@ -3316,8 +3316,15 @@ impl Bridge {
     /// while a read is in flight: a held replay and a same-occupant seal look
     /// identical here, and joining the seal is the silent row-loss path (row
     /// ff93e126); the extra read on a replay is the chosen trade.
-    fn replacement_read(&self, key: &str, occupant: Option<&str>) {
+    ///
+    /// **The ask is pinned to the socket the update arrived on**: an update
+    /// that passed its arm's gate before a connect swap must not mint a
+    /// replacement read on the fresh connection.
+    fn replacement_read(&self, socket_id: u64, key: &str, occupant: Option<&str>) {
         let mut state = self.lock();
+        if state.socket_id != socket_id {
+            return;
+        }
         if !state.held.contains_key(key) {
             return;
         }
@@ -9771,6 +9778,56 @@ mod tests {
         }
         let inbound = inbound_frames(&mut rx);
         assert_eq!(inbound.len(), cases.len(), "each arm forwards its frame: {inbound:?}");
+    }
+
+    /// **A replacement read from a superseded socket mints no ask on the
+    /// live connection.** An update arm that folded before a connect swap
+    /// calls `acted` after its guard dropped; the read re-checks the socket
+    /// id under the lock it issues the ask under.
+    #[tokio::test]
+    async fn a_superseded_sockets_acted_read_mints_no_replacement_ask() {
+        let first = stub().await;
+        let mut second = stub().await;
+        let (bridge, mut rx) = bridge();
+        let old = bridge.connect(first.url.clone());
+        connected(&bridge).await;
+        let live = bridge.connect(second.url.clone());
+        connected(&bridge).await;
+        assert_ne!(old, live, "precondition: the connect replaced the socket");
+        bridge.subscribe(seat(), true, false);
+        let key = records::subject_key(&seat());
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ-a", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+        let _ = heard_quiet(&mut second).await;
+        assert!(bridge.lock().asks.is_empty(), "precondition: no ask is outstanding");
+
+        bridge.acted(old, vec![key.clone()], Some("occ-2"));
+        assert!(bridge.lock().asks.is_empty(), "a superseded acted minted a replacement ask");
+        let heard = heard_quiet(&mut second).await;
+        assert!(
+            heard.iter().all(|frame| frame["kind"] != json!("subscribe")),
+            "the superseded read crossed the live socket: {heard:?}",
+        );
+
+        // The live socket still asks its replacement read.
+        bridge.acted(live, vec![key.clone()], Some("occ-2"));
+        assert!(
+            matches!(
+                bridge.lock().asks.values().find(|wire| wire.key == key).map(|wire| &wire.origin),
+                Some(AskOrigin::Replacement { occupant })
+                    if occupant.as_deref() == Some("occ-2")
+            ),
+            "the live acted read minted its replacement ask",
+        );
+        let heard = heard_quiet(&mut second).await;
+        assert_eq!(reads_of(&heard, &seat()), 1, "the live read crossed the wire: {heard:?}");
     }
 
     /// **Ask ids advance across sockets and are never reused.** The bridge
