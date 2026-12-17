@@ -1678,6 +1678,22 @@ impl Bridge {
         Self::refresh_in(&mut state, what, review)
     }
 
+    /// Ask again for `what` under a state guard the caller already holds,
+    /// only while `socket_id` is still the live connection. A patch gap's
+    /// repair read must not mint an ask on a fresh connection the frame
+    /// never arrived on.
+    fn refresh_if_socket(
+        state: &mut State,
+        socket_id: u64,
+        what: &Value,
+        review: Option<bool>,
+    ) -> bool {
+        if state.socket_id != socket_id {
+            return false;
+        }
+        Self::refresh_in(state, what, review)
+    }
+
     fn refresh_in(state: &mut State, what: &Value, review: Option<bool>) -> bool {
         let key = records::subject_key(what);
         // **A malformed subject must not mint a wire ask**: the socket drops
@@ -2826,13 +2842,12 @@ impl Bridge {
                     // The server defers a subject's patch behind its own read,
                     // so this is never a patch merely racing the page's
                     // subscribe.
-                    let state = self.lock();
+                    let mut state = self.lock();
                     if state.socket_id != socket_id {
                         return;
                     }
                     if state.held.contains_key("home") && !asking(&state, "home", |_| true) {
-                        drop(state);
-                        self.refresh(&json!("home"), None);
+                        Self::refresh_if_socket(&mut state, socket_id, &json!("home"), None);
                     }
                 }
                 self.forward(socket_id, message, Some((bytes, parse_ms)));
@@ -9905,6 +9920,56 @@ mod tests {
         assert!(
             tokio::time::timeout(Duration::from_millis(200), server.heard.recv()).await.is_err(),
             "a screen holding no home asks for no read",
+        );
+    }
+
+    /// **A gap read is pinned to the socket the patch arrived on.** The arm
+    /// re-checks the connection under the same guard that mints the ask, so
+    /// a connect swap between the fold and the read can no longer put a home
+    /// subscribe on the fresh connection for a patch the old one carried.
+    #[tokio::test]
+    async fn a_superseded_sockets_home_patch_gap_mints_no_read() {
+        let first = stub().await;
+        let mut second = stub().await;
+        let (bridge, mut rx) = bridge();
+        let old = bridge.connect(first.url.clone());
+        connected(&bridge).await;
+        let live = bridge.connect(second.url.clone());
+        connected(&bridge).await;
+        assert_ne!(old, live, "precondition: the connect replaced the socket");
+        bridge.subscribe(json!("home"), true, false);
+        let _ = second.heard_until(|v| v["kind"] == "subscribe").await;
+        let ask = wait_for_ask(&bridge, "home").await;
+        let mut answer = home_snapshot(json!({ "boot_id": "run-1", "agents": [] }));
+        answer["ask"] = json!(ask);
+        sent(&bridge, answer).await;
+        drain(&mut rx);
+        let _ = heard_quiet(&mut second).await;
+        assert!(bridge.lock().asks.is_empty(), "precondition: no ask is outstanding");
+
+        {
+            let mut state = bridge.lock();
+            let minted = Bridge::refresh_if_socket(&mut state, old, &json!("home"), None);
+            assert!(!minted, "a superseded socket's gap minted a read");
+            assert!(state.asks.is_empty(), "a superseded socket's gap recorded an ask");
+        }
+        let heard = heard_quiet(&mut second).await;
+        assert!(heard.is_empty(), "a superseded socket's gap crossed the live wire: {heard:?}");
+        assert!(inbound_frames(&mut rx).is_empty(), "a superseded socket's gap reached the page");
+
+        // The live socket's own gap read still goes.
+        {
+            let mut state = bridge.lock();
+            assert!(
+                Bridge::refresh_if_socket(&mut state, live, &json!("home"), None),
+                "the live gap read was dropped",
+            );
+        }
+        let heard = heard_quiet(&mut second).await;
+        assert_eq!(reads_of(&heard, &json!("home")), 1, "the live gap read crossed: {heard:?}");
+        assert!(
+            bridge.lock().asks.values().any(|wire| wire.key == "home"),
+            "the live gap recorded its ask",
         );
     }
 
