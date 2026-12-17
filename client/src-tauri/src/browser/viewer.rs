@@ -803,6 +803,44 @@ mod tests {
         assert!(!state.shown, "the identity-less failure left the claimed overlay up");
     }
 
+    /// **A stale lower pinned to the kept pair's generation leaves a claimed
+    /// attach alone.** The viewer keeps the old pair and token across a
+    /// connect or lower, then the claim stamps its token with the pair
+    /// pending: a failure pinned to the installed pair's generation refuses
+    /// both ways, while the claim's own refusal and an identity-less failure
+    /// still lower.
+    #[test]
+    fn a_stale_lower_pinned_to_the_kept_pair_generation_leaves_the_claim_alone() {
+        let mut state = State::fresh();
+        state.attach(5, 2, 3);
+        state.shown = true;
+        state.claim_token(4);
+        assert!(
+            !state.clear_if_token(3),
+            "a stale lower pinned to the kept pair cleared the claim"
+        );
+        assert!(
+            !state.clear_for_failure(Some(5), Some(2), 3),
+            "a stale failure pinned to the kept pair cleared the claim",
+        );
+        assert_eq!(
+            (state.id, state.tab, state.token, state.shown),
+            (Some(5), Some(2), Some(4), true),
+            "a stale lower moved the claimed viewer",
+        );
+        assert!(state.clear_if_token(4), "the claimed attach's own refusal did not lower it");
+
+        let mut unpaired = State::fresh();
+        unpaired.attach(5, 2, 3);
+        unpaired.shown = true;
+        unpaired.claim_token(4);
+        assert!(
+            unpaired.clear_for_failure(None, None, 4),
+            "an identity-less failure did not lower a claimed viewer",
+        );
+        assert!(!unpaired.shown, "the identity-less failure left the claimed overlay up");
+    }
+
     /// **A claimed attach resets the frame sequence when its push lands.** An
     /// old-pair frame committed during the claim-to-push window must not
     /// poison the new attach's sequence: the push clears the pending pair and

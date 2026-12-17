@@ -553,8 +553,11 @@ struct State {
     /// The bridge attach generation whose push installed the pair the viewer
     /// still shows. The failure arms pin their lower to it when known, so a
     /// failure processed after a new claim does not name the freshly claimed
-    /// generation; a claim keeps it because the viewer holds the old pair
-    /// until the new push lands.
+    /// generation. A claim, [`Bridge::browser_detach`] and
+    /// [`Bridge::connect`] keep it because the viewer still holds the old
+    /// pair there; it is cleared only where a refusal or lower clears the
+    /// viewer (`drop_attach`, `reattach_failed`) and replaced by the
+    /// `browser_view` push that installs a new pair.
     viewer_pair_generation: Option<u64>,
     /// The profile the viewed page belongs to, from the last `browser_view`:
     /// **the perf marks name it**, so two profiles' tab 2s are not one page
@@ -1073,7 +1076,9 @@ impl Bridge {
         let pending = state.attach_in_flight.take();
         state.attach_expect_tab = None;
         state.viewer_pair = None;
-        state.viewer_pair_generation = None;
+        // The viewer keeps its old pair and token across the lower, so
+        // `viewer_pair_generation` stays: a stale failure pins its lower to
+        // the generation that installed the pair the viewer still holds.
         state.attach_generation = state.attach_generation.wrapping_add(1);
         // **An attach in flight has its request out ahead of this lower**, so
         // the server can hold a viewer for it even with nothing landed here
@@ -1499,7 +1504,10 @@ impl Bridge {
             state.attach_in_flight = None;
             state.attach_expect_tab = None;
             state.viewer_pair = None;
-            state.viewer_pair_generation = None;
+            // The viewer keeps its old pair and token across the reconnect, so
+            // `viewer_pair_generation` stays: a stale failure before the
+            // re-attach's push pins its lower there rather than at the freshly
+            // claimed generation.
             let mut wanted = Vec::with_capacity(state.order.len());
             let mut spent = Vec::new();
             // The order is copied out so each watch can be spent or marked
@@ -12997,6 +13005,164 @@ mod tests {
             &lowers[before..],
             &[ViewerLower::For { id: Some(5), tab: Some(2), token: 3 }, ViewerLower::IfToken(3)],
             "a failure after a new claim pinned its lower to the freshly claimed generation",
+        );
+    }
+
+    /// **A detach keeps the installed pair's generation for a stale
+    /// failure's lower.** The viewer still holds the old pair and token after
+    /// the takeover lowers, so a failure processed after the next attach
+    /// claimed a fresh generation pins to the installed pair's generation
+    /// instead. The genuine refusals still lower: the pushed pair's own
+    /// failure, the claimed attach's reply-routed refusal, and an
+    /// identity-less failure.
+    #[test]
+    fn a_detach_keeps_the_installed_pairs_generation_for_a_stale_failure() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        {
+            let mut state = bridge.lock();
+            state.socket_id = 7;
+            state.attach = Some(Attach { seat: seat(), tab: Some(2), page: None });
+            state.attach_generation = 3;
+        }
+        deliver(&bridge, json!({ "kind": "browser_view", "id": 5, "tab": 2, "profile": "p" }));
+        assert_eq!(
+            bridge.lock().viewer_pair_generation,
+            Some(3),
+            "the push records the generation that installed the pair",
+        );
+        drain(&mut rx);
+
+        bridge.browser_detach();
+        assert_eq!(bridge.lock().attach_generation, 4, "the detach bumps the generation");
+        assert_eq!(
+            bridge.lock().viewer_pair_generation,
+            Some(3),
+            "the detach dropped the installed pair's generation while the viewer kept the pair",
+        );
+        let claimed = {
+            let mut state = bridge.lock();
+            claim_attach(&mut state, AttachOp::Attach, Some(2))
+        };
+        assert_eq!(claimed, 5, "the new attach claimed the next generation");
+
+        let before = bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner).len();
+        deliver(&bridge, json!({ "kind": "error", "what": "browser_view", "why": "no" }));
+        deliver(
+            &bridge,
+            json!({ "kind": "browser_surface_failed", "id": 5, "tab": 2, "reason": "stopped" }),
+        );
+        drain(&mut rx);
+        let lowers = bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert_eq!(
+            &lowers[before..],
+            &[ViewerLower::IfToken(3), ViewerLower::For { id: Some(5), tab: Some(2), token: 3 }],
+            "a stale failure after a detach pinned its lower to the freshly claimed generation",
+        );
+
+        // The claimed attach's push names its pair, and that pair's own
+        // failure lowers it.
+        let before = lowers.len();
+        deliver(&bridge, json!({ "kind": "browser_view", "id": 5, "tab": 2, "profile": "p" }));
+        assert_eq!(
+            bridge.lock().viewer_pair_generation,
+            Some(5),
+            "the claimed attach's push replaced the installed pair's generation",
+        );
+        deliver(
+            &bridge,
+            json!({ "kind": "browser_surface_failed", "id": 5, "tab": 2, "reason": "stopped" }),
+        );
+        drain(&mut rx);
+        let lowers = bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert_eq!(
+            &lowers[before..],
+            &[ViewerLower::For { id: Some(5), tab: Some(2), token: 5 }],
+            "the pushed pair's own failure did not lower at its generation",
+        );
+
+        // A reply-routed refused attach clears the pair generation and lowers
+        // pinned to the claimed token.
+        let before = lowers.len();
+        bridge.drop_attach(7, 5, "tab 2 is not open");
+        assert_eq!(
+            bridge.lock().viewer_pair_generation,
+            None,
+            "the refused attach kept the pair generation",
+        );
+        let lowers = bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert_eq!(
+            &lowers[before..],
+            &[ViewerLower::IfToken(5)],
+            "the refused attach did not lower pinned to its claimed token",
+        );
+
+        // An identity-less failure still pins to the attach generation.
+        let before = lowers.len();
+        deliver(&bridge, json!({ "kind": "browser_surface_failed", "reason": "stopped" }));
+        drain(&mut rx);
+        let lowers = bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert_eq!(
+            &lowers[before..],
+            &[ViewerLower::For { id: None, tab: None, token: 5 }],
+            "an identity-less failure did not pin to the attach generation",
+        );
+    }
+
+    /// **A connect keeps the installed pair's generation for a stale
+    /// failure's lower.** The viewer still holds the old pair and token
+    /// across the reconnect; the open claims the next generation for the
+    /// re-attach, and a stale failure before the push pins to the installed
+    /// pair's generation rather than the claimed one.
+    #[tokio::test]
+    async fn a_connect_keeps_the_installed_pairs_generation_for_a_stale_failure() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.heartbeat(Some(true));
+        {
+            let mut state = bridge.lock();
+            state.attach = Some(Attach { seat: seat(), tab: Some(2), page: None });
+            state.attach_generation = 3;
+        }
+        deliver(&bridge, json!({ "kind": "browser_view", "id": 5, "tab": 2, "profile": "p" }));
+        assert_eq!(
+            bridge.lock().viewer_pair_generation,
+            Some(3),
+            "the push records the generation that installed the pair",
+        );
+        drain(&mut rx);
+
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        {
+            let state = bridge.lock();
+            assert_eq!(
+                state.attach_generation, 4,
+                "the open claimed the next generation for the re-attach",
+            );
+            assert_eq!(state.viewer_pair, None, "the connect cleared the pending pair");
+            assert_eq!(
+                state.viewer_pair_generation,
+                Some(3),
+                "the connect dropped the installed pair's generation while the viewer kept the pair",
+            );
+        }
+        drain(&mut rx);
+
+        let before = bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner).len();
+        deliver(&bridge, json!({ "kind": "error", "what": "browser_view", "why": "no" }));
+        deliver(
+            &bridge,
+            json!({ "kind": "browser_surface_failed", "id": 5, "tab": 2, "reason": "stopped" }),
+        );
+        drain(&mut rx);
+        let lowers = bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert_eq!(
+            &lowers[before..],
+            &[ViewerLower::IfToken(3), ViewerLower::For { id: Some(5), tab: Some(2), token: 3 }],
+            "a stale failure after a connect pinned its lower to the freshly claimed generation",
         );
     }
 
