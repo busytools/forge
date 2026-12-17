@@ -443,17 +443,20 @@
     color: transparent; animation: shimmer 1.4s cubic-bezier(.37, 0, .63, 1) infinite; }
 
   /* ---------- the queued pile above the bar ---------- */
-  /* The pile overlays the conversation above the resting surface: positioned
-     absolutely against the column's bottom reserve, so opening or closing it
-     never resizes the conversation list. The ending-only line (a cancelled or
-     refused prompt's) rides the same overlay rule in the app. */
-  .queue-pile { position: absolute; left: 0; right: 0;
-    bottom: calc(var(--composer-rest, 0px) + 8px); z-index: 2;
+  /* The pile hangs above the composer's live box: positioned absolutely
+     against the column's bottom, lifted by the composer's live height (every
+     transient lane included, resting height as fallback) plus the 8px gap
+     above the box, so opening or closing it never resizes the conversation
+     list. Its right edge stops at the scrollbar gutter so the column's
+     scrollbar stays clear. The ending-only line (a cancelled or refused
+     prompt's) rides the same overlay rule in the app. */
+  .queue-pile { position: absolute; left: 0; right: 8px;
+    bottom: calc(var(--composer-live, var(--composer-rest, 0px)) + 8px); z-index: 2;
     margin-top: 0; margin-bottom: 0;
     display: flex; flex-direction: column; gap: 4px; }
   /* Drawing room only: the specimen leaves empty column above the card for
      the overlaid pile to draw into, as the session page's conversation does. */
-  .pilecol .comp { --composer-rest: 82px; margin-top: 84px; }
+  .pilecol .comp { --composer-rest: 82px; --composer-live: 82px; margin-top: 84px; }
   .qrow { display: flex; align-items: center; gap: 9px; padding: 5px 12px;
     border: 1px solid var(--line); border-radius: 10px; background: var(--s1);
     font-size: var(--fs-data); color: var(--muted); }
@@ -1861,7 +1864,8 @@ stands above it; the order the states are read in is the one a reader has to be 
       </div>
       <p class="note" style="margin:8px 0 0">The pile (and the ending-only line a
       cancelled or refused prompt draws) overlays the conversation above the
-      resting bar; neither adds height to the column.</p>
+      composer's live box, clear of the scrollbar gutter; neither adds height
+      to the column.</p>
     </div>
     <div class="col">
       <div class="lab">a send that never left <span class="h">120px</span></div>

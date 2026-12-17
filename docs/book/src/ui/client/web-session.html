@@ -170,10 +170,14 @@
      column reserves only the composer's resting height as bottom padding
      (web.css's --composer-rest on the session page), so a dock card, a
      take, a notice, pasted images or the queue pile overlays the column
-     instead of moving it. */
+     instead of moving it. The composer is its own stacking context above
+     the conversation column's (.conv-body is layout-contained), so its
+     transient chrome covers the follow button rather than the reverse, and
+     its right padding clears the 8px scrollbar gutter so it never paints
+     over or intercepts the column's scrollbar. */
   .session-page { display: grid; grid-template-columns: minmax(0,1fr);
     grid-template-rows: minmax(0, 1fr);
-    --composer-rest: 83px;
+    --composer-rest: 83px; --composer-live: 83px;
     gap: var(--ins);
     padding: calc(var(--ins) + var(--safe-top)) calc(var(--ins) + var(--safe-right))
       calc(var(--ins) + var(--safe-bottom)) calc(var(--ins) + var(--safe-left));
@@ -202,7 +206,7 @@
   .session-page main.chat { grid-column: 1; grid-row: 1; }
   .session-page.rail-static main.chat { grid-column: 2; grid-row: 1; }
   .session-page .composer { grid-column: 1; grid-row: 1; align-self: end;
-    pointer-events: none; padding: 0 0 2px; }
+    position: relative; z-index: 7; pointer-events: none; padding: 0 8px 2px 0; }
   .session-page.rail-static .composer { grid-column: 2; }
   /* The card takes the pointer; the transparent wrapper lets a click on the
      bare column reach the conversation. The drawing's mock state switcher
@@ -557,8 +561,11 @@
     border: 1px solid var(--line); background: var(--s2); color: var(--muted);
     font-family: var(--mono); font-size: var(--fs-label); white-space: nowrap; }
   /* The way back to the foot while the reader is parked: a 44px circle on every
-     client, carrying the turns that landed since they stopped. */
-  .follow { position: absolute; right: 18px; bottom: 14px; z-index: 6;
+     client, carrying the turns that landed since they stopped. It floats
+     above the resting composer surface (--composer-rest) and sits below the
+     composer's stacking context, so a taller draft or transient composer
+     chrome stays on top of it. */
+  .follow { position: absolute; right: 18px; bottom: calc(var(--composer-rest, 0px) + 14px); z-index: 6;
     width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center;
     background: var(--s2); border: 1px solid var(--ctl); color: var(--muted);
     cursor: pointer; }
@@ -1277,8 +1284,10 @@
   /* The foot sits flush here as it does in the app: the composer is a grid
      item of the session page in the chat's own row, anchored to the bottom
      (`.session-page .composer` above), with no row gap to cancel. It sits
-     over the conversation's bottom reserve rather than beside it. */
-  .composer { padding: 0 0 2px; }
+     over the conversation's bottom reserve rather than beside it, and its
+     8px right inset clears the scroller's scrollbar gutter so the overlay
+     never covers the scrollbar strip. */
+  .composer { padding: 0 8px 2px 0; }
   /* One slot, several states. The chips pick which one the box is in. A
      drawing-only strip floating above the overlaid card, on a ground of its
      own so it reads over the conversation. */

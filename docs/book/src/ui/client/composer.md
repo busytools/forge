@@ -12,7 +12,14 @@ one grid cell, so the composer's height never resizes the conversation's
 viewport: the conversation reserves only the resting row - the live row and
 the field line, with the surface's border and foot padding - as bottom
 padding, and every transient state (an ask's dock, a take's card, a notice,
-pasted images, the queue pile) overlays the column above it. A seat opened straight into a dock ask or a
+pasted images, the queue pile) overlays the column above it. The composer's
+wrapper leaves the scrollbar's 8px gutter clear with its right padding, so
+the overlay never covers or intercepts the column's scrollbar, and the
+composer is its own stacking context above the conversation column's, so
+transient chrome covers the follow circle rather than the reverse. The queue
+pile hangs above the composer's whole live box - every transient lane
+included, with the resting height as fallback - with its right edge stopping
+at the scrollbar's gutter. A seat opened straight into a dock ask or a
 blocker keeps the last resting height any seat measured this run - the
 store's process-wide fallback, not that seat's own - and reserves nothing on
 a cold start, until its own field row mounts; the dock already covers the

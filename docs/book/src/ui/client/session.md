@@ -521,8 +521,9 @@ above does not move the words they are reading - while the scrollbar grows
 with what lands below. Coming back within the 48px notch of the bottom on a
 hand or a gesture aiming at the foot follows again; a layout move that
 happens to land inside the notch counts as standing at the foot and re-arms
-nothing. The circle in the corner is the instant jump there, and it is a
-44px target on every client, finger or pointer. **The
+nothing. The circle in the corner, floating above the resting composer
+surface and below the composer's own stacking context, is the instant jump
+there, and it is a 44px target on every client, finger or pointer. **The
 circle counts what was missed**: the turns appended after the one the reader
 parked at ride a small badge that reads `9+` from nine, and following clears
 it. Sending from this client while the column is drawn - the composer, a
@@ -538,10 +539,16 @@ than sitting in two rows: the conversation fills the column's height, the
 composer sits anchored at the foot and grows upward over the conversation,
 and the scroller reserves only the composer's resting height - the live row
 and the field line, with the surface's border and foot padding - as bottom
-padding. Composer chrome therefore never
+padding. The composer's wrapper leaves the scrollbar's 8px gutter clear with
+its right padding, so the overlay never covers or intercepts the column's
+scrollbar, and the composer is its own stacking context above the
+conversation column's, so transient chrome covers the follow circle rather
+than the circle drawing over it. Composer chrome therefore never
 resizes the viewport: a dock ask card, a take's card, a notice, pasted images,
 an open menu or the queue pile draws over the column without moving the
-conversation. The resting height is measured from the resting rows alone, so
+conversation. The queue pile hangs above the composer's whole live box -
+every transient lane included, with the resting height as fallback - and its
+right edge stops at the scrollbar's gutter. The resting height is measured from the resting rows alone, so
 a take's card does not change it; a seat opened straight into a dock ask or a
 blocker keeps the last resting height any seat measured this run - the
 store's process-wide fallback, not that seat's own - until its own field row
