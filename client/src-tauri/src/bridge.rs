@@ -2757,6 +2757,7 @@ impl Bridge {
                 if state.socket_id != socket_id {
                     return;
                 }
+                let mut acted = Vec::new();
                 if let Some(frames) = message.get("frames").and_then(Value::as_array) {
                     for frame in frames {
                         let Some(update) = frame.get("update") else { continue };
@@ -2769,15 +2770,30 @@ impl Bridge {
                         {
                             continue;
                         }
-                        state.records.apply(update);
+                        let refresh = state.records.apply(update);
                         if let Some(seq) = seq {
                             state.records.reached(update, seq, 1);
+                            // **A numbered seal in the repair starts a new
+                            // run**, matching the live update arm: a shell
+                            // read in flight answers stale.
+                            if records::is_seal(update)
+                                && let Some(key) = records::seat_key_of(update)
+                            {
+                                bump_run(&mut state.runs, &key);
+                            }
+                        }
+                        if !refresh.is_empty() {
+                            acted.push((refresh, occupant_of(update)));
                         }
                     }
                 }
                 // **The fold and the forward are one locked section**, as in
                 // the update arm.
                 self.forward_locked(&mut state, message, None);
+                drop(state);
+                for (refresh, occupant) in acted {
+                    self.acted(refresh, occupant.as_deref());
+                }
             }
             // Consumed here alone, provably unusable by the page: a reply is
             // `dispatch`'s own answer, correlated by id in `socket.rs`.
@@ -10161,6 +10177,154 @@ mod tests {
             caught["data"]["header"]["seq"],
             json!(4),
             "and the covered replay did not move the count: {caught}",
+        );
+    }
+
+    /// **A `seat_frames` repair folds with the live stream's rules.** A
+    /// numbered connected seal in the repair bumps the seat's run (so an
+    /// in-flight shell read answers stale and the folded record is kept), and
+    /// a REPLACES frame in the repair asks its replacement read just as a
+    /// live one does.
+    #[tokio::test]
+    async fn a_repaired_seal_bumps_the_run_and_asks_its_replacement_read() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        let key = records::subject_key(&seat());
+
+        // A live numbered seal asks the replacement read for its occupant.
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 2,
+                "span": 1,
+                "update": { "session_replaced": { "key": slot(), "session_id": "occ" } },
+            }),
+        )
+        .await;
+        let replacement_ask = wait_for_ask(&bridge, &key).await;
+        let _ = heard_quiet(&mut server).await;
+        assert_eq!(bridge.lock().runs.get(&key).copied().unwrap_or(0), 1);
+
+        // A repair carrying a numbered connected seal bumps the run again.
+        sent(
+            &bridge,
+            json!({
+                "kind": "seat_frames",
+                "slot": slot(),
+                "epoch": null,
+                "frames": [{
+                    "seq": 3,
+                    "update": { "connected": { "key": slot(), "session_id": "occ" } },
+                }],
+            }),
+        )
+        .await;
+        assert_eq!(
+            bridge.lock().runs.get(&key).copied().unwrap_or(0),
+            2,
+            "the repaired numbered seal bumped the run",
+        );
+        // The in-flight replacement read's answer is now stale by the run.
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 2 },
+                "conversation": { "turns": ["stale"] },
+            })),
+        )
+        .await;
+        let ClientEvent::Inbound(stale) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(stale["ask"], json!(replacement_ask));
+        assert_eq!(stale["provenance"]["kind"], json!("replacement"));
+        assert_eq!(
+            stale["provenance"]["fresh"],
+            json!(false),
+            "the run mismatch marked the answer stale: {stale}",
+        );
+        let record = bridge.lock().records.read(&key).expect("held").expect("record").clone();
+        assert_eq!(
+            record["header"]["seq"],
+            json!(1),
+            "the folded record kept its own count: {record}",
+        );
+        assert_eq!(
+            record["conversation"]["turns"],
+            json!([]),
+            "the folded record kept its own frames: {record}",
+        );
+    }
+
+    /// **A repaired REPLACES frame asks its replacement read.** The repair
+    /// fold runs the same `acted` call the live update arm does, so a
+    /// `connected` frame delivered through `seat_frames` fetches the occupant
+    /// it named.
+    #[tokio::test]
+    async fn a_repaired_replaces_frame_asks_its_replacement_read() {
+        let (bridge, _rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        let _ = heard_quiet(&mut server).await;
+        let key = records::subject_key(&seat());
+        sent(
+            &bridge,
+            json!({
+                "kind": "seat_frames",
+                "slot": slot(),
+                "epoch": null,
+                "frames": [{
+                    "seq": 2,
+                    "update": { "connected": { "key": slot(), "session_id": "occ-2" } },
+                }],
+            }),
+        )
+        .await;
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(
+            reads_of(&heard, &seat()),
+            1,
+            "the repaired REPLACES asks its replacement read: {heard:?}",
+        );
+        let ask = wait_for_ask(&bridge, &key).await;
+        let state = bridge.lock();
+        assert!(
+            matches!(
+                state.asks.get(&ask).map(|wire| &wire.origin),
+                Some(AskOrigin::Replacement { occupant }) if occupant.as_deref() == Some("occ-2")
+            ),
+            "the repaired seal asked for its occupant",
+        );
+        assert_eq!(
+            state.runs.get(&key).copied().unwrap_or(0),
+            1,
+            "the numbered seal bumped the run",
         );
     }
 
