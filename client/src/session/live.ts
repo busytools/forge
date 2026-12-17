@@ -131,6 +131,21 @@ interface Seat {
    */
   wireStale: boolean;
   /**
+   * Whether the seat is unanchored: an active `seat_range` refusal reset the
+   * run without knowing where the stream now stands, so the next frame is not
+   * a successor of anything and must not be sequenced, drawn or asked for
+   * against the record in hand.
+   *
+   * **Mirrors the ordering gate's unanchored state.** While this is set,
+   * record-backed frames are frozen, held takes and moments wait, patches are
+   * dropped and no range ask goes out; a fresh answer (tracked ask, handoff,
+   * fresh replacement/catch_up, anchor or numbered seal) anchors the seat at
+   * its own epoch and count and clears it. The record the seat holds is
+   * treated as stale for frames without being marked `wireStale`, so a
+   * same-epoch fresh answer still adopts and clears it.
+   */
+  unanchored: boolean;
+  /**
    * Take lifecycles that arrived while `wire` was stale, oldest first,
    * waiting for the fresh record to land.
    *
@@ -855,6 +870,7 @@ function createSeat(
     view: writable<SessionRead>(NOTHING, showing),
     wire: null,
     wireStale: false,
+    unanchored: false,
     heldTakes: [],
     heldMoments: [],
     refused: null,
@@ -1149,8 +1165,12 @@ function createSeat(
    * before the reset is refused as pre-reset. A record of another occupant
    * is marked stale until the fresh record lands. `asking` and `wanted` stay
    * for the caller to decide the pending read wait.
+   *
+   * **Anchored by default.** An active `seat_range` refusal is the one
+   * unanchored caller: it starts a new run with no baseline to trust, so the
+   * seat holds its frames as unanchored until a fresh answer names one.
    */
-  function resetRun(epoch: string | null, seq: number | null): void {
+  function resetRun(epoch: string | null, seq: number | null, anchored = true): void {
     seat.generation += 1;
     deferredReread = false;
     seat.owed.length = 0;
@@ -1159,6 +1179,7 @@ function createSeat(
     seat.notedRepoEvents.length = 0;
     clearHeld();
     seat.epoch = epoch;
+    seat.unanchored = !anchored;
     seat.lastSeq = seq === null ? 0 : seq - 1;
     seat.seen = seat.lastSeq;
     if (seat.wire !== null && seat.wire.header.session_id !== epoch) {
@@ -1683,7 +1704,7 @@ function createSeat(
    * nothing at all.
    */
   function draw(update: SessionUpdate, numbered?: { seq: number; reach: number }): void {
-    if (seat.wire === null || seat.wireStale) return;
+    if (seat.wire === null || seat.wireStale || seat.unanchored) return;
     if (held !== null) {
       if (numbered === undefined) {
         noteRepositoryEvent(update, held);
@@ -1710,7 +1731,7 @@ function createSeat(
    */
   function drawTake(update: SessionUpdate): void {
     if (seat.wire === null) return;
-    if (seat.wireStale) {
+    if (seat.wireStale || seat.unanchored) {
       // **The record in hand is the previous occupant's.** The take is this
       // connection's own live state, so it waits for the fresh record rather
       // than drawing onto a record that is about to be replaced.
@@ -1851,7 +1872,7 @@ function createSeat(
     // spans; ordinary chat rows record nothing. Replacement frames were
     // handled above.
     const seq = typeof frame.seq === 'number' ? frame.seq : null;
-    if (seat.wireStale) {
+    if (seat.wireStale || seat.unanchored) {
       if (name !== null && RECORD_BACKED.has(name)) {
         if (name === 'chat_appended' && held !== null) {
           if (seq === null) {
@@ -2081,7 +2102,7 @@ function createSeat(
           const gen = typeof ask === 'number' ? seat.rangeAsks.get(ask) : undefined;
           if (typeof ask === 'number') seat.rangeAsks.delete(ask);
           if (typeof ask !== 'number' || gen !== seat.generation) return;
-          resetRun(seat.epoch, null);
+          resetRun(seat.epoch, null, false);
           if (cannotPaint()) {
             // **A hidden page has no paint to wait for and no reader to
             // redraw.** Keep the reset and defer the read; the return's
@@ -2103,7 +2124,7 @@ function createSeat(
         // **A patch is the shell's fold for the fresh record.** While the
         // record in hand belongs to a previous occupant it is not the stale
         // record's to apply; the fresh record carries the patch.
-        if (seat.wireStale) return;
+        if (seat.wireStale || seat.unanchored) return;
         if (seat.wire === null) {
           // **A patch before the seat's first read has no base to apply to**,
           // and it can be the ONLY delivery of a landing: the take's own
@@ -2247,6 +2268,9 @@ function createSeat(
           seat.seen = Math.max(seat.seen, seat.lastSeq);
           acceptCarry();
         }
+        // **The answer anchors the seat**: a refused seat sequences again
+        // from the count this answer names.
+        seat.unanchored = false;
         answeredRead();
         return;
       }

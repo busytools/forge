@@ -6383,6 +6383,198 @@ describe('the seat sequence', () => {
   });
 
   /**
+   * **A refused seat is unanchored, not resequenced from zero.** The refusal
+   * cannot know whether the numbers this seat holds still belong to its
+   * stream, so a new occupant's first frame must not draw onto the previous
+   * record and a later frame must open no range ask until a fresh answer
+   * anchors the seat at its own occupant and count.
+   */
+  it('keeps a refused seat unanchored so a new-occupant frame draws onto no old record', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        {
+          conversation: {
+            turns: [{ key: 'a', messages: [spoke('old occupant row', 'ua')] }],
+            compaction_count: 0,
+          },
+        },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    paint();
+    expect(spoken(page), 'precondition: the previous occupant row is drawn').toEqual([
+      'old occupant row',
+    ]);
+    // A frame above a hole sends a range ask in the current run.
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('two', 'u2') } }, 3));
+    expect(connection.ranges, 'precondition: the hole asked for its range').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'A', from: 1, to: 2 },
+    ]);
+    const refreshes = connection.refreshes.length;
+
+    // The occupant changed while the ask was in flight; the refusal resets
+    // the run and asks for a whole read.
+    page.land(rangeRefusal());
+    expect(connection.refreshes, 'precondition: the refusal bought a read').toHaveLength(
+      refreshes + 1,
+    );
+
+    // The new occupant's first frame must not draw onto the old record.
+    page.land(
+      frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('new occupant row', 'n1') } }, 1),
+    );
+    paint();
+    expect(spoken(page), 'a new-occupant frame drew onto the old record').toEqual([
+      'old occupant row',
+    ]);
+
+    // A later frame opens no range ask and leaves the seat unanchored.
+    const ranges = connection.ranges.length;
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('seven', 'n7') } }, 8));
+    paint();
+    expect(connection.ranges, 'the unanchored seat opened a range ask').toHaveLength(ranges);
+    expect(spoken(page), 'a frame above the hole drew while unanchored').toEqual([
+      'old occupant row',
+    ]);
+
+    // The fresh answer anchors the seat at its own occupant and count.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        {
+          conversation: {
+            turns: [{ key: 'b', messages: [spoke('new occupant row', 'n1')] }],
+            compaction_count: 0,
+          },
+          work: { branch: 'B' },
+        },
+        { epoch: 'B', seq: 9 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.header.session_id, 'the fresh answer did not adopt').toBe('B');
+    expect(page.read().wire?.work.branch).toBe('B');
+    expect(spoken(page), 'the fresh record did not land').toContain('new occupant row');
+
+    // Re-anchored at 9: the next frame in sequence applies with no ask.
+    page.land(
+      frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('after anchor', 'n9') } }, 9),
+    );
+    paint();
+    expect(spoken(page), 'the anchored successor did not apply').toContain('after anchor');
+    expect(connection.ranges, 'the anchored seat opened a phantom ask').toHaveLength(ranges);
+    page.stop();
+  });
+
+  /**
+   * **A same-epoch answer after a refusal anchors at the answer's own count.**
+   * The seat is not left sequencing from zero: frames are frozen until the
+   * fresh answer lands, and the run then continues from the number it names.
+   */
+  it('anchors a refused seat at its own count when the fresh answer is the same epoch', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'A' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('two', 'u2') } }, 3));
+    expect(connection.ranges, 'precondition: the hole asked for its range').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'A', from: 1, to: 2 },
+    ]);
+    page.land(rangeRefusal());
+    // Frames while unanchored neither draw nor ask.
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('ignored', 'x1') } }, 1));
+    paint();
+    expect(spoken(page), 'a frame drew while the refused seat was unanchored').toEqual([]);
+    const ranges = connection.ranges.length;
+    page.land(
+      frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('ignored later', 'x2') } }, 6),
+    );
+    paint();
+    expect(connection.ranges, 'the unanchored seat opened a range ask').toHaveLength(ranges);
+
+    // The fresh answer in the same epoch anchors at seq 5.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'fresh' } },
+        { epoch: 'A', seq: 5 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the same-epoch answer was not adopted').toBe('fresh');
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('five', 'u5') } }, 5));
+    paint();
+    expect(spoken(page), 'the anchored successor did not apply').toEqual(['five']);
+    expect(connection.ranges, 'the anchored seat opened a phantom ask').toHaveLength(ranges);
+    page.stop();
+  });
+
+  /**
+   * **A refused seat hidden when the refusal lands waits for its deferred
+   * read, and stays unanchored until that answer anchors it.** A frame that
+   * arrives while it is hidden draws onto no old record.
+   */
+  it('keeps a hidden refused seat unanchored until its deferred read lands', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        {
+          conversation: {
+            turns: [{ key: 'a', messages: [spoke('old occupant row', 'ua')] }],
+            compaction_count: 0,
+          },
+        },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    paint();
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('two', 'u2') } }, 3));
+    const before = connection.refreshes.length;
+    hidePage();
+    page.land(rangeRefusal());
+    expect(connection.refreshes, 'a hidden page reread on an active refusal').toHaveLength(before);
+    // A new-occupant frame while hidden must not draw onto the old record.
+    page.land(
+      frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('new occupant row', 'n1') } }, 1),
+    );
+    paint();
+    expect(spoken(page), 'a hidden unanchored seat drew onto the old record').toEqual([
+      'old occupant row',
+    ]);
+    delete (document as { hidden?: boolean }).hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(connection.refreshes, 'the return did not ask the deferred read').toHaveLength(
+      before + 1,
+    );
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        {
+          conversation: {
+            turns: [{ key: 'b', messages: [spoke('new occupant row', 'n1')] }],
+            compaction_count: 0,
+          },
+        },
+        { epoch: 'B', seq: 2 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.header.session_id, 'the deferred answer did not adopt').toBe('B');
+    expect(spoken(page)).toContain('new occupant row');
+    page.stop();
+  });
+
+  /**
    * **An active refusal on a hidden page waits for the return.** A hidden
    * page has no reader to redraw; the refusal reset is kept and the web
    * path asks its deferred whole read once the page returns.
@@ -9534,24 +9726,48 @@ describe('the seat sequence', () => {
           connection.refreshes,
           `${entry.name}: the second in-flight refusal was not spent`,
         ).toHaveLength(1);
-        // The reset returns the baseline to zero: a new-run frame below the
-        // old high-water applies rather than dropping as already drawn.
+        // **The refusal leaves the seat unanchored**: a new-run frame draws
+        // nothing until a fresh answer anchors the run.
         page.land(
           frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('new first', 'n1') } }, 1),
         );
         paint();
-        expect(spoken(page), `${entry.name}: the baseline was not reset`).toContain('new first');
+        expect(
+          spoken(page),
+          `${entry.name}: a frame drew while the refused seat was unanchored`,
+        ).not.toContain('new first');
+        // The fresh answer anchors the run; its successor applies.
+        page.land(
+          snapshotOf(
+            ORCHESTRATOR,
+            { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'anchored' } },
+            { epoch: 'occ', seq: 1 },
+          ),
+        );
+        paint();
+        expect(
+          page.read().wire?.work.branch,
+          `${entry.name}: the fresh answer did not anchor`,
+        ).toBe('anchored');
+        page.land(
+          frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('new first', 'n1') } }, 1),
+        );
+        paint();
+        expect(spoken(page), `${entry.name}: the anchored run did not apply`).toContain(
+          'new first',
+        );
       }
       page.stop();
     }
   });
 
   /**
-   * **An active seat_range refusal resets the whole run to the baseline.** It
-   * is one of the seven run-reset events: generation, held, owed, noted and
-   * range-ask state clear and the count returns to the baseline, so a
-   * repository event in the restarted run notes again and a low new-run
-   * frame applies rather than dropping as already drawn.
+   * **An active seat_range refusal resets the whole run and leaves it
+   * unanchored.** It is one of the seven run-reset events: generation, held,
+   * owed, noted and range-ask state clear, so a repository event in the
+   * restarted run notes again; the count stays unanchored until a fresh
+   * answer names where the stream stands, and only then does the successor
+   * apply rather than drop as already drawn.
    */
   it('an active seat_range refusal resets the whole run to the baseline', () => {
     const connection = drivable();
@@ -9590,17 +9806,28 @@ describe('the seat sequence', () => {
     paint();
     expect(connection.refreshes, 'the active refusal did not ask for a whole read').toHaveLength(1);
 
-    // The run is reset: the same low number notes again and a new-run frame
-    // below the old high-water applies instead of dropping.
+    // The run is reset: the noted span cleared, so the same low number notes
+    // again; the seat stays unanchored, so the frame draws nothing onto the
+    // old record until a fresh answer anchors the run.
     page.land(frameOf(push, 1));
     paint();
     expect(note, 'the pre-refusal noted span survived the active refusal').toHaveBeenCalledTimes(2);
     expect(git.noteNow()?.line, 'the restarted run event missed the strip').toBe('pushed main');
+    expect(spoken(page), 'an unanchored frame drew onto the old record').toEqual([]);
+
+    // The fresh answer anchors at its own count; its successor applies.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'anchored' } },
+        { epoch: 'occ', seq: 2 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the fresh answer did not anchor').toBe('anchored');
     page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('new two', 'n2') } }, 2));
     paint();
-    expect(spoken(page), 'the new-run frame below the old high-water was dropped').toContain(
-      'new two',
-    );
+    expect(spoken(page), 'the new-run frame after the anchor was dropped').toContain('new two');
     note.mockRestore();
     page.stop();
   });
