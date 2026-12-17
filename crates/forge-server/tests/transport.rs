@@ -9583,7 +9583,7 @@ async fn a_branch_move_leaves_a_review_subscribers_diff_to_its_own_read() {
 
     // Two moves, each announced by a WorkChanged frame: the seat is re-read
     // for its review rows and placements, and no diff patch crosses.
-    for (index, (name, ahead)) in [("W more", 2u32), ("V more", 3)].into_iter().enumerate() {
+    for (name, ahead, balance) in [("W more", 2u32, 1.0_f64), ("V more", 3, 2.0)] {
         std::fs::write(repo.join(format!("{name}.txt")), format!("{name}\n")).expect("write");
         git_at(&repo, &["add", "-A"]);
         git_at(&repo, &["commit", "-qm", name]);
@@ -9609,7 +9609,6 @@ async fn a_branch_move_leaves_a_review_subscribers_diff_to_its_own_read() {
             closes: Vec::new(),
         });
         await_work_changed(&mut conn, &orchestrator_seat()).await;
-        let balance = 1.0 + index as f64;
         settle_without_diff_patch(&mut conn, &fleet, &orchestrator_seat(), balance).await;
     }
 

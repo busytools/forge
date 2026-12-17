@@ -9551,7 +9551,7 @@ provider = "anthropic"
                 threads[0]["resolution"].is_null(),
                 "a thread with no branch layer to place against is unplaced: {ordinary}",
             );
-            assert!(threads[0].get("excerpt").is_none(), "and carries no excerpt: {ordinary}",);
+            assert!(threads[0].get("excerpt").is_none(), "and carries no excerpt: {ordinary}");
 
             reset_content_scans();
             let _ = encode_subject_timed(&state, &Subject::Session(seat.clone()), true)
