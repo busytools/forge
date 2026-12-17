@@ -9462,8 +9462,13 @@ provider = "anthropic"
             "the ordinary read and the review read place the thread alike",
         );
         assert_eq!(
-            ordinary_threads[0]["excerpt"], reviewed_threads[0]["excerpt"],
-            "and carry the same excerpt",
+            ordinary_threads[0]["excerpt"],
+            serde_json::json!(["committed on the branch", "second line", "third line"]),
+            "the ordinary read carries the hunk window around the placed line: {ordinary}",
+        );
+        assert_eq!(
+            reviewed_threads[0]["excerpt"], ordinary_threads[0]["excerpt"],
+            "and the review read carries the same excerpt",
         );
     }
 
