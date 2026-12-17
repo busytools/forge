@@ -461,8 +461,10 @@ seat seeded with them: a seat the reader switches away from and back finds
 the rows it already measured at their heights, so a following return lands at
 the foot once rather than stepping through fresh estimates, and rows it has
 never measured still measure in and are followed. A parked return places its
-saved row and stays on it while the rows above report their heights. A
-released conversation drops its remembered heights with it.
+saved row and stays on it while the rows above report their heights. Its
+remembered heights drop only when the seat's own lifetime ends - its session
+ending or it being released, or the connection closing - and never on a
+switch between seats.
 
 **A turn too tall to draw as one item is drawn as several.** The list
 virtualises its items, so a turn of tens of thousands of pixels handed over
