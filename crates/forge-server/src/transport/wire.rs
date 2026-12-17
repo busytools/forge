@@ -4180,7 +4180,7 @@ const BRANCH_SCAN_CACHE_SLOTS: usize = 16;
 /// whole-file reads it already took for the same `(revision, path)` and the
 /// merge-base it resolved. The whole-file cache it reuses is bounded and
 /// evicts the least-recently-used read to fit a new one (see
-/// [`WholeFileCache`]). A moved identity
+/// `WholeFileCache`). A moved identity
 /// (a branch switch, a new commit, a changed base or default branch, or a
 /// changed layer state) replaces it. **Bounded by recency**: when the cache
 /// is full a store evicts the least-recently-used seat, and a cache hit
