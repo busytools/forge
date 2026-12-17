@@ -6198,6 +6198,50 @@ describe('the remembered row heights and the composer reserve', () => {
     expect([...neighbour.entries()], 'the neighbour seat is untouched').toEqual([['b1', 320]]);
   });
 
+  it("seeds each part of a returning split turn at its own row's height", async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    const column = mount(SeatSwitch, {
+      target: document.body,
+      props: { connection: server.connection, first: ORCHESTRATOR, second: OTHER },
+    }) as unknown as { flip: () => void };
+    app = column;
+    flushSync();
+    server.page([splitTurn('t-big', 130)], ORCHESTRATOR);
+    await settle();
+    const parts = [...document.querySelectorAll('.conv [data-t="t-big"]')];
+    expect(parts.length, 'precondition: the turn is taken apart').toBe(6);
+    const heights = [211, 223, 235, 247, 259, 271];
+    for (const [at, node] of parts.entries()) {
+      resized(heights[at] ?? 0, (other) => other !== node);
+    }
+    await settle();
+    const seat = subjectKey({ session: ORCHESTRATOR });
+    const remembered = rowHeightsFor(server.connection, seat);
+    const keys = [...remembered.keys()];
+    expect(keys.length, 'each part recorded its own row key').toBe(6);
+    expect(keys[0], 'the head part keeps the turn key').toBe('t-big');
+    expect(
+      keys.slice(1).every((key) => key.startsWith('t-big#')),
+      'tail parts carry their own keys',
+    ).toBe(true);
+
+    column.flip();
+    flushSync();
+    server.page([spoken('b1')], OTHER);
+    await settle();
+    clear();
+
+    column.flip();
+    flushSync();
+    await settle();
+
+    expect(caches.length, 'the returning seat mounted its own list').toBe(1);
+    expect(caches[0], 'each part lands at its own height in row order').toEqual(heights);
+  });
+
   it('keeps a parked reader on their place through a switch and back', async () => {
     const server = stub();
     clear();

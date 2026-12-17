@@ -415,6 +415,12 @@
   let splitSeed = $state<SplitSeed | null>(null);
   /** The turns that were already parts at the last pass. */
   let splitTurns = new Set<string>();
+  /**
+   * The turns that were whole rows at the last pass. A turn that appears as
+   * parts is a crossing only when it was whole here; a seat switch back to a
+   * turn already taken apart returns its measured head height untouched.
+   */
+  let wholeTurns = new Set<string>();
   /** How many frames a seed holds for before it starts asking whether to let go. */
   const SEED_FRAMES = 2;
   /** The most frames a seed waits for parts that have not reported yet. */
@@ -426,19 +432,25 @@
 
   $effect(() => {
     const slices: Record<string, ChatRow<HeldTurn>[]> = {};
+    const whole = new Set<string>();
     for (const row of rows) {
-      if (row.part === null) continue;
+      if (row.part === null) {
+        whole.add(row.turn.key);
+        continue;
+      }
       (slices[row.turn.key] ??= []).push(row);
     }
     const turns = Object.keys(slices);
     const fresh = turns.filter((turn) => !splitTurns.has(turn));
+    const crossed = fresh.filter((turn) => wholeTurns.has(turn));
     splitTurns = new Set(turns);
+    wholeTurns = whole;
     if (fresh.length === 0) return;
     // **The whole row's item height is not the head part's.** Both share the
-    // turn's key, so an entry left under it would seed a remount inside this
-    // crossing with the whole turn's height; drop it and let the parts
-    // measure their own.
-    for (const turn of fresh) untrack(() => rowHeights).delete(turn);
+    // turn's key, so an entry left under it when a whole row becomes parts
+    // would seed a remount inside this crossing with the whole turn's height;
+    // drop it for a turn that crossed and let the parts measure their own.
+    for (const turn of crossed) untrack(() => rowHeights).delete(turn);
     // **Only where the reader is at the foot.** A split anywhere else is an
     // estimate correcting above the reader, which the list's own anchoring
     // already holds - and mounting every part outside a window that is
