@@ -12,11 +12,13 @@ one grid cell, so the composer's height never resizes the conversation's
 viewport: the conversation reserves only the resting row - the live row and
 the field line, with the surface's border and foot padding - as bottom
 padding, and every transient state (an ask's dock, a take's card, a notice,
-pasted images, the queue pile) overlays the column above it. A seat opened straight into a dock ask or a blocker keeps
-the last resting height measured this run, and reserves nothing on a cold
-start, until its own field row mounts. So composer chrome moves no
-conversation row: at the bottom the column follows the foot, and scrolled
-up it stays on its row.
+pasted images, the queue pile) overlays the column above it. A seat opened straight into a dock ask or a
+blocker keeps the last resting height any seat measured this run - the
+store's process-wide fallback, not that seat's own - and reserves nothing on
+a cold start, until its own field row mounts; the dock already covers the
+foot, and the reserve lands when the field row does. So composer chrome
+moves no conversation row: at the bottom the column follows the foot, and
+scrolled up it stays on its row.
 
 The draft is the reader's own state and this client holds it, per seat: a draft follows the
 seat, comes back when the reader does, and never walks into the seat being moved to. Nothing the

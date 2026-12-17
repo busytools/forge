@@ -543,8 +543,11 @@ resizes the viewport: a dock ask card, a take's card, a notice, pasted images,
 an open menu or the queue pile draws over the column without moving the
 conversation. The resting height is measured from the resting rows alone, so
 a take's card does not change it; a seat opened straight into a dock ask or a
-blocker keeps the last resting height measured this run until its own field
-row mounts, and a cold start straight onto one reserves nothing until then.
+blocker keeps the last resting height any seat measured this run - the
+store's process-wide fallback, not that seat's own - until its own field row
+mounts, and a cold start straight onto one reserves nothing until then. The
+dock already covers the foot, and the reserve lands when the field row
+mounts.
 A change to the resting height while following lands the foot at the new
 reserve; while parked it writes no scroll and leaves the reader's row and
 anchor alone.
