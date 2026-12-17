@@ -701,8 +701,9 @@ it a thread collapses to its file, its line and its toned state, and a
 click opens the commented code - the `excerpt` the server's thread row
 carries, the branch hunks around the line it placed the anchor at, or the
 lines captured with the comment when it carries none (an outdated or
-commit-scoped thread, or one numbered against another base) - beside the
-whole thread, its turns in order.
+commit-scoped thread, one numbered against another base, or one the read
+placed with no window because it placed nothing in a branch hunk) - beside
+the whole thread, its turns in order.
 
 ## The states the page can be in
 
