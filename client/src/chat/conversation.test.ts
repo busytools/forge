@@ -8524,16 +8524,16 @@ describe('the conversation the chat draws', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
     chat.start();
-    server.send(page([turn('t1', 'first')], 'c0'));
-    chat.older();
+    server.send(page([turn('t1', 'first'), turn('t2', 'second')], 'c0'));
+    expect(chat.older(), 'precondition: an older ask goes out').toBe(true);
     // A catch-up snapshot supersedes the older ask; its late answer is a
     // crossing landing and must not be read as the restore's outcome.
-    server.send(catchUp([turn('t1', 'first')], 'c0'));
+    server.send(catchUp([turn('t1', 'first'), turn('t2', 'second')], 'c0'));
     server.send(page([turn('t0', 'old')], 'c0'));
     expect(chat.takeOlderLanding(), 'a crossing older answer records nothing').toBeNull();
 
     expect(chat.refresh(), 'precondition: the newest page is asked').toBe(true);
-    server.send(page([turn('t2', 'newest')], 'c0'));
+    server.send(page([turn('t2', 'second'), turn('t3', 'newest')], 'c0'));
     expect(chat.takeOlderLanding(), 'a newest landing records nothing').toBeNull();
   });
 
