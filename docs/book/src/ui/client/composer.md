@@ -19,10 +19,13 @@ is its own stacking context above the conversation column's, so the
 composer's own chrome (a dock ask card, a take's card, a notice, pasted
 images, an open menu) covers the follow circle and the queue pile; the queue
 pile sits inside the conversation column, and while a pile or ending line is
-drawn the follow circle lifts above the pile's extent - the pile's own
-height plus the 8px gap above the composer's live box, clamped inside the
-conversation box - so the pile never covers it; the composer stays above
-both. The queue pile hangs above the composer's whole live box - every
+drawn the 44px follow circle lifts above the pile's extent - the pile's own
+height plus the 8px gap above the composer's live box plus the 14px
+clearance. Once the box height is measured the lift is clamped inside the
+conversation box, 14px under its top: a pile that fits the box never covers
+the circle, while a pile deeper than the column pins the circle there and
+its upper rows can cover it. The composer stays above both. The queue pile
+hangs above the composer's whole live box - every
 transient lane included, with the resting height as fallback - with its
 right edge stopping at the scrollbar's gutter. A seat opened straight into a dock ask or a
 blocker keeps its own last resting height when it has one, else the last

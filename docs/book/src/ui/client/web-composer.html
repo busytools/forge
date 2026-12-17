@@ -502,11 +502,13 @@
      prompt's) rides the same overlay rule in the app. Inside the
      conversation column's stacking context it sits above the follow
      circle's resting position (z-index 6) and below the composer's own
-     stacking context; while a pile or ending line is drawn the follow
+     stacking context; while a pile or ending line is drawn the 44px follow
      circle lifts above the pile's extent - the pile's own height plus the
-     8px gap above the composer's live box, plus the circle's 14px
-     clearance, clamped inside the conversation box - so the pile never
-     covers it. */
+     8px gap above the composer's live box plus the circle's 14px
+     clearance. Once the box height is measured the lift is clamped inside
+     the conversation box, 14px under its top, so a pile that fits the box
+     never covers the circle, while a pile deeper than the column pins the
+     circle there and its upper rows can cover it. */
   .queue-pile { position: absolute; left: 0; right: 8px;
     bottom: calc(var(--composer-live, var(--composer-rest, 0px)) + 8px); z-index: 7;
     margin-top: 0; margin-bottom: 0;
@@ -2468,9 +2470,13 @@ stands above it; the order the states are read in is the one a reader has to be 
       <p class="note" style="margin:8px 0 0">The pile (and the ending-only line a
       cancelled or refused prompt draws) overlays the conversation above the
       composer's live box, clear of the scrollbar gutter; neither adds height
-      to the column. While a pile or ending line is drawn, the follow circle
-      lifts above its extent so the pile never covers it; the composer stays
-      above both.</p>
+      to the column. While a pile or ending line is drawn the 44px follow circle
+      lifts above its extent - the pile's own height plus the 8px gap above the
+      composer's live box plus the 14px clearance - and once the box height is
+      measured the lift is clamped inside the conversation box, 14px under its
+      top, so a pile that fits the box never covers it, while a pile deeper than
+      the column pins the circle there and its upper rows can cover it; the
+      composer stays above both.</p>
     </div>
     <div class="col">
       <div class="lab">a send that never left <span class="h">120px</span></div>
