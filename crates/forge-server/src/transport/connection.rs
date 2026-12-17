@@ -9399,14 +9399,15 @@ mod tests {
             .await
             .expect("the read is in flight at its page hold");
         // An ask queued behind the read waits its turn; the refusal below is
-        // what frees it.
+        // what frees it. Its own ask is distinct from the bound read's, so
+        // neither answer can borrow the other's id.
         to_server
             .send(Message::Text(
                 serde_json::to_string(&ClientMessage::Subscribe {
                     what: Subject::Home,
                     answering: false,
                     review: false,
-                    ask: 1,
+                    ask: 2,
                 })
                 .expect("the queued subscribe encodes")
                 .into(),
@@ -9428,34 +9429,40 @@ mod tests {
                     };
                     refused |= matches!(
                         &message,
-                        ServerMessage::Error { what, seat: Some(slot), .. }
-                            if what == "subscribe" && slot == &orchestrator()
+                        ServerMessage::Error {
+                            what,
+                            ask: Some(1),
+                            seat: Some(slot),
+                            ..
+                        } if what == "subscribe" && slot == &orchestrator()
                     );
-                    served |=
-                        matches!(&message, ServerMessage::Snapshot { subject: Subject::Home, .. });
+                    served |= matches!(
+                        &message,
+                        ServerMessage::Snapshot { subject: Subject::Home, ask: 2, .. }
+                    );
                 }
                 refused && served
             },
-            "the bounded read was refused and the queued ask served",
+            "the bounded read was refused with its ask and the queued ask served with its own",
         )
         .await;
 
-        // **The refusal is the bound's own sentence**, not another cause's.
-        let refusal_why = {
-            let frames = fed.lock().expect("the frame log");
-            frames.iter().find_map(|frame| {
-                let Message::Text(text) = frame else { return None };
-                let message = serde_json::from_str::<ServerMessage>(text).ok()?;
-                match message {
-                    ServerMessage::Error { what, why, seat: Some(slot), .. }
-                        if what == "subscribe" && slot == orchestrator() =>
-                    {
-                        Some(why)
+        // **The refusal is the bound's own sentence**, not another cause's,
+        // and it echoes the bound read's ask.
+        let refusal_why =
+            {
+                let frames = fed.lock().expect("the frame log");
+                frames.iter().find_map(|frame| {
+                    let Message::Text(text) = frame else { return None };
+                    let message = serde_json::from_str::<ServerMessage>(text).ok()?;
+                    match message {
+                        ServerMessage::Error {
+                            what, why, ask: Some(1), seat: Some(slot), ..
+                        } if what == "subscribe" && slot == orchestrator() => Some(why),
+                        _ => None,
                     }
-                    _ => None,
-                }
-            })
-        };
+                })
+            };
         assert!(
             refusal_why.as_deref().is_some_and(|why| why.contains("did not finish")),
             "the bound's refusal names its own cause: {refusal_why:?}",
