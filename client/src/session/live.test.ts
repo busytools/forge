@@ -10829,6 +10829,48 @@ describe('the seat sequence', () => {
   });
 
   /**
+   * **An old ask lost after a reset ends the wait when no current-generation
+   * mark remains.** The wait's tracked ask belonged to a newer run than the
+   * lost ask, so that loss leaves no answer coming and a latched want must
+   * be served rather than stuck behind the asking flag.
+   */
+  it('ends the asking wait when an old ask is lost with no current-generation mark', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    const openAsk = connection.asks.at(-1)?.ask;
+    expect(openAsk, 'precondition: the open ask went out').toBeDefined();
+
+    // A renewal ask is in flight when the run resets under it.
+    connection.refresh({ session: ORCHESTRATOR });
+    const renewal = connection.asks.at(-1)?.ask ?? 0;
+    expect(renewal, 'precondition: the renewal ask went out').not.toBe(openAsk);
+    const refreshes = connection.refreshes.length;
+    page.land(frameOf(occupant('occ'), 5));
+    expect(connection.refreshes, 'precondition: the reset sent no read').toHaveLength(refreshes);
+
+    // A read wanted while the wait is open latches behind it.
+    rereadSeat(connection, ORCHESTRATOR, { review: true });
+    expect(connection.refreshes, 'precondition: the want latched').toHaveLength(refreshes);
+
+    // The old ask's release lands: the reset left no current-generation mark
+    // pending, so the wait ends and the latched want goes out.
+    connection.emitAsk({
+      seat: ORCHESTRATOR,
+      ask: openAsk ?? 0,
+      kind: 'subscribe',
+      state: 'lost',
+    });
+    expect(connection.refreshes, 'the lost old ask left the want latched forever').toHaveLength(
+      refreshes + 1,
+    );
+    expect(connection.refreshes.at(-1), 'the served want lost its scope').toEqual({
+      review: true,
+      ask: 'reread',
+    });
+    page.stop();
+  });
+
+  /**
    * **An older ask's pre-reset answer leaves the newer ask's wait alone.** A
    * handoff resets and serves a latched want, sending ask B while old ask A
    * is still in flight; A's answer is pre-reset and must not clear the
