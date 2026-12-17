@@ -4,9 +4,10 @@ import { SvelteMap } from 'svelte/reactivity';
  * The queue pile's rendered height per seat.
  *
  * The pile overlays the conversation's foot at z-index 7, above the parked
- * reader's follow circle (z-index 6), and the ending-only pile is shorter than
- * that 44px circle. The conversation lifts the circle above a pile's top while
- * one is drawn, and leaves the stylesheet's own offset in charge when none is.
+ * reader's follow circle (z-index 6); the ending-only pile occupies the same
+ * band and can sit behind the circle too. The conversation lifts the circle
+ * above a pile's top while one is drawn, and leaves the stylesheet's own
+ * offset in charge when none is.
  */
 class PileExtent {
   #heights = new SvelteMap<string, number>();

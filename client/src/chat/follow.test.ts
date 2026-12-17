@@ -6680,7 +6680,7 @@ describe('the remembered row heights and the composer reserve', () => {
         `${148 + 8 + 60 + 14}px`,
       );
 
-      // The ending-only pile is shorter than the circle and lifts it too.
+      // The ending-only pile occupies the same band and lifts the circle too.
       pileExtent.set(key, 25);
       flushSync();
       expect(button.style.bottom, 'the ending-only pile lifts the circle too').toBe(
