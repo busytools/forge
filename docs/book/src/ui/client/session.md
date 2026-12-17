@@ -462,9 +462,12 @@ the rows it already measured at their heights, so a following return lands at
 the foot once rather than stepping through fresh estimates, and rows it has
 never measured still measure in and are followed. A parked return places its
 saved row and stays on it while the rows above report their heights. Its
-remembered heights drop only when the seat's own lifetime ends - its session
-ending or it being released, or the connection closing - and never on a
-switch between seats.
+remembered heights drop when the seat's own lifetime ends - its session
+ending or the connection closing - and never on a switch between seats;
+mid-lifetime they also shed entries as the conversation changes, pruning
+remembered turn sizes against the turns the held conversation carries and row
+heights against the rows it keeps, and dropping a whole turn's remembered row
+height when that turn splits into parts.
 
 **A turn too tall to draw as one item is drawn as several.** The list
 virtualises its items, so a turn of tens of thousands of pixels handed over
