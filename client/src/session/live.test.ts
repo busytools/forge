@@ -5792,6 +5792,46 @@ describe('the review read', () => {
     );
     stop();
   });
+
+  /**
+   * **Letting go of a review page before any record landed is safe.** The
+   * seat holds no record yet, so there is no diff to drop and nothing throws.
+   */
+  it('lets a review page go before a record ever lands', () => {
+    const connection = drivable();
+    const view = watchSession(connection, ORCHESTRATOR, true, { review: true });
+    const stop = view.subscribe(() => {});
+
+    expect(
+      () => clearReview(connection, ORCHESTRATOR),
+      'clearReview threw on a seat with no record',
+    ).not.toThrow();
+    expect(get(view).wire, 'a record materialised from no answer').toBeNull();
+    stop();
+  });
+
+  /**
+   * **A record that carries no diff is left alone.** Letting the review page
+   * go drops only a held diff; with none held the record keeps its identity
+   * and nothing throws.
+   */
+  it('leaves a record with no diff intact when the review page lets the seat go', () => {
+    const connection = drivable();
+    const view = watchSession(connection, ORCHESTRATOR, true, { review: true });
+    const stop = view.subscribe(() => {});
+    connection.land(snapshotOf(ORCHESTRATOR, { diff: null }, { epoch: 'e1', seq: 1 }));
+    const before = get(view).wire;
+    expect(before, 'precondition: the record landed without a diff').not.toBeNull();
+    expect(before?.diff, 'precondition: the record has no diff').toBeNull();
+
+    expect(
+      () => clearReview(connection, ORCHESTRATOR),
+      'clearReview threw on a record with no diff',
+    ).not.toThrow();
+    expect(get(view).wire, 'a record with no diff was rebuilt').toBe(before);
+    expect(get(view).wire?.diff, 'the record lost its diff field').toBeNull();
+    stop();
+  });
 });
 
 describe("the file's own waits", () => {
