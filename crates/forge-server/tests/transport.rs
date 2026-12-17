@@ -9673,6 +9673,10 @@ async fn a_worktree_move_patches_tree_reviews_without_a_whole_read() {
         plain["tree_reviews"]["threads"]["value"][0]["resolution"]["line"], 2,
         "precondition: the thread sits where it was written: {plain}",
     );
+    assert!(
+        plain["tree_reviews"]["threads"]["value"][0].get("excerpt").is_none(),
+        "a tree review row carries no excerpt: {plain}",
+    );
 
     // A line above the anchor: the same tree, a different placement.
     std::fs::write(cwd.join("src/lib.rs"), "zero\none\ntwo\nthree\n").expect("the file");
@@ -9699,6 +9703,10 @@ async fn a_worktree_move_patches_tree_reviews_without_a_whole_read() {
     let patch = seat_patch_carrying(&mut conn, &orchestrator_seat(), "tree_reviews", 5_000)
         .await
         .expect("the worktree move never crossed as a patch");
+    assert!(
+        patch["tree_reviews"]["threads"]["value"][0].get("excerpt").is_none(),
+        "the patched tree review row carries no excerpt: {patch}",
+    );
     let moved = &patch["tree_reviews"]["threads"]["value"][0]["resolution"];
     assert_eq!(
         moved["line"], 3,
