@@ -7309,6 +7309,57 @@ describe('the seat sequence', () => {
   });
 
   /**
+   * **A stale page answer leaves held takes and patches held on a refused
+   * seat.** Neither guard opens while the seat is unanchored, and the fresh
+   * anchoring answer replays both onto the record it lands.
+   */
+  it('keeps takes and patches held across a stale page answer on a refused seat', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'old' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    page.land(rangeRefusal());
+    const staleAsk = connection.asks.at(-1)?.ask ?? 0;
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'stale' } },
+        { epoch: 'A', seq: 1 },
+        { ask: staleAsk, provenance: { kind: 'page', fresh: false } },
+      ),
+    );
+    page.land(patchOf(ORCHESTRATOR, { work: { branch: 'held-patch' } }));
+    page.land(updateOf({ dictate_started: { key: ORCHESTRATOR, floor_db: -50, generation: 1 } }));
+    paint();
+    expect(page.read().wire?.work.branch, 'a patch applied over an unanchored seat').toBe('old');
+    expect(page.read().wire?.composer.take, 'a take drew onto an unanchored seat').toBeNull();
+
+    rereadSeat(connection, ORCHESTRATOR);
+    const ask = connection.asks.filter((entry) => entry.kind === 'subscribe').at(-1)?.ask;
+    expect(ask, 'precondition: a fresh read was asked').toBeDefined();
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'fresh' } },
+        { epoch: 'A', seq: 2 },
+        { ask: ask ?? 0, provenance: { kind: 'page', fresh: true } },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the held patch did not replay').toBe('held-patch');
+    expect(page.read().wire?.composer.take, 'the held take did not replay').toMatchObject({
+      phase: 'recording',
+    });
+    page.stop();
+  });
+
+  /**
    * **A refused seat hidden when the refusal lands waits for its deferred
    * read, and stays unanchored until that answer anchors it.** A frame that
    * arrives while it is hidden draws onto no old record.
