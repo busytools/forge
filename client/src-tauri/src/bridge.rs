@@ -381,8 +381,9 @@ enum ViewerLower {
     /// Lower unless a newer attach already owns the viewer or the failure
     /// names a different known pair, pinned to the attach token read under
     /// the guard. A failure naming no identity, or arriving before a pair
-    /// was named, is not filtered; only a failure naming a different known
-    /// pair is.
+    /// was named, is not filtered. A pair-named failure while a claim is
+    /// pending also refuses: the viewer still holds the old pair until the
+    /// push names the new one.
     For { id: Option<u16>, tab: Option<u16>, token: u64 },
 }
 

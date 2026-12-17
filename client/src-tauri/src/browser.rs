@@ -477,10 +477,12 @@ pub fn lost_if(app: &tauri::AppHandle, token: u64) {
 ///
 /// **A late failure for a superseded attach is not the current surface's**:
 /// its tab is not the one on screen, so lowering the overlay would take down
-/// a page that is alive. A frame with no identity (a refused attach) is not
-/// filtered, and neither is one that arrives before an attach named a pair.
-/// The token pins the lower against a newer attach that installed after the
-/// failure was read, checked in the viewer's own state.
+/// a page that is alive. A pair-named failure while a claim is pending also
+/// refuses: the viewer still holds the old pair until the push names the new
+/// one. A frame with no identity (a refused attach) is not filtered, and
+/// neither is one that arrives before an attach named a pair. The token pins
+/// the lower against a newer attach that installed after the failure was
+/// read, checked in the viewer's own state.
 pub fn lost_for(app: &tauri::AppHandle, id: Option<u16>, tab: Option<u16>, token: u64) {
     #[cfg(target_os = "macos")]
     {

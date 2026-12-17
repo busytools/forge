@@ -331,8 +331,10 @@ impl Viewer {
 
     /// A lower pinned to a failure's identity and attach generation: lower
     /// only when no newer attach owns the viewer and the failure does not
-    /// name a different known pair; a failure naming no identity, or
-    /// arriving before a pair was named, is not filtered.
+    /// name a different known pair. A pair-named failure while a claim is
+    /// pending refuses: the viewer still holds the old pair until the push
+    /// names the new one. A failure naming no identity, or arriving before a
+    /// pair was named, is not filtered.
     pub fn lost_for(&self, id: Option<u16>, tab: Option<u16>, token: u64) {
         let _surface = self.surface.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let cleared = {
