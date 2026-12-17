@@ -811,6 +811,27 @@ describe('the app grid', () => {
       'padding: 2px 8px var(--composer-rest, 0px) 0',
     );
   });
+
+  /**
+   * **The circle clears the resting composer box and stacks under it.** The
+   * conversation column now runs behind the overlaid composer, so a follow
+   * button pinned to its foot would land over the box and take its presses;
+   * the composer's own transient chrome (dock ask, notice, take card) has to
+   * cover the circle rather than the circle covering the composer.
+   */
+  it('keeps the follow button above the resting composer and below its chrome', () => {
+    const follow = body('.follow');
+    expect(follow, 'the circle floats above the resting composer surface').toContain(
+      'bottom: calc(var(--composer-rest, 0px) + 14px)',
+    );
+    const slot = body('.session-page .composer');
+    expect(slot, 'the composer is its own stacking context').toContain('position: relative');
+    const stack = Number(/z-index:\s*(\d+)/.exec(slot)?.[1]);
+    const circle = Number(/z-index:\s*(\d+)/.exec(follow)?.[1]);
+    expect(Number.isFinite(stack), 'the composer declares a z-index').toBe(true);
+    expect(Number.isFinite(circle), 'the follow button declares a z-index').toBe(true);
+    expect(stack, 'composer chrome paints over the follow button').toBeGreaterThan(circle);
+  });
 });
 
 /**

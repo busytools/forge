@@ -1550,10 +1550,13 @@ details[open] > summary .arw { transform: rotate(90deg); }
 /* One cell for the conversation and the composer: the chat fills the column
    and the composer sits over its bottom edge at its own content height, so
    composer chrome changes never resize the conversation viewport. The
-   scroller reserves only the resting composer height (--composer-rest). */
+   scroller reserves only the resting composer height (--composer-rest).
+   The composer is its own stacking context above the conversation column's
+   (`.conv-body` is layout-contained), so transient chrome - a dock ask, a
+   notice, a take card - covers the follow button rather than the reverse. */
 .session-page main.chat { grid-column: 1; grid-row: 1; }
 .session-page .composer { grid-column: 1; grid-row: 1; align-self: end;
-  pointer-events: none; padding: 0 0 2px; }
+  position: relative; z-index: 7; pointer-events: none; padding: 0 0 2px; }
 .session-page.rail-static .composer { grid-column: 2; }
 .comp { pointer-events: auto; }
 
@@ -2777,8 +2780,11 @@ details.leaf.running > summary { color: var(--text); }
    from it: a request, not a status - the state is that it is there at all.
    **44 square everywhere.** The touch rules raise every button's height, which
    left this one 34 wide and 44 tall - an oval a finger has to find the middle
-   of; a circle that is a finger's target on one axis is one on both. */
-.follow { position: absolute; right: 18px; bottom: 14px; z-index: 6;
+   of; a circle that is a finger's target on one axis is one on both.
+   It floats above the resting composer surface (`--composer-rest`) and sits
+   below the composer's stacking context, so a taller draft or transient
+   composer chrome stays on top of it. */
+.follow { position: absolute; right: 18px; bottom: calc(var(--composer-rest, 0px) + 14px); z-index: 6;
   width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center;
   background: var(--s2); border: 1px solid var(--ctl); color: var(--muted);
   cursor: pointer; }
