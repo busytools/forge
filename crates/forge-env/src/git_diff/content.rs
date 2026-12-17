@@ -162,6 +162,55 @@ pub async fn scan<'a>(
     scan_within(cwd, snapshot, base, base_ref, base_error, COMMAND_TIMEOUT).await
 }
 
+/// Read the branch-ahead layer of `snapshot` for `cwd` alone, under its own
+/// fresh budget.
+///
+/// The same layer [`scan`] reads, for a caller that needs the branch's
+/// content without the worktree layer: the worktree is never read, and the
+/// caps are the branch layer's alone rather than shared with a worktree scan.
+/// `base_ref` pins the range to one revision exactly as [`scan_within`] does.
+pub async fn scan_branch(
+    cwd: &Path,
+    snapshot: &GitDiffSnapshot,
+    base_ref: Option<&str>,
+) -> LayerState<Vec<FileContent>> {
+    scan_branch_within(cwd, snapshot, base_ref, COMMAND_TIMEOUT).await
+}
+
+/// [`scan_branch`] with its command budget spelled; the budget bounds the
+/// machine's start of each child, not the read's own work.
+pub async fn scan_branch_within(
+    cwd: &Path,
+    snapshot: &GitDiffSnapshot,
+    base_ref: Option<&str>,
+    budget: Duration,
+) -> LayerState<Vec<FileContent>> {
+    let mut caps = Caps::default();
+    scan_branch_layer(cwd, snapshot, base_ref, &mut caps, budget).await
+}
+
+/// One scan's branch-ahead layer, spending `caps` beside a worktree layer
+/// when the full read has one.
+async fn scan_branch_layer(
+    cwd: &Path,
+    snapshot: &GitDiffSnapshot,
+    base_ref: Option<&str>,
+    caps: &mut Caps,
+    budget: Duration,
+) -> LayerState<Vec<FileContent>> {
+    match &snapshot.branch_ahead {
+        LayerState::Populated(_) => match base_ref.or(snapshot.default_branch.as_deref()) {
+            Some(default) => scan_layer(cwd, &branch_range(default), caps, budget).await,
+            // The snapshot's own invariant is that a populated layer has a
+            // resolved default; a violated one is a failure to report, not
+            // an empty answer.
+            None => LayerState::ScanFailed,
+        },
+        LayerState::Clean => LayerState::Clean,
+        LayerState::ScanFailed => LayerState::ScanFailed,
+    }
+}
+
 /// [`scan`] with its command budget spelled; the budget bounds the
 /// machine's start of each child, not the read's own work.
 ///
@@ -183,17 +232,7 @@ pub async fn scan_within<'a>(
         LayerState::Clean => LayerState::Clean,
         LayerState::ScanFailed => LayerState::ScanFailed,
     };
-    let branch_ahead = match &snapshot.branch_ahead {
-        LayerState::Populated(_) => match base_ref.or(snapshot.default_branch.as_deref()) {
-            Some(default) => scan_layer(cwd, &branch_range(default), &mut caps, budget).await,
-            // The snapshot's own invariant is that a populated layer has a
-            // resolved default; a violated one is a failure to report, not
-            // an empty answer.
-            None => LayerState::ScanFailed,
-        },
-        LayerState::Clean => LayerState::Clean,
-        LayerState::ScanFailed => LayerState::ScanFailed,
-    };
+    let branch_ahead = scan_branch_layer(cwd, snapshot, base_ref, &mut caps, budget).await;
     let (base, base_error) = match &snapshot.branch_ahead {
         LayerState::Populated(_) => (base, base_error.map(str::to_owned)),
         LayerState::Clean | LayerState::ScanFailed => (None, None),
@@ -816,6 +855,83 @@ index 1111111..2222222 160000
         assert_eq!(ahead[0].path, "feat.rs", "the branch layer is the commit the branch added");
         assert_eq!(ahead[0].status, FileStatus::Added);
         assert!(!content.truncated);
+    }
+
+    /// The branch-only read carries the branch layer alone: the same files
+    /// the full scan's branch layer carries, and none of the dirty worktree.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_branch_only_read_returns_the_branch_layer_alone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        init_repo(&dir, "main");
+        write_file(&dir, "base.rs", "base\n");
+        commit_all(&dir, "base");
+        git(&dir, &["checkout", "-q", "-b", "feat/x"]);
+        write_file(&dir, "feat.rs", "fn x() {}\n");
+        commit_all(&dir, "feat");
+        write_file(&dir, "base.rs", "base\nedited\n");
+
+        let snapshot = scan_stats(dir.path(), None).await;
+        let full = scan_within(dir.path(), &snapshot, None, None, None, TEST_GIT_BUDGET).await;
+        let branch = scan_branch_within(dir.path(), &snapshot, None, TEST_GIT_BUDGET).await;
+
+        assert!(
+            full.worktree.is_populated(),
+            "the dirty worktree populates the full scan's worktree layer",
+        );
+        let LayerState::Populated(full_ahead) = full.branch_ahead else {
+            panic!("the full scan's branch layer is populated");
+        };
+        let LayerState::Populated(branch_ahead) = branch else {
+            panic!("the branch-only read is populated");
+        };
+        assert_eq!(
+            branch_ahead, full_ahead,
+            "the branch-only read carries the full scan's branch files"
+        );
+        assert_eq!(branch_ahead.len(), 1, "one branch commit, one file");
+        assert_eq!(
+            branch_ahead[0].path, "feat.rs",
+            "the worktree's file is not in the branch layer"
+        );
+    }
+
+    /// The branch-only read never reads the worktree layer: every `git diff`
+    /// it runs names the branch range, never `HEAD` alone.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_branch_only_read_never_reads_the_worktree() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        init_repo(&dir, "main");
+        write_file(&dir, "base.rs", "base\n");
+        commit_all(&dir, "base");
+        git(&dir, &["checkout", "-q", "-b", "feat/x"]);
+        write_file(&dir, "feat.rs", "fn x() {}\n");
+        commit_all(&dir, "feat");
+        write_file(&dir, "base.rs", "base\nedited\n");
+
+        let snapshot = scan_stats(dir.path(), None).await;
+        let bin = tempfile::tempdir().expect("wrapper dir");
+        let log = bin.path().join("git.log");
+        let wrapper = bin.path().join("logging-git");
+        std::fs::write(
+            &wrapper,
+            format!("#!/bin/sh\necho \"$*\" >> '{}'\nexec git \"$@\"\n", log.display()),
+        )
+        .expect("the wrapper");
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).expect("+x");
+        crate::git_command::point_git_at(dir.path(), &wrapper);
+
+        let branch = scan_branch_within(dir.path(), &snapshot, None, TEST_GIT_BUDGET).await;
+        crate::git_command::clear_git_point(dir.path());
+
+        assert!(
+            populated(branch).iter().any(|file| file.path == "feat.rs"),
+            "the branch file is read"
+        );
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(calls.contains("diff main...HEAD"), "the branch layer was read: {calls}");
+        assert!(!calls.contains("diff HEAD"), "the worktree layer was never read: {calls}");
     }
 
     /// One commit's read is that commit's own diff, both from a root

@@ -29,7 +29,9 @@ use forge_workspace::bench::{
 };
 use forge_workspace::board::FleetRow;
 use forge_workspace::catalogue::{CatalogueCheck, CatalogueRow, InUseModel, ModelUpdate};
-use forge_workspace::env::git_diff::content::{DiffContent, FileContent, scan as scan_content};
+use forge_workspace::env::git_diff::content::{
+    DiffContent, FileContent, scan as scan_content, scan_branch,
+};
 use forge_workspace::env::git_diff::file::{merge_base, read_file_lines};
 use forge_workspace::env::git_diff::resolver::{
     AnchorPlacement, OutdatedReason, place_anchor_in_content, place_anchor_in_lines_with,
@@ -890,11 +892,12 @@ fn excerpt_around(anchor: &ReviewAnchor, files: &[FileContent], line: u32) -> Op
     None
 }
 
-/// Every thread with its landing against the scanned `content` - the review
-/// read ships that content as `diff`, while an ordinary read scans it only to
-/// place branch threads and drops the hunks from `diff` - and the hunk
-/// excerpt around a placed line. `content` is `None` on a read that skipped
-/// the scan, which leaves every thread unplaced and excerptless.
+/// Every thread with its landing against the scanned branch-layer `files` -
+/// the review read ships that content as `diff`, while an ordinary read scans
+/// only the branch layer to place branch threads and drops the hunks from
+/// `diff` - and the hunk excerpt around a placed line. `branch_files` is
+/// `None` on a read that skipped the scan or found no populated branch layer,
+/// which leaves every thread unplaced and excerptless.
 ///
 /// **Only a thread numbered against this diff's own base is placed.** A
 /// whole-diff anchor records the base it was written against, and a
@@ -905,19 +908,15 @@ fn excerpt_around(anchor: &ReviewAnchor, files: &[FileContent], line: u32) -> Op
 /// draws as itself rather than parking it on a guess.
 fn reviewed_threads(
     threads: Vec<ReviewThread>,
-    content: Option<&DiffContent>,
+    branch_files: Option<&[FileContent]>,
     default_branch: Option<&str>,
     whole: &WholeFiles,
 ) -> Vec<ReviewedThreadWire> {
-    let files = content.and_then(|content| match &content.branch_ahead {
-        LayerState::Populated(files) => Some(files.as_slice()),
-        LayerState::Clean | LayerState::ScanFailed => None,
-    });
     threads
         .into_iter()
         .map(|thread| {
             let home_base = default_branch == Some(thread.anchor.base_ref.as_str());
-            let resolution = match (&thread.commit, files) {
+            let resolution = match (&thread.commit, branch_files) {
                 (_, Some(files)) if home_base => {
                     // **A commit-scoped anchor's line counts in its own
                     // commit's numbering**, so the in-place shortcut is off
@@ -930,7 +929,7 @@ fn reviewed_threads(
                 }
                 _ => None,
             };
-            let excerpt = match (&resolution, files) {
+            let excerpt = match (&resolution, branch_files) {
                 (Some(ThreadResolutionWire::Placed { line, .. }), Some(files))
                     if thread.commit.is_none() =>
                 {
@@ -987,13 +986,14 @@ fn line_carried(anchor: &ReviewAnchor, files: &[FileContent]) -> bool {
 /// thread this record's own diff can draw is read for: another base's
 /// thread, or a commit-scoped one whose line counts in its own commit, keeps
 /// the resolver's answer. A read that fails leaves the anchor to the bounded
-/// content, as before. `content` is `None` on a read that skipped the scan,
-/// which needs no whole-file read either.
+/// content, as before. `branch_files` is `None` on a read that skipped the
+/// scan or found no populated branch layer, which needs no whole-file read
+/// either.
 async fn whole_files_for(
     cwd: &std::path::Path,
     ceiling: u64,
     threads: &[ReviewThread],
-    content: Option<&DiffContent>,
+    branch_files: Option<&[FileContent]>,
     default_branch: Option<&str>,
     // The revision the old side resolves against: the sha the diff was pinned
     // to when the read refreshed its base, else the ref's name. A pinned diff
@@ -1001,10 +1001,7 @@ async fn whole_files_for(
     // diff does not describe.
     base_rev: Option<&str>,
 ) -> WholeFiles {
-    let Some(files) = content.and_then(|content| match &content.branch_ahead {
-        LayerState::Populated(files) => Some(files.as_slice()),
-        LayerState::Clean | LayerState::ScanFailed => None,
-    }) else {
+    let Some(files) = branch_files else {
         return WholeFiles::new();
     };
     let mut whole = WholeFiles::new();
@@ -4159,9 +4156,10 @@ async fn session(
     let reviews = surface.reviews(slot.project(), &branch);
     let reviews_read_ms = slice_ms(at);
     // The content read, bounded: taken only when this read needs it - the
-    // review page's own read, or a branch review thread to place against a
-    // populated branch layer - because an ordinary record read draws no diff
-    // and ships no hunks.
+    // review page's own read, or a review thread to place against a populated
+    // branch layer - because an ordinary record read draws no diff and ships no
+    // hunks. The review read scans both layers; an ordinary read scans the
+    // branch layer alone and never the worktree.
     let base = match &refresh {
         // The drawn diff reads the ref the refresh left: the gate's pinned
         // scan, or the local re-read at the same sha; only a refresh that
@@ -4188,11 +4186,27 @@ async fn session(
         held.diff.branch_ahead.is_populated(),
     );
     let at = std::time::Instant::now();
-    let diff = if needs_content {
+    let (diff, branch_scan) = if needs_content {
         note_content_scan();
-        Some(scan_content(&held.cwd, &held.diff, base, base_ref, base_error).await)
+        if review {
+            let diff = scan_content(&held.cwd, &held.diff, base, base_ref, base_error).await;
+            (Some(diff), None)
+        } else {
+            (None, Some(scan_branch(&held.cwd, &held.diff, base_ref).await))
+        }
     } else {
-        None
+        (None, None)
+    };
+    let branch_files = match (&diff, &branch_scan) {
+        (Some(content), _) => match &content.branch_ahead {
+            LayerState::Populated(files) => Some(files.as_slice()),
+            LayerState::Clean | LayerState::ScanFailed => None,
+        },
+        (None, Some(layer)) => match layer {
+            LayerState::Populated(files) => Some(files.as_slice()),
+            LayerState::Clean | LayerState::ScanFailed => None,
+        },
+        (None, None) => None,
     };
     timings.content_ms = slice_ms(at);
     timings.pr_age_s = held
@@ -4211,7 +4225,7 @@ async fn session(
                 &held.cwd,
                 surface.document_max_bytes(),
                 threads,
-                diff.as_ref(),
+                branch_files,
                 held.diff.default_branch.as_deref(),
                 // The sha this diff was pinned to, when the read refreshed and
                 // pinned one; the name stands in when it did not.
@@ -4321,12 +4335,7 @@ async fn session(
         },
         reviews: ReviewsWire {
             threads: ReadWire::from(reviews.threads.map(|threads| {
-                reviewed_threads(
-                    threads,
-                    diff.as_ref(),
-                    held.diff.default_branch.as_deref(),
-                    &whole,
-                )
+                reviewed_threads(threads, branch_files, held.diff.default_branch.as_deref(), &whole)
             })),
             reviews: ReadWire::from(reviews.reviews),
         },
@@ -10144,9 +10153,12 @@ provider = "anthropic"
             None,
         )
         .await;
-        let content =
-            forge_workspace::env::git_diff::content::scan(repo.path(), &snapshot, None, None, None)
+        let branch =
+            forge_workspace::env::git_diff::content::scan_branch(repo.path(), &snapshot, None)
                 .await;
+        let LayerState::Populated(branch) = branch else {
+            panic!("the branch layer is populated");
+        };
         let threads = vec![wide_thread(
             "revealed-old",
             ReviewSide::Old,
@@ -10161,7 +10173,7 @@ provider = "anthropic"
             repo.path(),
             1 << 20,
             &threads,
-            Some(&content),
+            Some(&branch),
             Some("main"),
             Some(&base),
         )
@@ -10176,7 +10188,7 @@ provider = "anthropic"
             repo.path(),
             1 << 20,
             &threads,
-            Some(&content),
+            Some(&branch),
             Some("main"),
             Some(&moved),
         )
@@ -10328,18 +10340,11 @@ provider = "anthropic"
         }
         git_in(repo.path(), &["add", "-A"]);
         git_in(repo.path(), &["commit", "-qm", "base"]);
-        let content = DiffContent {
-            worktree: LayerState::Clean,
-            branch_ahead: LayerState::Populated(files),
-            base: Some(forge_primitives::git_diff::BaseState::Current),
-            base_error: None,
-            truncated: false,
-        };
         let whole = whole_files_for(
             repo.path(),
             10 * 1024 * 1024,
             &threads,
-            Some(&content),
+            Some(&files),
             Some("main"),
             Some("main"),
         )
