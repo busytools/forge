@@ -5,10 +5,10 @@ import { SvelteMap } from 'svelte/reactivity';
  *
  * The pile overlays the conversation's foot at z-index 7, above the parked
  * reader's follow circle (z-index 6); the ending-only pile shares the pile's
- * band and z-index, and the conversation lifts the circle above its extent
- * the same way while it is drawn. The conversation lifts the circle above a
- * pile's top while one is drawn, and leaves the stylesheet's own offset in
- * charge when none is.
+ * band, z-index and measured extent. Both shapes drive the same lift: while
+ * the lift is unclamped (see `followLift` in `Chat.svelte`), the conversation
+ * holds the circle clear of either extent, and the stylesheet's own offset
+ * stands when none is drawn.
  */
 class PileExtent {
   #heights = new SvelteMap<string, number>();
