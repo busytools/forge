@@ -169,6 +169,19 @@ function caughtUp(message: Extract<ServerMessage, { kind: 'snapshot' }>): boolea
 }
 
 /**
+ * Whether a snapshot is a desktop shell read of the seat that can name the
+ * occupant a parked page missed: the folded record handed over after a park
+ * (`handoff`), the shell's over-bound catch-up read (`catch_up`, fresh or
+ * stale), or a replacement read answering a `session_replaced` frame
+ * (`replacement`). The web build carries no provenance, and a plain page
+ * answer naming another occupant is a stale answer the gate drops.
+ */
+function shellAnswer(message: Extract<ServerMessage, { kind: 'snapshot' }>): boolean {
+  const kind = message.provenance?.kind;
+  return kind === 'handoff' || kind === 'catch_up' || kind === 'replacement';
+}
+
+/**
  * Whether a connection failure reads as the accounts being rate limited.
  *
  * The substring rule from the view this client replaced, matched arm for arm:
@@ -1597,6 +1610,18 @@ export class Chat {
    * for the same reason (`session/live.ts`).
    */
   private held: Conversation = NOTHING;
+  /**
+   * The claude session ids this conversation has moved off of.
+   *
+   * **A shell answer naming another occupant is a swap only when that
+   * occupant is new.** The page never sees the shell's live epoch, so the ids
+   * it has itself left are the ones it can prove are old: a stale catch-up or
+   * replacement answer naming one of these is an answer from before the swap
+   * the page already took, and adopting it would wipe the conversation held
+   * now. An id the page has never left is taken as the successor (see
+   * `replaced`, which records the occupant it leaves).
+   */
+  private leftOccupants = new Set<string>();
   /** The frame a publish is waiting for, or `null`. */
   private queued: number | null = null;
   /** The paint's own deadline, armed while `queued` is: see [`PAINT_WATCHDOG_MS`]. */
@@ -2063,6 +2088,7 @@ export class Chat {
   private noteSession(id: unknown): void {
     if (typeof id !== 'string' || id === '') return;
     if (this.held.sessionId === id) return;
+    if (this.held.sessionId !== null) this.leftOccupants.add(this.held.sessionId);
     this.fold((held) => ({ ...held, sessionId: id }));
   }
 
@@ -2798,25 +2824,36 @@ export class Chat {
           // rather than by a handle the record does not have.
           const named = Object.hasOwn(conversation, 'cursor');
           const cursor = typeof conversation.cursor === 'string' ? conversation.cursor : null;
-          // **A catch-up record naming another occupant IS the swap the page
-          // missed.** The `session_replaced` frame that would have announced
-          // it can be lost with a ring overflow, and without this the record
-          // is dropped and every later snapshot for the new occupant is
-          // dropped by the same gate - the seat stays on the old conversation
-          // for its life. The record is the shell's live fold, so its
-          // occupant is the current one: the swap runs, the session id and
-          // the running state are taken from the record (the view's swap
-          // effect keys on the id), and the record's own page is the fallback
-          // when the swap's read cannot go out - a dead socket would
-          // otherwise leave the successor blank until a reconnect.
-          if (!sameOccupant && caughtUp(message) && occupant !== null) {
+          // **A catch-up or replacement record naming another occupant IS the
+          // swap the page missed.** The `session_replaced` frame that would
+          // have announced it can be lost with a ring overflow, and without
+          // this the record is dropped and every later snapshot for the new
+          // occupant is dropped by the same gate - the seat stays on the old
+          // conversation for its life. The record is the shell's read of the
+          // seat, so its occupant is the successor: the swap runs, the session
+          // id and the running state are taken from the record (the view's
+          // swap effect keys on the id), and the record's own page is the
+          // fallback when the swap's read cannot go out - a dead socket would
+          // otherwise leave the successor blank until a reconnect. **An
+          // occupant this conversation has already left is not a swap**: a
+          // stale answer naming the occupant it ran before would wipe the
+          // conversation it holds now. **A stale record still names the
+          // successor** - the page must move to it - but its page and running
+          // state are older than what the swap will read, so only the swap
+          // and its page ask are taken.
+          if (
+            !sameOccupant &&
+            shellAnswer(message) &&
+            occupant !== null &&
+            !this.leftOccupants.has(occupant)
+          ) {
             this.replaced(occupant);
             this.noteSession(occupant);
             if (!stale) this.heard(runningOf(message.data));
-            if (this.inFlight === null) this.takePage(rows, cursor, 'newest', true);
+            if (!stale && this.inFlight === null) this.takePage(rows, cursor, 'newest', true);
             return;
           }
-          if (caughtUp(message)) {
+          if (caughtUp(message) && sameOccupant) {
             // **The desktop's catch-up, whose record carries its own page.**
             // Its provenance names the shell's read (`handoff` or `catch_up`).
             // It is always the newest window, and nothing is waiting on it -
@@ -3806,13 +3843,16 @@ export class Chat {
    * from - so what is held is nothing, and the ask goes out after it.
    */
   private replaced(next: unknown): void {
+    const nextId = typeof next === 'string' && next !== '' ? next : null;
+    const leaving = this.held.sessionId;
+    if (leaving !== null && leaving !== nextId) this.leftOccupants.add(leaving);
     // **A replacement is not proof the conversation changed.** A re-spawn that
     // resumes the same claude session announces one with the SAME id, and the
     // transcript the reader's place belongs to is still its own - so only an
     // id that moved takes the place, and `settle` is what tells the two
     // apart. (The column's entry and its restore compare the ids too, for a
     // place taken before the record named one.)
-    places.settle(this.key, typeof next === 'string' && next !== '' ? next : null);
+    places.settle(this.key, nextId);
     const held = this.inFlight !== null;
     if (held) this.abandoned += 1;
     this.inFlight = null;
