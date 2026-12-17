@@ -6618,12 +6618,10 @@ describe('the seat sequence', () => {
     page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('five', 'u5') } }, 5));
     paint();
     expect(spoken(page), 'the anchored successor did not apply').toEqual(['five']);
-    expect(connection.ranges.at(-1), 'the frozen frame above the answer was not asked').toEqual({
-      slot: ORCHESTRATOR,
-      epoch: 'A',
-      from: 5,
-      to: 6,
-    });
+    expect(connection.ranges, 'the frozen frames above the answer were not asked exactly').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'A', from: 1, to: 2 },
+      { slot: ORCHESTRATOR, epoch: 'A', from: 5, to: 6 },
+    ]);
     page.stop();
   });
 
