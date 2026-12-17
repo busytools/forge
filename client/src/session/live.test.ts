@@ -3283,15 +3283,15 @@ describe('the record a page holds over an update stream', () => {
     expect(get(view).wire?.diff?.branchAhead.state, 'and kept its layer').toBe('populated');
     expect(
       get(view).wire?.reviews.threads,
-      'the outrun answer was dropped rather than absorbed for its reviews slice',
+      "the outrun answer's review rows are absorbed, not dropped",
     ).toEqual({ outcome: 'failed', value: 'reviews from the outrun answer' });
     expect(
       get(view).wire?.tree_reviews.threads,
-      'the outrun answer was dropped rather than absorbed for its tree reviews slice',
+      "the outrun answer's tree review rows are absorbed, not dropped",
     ).toEqual({ outcome: 'failed', value: 'tree reviews from the outrun answer' });
     expect(
       get(view).wire?.resume_sessions,
-      'the outrun answer was dropped rather than absorbed for its resume list',
+      "the outrun answer's resume list is absorbed, not dropped",
     ).toEqual(['outrun-session']);
     stop();
   });
