@@ -1928,6 +1928,134 @@ describe('frames from the bridge', () => {
   });
 
   /**
+   * **A notice clears the gate synchronously while the page is connecting,
+   * even when the state read confirms nothing changed.** The state-move fence
+   * drops earlier marks only when the read confirms a socket change; on a
+   * connecting notice whose read reports no change, the synchronous notice
+   * clear is the only one. A range ask reported before the notice must
+   * already be gone, or its refusal would reset the run, while a range ask
+   * reported after the notice stands.
+   */
+  it('clears pre-notice marks synchronously when a connecting notice reports no change', async () => {
+    const shell: State = { status: 'open', generation: 1, connection: 1, greeting: null };
+    const connection = await opened(shell);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    connection.subscribe(subject);
+    const gate = (connection as unknown as { gate: StreamGate }).gate;
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 1,
+      data: { header: { session_id: 'occ', seq: 4 } },
+    });
+    expect(gate.generation(slot), 'precondition: the gate is at generation 0').toBe(0);
+
+    // The socket drops and the page moves to connecting.
+    shell.status = 'connecting';
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('connecting'));
+
+    // A range ask reported while connecting, before the next notice. The
+    // state read below reports no change, so only the notice's synchronous
+    // clear can drop it.
+    fire('client://ask', { seat: slot, ask: 2, kind: 'range' });
+
+    const reads = (): number =>
+      invoke.mock.calls.filter(([command]) => command === 'client_state').length;
+    const beforeNotice = reads();
+    fire('client://connection', undefined);
+    // Before the state read settles, the pre-notice entry must be gone: an
+    // active entry would let this refusal reset the run.
+    fire('client://inbound', {
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed since those numbers were minted",
+      seat: slot,
+      ask: 2,
+    });
+    expect(gate.generation(slot), 'a pre-notice range ask survived the notice clear').toBe(0);
+
+    // A range ask reported after the notice belongs to the arriving socket
+    // and survives the unchanged read.
+    fire('client://ask', { seat: slot, ask: 3, kind: 'range' });
+    await vi.waitFor(() => expect(reads()).toBeGreaterThan(beforeNotice));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(connection.status(), 'the unchanged read moved the page').toBe('connecting');
+    fire('client://inbound', {
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed since those numbers were minted",
+      seat: slot,
+      ask: 3,
+    });
+    expect(gate.generation(slot), 'the post-notice range ask did not survive').toBe(1);
+    connection.close();
+  });
+
+  /**
+   * **A failed connecting state read does not skip the synchronous notice
+   * clear.** The notice still drops the pre-notice marks before its read
+   * rejects, so a later refusal for one is spent, while a mark reported after
+   * the notice survives the failed read.
+   */
+  it('clears pre-notice marks synchronously when the connecting state read rejects', async () => {
+    const shell: State = { status: 'open', generation: 1, connection: 1, greeting: null };
+    const connection = await opened(shell);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    connection.subscribe(subject);
+    const gate = (connection as unknown as { gate: StreamGate }).gate;
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 1,
+      data: { header: { session_id: 'occ', seq: 4 } },
+    });
+    expect(gate.generation(slot), 'precondition: the gate is at generation 0').toBe(0);
+
+    shell.status = 'connecting';
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('connecting'));
+
+    fire('client://ask', { seat: slot, ask: 2, kind: 'range' });
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      invoke.mockImplementation((command: string) => {
+        if (command === 'client_state') return Promise.reject(new Error('no state'));
+        return Promise.resolve(undefined);
+      });
+      fire('client://connection', undefined);
+      fire('client://inbound', {
+        kind: 'error',
+        what: 'seat_range',
+        why: "the seat's occupant has changed since those numbers were minted",
+        seat: slot,
+        ask: 2,
+      });
+      expect(gate.generation(slot), 'a pre-notice range ask survived the notice clear').toBe(0);
+
+      fire('client://ask', { seat: slot, ask: 3, kind: 'range' });
+      await vi.waitFor(() =>
+        expect(warned, 'the failed read was not reported').toHaveBeenCalledWith(
+          'forge client: a connection state read failed',
+          expect.any(Error),
+        ),
+      );
+      expect(connection.status(), 'a failed read moved the page').toBe('connecting');
+      fire('client://inbound', {
+        kind: 'error',
+        what: 'seat_range',
+        why: "the seat's occupant has changed since those numbers were minted",
+        seat: slot,
+        ask: 3,
+      });
+      expect(gate.generation(slot), 'the post-notice range ask did not survive').toBe(1);
+    } finally {
+      warned.mockRestore();
+    }
+    connection.close();
+  });
+
+  /**
    * **A dropped ask is reported lost once.** The fence reports its own drop and
    * the shell may report the same ask again through `ask_lost`; a second lost
    * event would reach the seat store's lost handler twice.
