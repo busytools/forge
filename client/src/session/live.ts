@@ -139,11 +139,15 @@ interface Seat {
    * **Mirrors the ordering gate's unanchored state.** While this is set,
    * record-backed frames are frozen (the highest numbered frame seen is
    * counted in `unanchoredSeen`), takes, moments and patches are held rather
-   * than dropped, and no range ask goes out. A tracked fresh answer, handoff,
-   * fresh replacement/catch_up, anchor or numbered seal anchors the seat at
-   * its own epoch and count, owes back the frozen stretch above that encode
-   * point, replays the held takes, moments and patches in arrival order, and
-   * clears it. A stale page answer (`provenance.fresh === false`) or an
+   * than dropped, and no range ask goes out. A tracked same-epoch answer that
+   * does not reset the run anchors the seat at its own count, owes back the
+   * frozen stretch above that encode point, and replays the held takes,
+   * moments and patches in arrival order. A handoff, fresh
+   * replacement/catch_up or seat anchor resets the seat anchored at its own
+   * epoch and count, owes the frozen stretch above that count, and clears the
+   * held entries without replaying them. A numbered seal resets the seat
+   * anchored and clears the held entries and the seen count without owing or
+   * replaying. A stale page answer (`provenance.fresh === false`) or an
    * untracked provenance-less snapshot leaves it unanchored; a stale page
    * answer that spends the refusal's read asks again on the beat (or serves a
    * latched want), never in a tight loop. The record the seat holds is
@@ -152,11 +156,12 @@ interface Seat {
    */
   unanchored: boolean;
   /**
-   * The highest number this seat saw frozen while `unanchored`, cleared on
-   * every run reset and on the anchoring answer that spends it.
+   * The highest number this seat saw frozen while `unanchored` (a numbered
+   * frame or a `seat_frames` repair), cleared on every run reset and spent by
+   * the anchoring event that owes it.
    *
    * **A refused seat freezes numbered frames without drawing or applying
-   * them.** Once a same-epoch fresh answer names the seat's encode point,
+   * them.** Once a same-epoch anchoring event names the seat's encode point,
    * everything above that point that was seen while unanchored is missing
    * from the record and is owed back as a range ask; a different epoch drops
    * the count.
@@ -174,9 +179,9 @@ interface Seat {
    * episode with the seat's slot rather than dropped in silence. Each
    * lifecycle is tagged with the `epoch` current when it was buffered, and
    * each frame carries the per-seat arrival order that puts it beside
-   * `heldMoments` in `publish`: the replay is a merge of both kinds in
-   * arrival order, and only entries whose tag matches the fresh record's
-   * occupant replay.
+   * `heldMoments` and `heldPatches` in `publish`: the replay is a merge of
+   * all three kinds (takes, moments and patches) in arrival order, and only
+   * entries whose tag matches the fresh record's occupant replay.
    */
   heldTakes: HeldTake[];
   /**
@@ -185,10 +190,10 @@ interface Seat {
    *
    * **The record does not rebuild these** - `mcp_operation_error` and
    * variants this client does not know - so they replay in `publish`, merged
-   * with the held takes in arrival order. Record-backed variants are frozen
-   * by variant, and record-ignored variants and `voice_audio` are skipped
-   * unconditionally: other listeners on the connection receive frames from
-   * the connection fanout independently, so nothing is dropped for them.
+   * with the held takes and patches in arrival order. Record-backed variants
+   * are frozen by variant, and record-ignored variants and `voice_audio` are
+   * skipped unconditionally: other listeners on the connection receive frames
+   * from the connection fanout independently, so nothing is dropped for them.
    * Each is tagged with the `epoch` current when it was buffered and the
    * per-seat arrival order; `publish` replays only the ones whose epoch tag
    * matches the fresh record's occupant, dropping the rest. **Bounded:** past
@@ -280,10 +285,13 @@ interface Seat {
    * mark left ends it too. A stale page answer (`provenance.fresh === false`)
    * consumes its mark and ends or retargets the wait the same way, then
    * serves a latched want when no current-generation ask remains; an
-   * unattributable answer ends it, as do a handoff, a fresh
+   * unattributable answer ends it on an anchored seat, while on a refused
+   * unanchored seat it keeps the wait and its pending mark for the tracked
+   * ask, ending it only when no current-generation mark remains (then serving
+   * a latched want or arming the retry beat). A handoff, a fresh
    * replacement/catch_up, a subscribe refusal or untaken subscription, a
-   * socket drop and the seat's release. The mark itself stays across a reset
-   * as pre-reset until its own answer or loss consumes it.
+   * socket drop and the seat's release end it as well. The mark itself stays
+   * across a reset as pre-reset until its own answer or loss consumes it.
    */
   askingAsk: number | null;
   /**
@@ -408,7 +416,7 @@ interface Seat {
 
 /** One take frame held while the record is stale, with its arrival order. */
 interface HeldFrame {
-  /** The per-seat arrival order shared with `heldMoments` for replay merge. */
+  /** The per-seat arrival order shared with `heldMoments` and `heldPatches` for the replay merge. */
   order: number;
   update: SessionUpdate;
 }
@@ -430,7 +438,7 @@ interface HeldTake {
 interface HeldMoment {
   /** The `seat.epoch` current when this update was buffered. */
   epoch: string | null;
-  /** The per-seat arrival order shared with held take frames for replay merge. */
+  /** The per-seat arrival order shared with held take frames and patches for the replay merge. */
   order: number;
   update: SessionUpdate;
 }
@@ -439,7 +447,7 @@ interface HeldMoment {
 interface HeldPatch {
   /** The `seat.epoch` current when this patch was buffered. */
   epoch: string | null;
-  /** The per-seat arrival order shared with held takes and moments. */
+  /** The per-seat arrival order shared with held takes and moments for the replay merge. */
   order: number;
   data: unknown;
 }
@@ -952,15 +960,16 @@ function createSeat(
   };
 
   /**
-   * The next arrival order for a take frame or moment held while the record
-   * is stale, so `publish` replays both kinds in the order they arrived.
+   * The next arrival order for a take frame, moment or patch held while the
+   * record is stale or unanchored, so `publish` replays all three kinds
+   * (takes, moments and patches) in the order they arrived.
    */
   let holdOrder = 0;
 
   /**
-   * Whether this stale episode already reported an overflow of held moments
-   * or held takes. One report per kind per episode, reset by `clearHeld`, so
-   * a long overflow cannot flood the console frame by frame.
+   * Whether this stale episode already reported an overflow of held moments,
+   * held takes or held patches. One report per kind per episode, reset by
+   * `clearHeld`, so a long overflow cannot flood the console frame by frame.
    */
   let reportedMomentsOverflow = false;
   let reportedTakesOverflow = false;
@@ -1233,9 +1242,10 @@ function createSeat(
    * or the answer names a different epoch - the frozen frames belonged to the
    * run the seat left.
    *
-   * `nullKeepsEpoch` follows the answer's own rule: a snapshot header naming
-   * no occupant keeps the seat's epoch, while an anchor naming none starts its
-   * own.
+   * `nullKeepsEpoch` is true for tracked snapshots only: a tracked header
+   * naming no occupant keeps the seat's epoch. It is false for handoff, fresh
+   * replacement and catch_up snapshots and for seat anchors, each of which
+   * naming no occupant starts its own null epoch.
    */
   function unanchoredOwed(epoch: string | null, nullKeepsEpoch: boolean): number | null {
     if (!seat.unanchored) return null;
@@ -1251,8 +1261,8 @@ function createSeat(
 
   /**
    * Start a new run for the seat: bump the generation, clear the run's held,
-   * owed, noted and range-ask state, and reset the count to the given
-   * baseline (never a high-water `Math.max`).
+   * owed, noted, range-ask and unanchored-stretch state, and reset the count
+   * to the given baseline (never a high-water `Math.max`).
    *
    * **Marks stay**, now from an older generation, so an answer to an ask sent
    * before the reset is refused as pre-reset. A record of another occupant
@@ -1868,7 +1878,7 @@ function createSeat(
    * frames keep only the newest, and past the cap the oldest whole take
    * lifecycle goes, reported once per overflow episode with the seat's slot.
    * Every frame carries the seat's arrival order so `publish` replays it in
-   * sequence with the held moments.
+   * sequence with the held moments and patches.
    */
   function holdTake(update: SessionUpdate): void {
     const [name, payload] = variantOf(update);
@@ -2161,12 +2171,14 @@ function createSeat(
           // names no occupant yet; it is adopted as the epoch all the same.
           //
           // **Every anchor runs the shared run reset**: generation bump,
-          // `owed`/`repairHeld`/`rangeAsks`/`notedRepoEvents` and held takes
-          // and moments cleared, `epoch`/`lastSeq`/`seen` set to the anchor's
-          // baseline (never a high-water `Math.max`), and a record of another
-          // occupant (`null` included) marked stale until the fresh record
-          // lands. `asking` and `wanted` stay: a read in flight is answered by
-          // the catch-up snapshot.
+          // `owed`/`repairHeld`/`rangeAsks`/`notedRepoEvents` and held takes,
+          // moments and patches cleared, `epoch`/`lastSeq`/`seen` set to the
+          // anchor's baseline (never a high-water `Math.max`), and a record of
+          // another occupant (`null` included) marked stale until the fresh
+          // record lands. `asking` and `wanted` stay: a read in flight is
+          // answered by the catch-up snapshot. A refused seat's frozen stretch
+          // above the anchor's count is owed back when the anchor stays in its
+          // epoch.
           const owed = unanchoredOwed(anchor.session_id, false);
           resetRun(anchor.session_id, anchor.seq);
           if (owed !== null && owed >= anchor.seq) owe(anchor.seq, owed);
@@ -2309,9 +2321,11 @@ function createSeat(
         const prov = message.provenance;
         // **The shell names what a snapshot is.** A handoff is the folded
         // record handed over; a fresh replacement/catch_up is the shell's own
-        // current read. Both reset the run and end any pending read wait. A
-        // stale shell answer leaves the run alone and absorbs only the four
-        // read-only slices when same-epoch and not stale-wired.
+        // current read. Both reset the run and end any pending read wait, and
+        // owe back a refused seat's frozen stretch above the answer's count
+        // when the answer stays in the seat's epoch. A stale shell answer
+        // leaves the run alone and absorbs only the four read-only slices when
+        // same-epoch and not stale-wired.
         if (prov?.kind === 'handoff') {
           const owed = unanchoredOwed(reach.epoch, false);
           resetRun(reach.epoch, reach.seq);
