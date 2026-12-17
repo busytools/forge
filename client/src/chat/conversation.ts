@@ -24,7 +24,7 @@
 import { writable, type Readable } from 'svelte/store';
 
 import { dropAsks, forgetAsks, forgetAsk, noteAsk, retireFor } from '../ask-ledger';
-import { JOURNAL_CAP, takeJournal, type EvictedCarry } from '../eviction-journal';
+import { JOURNAL_CAP, pushCapped, takeJournal, type EvictedCarry } from '../eviction-journal';
 import { MORE_TURNS, seatOfSubject, slotOf, subjectKey } from '../protocol';
 import type { ServerMessage, SessionUpdate } from '../protocol';
 import { cannotPaint } from '../paint';
@@ -1618,13 +1618,17 @@ export class Chat {
    * The eviction journal drained at start, held until the conversation loads.
    *
    * A return drains the journal before seeding so nothing can append to it
-   * while this Chat is live. Live frames that arrive before the first landing
-   * buffers behind its frames in arrival order, and the whole batch applies
-   * once a page, snapshot or refusal loads the conversation.
+   * while this Chat is live. Live `update` frames, `seat_frames` repairs and
+   * refusal notices that arrive before the first landing buffer behind its
+   * frames in arrival order, bounded at `JOURNAL_CAP`, and the whole batch
+   * applies once a page, snapshot or refusal loads the conversation.
+   * `settled_turns` deltas keep their own `settledPending` queue instead,
+   * which `drainSettled` applies first.
    */
   private pendingReplay: {
     carry: EvictedCarry | undefined;
-    frames: SessionUpdate[];
+    frames: Array<{ update: SessionUpdate; repair: boolean }>;
+    overflowReported: boolean;
   } | null = null;
   /** How many readers draw this conversation, which is when a redraw is waited for. */
   private readers = 0;
@@ -1901,12 +1905,15 @@ export class Chat {
    */
   private plainDrawn = new Set<string>();
   /**
-   * The appended rows that no page can restore, so an eviction carries them.
+   * The appended rows that no page can restore, oldest first, so an eviction
+   * carries them.
    *
    * A notice, refusal or status line is this client's own row; the transcript
-   * the store and pages read has no copy of it.
+   * the store and pages read has no copy of it. Kept as a list so eviction
+   * does not walk every held turn, pruned when a trim or a replacement drops
+   * rows.
    */
-  private readonly clientRows = new WeakSet<object>();
+  private clientRowRefs: object[] = [];
   /**
    * Whether a drop was seen, and whether a snapshot ever landed.
    *
@@ -2310,7 +2317,12 @@ export class Chat {
     const pending = this.pendingReplay;
     this.pendingReplay = null;
     if (pending.carry !== undefined) this.adoptCarry(pending.carry);
-    for (const update of pending.frames) this.takeUpdate(update, true);
+    for (const entry of pending.frames) {
+      // A repair buffered before the load keeps the live path's gate: a row
+      // the landing already carries is not drawn a second time.
+      if (entry.repair && this.carries(entry.update)) continue;
+      this.takeUpdate(entry.update, true);
+    }
   }
 
   /** Restore the live-only state a stopped Chat carried across eviction. */
@@ -2338,16 +2350,10 @@ export class Chat {
    * restore those.
    */
   evictCarry(): EvictedCarry {
+    // A Chat evicted before its first load hands its undrained batch on:
+    // `evictPendingFrames` carries the frames and this the carry.
     if (this.pendingReplay !== null) {
       return this.pendingReplay.carry ?? emptyCarry();
-    }
-    const rows: unknown[] = [];
-    for (const turn of this.held.turns) {
-      for (const message of turn.messages) {
-        if (typeof message === 'object' && message !== null && this.clientRows.has(message)) {
-          rows.push(message);
-        }
-      }
     }
     return {
       waiting: [...this.waiting.entries()].map(([uuid, entry]) => ({ uuid, ...entry })),
@@ -2355,13 +2361,18 @@ export class Chat {
       plainDrawn: [...this.plainDrawn],
       emptied: [...this.emptied.entries()].map(([uuid, key]) => ({ uuid, key })),
       unturned: [...this.unturned],
-      rows: rows.slice(-JOURNAL_CAP),
+      rows: this.clientRowRefs.slice(-JOURNAL_CAP),
     };
   }
 
-  /** Frames a second eviction still owes from a journal drained before this load. */
+  /**
+   * Frames still buffered from a journal drained before this load: a seat
+   * evicted twice before its first load hands its undrained batch on.
+   */
   evictPendingFrames(): SessionUpdate[] {
-    return this.pendingReplay === null ? [] : [...this.pendingReplay.frames];
+    return this.pendingReplay === null
+      ? []
+      : this.pendingReplay.frames.map((entry) => entry.update);
   }
 
   /**
@@ -2447,7 +2458,14 @@ export class Chat {
     // Drain the seat's journal before seeding so no frame can append to it
     // while this Chat is live. An empty journal leaves nothing pending.
     const taken = takeJournal(this.connection, this.key);
-    this.pendingReplay = taken.frames.length > 0 || taken.carry !== undefined ? taken : null;
+    this.pendingReplay =
+      taken.frames.length > 0 || taken.carry !== undefined
+        ? {
+            carry: taken.carry,
+            frames: taken.frames.map((update) => ({ update, repair: false })),
+            overflowReported: false,
+          }
+        : null;
     // Where the seat already is, for a seat a visit has answered before: a
     // return subscribes nothing, so nothing else would say.
     this.heard(this.heldRunning());
@@ -2518,7 +2536,13 @@ export class Chat {
       // A refusal before the first load takes its place behind the journal
       // frames, as a notice frame the replay folds in order.
       if (this.pendingReplay !== null) {
-        this.pendingReplay.frames.push({ notice: { severity: 'warning', text: line.text } });
+        pushCapped(
+          this.connection,
+          this.key,
+          this.pendingReplay.frames,
+          { update: { notice: { severity: 'warning', text: line.text } }, repair: false },
+          this.pendingReplay,
+        );
         return;
       }
       // `appendOnce`: the same line twice in a row is one row, so two Enters
@@ -2650,16 +2674,6 @@ export class Chat {
   refresh(): boolean {
     if (!this.held.loaded) return false;
     return this.ask(null);
-  }
-
-  /**
-   * Whether a page ask is on the wire, whichever direction it went.
-   *
-   * `older()` answers false for a busy slot and a failed ask alike, so a
-   * caller waiting on an outstanding read wants `readOwed()` instead.
-   */
-  asking(): boolean {
-    return this.inFlight !== null;
   }
 
   /**
@@ -2941,6 +2955,15 @@ export class Chat {
         cutEnd > cutFrom
           ? [...rows.slice(runAt, cutFrom), ...rows.slice(cutEnd)]
           : rows.slice(runAt);
+      if (this.clientRowRefs.length > 0) {
+        const kept = new Set(turns);
+        const dropped = new Set<unknown>();
+        for (const row of rows) {
+          if (kept.has(row)) continue;
+          for (const message of row.messages) dropped.add(message);
+        }
+        this.clientRowRefs = this.clientRowRefs.filter((message) => !dropped.has(message));
+      }
       const top = turns[0];
       // **A trim may not drop rows no read can restore.** A newest-page cut
       // is re-fetched whole through `pageCut`. A row with no `before` handle
@@ -3393,7 +3416,13 @@ export class Chat {
         if (this.pendingReplay !== null) {
           const at = slotOf(message.update);
           if (at === null || sameSlot(at, this.slot)) {
-            this.pendingReplay.frames.push(message.update);
+            pushCapped(
+              this.connection,
+              this.key,
+              this.pendingReplay.frames,
+              { update: message.update, repair: false },
+              this.pendingReplay,
+            );
           }
           return;
         }
@@ -3410,7 +3439,13 @@ export class Chat {
         if (subjectKey({ session: message.slot }) !== this.key) return;
         for (const frame of message.frames) {
           if (this.pendingReplay !== null) {
-            this.pendingReplay.frames.push(frame.update);
+            pushCapped(
+              this.connection,
+              this.key,
+              this.pendingReplay.frames,
+              { update: frame.update, repair: true },
+              this.pendingReplay,
+            );
             continue;
           }
           // **A repaired row the conversation already carries is not drawn
@@ -4879,6 +4914,7 @@ export class Chat {
     // never made.
     this.unturned = [];
     this.ridden.clear();
+    this.clientRowRefs = [];
     // A turn-end delta queued for the occupant that left is not the next
     // one's rows: it goes with the rest of the previous conversation.
     this.settledPending = [];
@@ -5572,7 +5608,8 @@ export class Chat {
 
   /** Mark a row no page can restore, so an eviction carries it. */
   private markClient(message: unknown): void {
-    if (typeof message === 'object' && message !== null) this.clientRows.add(message);
+    if (typeof message !== 'object' || message === null) return;
+    if (!this.clientRowRefs.includes(message)) this.clientRowRefs.push(message);
   }
 
   /** Append a client-only row: a notice, refusal or status line the page lacks. */

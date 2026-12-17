@@ -3487,7 +3487,7 @@ describe('the held conversation working set', () => {
       before: null,
     });
     expect(
-      conversationsFor(server.connection).live.get(key0)?.chat.asking(),
+      conversationsFor(server.connection).live.get(key0)?.chat.readOwed(),
       'the newest-page read is still in flight',
     ).toBe(true);
     expect(
@@ -3570,7 +3570,7 @@ describe('the held conversation working set', () => {
     flushSync();
     await painted();
     expect(
-      conversationsFor(server.connection).live.get(key0)?.chat.asking(),
+      conversationsFor(server.connection).live.get(key0)?.chat.readOwed(),
       'precondition: the newest-page read is in flight',
     ).toBe(true);
     expect(
@@ -3952,7 +3952,7 @@ describe('the held conversation working set', () => {
     expect(drawn(), 'the newest-page read folded').toContain('fresh newest');
     const fresh = conversationsFor(server.connection).live.get(key0)?.chat;
     expect(fresh, 'the seat is held again').toBeDefined();
-    expect(fresh?.asking(), 'the return reads cleared the ask slot').toBe(false);
+    expect(fresh?.readOwed(), 'the return reads cleared the ask slot').toBe(false);
     expect(pendingAsksFor(server.connection, key0), 'no ask is left pending').toBe(0);
   });
 
@@ -4010,7 +4010,7 @@ describe('the held conversation working set', () => {
       'the predecessor and fresh asks are pending',
     ).toBe(2);
     const fresh = conversationsFor(server.connection).live.get(key0)?.chat;
-    expect(fresh?.asking(), 'precondition: the fresh ask is in flight').toBe(true);
+    expect(fresh?.readOwed(), 'precondition: the fresh ask is in flight').toBe(true);
 
     server.send({
       kind: 'page',
@@ -4020,7 +4020,7 @@ describe('the held conversation working set', () => {
     });
     await painted();
     expect(drawn(), 'the predecessor answer was dropped').not.toContain('predecessor answer');
-    expect(fresh?.asking(), 'the crossing answer left the fresh ask in flight').toBe(true);
+    expect(fresh?.readOwed(), 'the crossing answer left the fresh ask in flight').toBe(true);
     expect(pendingAsksFor(server.connection, key0), 'only the fresh ask remains pending').toBe(1);
 
     server.send({
@@ -4048,7 +4048,7 @@ describe('the held conversation working set', () => {
       pendingAsksFor(server.connection, key0),
       'the evicted return newest-page ask was retired',
     ).toBe(0);
-    expect(fresh?.asking(), 'the return reads cleared the ask slot').toBe(false);
+    expect(fresh?.readOwed(), 'the return reads cleared the ask slot').toBe(false);
   });
 
   it('keeps a saved place when returning to a held seat before the restore pages', async () => {
@@ -4666,9 +4666,9 @@ describe('the held conversation working set', () => {
         'the place is not forgotten while the refused read is owed a retry',
       ).toBeDefined();
       expect(
-        conversationsFor(server.connection).live.get(key0)?.chat.asking(),
-        'the refusal cleared the ask slot for the retry',
-      ).toBe(false);
+        conversationsFor(server.connection).live.get(key0)?.chat.readOwed(),
+        'the refused read is still owed a retry',
+      ).toBe(true);
 
       await vi.advanceTimersByTimeAsync(2000);
       flushSync();
@@ -4961,7 +4961,6 @@ describe('the held conversation working set', () => {
 
     const chat = conversationsFor(server.connection).live.get(key0)?.chat;
     expect(chat, 'precondition: the evicted return built its conversation').toBeDefined();
-    expect(chat?.asking(), 'precondition: no page ask has gone out yet').toBe(false);
     expect(
       chat?.readOwed(),
       'the evicted return newest-page read is owed before it is in flight',

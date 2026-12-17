@@ -113,7 +113,7 @@ describe('the per-connection eviction journal', () => {
     });
   });
 
-  it('drops pending queue holds on connected and keeps the other frames and carry', () => {
+  it('drops pending queue holds on connected, releases drained rows into rows, and keeps the rest', () => {
     const connection = {};
     const carry: EvictedCarry = {
       waiting: [{ uuid: 'old', since: 1, text: 'old words', source: 'you', mine: true }],
@@ -143,12 +143,43 @@ describe('the per-connection eviction journal', () => {
 
     expect(takeJournal(connection, KEY)).toEqual({
       frames: [notice('kept notice'), callOutput('c1', 'out')],
-      carry: { ...carry, waiting: [], drained: [], emptied: [], plainDrawn: [] },
+      carry: {
+        ...carry,
+        waiting: [],
+        drained: [],
+        emptied: [],
+        plainDrawn: [],
+        rows: [row('client row'), row('old drained')],
+      },
     });
     expect(takeJournal(connection, OTHER_KEY), 'another seat is untouched').toEqual({
       frames: [other],
       carry: undefined,
     });
+  });
+
+  it('bounds carried rows when connected releases drained rows into them', () => {
+    const connection = {};
+    const rows = Array.from({ length: JOURNAL_CAP }, (_, at) => row(`row ${at}`));
+    const carry: EvictedCarry = {
+      waiting: [],
+      drained: [
+        { uuid: 'a', message: row('drained a') },
+        { uuid: 'b', message: row('drained b') },
+      ],
+      plainDrawn: [],
+      emptied: [],
+      unturned: [],
+      rows,
+    };
+    openJournal(connection, KEY, carry);
+
+    journalUpdate(connection, { connected: { key: SEAT, session_id: 'next' } });
+
+    const taken = takeJournal(connection, KEY);
+    expect(taken.carry?.rows).toHaveLength(JOURNAL_CAP);
+    expect(taken.carry?.rows[0], 'the oldest carried row was dropped').toEqual(row('row 2'));
+    expect(taken.carry?.rows.at(-1), 'the released drained rows stay').toEqual(row('drained b'));
   });
 
   it('leaves the journal alone on spawning', () => {
@@ -281,6 +312,17 @@ describe('the per-connection eviction journal', () => {
     openJournal(connection, KEY);
     journalUpdate(connection, queued('p2'));
     expect(takeJournal(connection, KEY)).toEqual({ frames: [queued('p2')], carry: undefined });
+  });
+
+  it('truncates frames handed to a fresh journal to the newest cap', () => {
+    const connection = {};
+    const frames = Array.from({ length: JOURNAL_CAP + 3 }, (_, at) => notice(`handed ${at}`));
+    openJournal(connection, KEY, undefined, frames);
+
+    const taken = takeJournal(connection, KEY);
+    expect(taken.frames).toHaveLength(JOURNAL_CAP);
+    expect(taken.frames[0], 'the oldest handed frames were dropped').toEqual(notice('handed 3'));
+    expect(taken.frames.at(-1), 'the newest stays').toEqual(notice(`handed ${JOURNAL_CAP + 2}`));
   });
 
   it('drops a journal on clear and leaves the other seats alone', () => {

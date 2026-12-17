@@ -9,9 +9,10 @@
  * own: one is open only for an evicted seat, takes that seat's live-only
  * frames until its return drains it, and its lifetime ends with the seat.
  *
- * The journal also holds the carry a Chat snapshots at eviction: queue holds
- * and client-only rows the store dropped before the eviction, which the fresh
- * Chat applies after its seed page.
+ * The journal also holds the carry a Chat snapshots at eviction: live-only
+ * state no page or store record carries - queue holds, forged rows, drawn
+ * prompt ids, emptied turns, unturned frames and client-only rows - which the
+ * fresh Chat applies after its seed page.
  *
  * Keyed by the connection because the frames belong to the socket that routed
  * them: a reconnect keeps the same connection object and its journal survives
@@ -64,7 +65,8 @@ export interface TakenJournal {
 const JOURNALS = new WeakMap<object, Map<string, Journal>>();
 
 /**
- * How many frames one seat's journal keeps before its oldest are dropped.
+ * How many frames a seat's journal or pending replay keeps, and how many
+ * carried client rows a carry holds, before the oldest are dropped.
  *
  * A busy evicted seat can stream live-only frames for as long as it stays
  * evicted, and the store's own ceiling is not shared: the journal holds what
@@ -111,7 +113,8 @@ function journals(connection: object): Map<string, Journal> {
  *
  * `carry` is the state the stopped Chat snapshotted at eviction, and `frames`
  * are frames still waiting from an earlier journal drained before its return
- * loaded. Both default to none.
+ * loaded; they are truncated to the newest `JOURNAL_CAP`. Both default to
+ * none.
  */
 export function openJournal(
   connection: object,
@@ -120,7 +123,7 @@ export function openJournal(
   frames: SessionUpdate[] = [],
 ): void {
   journals(connection).set(seatKey, {
-    frames: [...frames],
+    frames: frames.slice(-JOURNAL_CAP),
     carry,
     overflowReported: false,
   });
@@ -145,6 +148,40 @@ function callIdOf(update: SessionUpdate): string | null {
   return typeof id === 'string' && id !== '' ? id : null;
 }
 
+/** The episode state a capped buffer reports its first overflow once. */
+export interface CappedEpisode {
+  overflowReported: boolean;
+}
+
+/**
+ * Append one frame to a capped buffer, dropping the oldest past `JOURNAL_CAP`.
+ *
+ * Shared by a journal and a Chat's pending replay so both bound the same way:
+ * the overflow counts against the connection and is reported once per
+ * episode.
+ */
+export function pushCapped<T>(
+  connection: object,
+  seatKey: string,
+  buffer: T[],
+  frame: T,
+  episode: CappedEpisode,
+): void {
+  buffer.push(frame);
+  const over = buffer.length - JOURNAL_CAP;
+  if (over <= 0) return;
+  buffer.splice(0, over);
+  DROPPED.set(connection, (DROPPED.get(connection) ?? 0) + over);
+  // One report per episode: a keyless status broadcast would otherwise
+  // report once per frame per evicted seat.
+  if (episode.overflowReported) return;
+  episode.overflowReported = true;
+  report('an eviction journal dropped its oldest frames at its cap', {
+    seat: seatKey,
+    dropped: over,
+  });
+}
+
 /** One frame into a journal, bounded by the cap so the newest stay. */
 function append(
   connection: object,
@@ -152,19 +189,7 @@ function append(
   journal: Journal,
   update: SessionUpdate,
 ): void {
-  journal.frames.push(update);
-  const over = journal.frames.length - JOURNAL_CAP;
-  if (over <= 0) return;
-  journal.frames.splice(0, over);
-  DROPPED.set(connection, (DROPPED.get(connection) ?? 0) + over);
-  // One report per journal episode: a keyless status broadcast would
-  // otherwise report once per frame per evicted seat.
-  if (journal.overflowReported) return;
-  journal.overflowReported = true;
-  report('an eviction journal dropped its oldest frames at its cap', {
-    seat: seatKey,
-    dropped: over,
-  });
+  pushCapped(connection, seatKey, journal.frames, update, journal);
 }
 
 /**
@@ -174,8 +199,9 @@ function append(
  * A slotted frame goes to that seat's journal; a keyless `service_status` goes
  * to every open journal, as every live Chat draws it. A `session_replaced`
  * resets an open journal empty and a `connected` drops its pending queue holds
- * as a live Chat does. Everything else is page-restorable or not conversation,
- * so it is not journaled.
+ * and releases any carried drained rows into the carried rows, as a live Chat
+ * does. Everything else is page-restorable or not conversation, so it is not
+ * journaled.
  */
 export function journalUpdate(connection: object, update: SessionUpdate): void {
   const entries = JOURNALS.get(connection);
@@ -201,17 +227,20 @@ export function journalUpdate(connection: object, update: SessionUpdate): void {
       (frame) => !QUEUE_HOLD.includes(variantOf(frame)[0] ?? ''),
     );
     if (journal.carry !== undefined) {
+      // A live Chat's connected draws every held row bare, so a drained row
+      // joins the carried client rows rather than vanishing with the queue.
+      const rows = [...journal.carry.rows, ...journal.carry.drained.map((entry) => entry.message)];
       journal.carry = {
         ...journal.carry,
         waiting: [],
         drained: [],
         emptied: [],
         plainDrawn: [],
+        rows: rows.slice(-JOURNAL_CAP),
       };
     }
     return;
   }
-  if (variant === 'spawning') return;
   if (!JOURNALED.includes(variant)) return;
   if (variant === 'service_status') {
     for (const [key, journal] of entries) append(connection, key, journal, update);
