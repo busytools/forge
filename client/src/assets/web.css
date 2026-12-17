@@ -1553,10 +1553,12 @@ details[open] > summary .arw { transform: rotate(90deg); }
    scroller reserves only the resting composer height (--composer-rest).
    The composer is its own stacking context above the conversation column's
    (`.conv-body` is layout-contained), so transient chrome - a dock ask, a
-   notice, a take card - covers the follow button rather than the reverse. */
+   notice, a take card - covers the follow button rather than the reverse.
+   Its right padding clears the 8px scrollbar gutter, so the overlay never
+   paints over or intercepts the column's scrollbar. */
 .session-page main.chat { grid-column: 1; grid-row: 1; }
 .session-page .composer { grid-column: 1; grid-row: 1; align-self: end;
-  position: relative; z-index: 7; pointer-events: none; padding: 0 0 2px; }
+  position: relative; z-index: 7; pointer-events: none; padding: 0 8px 2px 0; }
 .session-page.rail-static .composer { grid-column: 2; }
 .comp { pointer-events: auto; }
 
@@ -3207,11 +3209,13 @@ details.leaf.nrow details.raw pre { margin: 4px 0 2px; padding: 6px 9px; border:
 /* The composer's own slot at the foot of the chat column, in the same grid
    cell as the conversation: the surface is anchored at the cell's end and
    overlays the conversation, so transient chrome never resizes the viewport.
-   Its padding is the only thing keeping the box off the column's bottom edge,
-   and the scroller reserves only the resting height (`.conv`'s bottom padding
-   reads `--composer-rest`). No top padding: the last row's own trailing space
-   is the whole of the foot's gap, so the end reads like the middle. */
-.composer { padding: 0 0 2px; }
+   Its padding is the only thing keeping the box off the column's bottom edge
+   and its 8px right inset clears the scroller's scrollbar gutter, so the
+   overlay never covers the scrollbar strip; the scroller reserves only the
+   resting height (`.conv`'s bottom padding reads `--composer-rest`). No top
+   padding: the last row's own trailing space is the whole of the foot's gap,
+   so the end reads like the middle. */
+.composer { padding: 0 8px 2px 0; }
 .comp { position: relative; display: flex; flex-direction: column; gap: 2px; }
 /* The one surface: the strip lane, the prompt lane and the composer lane are
    children of this box and split by hairlines. Its ring is the box's state -

@@ -789,6 +789,9 @@ describe('the app grid', () => {
     expect(slot, 'the overlay box intercepts clicks meant for the conversation').toContain(
       'pointer-events: none',
     );
+    expect(slot, 'the overlay leaves the column scrollbar gutter clear').toContain(
+      'padding: 0 8px 2px 0',
+    );
     // Every rule the sheet writes for `.composer`, not just the last: the
     // grid placement is the sheet's last one and would answer for it.
     const composer = [...sheet.matchAll(/^\s*\.composer\s*\{([^}]*)\}/gm)].map(
@@ -799,8 +802,8 @@ describe('the app grid', () => {
       'margin-top',
     );
     expect(
-      composer.some((rule) => rule.includes('padding: 0 0 2px')),
-      'the surface adds padding above itself, so the foot reads looser than the rows',
+      composer.some((rule) => rule.includes('padding: 0 8px 2px 0')),
+      'the composer leaves the scrollbar gutter clear on the right',
     ).toBe(true);
     const comp = [...sheet.matchAll(/^\s*\.comp\s*\{([^}]*)\}/gm)].map((hit) => hit[1] ?? '');
     expect(
