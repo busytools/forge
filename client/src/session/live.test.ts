@@ -7277,11 +7277,13 @@ describe('the seat sequence', () => {
     expect(connection.refreshes, 'precondition: the review want latched').toHaveLength(asked);
 
     page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('two', 'u2') } }, 2));
+    // The stale answer is ahead of the drawn count, so only the stale-page
+    // branch itself can keep it out of the record.
     page.land(
       snapshotOf(
         ORCHESTRATOR,
         { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'stale' } },
-        { epoch: 'occ', seq: 1 },
+        { epoch: 'occ', seq: 3 },
         { ask: ask ?? 0, provenance: { kind: 'page', fresh: false } },
       ),
     );
@@ -7319,6 +7321,52 @@ describe('the seat sequence', () => {
     paint();
     expect(page.read().wire?.work.branch, 'the served want answer was not adopted').toBe('fresh');
     expect(connection.refreshes, 'the stale answer served the want twice').toHaveLength(asked + 1);
+    page.stop();
+  });
+
+  /**
+   * **A stale page answer on a refused seat serves its latched want.** The
+   * refused seat stays unanchored, but the stale answer consumes its ask and
+   * ends the wait; a review want latched behind that ask goes out at once
+   * rather than waiting on the retry beat.
+   */
+  it('serves the latched want at once on a stale page answer for a refused seat', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'A' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    page.land(rangeRefusal());
+    const staleAsk = connection.asks.filter((entry) => entry.kind === 'subscribe').at(-1)?.ask;
+    expect(staleAsk, 'precondition: the refusal read ask went out').toBeDefined();
+    const asked = connection.refreshes.length;
+    expect(asked, 'precondition: the refusal bought a read').toBe(1);
+    // A review want latches behind the refusal's read.
+    rereadSeat(connection, ORCHESTRATOR, { review: true });
+    expect(connection.refreshes, 'precondition: the want latched').toHaveLength(asked);
+
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'stale' } },
+        { epoch: 'A', seq: 2 },
+        { ask: staleAsk ?? 0, provenance: { kind: 'page', fresh: false } },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the stale answer anchored the refused seat').toBe('A');
+    expect(connection.refreshes, 'the refused seat did not serve its latched want').toHaveLength(
+      asked + 1,
+    );
+    expect(connection.refreshes.at(-1), 'the served want lost its scope').toEqual({
+      review: true,
+      ask: 'reread',
+    });
     page.stop();
   });
 
