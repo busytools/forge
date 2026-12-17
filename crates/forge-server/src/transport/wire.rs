@@ -3946,6 +3946,124 @@ fn needs_diff_content(
             }))
 }
 
+/// How many seats' branch-layer content scans the cache may hold.
+///
+/// **Bounded so a fleet's slots cannot grow it without bound**: one seat's
+/// scan is capped at `MAX_TOTAL_BYTES` of diff content, and only seats whose
+/// reads actually scanned the branch layer hold an entry.
+const BRANCH_SCAN_CACHE_SLOTS: usize = 16;
+
+/// The branch-layer content scan a seat last took, held so an ordinary read
+/// reuses it while the branch identity behind it holds.
+///
+/// **Keyed on the branch identity, not on time.** An ordinary seat read scans
+/// the branch layer only to place review threads anchored against the diff's
+/// default branch and build their excerpts; a worktree-only `WorkChanged`
+/// patches the seat up to once a second, and re-scanning the unchanged branch
+/// layer on every patch was a `git diff --name-status` plus one subprocess per
+/// changed file for content that cannot have moved. A read whose branch
+/// identity matches the held entry reuses it without a scan. A moved identity
+/// (a branch switch, a new commit, a changed base or default branch, or a
+/// changed layer state) replaces it. A review read never reads or writes this
+/// cache: it scans both layers fresh every time.
+pub struct BranchScanCache {
+    entries: std::sync::Mutex<HashMap<SessionSlot, BranchScanEntry>>,
+}
+
+/// One seat's cached branch-layer scan under the identity it was taken for.
+struct BranchScanEntry {
+    key: BranchScanKey,
+    layer: Arc<LayerState<Vec<FileContent>>>,
+}
+
+/// What must hold for a cached branch-layer scan to still describe the
+/// branch: the tree it was read in and the identity of the range it read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BranchScanKey {
+    cwd: PathBuf,
+    branch: forge_primitives::git::GitBranch,
+    base_ref: Option<String>,
+    default_branch: Option<String>,
+    layer: BranchLayerKey,
+}
+
+/// The branch layer's own state, with the identity of its ahead chain when
+/// populated: the count and newest commit sha move whenever the range the
+/// scan reads could.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BranchLayerKey {
+    Clean,
+    ScanFailed,
+    Populated { commit_count: u32, newest: Option<String> },
+}
+
+impl BranchScanKey {
+    fn of(snapshot: &forge_workspace::work::WorkSnapshot, base_ref: Option<&str>) -> Self {
+        let layer = match &snapshot.diff.branch_ahead {
+            LayerState::Clean => BranchLayerKey::Clean,
+            LayerState::ScanFailed => BranchLayerKey::ScanFailed,
+            LayerState::Populated(ahead) => BranchLayerKey::Populated {
+                commit_count: ahead.commit_count,
+                newest: ahead.commits.first().map(|commit| commit.sha.clone()),
+            },
+        };
+        Self {
+            cwd: snapshot.cwd.clone(),
+            branch: snapshot.diff.branch.clone(),
+            base_ref: base_ref.map(str::to_owned),
+            default_branch: snapshot.diff.default_branch.clone(),
+            layer,
+        }
+    }
+}
+
+impl Default for BranchScanCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BranchScanCache {
+    pub fn new() -> Self {
+        Self { entries: std::sync::Mutex::new(HashMap::new()) }
+    }
+
+    /// The cached branch-layer scan for `slot`, when `key` is the identity
+    /// the held scan was taken under.
+    fn cached(
+        &self,
+        slot: &SessionSlot,
+        key: &BranchScanKey,
+    ) -> Option<Arc<LayerState<Vec<FileContent>>>> {
+        let entries = self.entries();
+        entries.get(slot).filter(|entry| &entry.key == key).map(|entry| Arc::clone(&entry.layer))
+    }
+
+    /// Keep `layer` for `slot` under `key`, replacing the seat's previous
+    /// scan and evicting another seat's entry when the cache is full.
+    fn store(
+        &self,
+        slot: &SessionSlot,
+        key: BranchScanKey,
+        layer: Arc<LayerState<Vec<FileContent>>>,
+    ) {
+        let mut entries = self.entries();
+        if !entries.contains_key(slot)
+            && entries.len() >= BRANCH_SCAN_CACHE_SLOTS
+            && let Some(evicted) = entries.keys().next().cloned()
+        {
+            entries.remove(&evicted);
+        }
+        entries.insert(slot.clone(), BranchScanEntry { key, layer });
+    }
+
+    /// A panicking task must not take the cache with it: the map holds no
+    /// invariant a panic can break.
+    fn entries(&self) -> std::sync::MutexGuard<'_, HashMap<SessionSlot, BranchScanEntry>> {
+        self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 /// One session's record, from the reads a session-scoped view makes.
 async fn session(
     state: &TransportState,
@@ -4165,7 +4283,8 @@ async fn session(
     // default branch to place against a populated branch layer - because an
     // ordinary record read draws no diff and ships no hunks. The review read
     // scans both layers; an ordinary read scans the branch layer alone and
-    // never the worktree.
+    // never the worktree, reusing the seat's held scan while the branch
+    // identity holds (see [`BranchScanCache`]).
     let base = match &refresh {
         // The drawn diff reads the ref the refresh left: the gate's pinned
         // scan, or the local re-read at the same sha; only a refresh that
@@ -4193,12 +4312,21 @@ async fn session(
     );
     let at = std::time::Instant::now();
     let (diff, branch_scan) = if needs_content {
-        note_content_scan();
         if review {
+            note_content_scan();
             let diff = scan_content(&held.cwd, &held.diff, base, base_ref, base_error).await;
             (Some(diff), None)
         } else {
-            (None, Some(scan_branch(&held.cwd, &held.diff, base_ref).await))
+            let key = BranchScanKey::of(&held, base_ref);
+            let layer = if let Some(held_layer) = state.branch_scans.cached(slot, &key) {
+                held_layer
+            } else {
+                note_content_scan();
+                let scanned = Arc::new(scan_branch(&held.cwd, &held.diff, base_ref).await);
+                state.branch_scans.store(slot, key, Arc::clone(&scanned));
+                scanned
+            };
+            (None, Some(layer))
         }
     } else {
         (None, None)
@@ -4208,7 +4336,7 @@ async fn session(
             LayerState::Populated(files) => Some(files.as_slice()),
             LayerState::Clean | LayerState::ScanFailed => None,
         },
-        (None, Some(layer)) => match layer {
+        (None, Some(layer)) => match layer.as_ref() {
             LayerState::Populated(files) => Some(files.as_slice()),
             LayerState::Clean | LayerState::ScanFailed => None,
         },
@@ -7509,6 +7637,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         // The transport does not read a transcript, so the seat's
@@ -7568,6 +7697,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let read = board(&state, "TestOrg", "proj");
@@ -7616,6 +7746,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let readable = board(&readable_state, "TestOrg", "proj");
@@ -7678,6 +7809,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let read = home(&state, &state.surface).await;
@@ -7776,6 +7908,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let readable = home(&readable_state, &readable_state.surface).await;
@@ -8061,6 +8194,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let empty = encode_subject(&state, &Subject::Home).await.expect("encode");
@@ -8105,6 +8239,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -8144,6 +8279,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -8185,6 +8321,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -8362,6 +8499,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -8412,6 +8550,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let board = encode_subject(&state, &board_subject()).await.expect("encode");
@@ -8741,6 +8880,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let board = encode_subject(&state, &board_subject()).await.expect("encode");
@@ -8771,6 +8911,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -8829,6 +8970,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -8874,6 +9016,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -8925,6 +9068,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -8980,6 +9124,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         fleet
@@ -9049,6 +9194,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -9090,6 +9236,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -9127,6 +9274,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let subject = Subject::Session(seat);
@@ -9557,6 +9705,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         for layer in [
@@ -9609,6 +9758,129 @@ provider = "anthropic"
         }
     }
 
+    /// One review thread on `branch.txt`'s first line, anchored against `main`.
+    fn branch_thread() -> forge_primitives::review::ReviewThread {
+        forge_primitives::review::ReviewThread {
+            id: "placed".to_owned(),
+            anchor: forge_primitives::review::ReviewAnchor {
+                path: "branch.txt".to_owned(),
+                side: forge_primitives::review::ReviewSide::New,
+                line: 1,
+                content_hash: forge_workspace::env::git_diff::resolver::anchor_hash(
+                    "committed on the branch",
+                ),
+                context: Vec::new(),
+                base_ref: "main".to_owned(),
+            },
+            comments: Vec::new(),
+            status: forge_primitives::review::ReviewStatus::Open,
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+            updated_at: "2026-01-01T00:00:00Z".to_owned(),
+            commit: None,
+        }
+    }
+
+    /// Re-scan `repo` into `surface`'s stored seat snapshot, as the watch's
+    /// pass does when the tree or the branch moves.
+    async fn store_repo_scan(
+        surface: &crate::surface::ViewSurface,
+        seat: &SessionSlot,
+        repo: &Path,
+    ) {
+        let diff =
+            forge_workspace::env::git_diff::scan(repo, &std::collections::HashMap::new(), None)
+                .await;
+        surface.store_work_snapshot(
+            seat,
+            forge_workspace::work::WorkSnapshot {
+                diff,
+                cwd: repo.to_owned(),
+                read_at: std::time::Instant::now(),
+                base: None,
+                base_at: None,
+                base_error: None,
+            },
+        );
+    }
+
+    /// **An ordinary read reuses its branch-layer scan while the branch
+    /// identity holds.** A worktree-only move patches the seat up to once a
+    /// second, and the branch-ahead content cannot change on it; the cached
+    /// scan answers again without another content scan. A new commit moves
+    /// the branch identity and scans afresh.
+    #[tokio::test]
+    async fn an_ordinary_read_reuses_the_branch_scan_until_the_branch_identity_changes() {
+        let root = fixture_dir();
+        let state = fixture_state_seeded(root.path(), |fleet| {
+            assert!(
+                fleet.workspace().upsert_review_thread("proj", "worktree-pr", branch_thread()),
+                "the thread stores",
+            );
+        })
+        .await;
+        let seat = fixture_seat();
+        let repo = root.path().join("diff-repo");
+
+        reset_content_scans();
+        let first = encode_subject(&state, &Subject::Session(seat.clone()))
+            .await
+            .expect("the seat encodes");
+        assert_eq!(content_scans(), 1, "the first ordinary read scans the branch layer once");
+        let placed = first["reviews"]["threads"]["value"][0]["resolution"].clone();
+        assert_eq!(
+            placed,
+            serde_json::json!({"state": "placed", "line": 1, "moved_from": null}),
+            "the branch thread is placed: {first}",
+        );
+
+        // A worktree-only move: the branch commits hold.
+        std::fs::write(repo.join("kept.txt"), "one\ntwo\nthree\nfour\n").expect("write kept.txt");
+        store_repo_scan(&state.surface, &seat, &repo).await;
+        let again = encode_subject(&state, &Subject::Session(seat.clone()))
+            .await
+            .expect("the seat re-encodes");
+        assert_eq!(content_scans(), 1, "a worktree-only move reuses the cached branch scan");
+        assert_eq!(
+            again["reviews"]["threads"]["value"][0]["resolution"], placed,
+            "the cached branch layer places the thread the same way: {again}",
+        );
+
+        // A new commit on the branch moves the branch identity.
+        git_in(&repo, &["add", "-A"]);
+        git_in(&repo, &["commit", "-qm", "second"]);
+        store_repo_scan(&state.surface, &seat, &repo).await;
+        let _ = encode_subject(&state, &Subject::Session(seat))
+            .await
+            .expect("the seat encodes after the commit");
+        assert_eq!(content_scans(), 2, "a new branch commit re-scans the branch layer");
+    }
+
+    /// **A review read scans both layers fresh every encode.** The cache an
+    /// ordinary read keeps does not answer a review read, whose `diff`
+    /// carries the hunks at this instant.
+    #[tokio::test]
+    async fn a_review_read_rescans_the_content_every_time() {
+        let root = fixture_dir();
+        let state = fixture_state_seeded(root.path(), |fleet| {
+            assert!(
+                fleet.workspace().upsert_review_thread("proj", "worktree-pr", branch_thread()),
+                "the thread stores",
+            );
+        })
+        .await;
+        let seat = fixture_seat();
+
+        reset_content_scans();
+        let _ = encode_subject_timed(&state, &Subject::Session(seat.clone()), true)
+            .await
+            .expect("the review read encodes");
+        assert_eq!(content_scans(), 1, "the first review read scans both layers once");
+        let _ = encode_subject_timed(&state, &Subject::Session(seat), true)
+            .await
+            .expect("the review read encodes again");
+        assert_eq!(content_scans(), 2, "a second review read scans both layers again");
+    }
+
     /// The review read carries the changed files' hunks, bounded and flagged:
     /// a review surface has no other read of them.
     ///
@@ -9650,6 +9922,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -9781,6 +10054,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -9952,6 +10226,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let encoded = encode_subject(&state, &Subject::Session(seat)).await.expect("encode");
@@ -10048,6 +10323,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         encode_subject(&state, &Subject::Session(seat.clone())).await.expect("encode")
@@ -10494,6 +10770,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -10544,6 +10821,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -10653,6 +10931,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -10690,6 +10969,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let huge = "x".repeat(100_000);
@@ -10993,6 +11273,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -11044,6 +11325,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -11207,6 +11489,7 @@ mode = \"toggle\"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -11242,6 +11525,7 @@ mode = \"toggle\"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let seat = fixture_seat();
@@ -11325,6 +11609,7 @@ mode = \"toggle\"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -11354,6 +11639,7 @@ mode = \"toggle\"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -11385,6 +11671,7 @@ mode = \"toggle\"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -11472,6 +11759,7 @@ mode = \"toggle\"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -11543,6 +11831,7 @@ mode = \"toggle\"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -11624,6 +11913,7 @@ mode = \"toggle\"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         }
     }
@@ -11888,6 +12178,7 @@ mode = \"toggle\"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         state.conversations.insert(&seat, Conversation::new(vec![opens_turn_at(1)], 0, 0));
@@ -11924,6 +12215,7 @@ mode = \"toggle\"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         state.conversations.insert(&seat, Conversation::new(vec![opens_turn_at(1)], 0, 0));

@@ -8917,6 +8917,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         }
     }
@@ -9337,6 +9338,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
@@ -13391,6 +13393,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
@@ -13491,6 +13494,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -13529,6 +13533,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let seat = forge_primitives::SessionSlot::orchestrator("TestOrg", "proj");
@@ -13576,6 +13581,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -14285,6 +14291,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
@@ -14680,6 +14687,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
@@ -14762,6 +14770,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
@@ -14837,6 +14846,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
@@ -14930,6 +14940,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
@@ -15085,6 +15096,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let cwd = state.surface.roster().cwd_for(&seat).expect("the seat's own directory");
@@ -15254,6 +15266,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
@@ -23293,6 +23306,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         });
         state.conversations.insert(

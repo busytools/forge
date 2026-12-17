@@ -655,6 +655,9 @@ pub struct TransportState {
     /// The repair-read cache: one seat's last whole transcript read, held so a
     /// catch-up burst of seat-range asks shares one parse.
     pub conversation_reads: Arc<conversation::ConversationReadCache>,
+    /// The branch-layer content scans each seat last took, held so an
+    /// ordinary seat read reuses its scan while the branch identity holds.
+    pub branch_scans: Arc<wire::BranchScanCache>,
     /// The shared-file inbox: an upload's registry and its partial files.
     /// **Every operation on it is blocking I/O**, so a caller runs each on a
     /// blocking thread rather than on the connection's loop. Process-wide
@@ -716,6 +719,7 @@ impl TransportState {
             live: Mutex::new(Live::new()),
             settings,
             browser_host: workspace.browser_host(),
+            branch_scans: Arc::new(wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         // **The inbox's only cleaner.** A dropped upload's partials are
