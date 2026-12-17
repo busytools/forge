@@ -9934,7 +9934,14 @@ describe('the seat sequence', () => {
     page.stop();
   });
 
-  it('a refusal with a stale echoed epoch is spent', () => {
+  /**
+   * **A range ask from before the anchor is spent.** The anchor reset the run
+   * and cleared its range-ask entries, so the refusal answering the pre-anchor
+   * ask is ignored and buys no read. The echoed `epoch` is the anchor's own
+   * and the client never consults it: the spent judgment is the range-ask
+   * entry's generation.
+   */
+  it("a pre-anchor range ask's refusal is spent", () => {
     const connection = drivable();
     const page = watch(connection);
     page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 1 }));
@@ -9955,7 +9962,7 @@ describe('the seat sequence', () => {
       epoch: 'occ',
     };
     page.land(refusal);
-    expect(connection.refreshes, 'a refusal with a stale ask and epoch bought a read').toHaveLength(
+    expect(connection.refreshes, 'a pre-anchor range ask refusal bought a read').toHaveLength(
       refreshes,
     );
     page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
