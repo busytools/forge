@@ -2155,6 +2155,50 @@ describe('the diff the review read answers', () => {
     );
   });
 
+  it('never arms the review re-ask on an ordinary record whose stamp moved', async () => {
+    seat.rereads = [];
+    app = mount(Review, {
+      target: document.body,
+      props: { connection: connection(), slot: SLOT, dictation: true },
+    });
+    flushSync();
+    push({ wire: { ...record(IDLE), diff: null }, refused: null, review: false });
+    flushSync();
+    vi.useFakeTimers();
+    const first = { sha: 'aaaaaaa', subject: 'one' };
+
+    push({
+      wire: {
+        ...record(
+          IDLE,
+          [],
+          [],
+          null,
+          [first, { sha: 'bbbbbbb', subject: 'two' }],
+          2,
+          { state: 'current' },
+          'develop',
+          { state: 'behind', behind: 1 },
+        ),
+        diff: null,
+        work: { branch: 'other', dirt: 'clean' },
+      },
+      refused: null,
+      review: false,
+    });
+    flushSync();
+    vi.advanceTimersByTime(10_001);
+    flushSync();
+    expect(seat.rereads, 'an ordinary record whose stamp moved asked a review read').toEqual([]);
+
+    vi.useRealTimers();
+    push({ wire: record(IDLE), refused: null, review: true });
+    flushSync();
+    await settle(() => document.querySelector('.rv-body') !== null);
+    expect(document.querySelector('.pending'), 'the review answer landed the canvas').toBeNull();
+    expect(document.querySelector('.rv-body'), 'a record carrying a diff drew it').not.toBeNull();
+  });
+
   it('asks nothing while the page is hidden, and holds an owed ask for the return', async () => {
     await draw([], [], true, DIFF, [{ sha: 'aaaaaaa', subject: 'one' }], 1, { state: 'current' });
     vi.useFakeTimers();
