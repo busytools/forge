@@ -6412,6 +6412,83 @@ describe('the remembered row heights and the composer reserve', () => {
     );
   });
 
+  it('keeps a measured head part height and arms no seed after a reset over a split turn', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    const first = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    app = first;
+    flushSync();
+    server.page([splitTurn('t-big', 130)], ORCHESTRATOR);
+    await settle();
+    const parts = [...document.querySelectorAll('.conv [data-t="t-big"]')];
+    expect(parts.length, 'precondition: the turn is taken apart').toBe(6);
+    const head = parts[0];
+    // Only the head part reports; the tail parts never measured.
+    resized(211, (node) => node.getAttribute('data-t') !== 't-big' || node !== head);
+    await settle();
+    const seat = subjectKey({ session: ORCHESTRATOR });
+    const remembered = rowHeightsFor(server.connection, seat);
+    expect(remembered.get('t-big'), 'precondition: the head part measured under the turn key').toBe(
+      211,
+    );
+    expect([...remembered.keys()], 'precondition: no tail part measured').toEqual(['t-big']);
+
+    // Leaving and returning mounts a fresh column, whose seat tracking starts
+    // empty while the seat's remembered heights survive: the turn is fresh to
+    // the new column as parts, not a whole row crossing.
+    await unmount(first);
+    app = null;
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
+    await settle();
+    await settle();
+
+    expect(
+      remembered.get('t-big'),
+      'the head height is kept, not deleted as a whole turn total',
+    ).toBe(211);
+    expect(reserved(), 'no crossing seed stretches the parts').toEqual([0, 0, 0, 0, 0, 0]);
+    expect(caches.length, 'the remount recorded its seed').toBeGreaterThanOrEqual(1);
+    expect(
+      caches[0]?.sizes,
+      'the head seeds from its own height and the tails stay unmeasured',
+    ).toEqual([211, -1, -1, -1, -1, -1]);
+
+    // A replacement empties the record on the same seat - resetting the
+    // column's split history without clearing the remembered heights - and the
+    // same split turn lands again: still no crossing, still the head's own
+    // height alone.
+    server.replaced();
+    await settle();
+    expect(
+      document.querySelectorAll('.conv [data-t]').length,
+      'precondition: the replacement emptied the list',
+    ).toBe(0);
+    clear();
+    server.page([splitTurn('t-big', 130)], ORCHESTRATOR);
+    await settle();
+    await settle();
+
+    expect(remembered.get('t-big'), 'the head height is kept through the empty reload too').toBe(
+      211,
+    );
+    expect(reserved(), 'no crossing seed stretches the reloaded parts').toEqual([0, 0, 0, 0, 0, 0]);
+    expect(caches[0]?.sizes, 'the reloaded head seeds from its own height alone').toEqual([
+      211, -1, -1, -1, -1, -1,
+    ]);
+  });
+
   it('keeps a parked reader on their place through a switch and back', async () => {
     const server = stub();
     clear();

@@ -427,10 +427,12 @@
     split: Set<string>;
     /**
      * The turns that were whole rows at the seat's last pass. A turn that
-     * appears as parts is a crossing when it was whole here; a seat switch
-     * back to a turn already taken apart leaves the head part's (the first
+     * appears as parts is a crossing when it was whole here; a turn that was
+     * already parts at the last pass leaves the head part's (the first
      * slice, which keeps the turn's key) remembered height in `rowHeights`
-     * untouched.
+     * untouched and arms no seed - a remounted column or an emptied record
+     * forgetting the seat's split history does not turn the head part's
+     * height into a whole turn's total.
      */
     whole: Set<string>;
   }
@@ -465,6 +467,7 @@
     }
     const turns = Object.keys(slices);
     const fresh = turns.filter((turn) => !state.split.has(turn));
+    const wasWhole = state.whole;
     state.split = new Set(turns);
     state.whole = whole;
     if (fresh.length === 0) return;
@@ -475,17 +478,22 @@
     //
     // **A part-turn whose tail parts have remembered heights was already
     // split and measured**, so it is not a crossing: it keeps every height it
-    // has and arms no seed. One with a remembered entry under the turn's key
-    // and no tail part key is a crossing - even on a seat returned to after
-    // the turn split elsewhere - and that whole-row height is its total.
+    // has and arms no seed. **Only a turn that was whole at this seat's last
+    // pass is a crossing.** A turn that was already parts there keeps any
+    // entry under the turn's key - it is the head part's height, the head
+    // keeping the turn's key - untouched, and arms no seed. Where the turn
+    // really was whole, the remembered whole-row height is its total, dropped
+    // here so it cannot seed the head part as if it were the whole; a whole
+    // turn with no remembered entry falls back to the turn's own foot height
+    // in `rowSizes`.
     const heights = untrack(() => rowHeights);
     const crossings: Array<[string, number]> = [];
     for (const turn of fresh) {
       const slice = slices[turn] ?? [];
       const measuredTail = slice.some((row) => row.key !== turn && heights.has(row.key));
       if (measuredTail) continue;
+      if (!wasWhole.has(turn)) continue;
       const remembered = heights.get(turn);
-      if (!state.whole.has(turn) && remembered === undefined) continue;
       const total = remembered ?? untrack(() => rowSizes).sizeOf(turn);
       if (remembered !== undefined) heights.delete(turn);
       if (total !== undefined) crossings.push([turn, total]);
