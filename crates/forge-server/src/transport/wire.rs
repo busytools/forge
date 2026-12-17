@@ -894,10 +894,10 @@ fn excerpt_around(anchor: &ReviewAnchor, files: &[FileContent], line: u32) -> Op
 
 /// Every thread with its landing against the scanned branch-layer `files` -
 /// the review read ships that content as `diff`, while an ordinary read scans
-/// only the branch layer to place branch threads and drops the hunks from
-/// `diff` - and the hunk excerpt around a placed line. `branch_files` is
-/// `None` on a read that skipped the scan or found no populated branch layer,
-/// which leaves every thread unplaced and excerptless.
+/// only the branch layer to place branch threads and build their excerpts,
+/// and drops the hunks from `diff` - and the hunk excerpt around a placed
+/// line. `branch_files` is `None` on a read that skipped the scan or found no
+/// populated branch layer, which leaves every thread unplaced and excerptless.
 ///
 /// **Only a thread numbered against this diff's own base is placed.** A
 /// whole-diff anchor records the base it was written against, and a
