@@ -3200,6 +3200,71 @@ describe('the record a page holds over an update stream', () => {
   });
 
   /**
+   * **A replacement read sent before a numbered seal cannot join the new run.**
+   * `spawning` asks one read with no occupant yet; a numbered `connected` then
+   * restarts the run under a new generation. The in-flight read's answer is
+   * pre-reset and dropped, so the read for the new occupant must go out rather
+   * than leaving the seat stale on the previous record.
+   */
+  it('re-asks for a replacement whose read predates a numbered seal', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'A' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.header.session_id, 'precondition: record A landed').toBe('A');
+    const asked = page.reads();
+
+    page.land(
+      updateOf({
+        spawning: {
+          key: ORCHESTRATOR,
+          project_name: 'proj',
+          cwd: '/tmp',
+          display_name: 'orchestrator',
+        },
+      }),
+    );
+    expect(page.reads(), 'precondition: spawning asked one read').toBe(asked + 1);
+
+    // The numbered seal restarts the run before that read's answer lands.
+    page.land(frameOf(occupant('B'), 2));
+
+    // The old read's answer is pre-reset: dropped, and the read for B goes out.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'dropped' } },
+        { epoch: 'B', seq: 1 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the pre-reset answer was adopted').toBe('A');
+    expect(connection.refreshes, 'the numbered seal did not ask for B').toHaveLength(asked + 2);
+
+    // B's own answer lands and the new run's first frame draws on it.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'B' } },
+        { epoch: 'B', seq: 1 },
+      ),
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('b first', 'b1') } }, 1));
+    paint();
+    expect(page.read().wire?.header.session_id, 'B record did not land').toBe('B');
+    expect(page.read().wire?.work.branch, 'B record did not land').toBe('B');
+    expect(spoken(page), 'the frozen frame did not draw onto B').toEqual(['b first']);
+    expect(page.reads(), 'one read per replacement and no more').toBe(asked + 2);
+    page.stop();
+  });
+
+  /**
    * **A burst naming a different occupant asks anew.** The join is for one
    * replacement, not for any frame that follows one: the answer in flight was
    * encoded for the occupant that left.

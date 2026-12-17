@@ -214,6 +214,14 @@ interface Seat {
    */
   replaceFor: string | null | undefined;
   /**
+   * The generation the replacement read in flight was sent under.
+   *
+   * A numbered seal bumps the generation before its burst's second frame joins
+   * the read: an ask sent before the seal cannot answer for the new run, so it
+   * is never joined and the new occupant's read is asked once its answer lands.
+   */
+  askingGeneration: number | null;
+  /**
    * Whether an ask of ours is in flight.
    *
    * **A wanted record is recorded at the moment it is wanted.** A read is the
@@ -848,6 +856,7 @@ function createSeat(
     readReview: false,
     wanted: null,
     replaceFor: undefined,
+    askingGeneration: null,
     asking: false,
     epoch: null,
     lastSeq: 0,
@@ -1330,6 +1339,7 @@ function createSeat(
     // **What the ask is for**, so a burst of frames naming the same
     // replacement joins it rather than buying a second encode.
     seat.replaceFor = options?.replace;
+    seat.askingGeneration = seat.generation;
     // **A one-shot scope, not the seat's.** A notice-driven read needs the
     // record and not a base refresh; the held intent is left as it is.
     const scope = options?.review ?? seat.review;
@@ -1444,6 +1454,8 @@ function createSeat(
     // The read gates on the same answer, so this is the only mirror of it.
     seat.asking = connection.holds(subject);
     seat.askingReview = seat.review;
+    seat.replaceFor = undefined;
+    seat.askingGeneration = seat.asking ? seat.generation : null;
     watchStore();
   }
 
@@ -1757,9 +1769,12 @@ function createSeat(
         // names no occupant and joins any replacement read in flight, so a
         // `spawning` then `connected` pair is one read; a frame naming an
         // occupant joins the read asked for that same one, and a different
-        // occupant asks anew.
+        // occupant asks anew. **Only a read sent in the current generation
+        // joins**: a numbered seal has reset the run past an in-flight read,
+        // whose answer is pre-reset, so the new occupant owes its own read.
         const joined =
           seat.asking &&
+          seat.askingGeneration === seat.generation &&
           seat.replaceFor !== undefined &&
           (seat.replaceFor === null || seat.replaceFor === occupant);
         if (!joined) reread({ replace: occupant });
