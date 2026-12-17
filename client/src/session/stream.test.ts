@@ -988,16 +988,16 @@ describe('the stream gate', () => {
     expect(asked, 'the stale answer rewound the count').toEqual([]);
   });
 
-  it('a snapshot answer behind an anchor floor is not adopted without an ask mark', () => {
+  it('a snapshot answer naming no tracked ask mark is ignored on an anchored seat', () => {
     const { gate, asked } = aGate();
     gate.inbound(snap('occ', 1));
     gate.inbound(update(1));
     gate.inbound(anchors('occ', 10));
-    // An answer encoded before the anchor carries no ask mark from this gate:
-    // the shell sent the ask, not this gate.
+    // No mark exists for the answer's ask id, so it cannot judge this run:
+    // the anchored count stays where the anchor put it.
     gate.inbound(snap('occ', 3));
     expect(gate.inbound(update(10)), 'the anchored number still passes').toHaveLength(1);
-    expect(asked, 'the stale answer rewound the count').toEqual([]);
+    expect(asked, 'the untracked answer rewound the count').toEqual([]);
   });
 
   it('an anchor for an unfollowed seat leaves it unsequenced', () => {
@@ -1082,12 +1082,12 @@ describe('the stream gate', () => {
     expect(epochs, 'the null-epoch snapshot reverted the epoch').toEqual(['occ']);
   });
 
-  it('a null-epoch snapshot at or above a named anchor floor is dropped', () => {
+  it('a null-epoch snapshot naming no tracked ask mark above the anchor is ignored', () => {
     const { gate, asked, epochs } = aGate();
     gate.inbound(snap('occ', 1));
     gate.inbound(update(1));
     gate.inbound(anchors('occ', 6));
-    expect(gate.inbound(snap(null, 8)), 'the stale snapshot passes through').toHaveLength(1);
+    expect(gate.inbound(snap(null, 8)), 'the untracked snapshot passes through').toHaveLength(1);
     expect(gate.inbound(update(8)), 'the anchor count is kept').toHaveLength(0);
     expect(asked, 'the hole above the anchor is asked under the anchor epoch').toEqual([
       { from: 6, to: 7 },
@@ -1095,13 +1095,13 @@ describe('the stream gate', () => {
     expect(epochs, 'the anchor epoch is kept').toEqual(['occ']);
   });
 
-  it('a null-epoch snapshot behind a null anchor floor is dropped', () => {
+  it('a null-epoch snapshot naming no tracked ask mark below the anchor is ignored', () => {
     const { gate, asked, epochs } = aGate();
     gate.inbound(anchors(null, 5));
-    expect(gate.inbound(snap(null, 2)), 'the below-floor snapshot passes through').toHaveLength(1);
+    expect(gate.inbound(snap(null, 2)), 'the untracked snapshot passes through').toHaveLength(1);
     expect(gate.inbound(update(5)), 'the anchor kept its count').toHaveLength(1);
     expect(gate.inbound(update(7)), 'a hole above the anchor is held').toHaveLength(0);
-    expect(asked, 'the below-floor snapshot opened a phantom ask').toEqual([{ from: 6, to: 6 }]);
+    expect(asked, 'the untracked snapshot opened a phantom ask').toEqual([{ from: 6, to: 6 }]);
     expect(epochs, 'the ask carries the null epoch').toEqual([null]);
   });
 });
