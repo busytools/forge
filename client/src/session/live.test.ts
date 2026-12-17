@@ -5686,6 +5686,89 @@ describe('the review read', () => {
   });
 
   /**
+   * **A later review answer's diff replaces the one held.** The fold keeps
+   * the held diff only for an answer that carries none; a review-scoped
+   * answer carrying a changed diff and base replaces both.
+   */
+  it('replaces the held diff with a later review-scoped answer', () => {
+    const connection = drivable();
+    const view = watchSession(connection, ORCHESTRATOR, true, { review: true });
+    const stop = view.subscribe(() => {});
+    connection.land(snapshotOf(ORCHESTRATOR, { diff: reviewDiff }, { epoch: 'e1', seq: 1 }));
+    expect(get(view).wire?.diff?.base, 'precondition: the first diff is held').toEqual({
+      state: 'local',
+    });
+
+    const next = {
+      worktree: 'clean',
+      branch_ahead: { populated: [] },
+      base: 'unverified',
+      base_error: 'fetch failed',
+      truncated: true,
+    };
+    rereadSeat(connection, ORCHESTRATOR, { review: true });
+    connection.land(snapshotOf(ORCHESTRATOR, { diff: next }, { epoch: 'e1', seq: 2 }));
+
+    expect(get(view).wire?.diff?.base, 'the later review answer did not replace the base').toEqual({
+      state: 'unverified',
+    });
+    expect(get(view).wire?.diff?.baseError, 'nor its base error').toBe('fetch failed');
+    expect(get(view).wire?.diff?.truncated, 'nor the diff beside it').toBe(true);
+    stop();
+  });
+
+  /**
+   * **An outrun review answer's diff replaces the held one too.** The absorb
+   * takes the answer's diff over the held diff, so a changed diff lands rather
+   * than the hold winning.
+   */
+  it('replaces the held diff when an outrun review answer carries a changed one', () => {
+    const connection = drivable();
+    const view = watchSession(connection, ORCHESTRATOR, true, { review: true });
+    const stop = view.subscribe(() => {});
+    connection.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, diff: reviewDiff },
+        { epoch: 'one', seq: 1 },
+      ),
+    );
+    expect(get(view).wire?.diff?.base, 'precondition: the first diff is held').toEqual({
+      state: 'local',
+    });
+    connection.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('hello') } }, 1));
+    paint();
+
+    rereadSeat(connection, ORCHESTRATOR, { review: true });
+    connection.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('more', 'u2') } }, 2));
+    paint();
+    const next = {
+      worktree: 'clean',
+      branch_ahead: { populated: [] },
+      base: 'unverified',
+      base_error: 'fetch failed',
+      truncated: true,
+    };
+    connection.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, diff: next },
+        { epoch: 'one', seq: 1 },
+      ),
+    );
+    paint();
+
+    expect(get(view).wire?.diff?.base, 'the outrun review answer did not replace the base').toEqual(
+      {
+        state: 'unverified',
+      },
+    );
+    expect(get(view).wire?.diff?.baseError, 'nor its base error').toBe('fetch failed');
+    expect(get(view).wire?.diff?.truncated, 'nor the diff beside it').toBe(true);
+    stop();
+  });
+
+  /**
    * **Letting the seat go crosses the transport, and it is not a read.** Left
    * unsaid, the transport's held scope would keep re-asking the review read
    * on every reconnect for a seat nobody is reviewing.
