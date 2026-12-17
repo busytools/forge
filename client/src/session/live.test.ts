@@ -4829,6 +4829,60 @@ describe('the read, and the answer a frame has outrun', () => {
   });
 
   /**
+   * **A blank seat's outrun answer at the boundary still recovers its one
+   * uncovered frame.** When the answer's encode point equals the highest
+   * number seen (`reach.seq === seat.seen`), the answer covers the numbers
+   * below it and asks back that single frame.
+   */
+  it('asks back the frame at a blank seat outrun answer boundary', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    // A numbered seal resets the run before the open's answer.
+    page.land(frameOf(occupant('B'), 2));
+    // The open's answer is pre-reset; the replacement read for B goes out.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'pre' } },
+        { epoch: 'old', seq: 1 },
+      ),
+    );
+    expect(connection.refreshes, 'precondition: the replacement read went out').toHaveLength(1);
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('two', 'u2') } }, 2));
+    expect(page.read().wire, 'precondition: no record had landed').toBeNull();
+
+    // The replacement answer's encode point equals the highest number seen:
+    // it covers number 1 and the frame at 2 is owed back.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        {
+          conversation: {
+            turns: [{ key: 'a', messages: [spoke('one', 'u1')] }],
+            compaction_count: 0,
+          },
+          work: { branch: 'B' },
+        },
+        { epoch: 'B', seq: 2 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.header.session_id, 'the boundary answer was not adopted').toBe('B');
+    expect(connection.ranges, 'the frame at the boundary was not asked back').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'B', from: 2, to: 2 },
+    ]);
+    page.land(
+      repairOf(ORCHESTRATOR, [
+        { seq: 2, update: { chat_appended: { key: ORCHESTRATOR, msg: spoke('two', 'u2') } } },
+      ]),
+    );
+    paint();
+    expect(spoken(page), 'the repaired boundary frame did not draw').toEqual(['one', 'two']);
+    page.stop();
+  });
+
+  /**
    * **A read wanted while an outrun answer was in flight is still served.**
    * The drop spends the ask, but a want latched behind it would be unserved
    * with no ask outstanding - the two-sources answer a review page's own read
@@ -7175,6 +7229,86 @@ describe('the seat sequence', () => {
   });
 
   /**
+   * **A numbered seal and a seat anchor both anchor a refused seat.** Each
+   * runs the shared run reset anchored: the successor after it draws and a
+   * later jump opens a range ask instead of the seat staying unanchored.
+   */
+  it('clears unanchored on a numbered seal or a seat anchor', () => {
+    const cases = [
+      {
+        name: 'numbered seal',
+        event: (page: Watching): void => page.land(frameOf(occupant('A'), 5)),
+        successor: 1,
+        row: 'first',
+        uuid: 's1',
+        jump: 3,
+      },
+      {
+        name: 'seat anchor',
+        event: (page: Watching): void =>
+          page.land({
+            kind: 'seat_anchors',
+            seats: [{ slot: ORCHESTRATOR, session_id: 'A', seq: 5 }],
+          }),
+        successor: 5,
+        row: 'five',
+        uuid: 'u5',
+        jump: 7,
+      },
+    ] as const;
+    for (const entry of cases) {
+      const connection = drivable();
+      const page = watch(connection);
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'A' } },
+          { epoch: 'A', seq: 1 },
+        ),
+      );
+      page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+      page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+      page.land(rangeRefusal());
+      // Frozen while unanchored: the frame opens no ask.
+      const ranges = connection.ranges.length;
+      page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('four', 'u4') } }, 4));
+      expect(connection.ranges, `${entry.name}: an unanchored frame opened an ask`).toHaveLength(
+        ranges,
+      );
+
+      entry.event(page);
+      page.land(
+        frameOf(
+          { chat_appended: { key: ORCHESTRATOR, msg: spoke(entry.row, entry.uuid) } },
+          entry.successor,
+        ),
+      );
+      paint();
+      expect(spoken(page), `${entry.name}: the anchored successor did not draw`).toContain(
+        entry.row,
+      );
+      expect(connection.ranges, `${entry.name}: the successor opened an ask`).toHaveLength(ranges);
+
+      page.land(
+        frameOf(
+          { chat_appended: { key: ORCHESTRATOR, msg: spoke('jump', entry.uuid + 'j') } },
+          entry.jump,
+        ),
+      );
+      expect(connection.ranges, `${entry.name}: the anchored seat opened no hole ask`).toEqual([
+        ...connection.ranges.slice(0, ranges),
+        {
+          slot: ORCHESTRATOR,
+          epoch: 'A',
+          from: entry.successor + 1,
+          to: entry.jump - 1,
+        },
+      ]);
+      page.stop();
+    }
+  });
+
+  /**
    * **A refused seat hidden when the refusal lands waits for its deferred
    * read, and stays unanchored until that answer anchors it.** A frame that
    * arrives while it is hidden draws onto no old record.
@@ -7316,32 +7450,36 @@ describe('the seat sequence', () => {
   /**
    * **A fresh answer clears a deferred hidden refusal read.** The answer
    * covers the seat while the page is hidden, so the return has nothing left
-   * to ask for.
+   * to ask for - for a replacement read and a catch-up hand-off alike.
    */
   it('a fresh answer clears a deferred hidden refusal read', () => {
-    const connection = drivable();
-    const page = watch(connection);
-    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 1 }));
-    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
-    const before = connection.refreshes.length;
-    hidePage();
-    page.land(rangeRefusal());
-    expect(connection.refreshes, 'a hidden page reread on an active refusal').toHaveLength(before);
-    page.land(
-      snapshotOf(
-        ORCHESTRATOR,
-        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'fresh' } },
-        { epoch: 'occ', seq: 1 },
-        { provenance: { kind: 'replacement', fresh: true } },
-      ),
-    );
-    delete (document as { hidden?: boolean }).hidden;
-    document.dispatchEvent(new Event('visibilitychange'));
-    expect(
-      connection.refreshes,
-      'the fresh answer did not clear the deferred refusal read',
-    ).toHaveLength(before);
-    page.stop();
+    for (const kind of ['replacement', 'catch_up'] as const) {
+      const connection = drivable();
+      const page = watch(connection);
+      page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 1 }));
+      page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+      const before = connection.refreshes.length;
+      hidePage();
+      page.land(rangeRefusal());
+      expect(connection.refreshes, 'a hidden page reread on an active refusal').toHaveLength(
+        before,
+      );
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'fresh' } },
+          { epoch: 'occ', seq: 1 },
+          { provenance: { kind, fresh: true } },
+        ),
+      );
+      delete (document as { hidden?: boolean }).hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(
+        connection.refreshes,
+        `${kind}: the fresh answer did not clear the deferred refusal read`,
+      ).toHaveLength(before);
+      page.stop();
+    }
   });
 
   /**
