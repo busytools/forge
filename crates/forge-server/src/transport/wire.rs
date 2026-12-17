@@ -837,16 +837,17 @@ pub enum FileContentWire {
 /// addresses unrelated code here.
 ///
 /// `resolution` is `None` when this read has no landing to report: a
-/// thread whose branch layer the scan could not read, or one
-/// numbered against another base.
+/// thread numbered against another base, a branch layer the scan did not
+/// populate, a document whose bytes are not text, or a whole-file read cut
+/// before the anchored line.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct ReviewedThreadWire {
     #[serde(flatten)]
     pub thread: ReviewThread,
     /// Where the anchor sits in the content this read scanned, or `None`
-    /// when the read has no lines to place against - a document whose bytes
-    /// are not text.
+    /// when this read has no landing to report (the cases the struct's own
+    /// note lists).
     pub resolution: Option<ThreadResolutionWire>,
     /// Up to five lines from the branch hunks around the placed line, the
     /// window the chat review excerpt draws; absent when this read placed
