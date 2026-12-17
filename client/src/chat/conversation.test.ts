@@ -2762,6 +2762,37 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
+   * **The left-occupant guard can only prove ids this page has held.** A page
+   * that went A -> C never saw the intermediate occupant B, so a stale shell
+   * answer naming B is indistinguishable from one naming a brand-new
+   * successor and is taken as the successor: the swap runs and its page is
+   * asked for, without folding the stale record. The heuristic bounds only
+   * what the page witnessed, by design.
+   */
+  it('takes a stale catch-up naming an occupant the page never held as the successor', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('t1', 'first words')], null));
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'occupant-C' } });
+    server.send(recordOf('occupant-C', [turn('t3', 'current words')], null));
+    const asked = server.more().length;
+
+    // B was the seat's intermediate occupant; this page only ever held A and C.
+    server.send(staleCatchUpOf('occupant-B', [turn('t2', 'stale words')], null, true));
+
+    expect(get(chat.value).sessionId, 'the unseen occupant is taken as the successor').toBe(
+      'occupant-B',
+    );
+    expect(server.more().length, 'the swap arms its page ask').toBe(asked + 1);
+    expect(server.more().at(-1)?.before, 'for the newest page').toBe(null);
+    expect(words(chat), 'the old conversation is gone').not.toContain('current words');
+    expect(words(chat), 'and the stale page is not folded').not.toContain('stale words');
+    expect(get(chat.value).loaded, 'and the conversation awaits its own answer').toBe(false);
+    stop();
+  });
+
+  /**
    * **A handoff record naming another occupant is still the swap**, with its
    * running state noted and its page asked for as before.
    */
