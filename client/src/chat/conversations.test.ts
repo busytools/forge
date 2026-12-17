@@ -59,6 +59,7 @@ function holdSeat(connection: Connection, key: string): ReturnType<typeof vi.fn>
         emptied: [],
         unturned: [],
         rows: [],
+        released: [],
       }),
       evictPendingFrames: () => [],
     } as never,

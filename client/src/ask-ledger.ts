@@ -19,6 +19,8 @@ import { subjectKey, type ServerMessage } from './protocol';
  * of shifting the pairing for every later ask. A superseded ask's tombstone
  * also carries the ask's direction and cursor, so its late answer is folded
  * by whichever listener is live when it lands; a forgotten one's is dropped.
+ * An occupant swap abandons every ask the seat had, tombstones included,
+ * clearing any recorded metadata so the old occupant's late answers drop.
  *
  * Keyed by the connection object because a dropped socket takes every ask
  * answer with it and a reconnect starts a ledger of its own. Retirement is
@@ -111,20 +113,16 @@ export function dropAsks(connection: object): void {
  * Stop waiting for every live ask a seat has outstanding, as a handled refusal
  * or a seat release does.
  *
- * Each ask keeps its queue position as a tombstone with `state` (forgotten by
- * default), so a later ask queues behind it and the old answers retire their
- * own tokens instead of pairing with the later ask's. An entry already
- * tombstoned keeps the disposition it had.
+ * Each live ask keeps its queue position as a forgotten tombstone, so a later
+ * ask queues behind it and the old answers retire their own tokens instead of
+ * pairing with the later ask's. An entry already tombstoned keeps the
+ * disposition it had.
  */
-export function forgetAsks(
-  connection: object,
-  seatKey: string,
-  state: 'forgotten' | 'superseded' = 'forgotten',
-): void {
+export function forgetAsks(connection: object, seatKey: string): void {
   const entries = PENDING.get(connection)?.get(seatKey);
   if (entries === undefined) return;
   for (const entry of entries) {
-    if (entry.state === 'live') entry.state = state;
+    if (entry.state === 'live') entry.state = 'forgotten';
   }
 }
 

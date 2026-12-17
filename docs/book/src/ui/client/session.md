@@ -512,8 +512,9 @@ restore's own older-page landing returning non-empty history with the cursor
 it asked from - marks the place given up and keeps it, so a later entry does
 not reopen the walk unless its window carries the row. An older page that
 comes back empty with no cursor is a failed read rather than an exhausted
-history: it does not mark the place given up, and the empty-page beat paces
-the retry. A place the conversation no longer holds - its row taken by a
+history: it does not mark the place given up, and the empty-page beat - a
+pacing delay after an empty page that doubles while empty answers repeat -
+paces the retry. A place the conversation no longer holds - its row taken by a
 compaction or a trim, with nothing left to load - goes to the latest rather
 than clamping to whatever row is left. A replacement that names the SAME
 claude session id is that conversation reloading, so the place survives it -

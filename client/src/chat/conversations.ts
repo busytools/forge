@@ -82,15 +82,15 @@ export interface Place {
   session: string | null;
   anchor: Anchor;
   /**
-   * Whether a restore exhausted reachable history without finding this place's
-   * row, so a later entry does not reopen the walk.
+   * Whether the restore gave this place up after its own older-page landing
+   * returned non-empty history at the cursor it asked from, so a later entry
+   * does not reopen the walk.
    *
-   * A row no transcript page can carry (a client-only notice line) or one a
-   * compaction removed can stay missing while older history remains loadable;
-   * a restore that runs out of reachable pages without the row marks the place
-   * given up instead of re-walking the same history on every entry. The place
-   * stays recorded so a held row can still restore it and clear the mark, and
-   * recording a new place clears it too.
+   * Reaching the end of history (a null cursor) is not a give-up: it lands the
+   * reader at the latest and forgets the place. A place marked given up stays
+   * recorded so a later entry whose held window carries the row can restore it
+   * and clear the mark; a same-id reload does not reopen it. Recording a new
+   * place clears the mark too.
    */
   givenUp: boolean;
 }
@@ -117,8 +117,8 @@ export class Places {
   }
 
   /**
-   * Record that a restore exhausted reachable history without this place's
-   * row, so a later entry does not re-arm the same walk.
+   * Record that a restore's own older landing repeated the cursor it asked
+   * from, so a later entry does not re-arm the same walk.
    */
   markGivenUp(seat: string): void {
     const held = this.#held.get(seat);
@@ -126,7 +126,7 @@ export class Places {
     this.#held.set(seat, { ...held, givenUp: true });
   }
 
-  /** Clear a give-up mark: a held row always wins over an exhausted walk. */
+  /** Clear a give-up mark when a held window carries the row it was waiting for. */
   rearm(seat: string): void {
     const held = this.#held.get(seat);
     if (held === undefined || !held.givenUp) return;

@@ -5306,4 +5306,121 @@ describe('the held conversation working set', () => {
       for (let i = 0; i < seats.length; i += 1) places.forget(heldKey(i));
     }
   });
+
+  it('does not reopen a given-up place on a same-id reload', async () => {
+    const server = stub();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    places.forget(key);
+    server.seed(ORCHESTRATOR, {
+      slot: ORCHESTRATOR,
+      header: { session_id: 's-1' },
+      conversation: {
+        turns: [
+          { key: 't-1a', messages: [saidWord('seed-1a')] },
+          { key: 't-1b', messages: [saidWord('seed-1b')] },
+        ],
+        cursor: null,
+      },
+    });
+
+    clear();
+    setMeasured(600, 300);
+    draw({}, server);
+    flushSync();
+    await painted();
+    expect(drawn(), 'precondition: the seeded conversation drew').toContain('seed-1a');
+    places.keep(key, 's-1', { key: 't-old:u-old-row#0', into: 10 });
+    places.markGivenUp(key);
+    const asksBefore = server.asks.filter((ask) => ask.kind === 'more').length;
+
+    // A replacement naming the same session id reloads the conversation.
+    server.send({
+      kind: 'update',
+      update: { session_replaced: { key: ORCHESTRATOR, session_id: 's-1' } },
+    });
+    flushSync();
+    await painted();
+    server.send({
+      kind: 'page',
+      conversation: ORCHESTRATOR,
+      turns: [
+        { key: 't-1a', messages: [saidWord('seed-1a')] },
+        { key: 't-1b', messages: [saidWord('seed-1b')] },
+      ],
+      cursor: 'c0',
+    });
+    await painted();
+    await painted();
+    const asks = server.asks.filter((ask) => ask.kind === 'more').slice(asksBefore);
+    expect(
+      asks.some((ask) => (ask as { before?: string | null }).before === null),
+      'precondition: the reload asked its newest page',
+    ).toBe(true);
+    expect(
+      asks.filter((ask) => (ask as { before?: string | null }).before !== null),
+      'the given-up place does not reopen the older walk on reload',
+    ).toEqual([]);
+    expect(places.of(key)?.givenUp, 'the given-up place is kept across the reload').toBe(true);
+    places.forget(key);
+  });
+
+  it('cancels the failed-empty wake timer when a frame publishes during the wait', async () => {
+    vi.useFakeTimers();
+    const server = stub();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    places.forget(key);
+    try {
+      server.seed(ORCHESTRATOR, {
+        slot: ORCHESTRATOR,
+        header: { session_id: 's-1' },
+        conversation: {
+          turns: [
+            { key: 't-1a', messages: [saidWord('seed-1a')] },
+            { key: 't-1b', messages: [saidWord('seed-1b')] },
+          ],
+          cursor: 'c0',
+        },
+      });
+
+      clear();
+      setMeasured(600, 300);
+      places.keep(key, 's-1', { key: 't-old:u-old-row#0', into: 10 });
+      draw({}, server);
+      flushSync();
+      await painted();
+      await painted();
+      expect(
+        server.asks.filter((ask) => ask.kind === 'more').at(-1),
+        'precondition: the restore asks older from the seed cursor',
+      ).toMatchObject({ kind: 'more', conversation: ORCHESTRATOR, before: 'c0' });
+
+      server.send({ kind: 'page', conversation: ORCHESTRATOR, turns: [], cursor: null });
+      await painted();
+      await painted();
+      expect(places.of(key), 'the failed read keeps the place').toBeDefined();
+      const timersBeforeFrame = vi.getTimerCount();
+
+      // A frame publishes during the wait and re-runs the restore.
+      server.send({
+        kind: 'update',
+        update: { service_status: { severity: 'warning', message: 'during wait' } },
+      });
+      await painted();
+      expect(vi.getTimerCount(), 'the old wake timer was cancelled, not duplicated').toBe(
+        timersBeforeFrame,
+      );
+
+      const asksBeforeWake = server.asks.filter((ask) => ask.kind === 'more').length;
+      await vi.advanceTimersByTimeAsync(1_300);
+      flushSync();
+      expect(
+        server.asks.filter((ask) => ask.kind === 'more'),
+        'the budget give-up asks no retry',
+      ).toHaveLength(asksBeforeWake);
+      expect(places.of(key), 'the budget give-up keeps the place').toBeDefined();
+    } finally {
+      vi.useRealTimers();
+      places.forget(key);
+    }
+  });
 });

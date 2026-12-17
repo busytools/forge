@@ -134,27 +134,6 @@ describe('the per-connection ask ledger', () => {
     expect(retireFor(connection, page(OTHER))).toEqual({ token: other, state: 'live', meta: null });
   });
 
-  it('marks a seat superseded when a snapshot or catch-up supersedes its asks', () => {
-    const connection = {};
-    const first = noteAsk(connection, KEY);
-    const second = noteAsk(connection, KEY);
-
-    forgetAsks(connection, KEY, 'superseded');
-
-    expect(pendingAsksFor(connection, KEY)).toBe(2);
-    expect(liveAsksFor(connection, KEY)).toBe(0);
-    expect(retireFor(connection, page(SEAT))).toEqual({
-      token: first,
-      state: 'superseded',
-      meta: null,
-    });
-    expect(retireFor(connection, page(SEAT))).toEqual({
-      token: second,
-      state: 'superseded',
-      meta: null,
-    });
-  });
-
   it('leaves existing tombstones with their own disposition when forgetting the seat', () => {
     const connection = {};
     const first = noteAsk(connection, KEY);
@@ -162,7 +141,7 @@ describe('the per-connection ask ledger', () => {
     const third = noteAsk(connection, KEY);
 
     forgetAsk(connection, KEY, second);
-    forgetAsks(connection, KEY, 'forgotten');
+    forgetAsks(connection, KEY);
 
     expect(pendingAsksFor(connection, KEY)).toBe(3);
     expect(liveAsksFor(connection, KEY)).toBe(0);
@@ -213,7 +192,7 @@ describe('the per-connection ask ledger', () => {
   it('keeps a successor ask queued behind forgotten tombstones so it pairs with its own answer', () => {
     const connection = {};
     const old = noteAsk(connection, KEY);
-    forgetAsks(connection, KEY, 'forgotten');
+    forgetAsks(connection, KEY);
     const successor = noteAsk(connection, KEY);
 
     expect(pendingAsksFor(connection, KEY)).toBe(2);

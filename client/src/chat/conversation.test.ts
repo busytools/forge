@@ -5421,7 +5421,7 @@ describe('the conversation the chat draws', () => {
     expect(pendingAsksFor(server.connection, key), 'precondition: one ask is pending').toBe(1);
 
     // The seat's lifetime ends: its pending ask becomes a forgotten tombstone.
-    forgetAsks(server.connection, key, 'forgotten');
+    forgetAsks(server.connection, key);
     stopFirst();
     expect(liveAsksFor(server.connection, key), 'the released ask is no longer live').toBe(0);
     expect(pendingAsksFor(server.connection, key), 'the released ask keeps its queue place').toBe(
@@ -5483,23 +5483,18 @@ describe('the conversation the chat draws', () => {
   it('drops a superseded answer with no ledger metadata instead of guessing newest', () => {
     const server = fakeConnection();
     const key = subjectKey({ session: ORCHESTRATOR });
-    const first = new Chat(server.connection, ORCHESTRATOR);
-    const stopFirst = first.start();
-    server.send(record([turn('t1', 'one'), turn('t1b', 'and another')], 'c1'));
-    expect(first.older(), 'precondition: an older ask goes out').toBe(true);
-    forgetAsks(server.connection, key, 'superseded');
-    stopFirst();
-
-    const second = new Chat(server.connection, ORCHESTRATOR);
-    const stopSecond = second.start();
+    const token = noteAsk(server.connection, key);
+    forgetAsk(server.connection, key, token);
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
     server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
     server.send(page([turn('t-old', 'unrecorded superseded answer')], 'c0'));
 
-    expect(words(second), 'the unrecorded superseded answer was dropped').not.toContain(
+    expect(words(chat), 'the unrecorded superseded answer was dropped').not.toContain(
       'unrecorded superseded answer',
     );
     expect(pendingAsksFor(server.connection, key), 'its tombstone retired').toBe(0);
-    stopSecond();
+    stop();
   });
 
   it('drops an old occupant superseded and in-flight answers after session_replaced', () => {
@@ -12927,6 +12922,7 @@ describe('a seat rebuilt with an eviction journal', () => {
         emptied: [],
         unturned: [],
         rows: [],
+        released: [],
       }),
       evictPendingFrames: () => [],
     } as never;
@@ -13251,6 +13247,7 @@ describe('a seat rebuilt with an eviction journal', () => {
       emptied: [],
       unturned: [],
       rows: [{ type: 'system', subtype: 'forge_notice', severity: 'warning', text: 'dead row' }],
+      released: [],
     });
     journalUpdate(server.connection, {
       notice: { key: ORCHESTRATOR, severity: 'warning', text: 'dead frame' },
@@ -13349,6 +13346,7 @@ describe('a seat rebuilt with an eviction journal', () => {
           emptied: [],
           unturned: [],
           rows: [],
+          released: [],
         }),
         evictPendingFrames: () => [],
       } as never;
@@ -13419,6 +13417,7 @@ describe('a seat rebuilt with an eviction journal', () => {
       emptied: [],
       unturned: [],
       rows: [{ type: 'system', subtype: 'forge_notice', severity: 'warning', text: 'carried row' }],
+      released: [],
     });
     journalUpdate(server.connection, {
       service_status: { severity: 'warning', message: 'service kept' },
@@ -13450,6 +13449,66 @@ describe('a seat rebuilt with an eviction journal', () => {
     const after = words(chat);
     expect(after, 'the dropped prompt has no hold to drain').not.toContain('queued while evicted');
     expect(after, 'the cleared carry hold has nothing to drain').not.toContain('carried waiting');
+    stop();
+  });
+
+  it('draws a connected-released prompt row once against a seed carrying it and does not re-carry it client-only', () => {
+    const prompt = forgedUnder('prompt words', 'p-connected');
+    const stores = new Stores();
+    const store = stores.open({ session: ORCHESTRATOR });
+    store.set({
+      header: { session_id: 's' },
+      conversation: { turns: [{ key: 't-connected', messages: [prompt] }], cursor: null },
+    });
+    const server = fakeConnection(() => store);
+    openJournal(server.connection, key, {
+      waiting: [],
+      drained: [{ uuid: 'p-connected', message: prompt }],
+      plainDrawn: [],
+      emptied: [],
+      unturned: [],
+      rows: [],
+      released: [],
+    });
+    journalUpdate(server.connection, { connected: { key: ORCHESTRATOR, session_id: 'next' } });
+
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+    const text = words(chat);
+    expect(
+      text.split('prompt words').length - 1,
+      'the released prompt draws once against the seed carrying it',
+    ).toBe(1);
+    expect(
+      chat.evictCarry().rows,
+      'the page-restorable prompt row is not re-carried client-only',
+    ).toEqual([]);
+    stop();
+  });
+
+  it('adopts a connected-released prompt row through the normal append path when the seed lacks it', () => {
+    const prompt = forgedUnder('released prompt words', 'p-released');
+    const server = fakeConnection(() => seeded().store);
+    openJournal(server.connection, key, {
+      waiting: [],
+      drained: [{ uuid: 'p-released', message: prompt }],
+      plainDrawn: [],
+      emptied: [],
+      unturned: [],
+      rows: [],
+      released: [],
+    });
+    journalUpdate(server.connection, { connected: { key: ORCHESTRATOR, session_id: 'next' } });
+
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+    const text = words(chat);
+    expect(text, 'the released prompt row draws on return').toContain('released prompt words');
+    expect(text.split('released prompt words').length - 1, 'and draws once').toBe(1);
+    expect(
+      chat.evictCarry().rows,
+      'the page-restorable prompt row is not marked client-only',
+    ).toEqual([]);
     stop();
   });
 
@@ -13493,6 +13552,7 @@ describe('a seat rebuilt with an eviction journal', () => {
           emptied: [],
           unturned: [],
           rows: [],
+          released: [],
         }),
         evictPendingFrames: () => [],
       } as never,
@@ -13689,6 +13749,7 @@ describe('a seat rebuilt with an eviction journal', () => {
           text: 'carried row',
         },
       ],
+      released: [],
     });
     journalUpdate(server.connection, {
       notice: { key: ORCHESTRATOR, severity: 'warning', text: 'journaled first' },
@@ -13927,6 +13988,132 @@ describe('a seat rebuilt with an eviction journal', () => {
     expect(words(chat), 'the client row is gone with its turn').not.toContain('trimmed client row');
     expect(chat.evictCarry().rows, 'a trimmed client row is not carried').toEqual([]);
     stop();
+  });
+
+  it('prunes a carried-row ref when a page landing replaces its row object', () => {
+    const carriedRow = forgedUnder('carried row', 'u-carried-client');
+    const server = fakeConnection(() => seeded().store);
+    openJournal(server.connection, key, {
+      waiting: [],
+      drained: [],
+      plainDrawn: [],
+      emptied: [],
+      unturned: [],
+      rows: [carriedRow],
+      released: [],
+    });
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+    expect(words(chat), 'precondition: the carried row drew').toContain('carried row');
+    expect(chat.evictCarry().rows, 'precondition: the carried row is client-only').toHaveLength(1);
+
+    server.send(
+      page(
+        [
+          {
+            key: 't-client',
+            messages: [
+              {
+                type: 'user',
+                uuid: 'u-carried-client',
+                message: { role: 'user', content: [{ type: 'text', text: 'carried row' }] },
+              },
+            ],
+          },
+        ],
+        null,
+      ),
+    );
+    expect(words(chat), 'the page copy draws once').toContain('carried row');
+    expect(
+      chat.evictCarry().rows,
+      'the replaced row object is pruned from the carried refs',
+    ).toEqual([]);
+    stop();
+  });
+
+  it('prunes a carried-row ref when a settled delta replaces its row object', () => {
+    const carriedRow = forgedUnder('delta row', 'u-delta-client');
+    const server = fakeConnection(() => seeded().store);
+    openJournal(server.connection, key, {
+      waiting: [],
+      drained: [],
+      plainDrawn: [],
+      emptied: [],
+      unturned: [],
+      rows: [carriedRow],
+      released: [],
+    });
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+    expect(words(chat), 'precondition: the carried row drew').toContain('delta row');
+    expect(chat.evictCarry().rows, 'precondition: the carried row is client-only').toHaveLength(1);
+
+    server.send(
+      settledTurns([
+        {
+          key: null,
+          messages: [
+            {
+              type: 'user',
+              uuid: 'u-delta-client',
+              message: { role: 'user', content: [{ type: 'text', text: 'delta row' }] },
+            },
+          ],
+        },
+      ]),
+    );
+    expect(words(chat), 'the delta copy draws once').toContain('delta row');
+    expect(
+      chat.evictCarry().rows,
+      'the replaced row object is pruned from the carried refs',
+    ).toEqual([]);
+    stop();
+  });
+
+  it('keeps one carried ref when the same client row object is carried twice', () => {
+    const row = {
+      type: 'system',
+      subtype: 'forge_notice',
+      severity: 'warning',
+      text: 'same row',
+    };
+    const server = fakeConnection(() => seeded().store);
+    openJournal(server.connection, key, {
+      waiting: [],
+      drained: [],
+      plainDrawn: [],
+      emptied: [],
+      unturned: [],
+      rows: [row, row],
+      released: [],
+    });
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+    expect(chat.evictCarry().rows, 'the duplicate ref is not carried twice').toHaveLength(1);
+    stop();
+  });
+
+  it('caps carried client rows at the journal cap when evicting', () => {
+    const server = fakeConnection(() => seeded().store);
+    const victim = new Chat(server.connection, ORCHESTRATOR);
+    const stopVictim = victim.start();
+    for (let at = 0; at < JOURNAL_CAP + 1; at += 1) {
+      server.update({
+        review_activity_notice: {
+          key: ORCHESTRATOR,
+          branch: 'feat',
+          waiting: 1,
+          message: `row-${at}`,
+        },
+      });
+    }
+    evict(server, victim, stopVictim, 'cap');
+    const carried = takeJournal(server.connection, key).carry;
+    expect(carried?.rows).toHaveLength(JOURNAL_CAP);
+    const texts = carried?.rows.map((row) => JSON.stringify(row)) ?? [];
+    expect(texts[0], 'the oldest client row was dropped at the cap').toContain('row-1');
+    expect(texts.at(-1), 'the newest client row stays').toContain(`row-${JOURNAL_CAP}`);
   });
 
   const clientRowSources: Array<{

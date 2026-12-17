@@ -113,7 +113,7 @@ describe('the per-connection eviction journal', () => {
     });
   });
 
-  it('drops pending queue holds on connected, releases drained rows into rows, and keeps the rest', () => {
+  it('drops pending queue holds on connected, moves drained rows into released, and keeps the rest', () => {
     const connection = {};
     const carry: EvictedCarry = {
       waiting: [{ uuid: 'old', since: 1, text: 'old words', source: 'you', mine: true }],
@@ -122,6 +122,7 @@ describe('the per-connection eviction journal', () => {
       emptied: [{ uuid: 'old', key: 't-old' }],
       unturned: [row('waiting frame')],
       rows: [row('client row')],
+      released: [],
     };
     openJournal(connection, KEY, carry);
     openJournal(connection, OTHER_KEY);
@@ -149,7 +150,7 @@ describe('the per-connection eviction journal', () => {
         drained: [],
         emptied: [],
         plainDrawn: [],
-        rows: [row('client row'), row('old drained')],
+        released: [row('old drained')],
       },
     });
     expect(takeJournal(connection, OTHER_KEY), 'another seat is untouched').toEqual({
@@ -158,28 +159,35 @@ describe('the per-connection eviction journal', () => {
     });
   });
 
-  it('bounds carried rows when connected releases drained rows into them', () => {
+  it('bounds connected-released drained rows at the cap', () => {
     const connection = {};
     const rows = Array.from({ length: JOURNAL_CAP }, (_, at) => row(`row ${at}`));
+    const drained = Array.from({ length: JOURNAL_CAP + 2 }, (_, at) => ({
+      uuid: `d${at}`,
+      message: row(`drained ${at}`),
+    }));
     const carry: EvictedCarry = {
       waiting: [],
-      drained: [
-        { uuid: 'a', message: row('drained a') },
-        { uuid: 'b', message: row('drained b') },
-      ],
+      drained,
       plainDrawn: [],
       emptied: [],
       unturned: [],
       rows,
+      released: [],
     };
     openJournal(connection, KEY, carry);
 
     journalUpdate(connection, { connected: { key: SEAT, session_id: 'next' } });
 
     const taken = takeJournal(connection, KEY);
-    expect(taken.carry?.rows).toHaveLength(JOURNAL_CAP);
-    expect(taken.carry?.rows[0], 'the oldest carried row was dropped').toEqual(row('row 2'));
-    expect(taken.carry?.rows.at(-1), 'the released drained rows stay').toEqual(row('drained b'));
+    expect(taken.carry?.rows, 'client-only rows stay in rows').toEqual(rows);
+    expect(taken.carry?.released).toHaveLength(JOURNAL_CAP);
+    expect(taken.carry?.released[0], 'the oldest released row was dropped').toEqual(
+      row('drained 2'),
+    );
+    expect(taken.carry?.released.at(-1), 'the newest released row stays').toEqual(
+      row(`drained ${JOURNAL_CAP + 1}`),
+    );
   });
 
   it('leaves the journal alone on spawning', () => {
@@ -205,6 +213,7 @@ describe('the per-connection eviction journal', () => {
       emptied: [],
       unturned: [],
       rows: [row('old client row')],
+      released: [],
     };
     openJournal(connection, KEY, carry);
     openJournal(connection, OTHER_KEY);
@@ -289,6 +298,7 @@ describe('the per-connection eviction journal', () => {
       emptied: [{ uuid: 'p3', key: 't1' }],
       unturned: [row('no turn yet')],
       rows: [row('client row')],
+      released: [],
     };
     openJournal(connection, KEY, carry);
 

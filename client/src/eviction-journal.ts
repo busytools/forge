@@ -11,8 +11,8 @@
  *
  * The journal also holds the carry a Chat snapshots at eviction: live-only
  * state no page or store record carries - queue holds, forged rows, drawn
- * prompt ids, emptied turns, unturned frames and client-only rows - which the
- * fresh Chat applies after its seed page.
+ * prompt ids, emptied turns, unturned frames, client-only rows and released
+ * prompt rows - which the fresh Chat applies after its seed page.
  *
  * Keyed by the connection because the frames belong to the socket that routed
  * them: a reconnect keeps the same connection object and its journal survives
@@ -34,18 +34,38 @@ export interface CarriedWaiting {
 
 /** The live-only state a stopped Chat carried out of its held conversation. */
 export interface EvictedCarry {
-  /** Queue holds still waiting for their prompt to start. */
+  /** Queue holds still waiting for their prompt to start, with their wait details. */
   waiting: CarriedWaiting[];
-  /** Forged rows waiting for their prompt to start, by prompt id. */
+  /**
+   * Forged rows waiting for their prompt to start, by prompt id, so the
+   * returning conversation's drain draws the forged row instead of rebuilding
+   * words from the announcement.
+   */
   drained: Array<{ uuid: string; message: unknown }>;
-  /** Prompt ids the drain drew plainly, whose frame may still arrive. */
+  /**
+   * Prompt ids the drain drew plainly, whose frame may still arrive, so a
+   * late forged frame on return is dropped rather than drawn twice.
+   */
   plainDrawn: string[];
-  /** Turn keys the drain emptied, by the prompt id that emptied them. */
+  /**
+   * Turn keys the drain emptied, by the prompt id that emptied them, so the
+   * returning drain refills that turn instead of opening a second row below.
+   */
   emptied: Array<{ uuid: string; key: string }>;
-  /** Frames that arrived with no turn to join. */
+  /**
+   * Frames that arrived with no turn to join, so a returning conversation
+   * can ride them on the next turn that opens.
+   */
   unturned: unknown[];
-  /** Client-only rows held in the turns, oldest first. */
+  /** Client-only rows held in the turns, oldest first; no page can restore them. */
   rows: unknown[];
+  /**
+   * Prompt rows a `connected` update released from `drained`, oldest first.
+   * They draw bare on return through the normal append path, and only when
+   * the held turns do not already carry their id, because a page may restore
+   * the same prompt row.
+   */
+  released: unknown[];
 }
 
 /** One seat's open journal: its frames and the carry taken at eviction. */
@@ -154,7 +174,8 @@ export interface CappedEpisode {
 }
 
 /**
- * Append one frame to a capped buffer, dropping the oldest past `JOURNAL_CAP`.
+ * Append one frame to a bounded live-only buffer, dropping the oldest past
+ * `JOURNAL_CAP`.
  *
  * Shared by a journal and a Chat's pending replay so both bound the same way:
  * the overflow counts against the connection and is reported once per
@@ -176,7 +197,7 @@ export function pushCapped<T>(
   // report once per frame per evicted seat.
   if (episode.overflowReported) return;
   episode.overflowReported = true;
-  report('an eviction journal dropped its oldest frames at its cap', {
+  report('a bounded live-only buffer dropped its oldest frames at its cap', {
     seat: seatKey,
     dropped: over,
   });
@@ -199,7 +220,7 @@ function append(
  * A slotted frame goes to that seat's journal; a keyless `service_status` goes
  * to every open journal, as every live Chat draws it. A `session_replaced`
  * resets an open journal empty and a `connected` drops its pending queue holds
- * and releases any carried drained rows into the carried rows, as a live Chat
+ * and moves any carried drained rows into the released rows, as a live Chat
  * does. Everything else is page-restorable or not conversation, so it is not
  * journaled.
  */
@@ -228,15 +249,18 @@ export function journalUpdate(connection: object, update: SessionUpdate): void {
     );
     if (journal.carry !== undefined) {
       // A live Chat's connected draws every held row bare, so a drained row
-      // joins the carried client rows rather than vanishing with the queue.
-      const rows = [...journal.carry.rows, ...journal.carry.drained.map((entry) => entry.message)];
+      // moves to the released rows rather than vanishing with the queue.
+      const released = [
+        ...journal.carry.released,
+        ...journal.carry.drained.map((entry) => entry.message),
+      ].slice(-JOURNAL_CAP);
       journal.carry = {
         ...journal.carry,
         waiting: [],
         drained: [],
         emptied: [],
         plainDrawn: [],
-        rows: rows.slice(-JOURNAL_CAP),
+        released,
       };
     }
     return;
@@ -294,11 +318,15 @@ export function takeJournal(connection: object, seatKey: string): TakenJournal {
             emptied: [...journal.carry.emptied],
             unturned: [...journal.carry.unturned],
             rows: [...journal.carry.rows],
+            released: [...journal.carry.released],
           },
   };
 }
 
-/** How many frames a connection's journals dropped at the cap. */
+/**
+ * How many frames a connection's bounded live-only buffers dropped at the cap,
+ * counting both eviction journals and a Chat's pending replay.
+ */
 export function journalOverflows(connection: object): number {
   return DROPPED.get(connection) ?? 0;
 }
