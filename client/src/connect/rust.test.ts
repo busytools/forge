@@ -2566,6 +2566,102 @@ describe('frames from the bridge', () => {
   });
 
   /**
+   * **A refresh the shell did not issue stops the retry.** `client_refresh`
+   * answers `false` when no ask went out (an unkeyable subject or a stale
+   * instance); nothing is coming for that read, so the bound must not re-arm
+   * on a beat for the connection's life. An older shell answering no boolean
+   * keeps today's behaviour, and one answering `true` keeps asking.
+   */
+  it('stops the read bound when the shell reports a refresh was not issued', async () => {
+    vi.useFakeTimers();
+    invoke.mockImplementation((command: string) => {
+      if (command === 'client_state') return Promise.resolve(OPEN);
+      if (command === 'client_connect') return Promise.resolve(SOCKET);
+      if (command === 'client_refresh') return Promise.resolve(false);
+      return Promise.resolve(undefined);
+    });
+    const connection = connectRust('ws://127.0.0.1:7777/socket', 1_000);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const store = connection.subscribe(subject);
+    const refreshes = (): number =>
+      invoke.mock.calls.filter(
+        ([command, args]) =>
+          command === 'client_refresh' &&
+          (args as { what?: unknown } | undefined)?.what === subject,
+      ).length;
+
+    vi.advanceTimersByTime(1_000);
+    expect(refreshes(), 'the bound did not ask again').toBe(1);
+    // Let the shell's `false` resolve and clear the bound.
+    await Promise.resolve();
+    await Promise.resolve();
+    vi.advanceTimersByTime(60_000);
+    expect(refreshes(), 'a refresh the shell did not issue kept retrying').toBe(1);
+    expect(store.state(), 'nothing has answered it').toEqual({ kind: 'loading' });
+    connection.close();
+  });
+
+  it('keeps the read bound when a shell answers true or no boolean', async () => {
+    vi.useFakeTimers();
+    for (const answer of [true, undefined]) {
+      invoke.mockReset();
+      invoke.mockImplementation((command: string) => {
+        if (command === 'client_state') return Promise.resolve(OPEN);
+        if (command === 'client_connect') return Promise.resolve(SOCKET);
+        if (command === 'client_refresh') return Promise.resolve(answer);
+        return Promise.resolve(undefined);
+      });
+      const connection = connectRust('ws://127.0.0.1:7777/socket', 1_000);
+      await vi.waitFor(() => expect(connection.status()).toBe('open'));
+      connection.subscribe(subject);
+      const refreshes = (): number =>
+        invoke.mock.calls.filter(
+          ([command, args]) =>
+            command === 'client_refresh' &&
+            (args as { what?: unknown } | undefined)?.what === subject,
+        ).length;
+      vi.advanceTimersByTime(1_000);
+      expect(refreshes(), `${String(answer)}: the bound did not ask again`).toBe(1);
+      await Promise.resolve();
+      await Promise.resolve();
+      vi.advanceTimersByTime(60_000);
+      expect(refreshes(), `${String(answer)}: the bound stopped re-asking`).toBe(2);
+      connection.close();
+    }
+  });
+
+  /**
+   * **An explicit refresh is bounded the same way.** A refresh the shell
+   * answers `false` for issued no ask, so its bound is cleared like the
+   * bound's own retry.
+   */
+  it('clears the bound when an explicit refresh is answered false', async () => {
+    vi.useFakeTimers();
+    invoke.mockImplementation((command: string) => {
+      if (command === 'client_state') return Promise.resolve(OPEN);
+      if (command === 'client_connect') return Promise.resolve(SOCKET);
+      if (command === 'client_refresh') return Promise.resolve(false);
+      return Promise.resolve(undefined);
+    });
+    const connection = connectRust('ws://127.0.0.1:7777/socket', 1_000);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    connection.subscribe(subject);
+    expect(connection.refresh(subject)).toBe(true);
+    const refreshes = (): number =>
+      invoke.mock.calls.filter(
+        ([command, args]) =>
+          command === 'client_refresh' &&
+          (args as { what?: unknown } | undefined)?.what === subject,
+      ).length;
+    expect(refreshes()).toBe(1);
+    await Promise.resolve();
+    await Promise.resolve();
+    vi.advanceTimersByTime(60_000);
+    expect(refreshes(), 'a manual refresh the shell dropped kept its bound retrying').toBe(1);
+    connection.close();
+  });
+
+  /**
    * **A read bound while the socket is still down owes a retry once it opens.**
    * The bound fired before the connection did, so its refresh could not go and
    * the timer died. The subscribe was queued in the Rust half and goes out when

@@ -441,11 +441,25 @@ class RustConnection implements Connection {
     // answer was logged under the wrong reason. The shell refreshes by
     // unsubscribing first, so it replaces that read; its ask events report
     // the new ask and the released one by their wire ask ids.
-    replaceAsk(subjectKey(what), 'refresh');
+    const key = subjectKey(what);
+    replaceAsk(key, 'refresh');
     this.bounds.arm(what, this.boundMs);
-    void invoke('client_refresh', { what, instance: this.socket }).catch((why: unknown) => {
-      report('a refresh could not reach the shell', why);
-    });
+    void invoke('client_refresh', { what, instance: this.socket }).then(
+      (issued: unknown) => {
+        if (issued === false) {
+          // **A refresh the shell did not issue is no read at all** (an
+          // unkeyable subject or a stale instance): nothing is coming, so
+          // the retry stops here rather than re-arming on a beat for the
+          // connection's life. An older shell answers no boolean, which
+          // keeps today's behaviour.
+          this.bounds.clearKey(key);
+          report('the shell dropped a refresh it could not key', what);
+        }
+      },
+      (why: unknown) => {
+        report('a refresh could not reach the shell', why);
+      },
+    );
     return true;
   }
 
@@ -1391,9 +1405,21 @@ class RustConnection implements Connection {
       stated === undefined
         ? { what, instance: this.socket }
         : { what, review: stated, instance: this.socket };
-    void invoke('client_refresh', payload).catch((why: unknown) => {
-      report('a refresh could not reach the shell', why);
-    });
+    const key = subjectKey(what);
+    void invoke('client_refresh', payload).then(
+      (issued: unknown) => {
+        if (issued === false) {
+          // A refresh the shell did not issue leaves no answer owed; stop
+          // the bound from re-arming for it. An older shell answers no
+          // boolean, which keeps today's behaviour.
+          this.bounds.clearKey(key);
+          report('the shell dropped a refresh it could not key', what);
+        }
+      },
+      (why: unknown) => {
+        report('a refresh could not reach the shell', why);
+      },
+    );
     return true;
   }
 
