@@ -237,12 +237,18 @@ interface Seat {
    */
   askingGeneration: number | null;
   /**
-   * The wire ask id the `asking` wait belongs to.
+   * The wire ask id the `asking` wait belongs to: the newest subscribe ask
+   * sent for the seat while the wait is open (a transport renewal ask
+   * retargets it).
    *
    * A separate older ask's answer can land mid-flight (a pre-reset ask whose
    * mark outlived a handoff or reset); clearing `asking` for that wait would
    * let a wanted read launch a second whole encode beside the live ask. The
-   * flag is cleared only when the mark it tracks is consumed or lost.
+   * wait ends - and `askingAsk` clears with it - when that ask's answer
+   * lands or its ask is lost (or an unattributable answer ends it), or on a
+   * handoff, a fresh replacement/catch_up, a subscribe refusal or untaken
+   * subscription, a socket drop or the seat's release; the mark itself stays
+   * across a reset as pre-reset until its own answer or loss consumes it.
    */
   askingAsk: number | null;
   /**
@@ -2217,9 +2223,13 @@ function createSeat(
         // ignored as stale.
         const mark = takeMark(message.ask);
         if (mark === undefined) {
-          // An unattributable answer is the answer that reached this seat's
-          // asking ask when its mark is orphaned or absent; end that wait and
-          // drop its mark so a latched want is served rather than stuck.
+          // **The answer names no tracked ask**: it is a cancelled or raced
+          // snapshot rather than the seat's own asking ask, so it is not
+          // adopted - but any asking wait is ended with it (its tracked mark
+          // is dropped too), so a latched want is served rather than stuck
+          // behind a wait whose answer cannot be attributed. This runs for
+          // any snapshot with no tracked mark, including one racing a
+          // cancelled ask.
           if (seat.asking) {
             if (seat.askingAsk !== null) takeMark(seat.askingAsk);
             clearAsking();
