@@ -975,11 +975,12 @@ struct WholeFileCache {
     reads: HashMap<(String, String), WholeFileRead>,
 }
 
-/// At most this many whole-file reads per record encode. An ordinary read
-/// that skips the scan reads none; one that scans the branch layer may read
-/// whole files for review threads anchored against the diff's default branch
-/// outside its hunks. A read with more comments outside its hunks than this
-/// answers the rest from the bounded content rather than running an
+/// At most this many distinct `(path, side)` files outside the hunks are read
+/// per record encode. An ordinary read that skips the scan reads none; one
+/// that scans the branch layer may read whole files for review threads
+/// anchored against the diff's default branch outside its hunks. Once this
+/// many distinct `(path, side)` files outside the hunks have been read,
+/// further anchors answer from the bounded content rather than running an
 /// unbounded pile of git subprocesses on every seat encode. Zero reads when
 /// every anchor sits inside its hunks or no content was scanned.
 const WHOLE_FILE_READS_PER_RECORD: usize = 8;
@@ -4563,8 +4564,10 @@ async fn session(
     // The whole files for anchors the bounded content cannot place: a read
     // that skipped the scan reads none, while one that scanned the branch
     // layer may read whole files for review threads anchored against the
-    // diff's default branch outside its hunks. Zero reads when every anchor
-    // sits inside its hunks or no content was scanned.
+    // diff's default branch outside its hunks. Once this many distinct
+    // `(path, side)` files outside the hunks have been read, further anchors
+    // answer from the bounded content; zero reads when every anchor sits
+    // inside its hunks or no content was scanned.
     let at = std::time::Instant::now();
     let whole = match &reviews.threads {
         Ok(threads) => {
