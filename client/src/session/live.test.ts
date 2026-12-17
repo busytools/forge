@@ -6746,6 +6746,167 @@ describe('the seat sequence', () => {
     page.stop();
   });
 
+  it('a handoff on a refused seat owes the frozen stretch above its count', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'A' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    expect(connection.ranges, 'precondition: the hole asked for its range').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'A', from: 1, to: 2 },
+    ]);
+    page.land(rangeRefusal());
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
+
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'handoff' } },
+        { epoch: 'A', seq: 3 },
+        { provenance: { kind: 'handoff' } },
+      ),
+    );
+    paint();
+    expect(connection.ranges, 'the handoff did not owe the frozen stretch').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'A', from: 1, to: 2 },
+      { slot: ORCHESTRATOR, epoch: 'A', from: 3, to: 6 },
+    ]);
+    expect(page.read().wire?.work.branch, 'the handoff record was not adopted').toBe('handoff');
+    page.stop();
+  });
+
+  it('a fresh replacement or catch_up on a refused seat owes the frozen stretch', () => {
+    for (const kind of ['replacement', 'catch_up'] as const) {
+      const connection = drivable();
+      const page = watch(connection);
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'A' } },
+          { epoch: 'A', seq: 1 },
+        ),
+      );
+      page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+      expect(connection.ranges, `${kind}: precondition`).toEqual([
+        { slot: ORCHESTRATOR, epoch: 'A', from: 1, to: 2 },
+      ]);
+      page.land(rangeRefusal());
+      page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
+
+      // A stale shell answer leaves the run alone and owes nothing.
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'stale' } },
+          { epoch: 'A', seq: 2 },
+          { provenance: { kind, fresh: false } },
+        ),
+      );
+      paint();
+      expect(connection.ranges, `${kind}: the stale answer owed a range`).toEqual([
+        { slot: ORCHESTRATOR, epoch: 'A', from: 1, to: 2 },
+      ]);
+
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'fresh' } },
+          { epoch: 'A', seq: 3 },
+          { provenance: { kind, fresh: true } },
+        ),
+      );
+      paint();
+      expect(connection.ranges, `${kind}: the fresh answer did not owe the frozen stretch`).toEqual(
+        [
+          { slot: ORCHESTRATOR, epoch: 'A', from: 1, to: 2 },
+          { slot: ORCHESTRATOR, epoch: 'A', from: 3, to: 6 },
+        ],
+      );
+      expect(page.read().wire?.work.branch, `${kind}: the fresh record was not adopted`).toBe(
+        'fresh',
+      );
+      page.stop();
+    }
+  });
+
+  it('a seat anchor on a refused seat owes the frozen stretch unless the epoch changed', () => {
+    const cases = [
+      {
+        name: 'same epoch',
+        sessionId: 'A',
+        ranges: [
+          { slot: ORCHESTRATOR, epoch: 'A', from: 1, to: 2 },
+          { slot: ORCHESTRATOR, epoch: 'A', from: 3, to: 6 },
+        ],
+      },
+      {
+        name: 'other epoch',
+        sessionId: 'B',
+        ranges: [{ slot: ORCHESTRATOR, epoch: 'A', from: 1, to: 2 }],
+      },
+    ] as const;
+    for (const entry of cases) {
+      const connection = drivable();
+      const page = watch(connection);
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'A' } },
+          { epoch: 'A', seq: 1 },
+        ),
+      );
+      page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+      page.land(rangeRefusal());
+      page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
+
+      page.land({
+        kind: 'seat_anchors',
+        seats: [{ slot: ORCHESTRATOR, session_id: entry.sessionId, seq: 3 }],
+      });
+      expect(connection.ranges, `${entry.name}: the anchor's owed range was wrong`).toEqual(
+        entry.ranges,
+      );
+      page.stop();
+    }
+  });
+
+  it('an anchoring answer naming another epoch drops the frozen stretch', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'A' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    page.land(rangeRefusal());
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
+    const ask = connection.asks.filter((entry) => entry.kind === 'subscribe').at(-1)?.ask;
+    expect(ask, 'precondition: the refusal read ask went out').toBeDefined();
+
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'B' } },
+        { epoch: 'B', seq: 3 },
+        { ask: ask ?? 0 },
+      ),
+    );
+    paint();
+    expect(connection.ranges, 'the epoch-mismatched answer owed the old epoch frames').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'A', from: 1, to: 2 },
+    ]);
+    expect(page.read().wire?.work.branch, 'the new epoch answer was not adopted').toBe('B');
+    page.stop();
+  });
+
   /**
    * **Takes, moments and patches collected while a refused seat was
    * unanchored replay onto the same-epoch answer that anchors it.** They wait

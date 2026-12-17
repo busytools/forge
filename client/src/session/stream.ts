@@ -477,6 +477,17 @@ export class StreamGate {
         if (state !== undefined && typeof message.ask === 'number') {
           state.rangeAsks.delete(message.ask);
         }
+        if (state !== undefined && !state.anchored && state.unanchoredByRefusal) {
+          // **A repair seen while a refusal left the seat unanchored still
+          // counts in its stream.** Its numbers count towards the stretch the
+          // anchoring answer owes above its encode point.
+          for (const frame of message.frames) {
+            const carried = frame as { seq?: unknown; span?: unknown };
+            if (typeof carried.seq !== 'number') continue;
+            const span = typeof carried.span === 'number' && carried.span > 0 ? carried.span : 1;
+            state.unanchoredSeen = Math.max(state.unanchoredSeen, carried.seq + span - 1);
+          }
+        }
         if (state === undefined || !state.anchored) return [message];
         if (this.settled(state)) {
           // **A repair that lands while nothing waits still moves the count.**
@@ -523,8 +534,12 @@ export class StreamGate {
           // continues from here. `session_id: null` names no occupant yet and
           // is adopted as the epoch all the same. The held frames are
           // discarded on purpose: the shell folded them into the record the
-          // anchor names, and the catch-up snapshot rebuilds them.
+          // anchor names, and the catch-up snapshot rebuilds them. A seat a
+          // refusal left unanchored owes the stretch it saw above the anchor's
+          // count when the anchor stays in its epoch.
+          const owed = this.unanchoredOwed(state, anchor.session_id, false);
           this.resetRun(state, anchor.session_id, anchor.seq);
+          this.oweUnanchored(state, anchor.slot, anchor.seq, owed);
         }
         return [message];
       }

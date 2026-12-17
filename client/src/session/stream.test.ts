@@ -1301,4 +1301,137 @@ describe('the stream gate', () => {
     ]);
     expect(gate.inbound(update(3)), 'the anchored successor passes').toHaveLength(1);
   });
+
+  it('a handoff on a refused seat anchors at its count and owes the frozen stretch', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('A', 1));
+    gate.inbound(update(1));
+    gate.inbound(update(3));
+    expect(asked, 'precondition: the hole asked for its range').toEqual([{ from: 2, to: 2 }]);
+    gate.rangeAskSent(ORCHESTRATOR, 21);
+    gate.inbound(refusal(21));
+    expect(gate.inbound(update(6)), 'the frozen frame passes through').toHaveLength(1);
+
+    expect(
+      gate.inbound(snap('A', 3, { provenance: { kind: 'handoff' } })),
+      'the handoff passes through',
+    ).toHaveLength(1);
+    expect(asked, 'the handoff did not owe the frozen stretch').toEqual([
+      { from: 2, to: 2 },
+      { from: 3, to: 6 },
+    ]);
+    const released = gate.inbound(repaired(3, 4, 5, 6));
+    expect(released).toHaveLength(1);
+    const batch = released[0] as { kind: string; frames: { seq: number }[] };
+    expect(
+      batch.frames.map((frame) => frame.seq),
+      'the repaired stretch landed',
+    ).toEqual([3, 4, 5, 6]);
+  });
+
+  it('a fresh replacement or catch_up on a refused seat anchors and owes the frozen stretch', () => {
+    for (const kind of ['replacement', 'catch_up'] as const) {
+      const { gate, asked } = aGate();
+      gate.inbound(snap('A', 1));
+      gate.inbound(update(1));
+      gate.inbound(update(3));
+      expect(asked, `${kind}: precondition`).toEqual([{ from: 2, to: 2 }]);
+      gate.rangeAskSent(ORCHESTRATOR, 21);
+      gate.inbound(refusal(21));
+      expect(gate.inbound(update(6)), `${kind}: the frozen frame passes`).toHaveLength(1);
+
+      // A stale shell answer leaves the run alone.
+      expect(
+        gate.inbound(snap('A', 3, { provenance: { kind, fresh: false } })),
+        `${kind} stale passes through`,
+      ).toHaveLength(1);
+      expect(asked, `${kind}: the stale answer owed a range`).toEqual([{ from: 2, to: 2 }]);
+
+      expect(
+        gate.inbound(snap('A', 3, { provenance: { kind, fresh: true } })),
+        `${kind} fresh passes through`,
+      ).toHaveLength(1);
+      expect(asked, `${kind}: the fresh answer did not owe the frozen stretch`).toEqual([
+        { from: 2, to: 2 },
+        { from: 3, to: 6 },
+      ]);
+    }
+  });
+
+  it('a seat anchor on a refused seat anchors and owes the frozen stretch', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('A', 1));
+    gate.inbound(update(1));
+    gate.inbound(update(3));
+    gate.rangeAskSent(ORCHESTRATOR, 21);
+    gate.inbound(refusal(21));
+    expect(gate.inbound(update(6)), 'the frozen frame passes through').toHaveLength(1);
+
+    expect(gate.inbound(anchors('A', 3)), 'the anchor passes through').toHaveLength(1);
+    expect(asked, 'the anchor did not owe the frozen stretch').toEqual([
+      { from: 2, to: 2 },
+      { from: 3, to: 6 },
+    ]);
+    const released = gate.inbound(repaired(3, 4, 5, 6));
+    expect(released).toHaveLength(1);
+    const batch = released[0] as { kind: string; frames: { seq: number }[] };
+    expect(
+      batch.frames.map((frame) => frame.seq),
+      'the repaired stretch landed',
+    ).toEqual([3, 4, 5, 6]);
+  });
+
+  it('seat_frames repairs seen while a refused seat is unanchored count towards the owed stretch', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('A', 1));
+    gate.inbound(update(1));
+    gate.inbound(update(3));
+    expect(asked, 'precondition: the hole asked for its range').toEqual([{ from: 2, to: 2 }]);
+    gate.rangeAskSent(ORCHESTRATOR, 21);
+    gate.inbound(refusal(21));
+    // A repair lands while unanchored: passed through unsequenced, its
+    // numbers counted towards the stretch the anchoring answer owes.
+    expect(
+      gate.inbound({ ...repaired(4, 5), ask: 0 } as unknown as ServerMessage),
+      'the repair passes through',
+    ).toHaveLength(1);
+    expect(asked, 'the unanchored repair opened an ask').toEqual([{ from: 2, to: 2 }]);
+
+    gate.askSent(ORCHESTRATOR, 22);
+    expect(gate.inbound(snap('A', 3, { ask: 22 }))).toHaveLength(1);
+    expect(asked, 'the repair numbers were not owed').toEqual([
+      { from: 2, to: 2 },
+      { from: 3, to: 5 },
+    ]);
+  });
+
+  it('an anchoring answer naming another epoch drops the frozen stretch', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('A', 1));
+    gate.inbound(update(1));
+    gate.inbound(update(3));
+    gate.rangeAskSent(ORCHESTRATOR, 21);
+    gate.inbound(refusal(21));
+    expect(gate.inbound(update(6)), 'the frozen frame passes through').toHaveLength(1);
+    gate.askSent(ORCHESTRATOR, 22);
+    expect(gate.inbound(snap('B', 2, { ask: 22 }))).toHaveLength(1);
+    expect(asked, 'the epoch-mismatched answer owed the old epoch frames').toEqual([
+      { from: 2, to: 2 },
+    ]);
+    expect(gate.inbound(update(2)), 'the new epoch sequences from its own count').toHaveLength(1);
+  });
+
+  it('a seat anchor naming another epoch drops the frozen stretch', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('A', 1));
+    gate.inbound(update(1));
+    gate.inbound(update(3));
+    gate.rangeAskSent(ORCHESTRATOR, 21);
+    gate.inbound(refusal(21));
+    expect(gate.inbound(update(6)), 'the frozen frame passes through').toHaveLength(1);
+    expect(gate.inbound(anchors('B', 1)), 'the anchor passes through').toHaveLength(1);
+    expect(asked, 'the epoch-mismatched anchor owed the old epoch frames').toEqual([
+      { from: 2, to: 2 },
+    ]);
+  });
 });
