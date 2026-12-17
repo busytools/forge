@@ -404,14 +404,18 @@ struct State {
     suppressed: u64,
     /// Frames the park kept back, held while the page is parked.
     ///
-    /// **Drained by a hidden beat's flush, the reconcile on return, a
-    /// `Status::Open`, or a fresh `connect`.** No parked `update` envelope
-    /// carries its seat-stream `seq`: a numbered `update` envelope is parked
-    /// with its envelope `seq` removed, because the page's ordering layers
-    /// would read the gap over the withheld chat frames as a hole and ask to
-    /// repair it; the records kept the count, and the resume anchors restore
-    /// where each seat's stream stands. Inner payload numbers - a voice
-    /// clip's own `seq`, a snapshot's `data.header.seq` - stay as payload.
+    /// **Drained by a visible beat, under the same guard that stamps the
+    /// pulse and makes the page fresh, by a hidden beat's idle flush, the
+    /// reconcile on return, a `Status::Open`, or a fresh `connect`.**
+    /// `forward_locked` treats a non-empty ring as not fresh, so a live frame
+    /// cannot be emitted ahead of the older parked frames it would overtake.
+    /// No parked `update` envelope carries its seat-stream `seq`: a numbered
+    /// `update` envelope is parked with its envelope `seq` removed, because
+    /// the page's ordering layers would read the gap over the withheld chat
+    /// frames as a hole and ask to repair it; the records kept the count, and
+    /// the resume anchors restore where each seat's stream stands. Inner
+    /// payload numbers - a voice clip's own `seq`, a snapshot's
+    /// `data.header.seq` - stay as payload.
     parked: VecDeque<Value>,
     /// Whether a numbered seat frame, a `seat_frames` answer, or a held
     /// seat's snapshot reached the parked ring or was withheld since the
