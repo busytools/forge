@@ -13,9 +13,10 @@ import type { SessionSlot } from './wire/types';
  * rail's close targets another seat than the column the reader is looking at,
  * and a send refused in a seat whose column is open draws into that kept
  * conversation whether or not the reader is on it; a seat this client never
- * opened has no conversation and the refusal draws nowhere. Nothing is held
- * across the note: like the other live-only notices, a reload does not
- * replay it.
+ * opened has no conversation and the refusal draws nowhere. The line is also
+ * kept in the seat's eviction journal while its conversation is stopped, so
+ * an evicted conversation still draws it on return; a reload does not replay
+ * it.
  */
 export interface Refusal {
   /** The seat the click was made in, keyed the way a subject keys. */
