@@ -31,7 +31,7 @@
 import { writable, type Readable, type Writable } from 'svelte/store';
 
 import { places, releaseConversation } from '../chat/conversations';
-import { forgetAsks } from '../ask-ledger';
+import { abandonAsks } from '../ask-ledger';
 import { changeLine } from '../chat/change';
 import { outputs } from '../chat/outputs.svelte';
 import { git, vcsLine } from '../chat/git.svelte';
@@ -829,10 +829,10 @@ function createSeat(
     // conversation nothing draws. The rest of the connection's are kept.
     releaseConversation(connection, key);
     // A released seat's pending asks stay in the ledger as forgotten
-    // tombstones: a same-slot successor's ask queues behind them, so the old
-    // answers retire their own tokens and are dropped instead of pairing with
-    // the successor's ask.
-    forgetAsks(connection, key, 'forgotten');
+    // tombstones, any supersede metadata cleared: a same-slot successor's ask
+    // queues behind them, so the old answers retire their own tokens and are
+    // dropped instead of pairing with the successor's ask or folding into it.
+    abandonAsks(connection, key);
     // The answers its calls were opened with are the same conversation's.
     outputs.clear(key);
     pageReturns?.release();

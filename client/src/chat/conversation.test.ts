@@ -5,7 +5,7 @@ import { get } from 'svelte/store';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { MORE_TURNS, subjectKey } from '../protocol';
-import { forgetAsks, liveAsksFor, noteAsk, pendingAsksFor } from '../ask-ledger';
+import { forgetAsk, forgetAsks, liveAsksFor, noteAsk, pendingAsksFor } from '../ask-ledger';
 import { startPerfProbe, type PerfRecord } from '../perf';
 import type { ClientMessage, ServerMessage, SessionUpdate, Subject } from '../protocol';
 import type { Connection, ConnectionStatus } from '../socket';
@@ -1579,6 +1579,91 @@ describe('the conversation the chat draws', () => {
       'u-one',
       'u-two',
     ]);
+    stop();
+  });
+
+  it('folds a crossing older answer into position when the held cursor moved on', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    // Hidden so the newest catch-ups arm no walk of their own.
+    chat.leaving();
+    server.send(
+      record(
+        [
+          rowAt('h1', 'held one', '2026-12-06T12:00:00.000Z'),
+          rowAt('h2', 'held two', '2026-12-06T13:00:00.000Z'),
+        ],
+        'c0',
+      ),
+    );
+    expect(chat.older(), 'precondition: an older ask goes out for c0').toBe(true);
+    // A catch-up sharing no frame moves the held cursor to c20 and supersedes it.
+    server.send(catchUp([rowAt('n1', 'first catchup', '2026-12-06T14:00:00.000Z')], 'c20'));
+    expect(get(chat.value).cursor, 'the catch-up moved the held cursor').toBe('c20');
+    expect(chat.older(), 'precondition: a second older ask goes out for c20').toBe(true);
+    // A second catch-up moves the cursor back to c0 and supersedes that ask too.
+    server.send(catchUp([rowAt('m1', 'second catchup', '2026-12-06T15:00:00.000Z')], 'c0'));
+    expect(get(chat.value).cursor, 'the second catch-up moved the held cursor').toBe('c0');
+
+    // The first superseded answer's cursor still names the place above held.
+    server.send(page([rowAt('t1', 'late one', '2026-12-06T10:00:00.000Z')], 'c1'));
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the first late older answer prepended',
+    ).toEqual(['t1', 'h1', 'h2', 'n1', 'm1']);
+    expect(get(chat.value).cursor, 'the first late older answer took its handle').toBe('c1');
+    expect(get(chat.value).prepends, 'the first late older answer counted a prepend').toBe(1);
+
+    // The second superseded answer's cursor no longer names the place above
+    // held; it folds into position by stamp instead of prepending above t1.
+    server.send(page([rowAt('t2', 'late two', '2026-12-06T11:00:00.000Z')], 'c2'));
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the second late older answer folded into position, not above the first',
+    ).toEqual(['t1', 't2', 'h1', 'h2', 'n1', 'm1']);
+    expect(get(chat.value).cursor, 'an off-cursor crossing kept the held cursor').toBe('c1');
+    expect(get(chat.value).prepends, 'an off-cursor crossing counted no prepend').toBe(1);
+    stop();
+  });
+
+  it('folds a newest crossing answer older than the held snapshot into position', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    chat.leaving();
+    server.send(
+      record(
+        [
+          rowAt('n1', 'newer one', '2026-12-06T10:00:00.000Z'),
+          rowAt('n2', 'newer two', '2026-12-06T11:00:00.000Z'),
+        ],
+        'c20',
+      ),
+    );
+    expect(chat.refresh(), 'precondition: a newest ask goes out').toBe(true);
+    // The catch-up shares a frame and supersedes the newest ask.
+    server.send(
+      catchUp(
+        [
+          rowAt('n2', 'newer two', '2026-12-06T11:00:00.000Z'),
+          rowAt('n3', 'catchup three', '2026-12-06T12:00:00.000Z'),
+        ],
+        'c30',
+      ),
+    );
+    expect(get(chat.value).cursor, 'precondition: the catch-up kept the held cursor').toBe('c20');
+    expect(get(chat.value).turns.map((row) => row.key)).toEqual(['n1', 'n2', 'n3']);
+
+    // The superseded newest answer carries an older page than what is held.
+    server.send(page([rowAt('t-old', 'older page', '2026-12-06T09:00:00.000Z')], 'c0'));
+
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the older newest crossing answer folded above the newer held rows',
+    ).toEqual(['t-old', 'n1', 'n2', 'n3']);
+    expect(get(chat.value).cursor, 'an older newest crossing kept the held cursor').toBe('c20');
+    expect(get(chat.value).prepends, 'an older newest crossing counted no prepend').toBe(0);
     stop();
   });
 
@@ -4131,6 +4216,78 @@ describe('the conversation the chat draws', () => {
     stop();
   });
 
+  it('leaves newest-landing lifecycle state alone on a crossing newest page', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    const floor = (): unknown =>
+      (chat as unknown as { pageFloor: unknown; pageCursor: unknown }).pageFloor;
+    const cursorOf = (): unknown =>
+      (chat as unknown as { pageFloor: unknown; pageCursor: unknown }).pageCursor;
+    server.send(
+      record(
+        [
+          rowAt('r1', 'one', '2026-12-06T10:00:00.000Z'),
+          rowAt('r2', 'two', '2026-12-06T11:00:00.000Z'),
+        ],
+        'c0',
+      ),
+    );
+
+    // A newest ask superseded by a catch-up leaves a tombstone to answer late.
+    expect(chat.refresh(), 'precondition: a newest ask goes out').toBe(true);
+    server.send(
+      catchUp(
+        [
+          rowAt('r2', 'two', '2026-12-06T11:00:00.000Z'),
+          rowAt('r3', 'three', '2026-12-06T12:00:00.000Z'),
+        ],
+        'c2',
+      ),
+    );
+    expect(floor(), 'precondition: the catch-up set the page floor').toBe('r2');
+    expect(cursorOf(), 'precondition: the catch-up set the page cursor').toBe('c2');
+    expect(get(chat.value).pages, 'precondition: two landings so far').toBe(2);
+
+    // A crossing newest page with rows and a cursor must not move the newest
+    // page's floor or handle, nor bump the page count.
+    server.send(page([turn('x1', 'crossing row')], 'cx'));
+    expect(floor(), 'the crossing newest page kept the page floor').toBe('r2');
+    expect(cursorOf(), 'the crossing newest page kept the page cursor').toBe('c2');
+    expect(get(chat.value).pages, 'the crossing newest page bumped no page count').toBe(2);
+
+    // Leave a live ask refused so the record carries a refusal and an
+    // untouched empty-page beat.
+    expect(chat.refresh(), 'precondition: a live newest ask goes out').toBe(true);
+    server.refuse('more', 'the conversation is gone', ORCHESTRATOR);
+    const refusedBefore = get(chat.value);
+    expect(refusedBefore.refused, 'precondition: the refusal is set').toBe(
+      'the conversation is gone',
+    );
+    expect(refusedBefore.reaskAt, 'precondition: no retry beat is set').toBeNull();
+    expect(refusedBefore.pages, 'precondition: page count before the crossing').toBe(2);
+
+    // Queue a superseded newest tombstone for the crossing answer to retire.
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const superseded = noteAsk(server.connection, key);
+    forgetAsk(server.connection, key, superseded, { direction: 'newest', before: null });
+
+    // The superseded newest answer is an empty page with no cursor: it must
+    // not clear the refusal, stamp an empty-page beat or bump the page count.
+    server.send(page([], null));
+    const afterCrossing = get(chat.value);
+    expect(afterCrossing.refused, 'the crossing empty page kept the refusal').toBe(
+      'the conversation is gone',
+    );
+    expect(afterCrossing.reaskAt, 'the crossing empty page stamped no retry beat').toBeNull();
+    expect(afterCrossing.pages, 'the crossing empty page bumped no page count').toBe(2);
+    expect(
+      chat.older(),
+      'the crossing empty page stamped no empty-page beat, so older asks at once',
+    ).toBe(true);
+    stop();
+  });
+
   /**
    * **A stale ask cursor keeps a landing from clearing the cut.** A refused
    * 'more' forgets the ask but not the cursor it went out with, and the next
@@ -5235,6 +5392,10 @@ describe('the conversation the chat draws', () => {
       'the late older answer prepended',
     ).toEqual(['t1', 't2', 't3', 't4']);
     expect(get(chat.value).cursor, 'the late older answer took its handle').toBe('c1');
+    expect(
+      get(chat.value).turns.find((row) => row.key === 't1')?.before,
+      'the crossing older row carries the superseded ask cursor',
+    ).toBe('c2');
 
     // The newer ask's own answer pairs with its own token and folds normally.
     server.send(page([turn('t0', 'newer older')], 'c2'));
@@ -5293,6 +5454,99 @@ describe('the conversation the chat draws', () => {
     expect(successor.readOwed(), 'the successor answer cleared its ask slot').toBe(false);
     expect(pendingAsksFor(server.connection, key), 'no ask is left pending').toBe(0);
     stopSuccessor();
+  });
+
+  it('folds a superseded ask late answer in its recorded direction after the chat is evicted', () => {
+    const server = fakeConnection();
+    const first = new Chat(server.connection, ORCHESTRATOR);
+    const stopFirst = first.start();
+    server.send(page([turn('t2', 'two'), turn('t3', 'three')], 'c2'));
+    expect(first.older(), 'precondition: an older ask goes out').toBe(true);
+    // A catch-up supersedes it and lands the newest window; the tombstone
+    // keeps the ask direction and cursor in the ledger.
+    server.send(catchUp([turn('t1', 'one'), turn('t2', 'two'), turn('t3', 'three')], 'c2'));
+    stopFirst();
+
+    const second = new Chat(server.connection, ORCHESTRATOR);
+    const stopSecond = second.start();
+    server.send(record([turn('t3', 'three'), turn('t4', 'four')], 'c2'));
+    server.send(page([turn('t1', 'one')], 'c1'));
+
+    expect(
+      get(second.value).turns.map((row) => row.key),
+      'the late older answer prepended in its recorded direction',
+    ).toEqual(['t1', 't3', 't4']);
+    expect(get(second.value).cursor, 'the late older answer took its handle').toBe('c1');
+    stopSecond();
+  });
+
+  it('drops a superseded answer with no ledger metadata instead of guessing newest', () => {
+    const server = fakeConnection();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const first = new Chat(server.connection, ORCHESTRATOR);
+    const stopFirst = first.start();
+    server.send(record([turn('t1', 'one'), turn('t1b', 'and another')], 'c1'));
+    expect(first.older(), 'precondition: an older ask goes out').toBe(true);
+    forgetAsks(server.connection, key, 'superseded');
+    stopFirst();
+
+    const second = new Chat(server.connection, ORCHESTRATOR);
+    const stopSecond = second.start();
+    server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    server.send(page([turn('t-old', 'unrecorded superseded answer')], 'c0'));
+
+    expect(words(second), 'the unrecorded superseded answer was dropped').not.toContain(
+      'unrecorded superseded answer',
+    );
+    expect(pendingAsksFor(server.connection, key), 'its tombstone retired').toBe(0);
+    stopSecond();
+  });
+
+  it('drops an old occupant superseded and in-flight answers after session_replaced', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    server.send(recordOf('old', [turn('t1', 'old seed'), turn('t2', 'old seed two')], 'c0'));
+    expect(chat.older(), 'precondition: an old older ask goes out').toBe(true);
+    server.send(catchUpOf('old', [turn('t2', 'old seed two'), turn('t3', 'old catchup')], 'c1'));
+    expect(pendingAsksFor(server.connection, key), 'the superseded old ask is tombstoned').toBe(1);
+    expect(chat.older(), 'precondition: a second old older ask goes out').toBe(true);
+    expect(pendingAsksFor(server.connection, key), 'old asks queue for answers').toBe(2);
+
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'new' } });
+    expect(server.more().at(-1), 'the successor asks its newest page').toMatchObject({
+      kind: 'more',
+      conversation: ORCHESTRATOR,
+      before: null,
+    });
+    expect(pendingAsksFor(server.connection, key), 'old asks stay as forgotten tombstones').toBe(3);
+    expect(liveAsksFor(server.connection, key), 'only the successor ask is live').toBe(1);
+
+    // The old occupant's superseded tombstone answer arrives first.
+    server.send(page([turn('t-late-super', 'old superseded answer')], 'c-old'));
+    expect(words(chat), 'the old superseded answer was dropped').not.toContain(
+      'old superseded answer',
+    );
+    expect(liveAsksFor(server.connection, key), 'the successor ask is still live').toBe(1);
+    expect(pendingAsksFor(server.connection, key), 'the old tombstone retired').toBe(2);
+
+    // Then the old occupant's live answer arrives.
+    server.send(page([turn('t-late-live', 'old live answer')], 'c-old-2'));
+    expect(words(chat), 'the old live answer was dropped').not.toContain('old live answer');
+    expect(liveAsksFor(server.connection, key), 'the successor ask is still live').toBe(1);
+    expect(pendingAsksFor(server.connection, key), 'only the successor ask remains').toBe(1);
+
+    // The successor's own answer pairs with its own ask and folds.
+    server.send(page([turn('n1', 'successor row'), turn('n2', 'successor second')], 'c-new'));
+    expect(words(chat), 'the successor answer folded').toContain('successor row');
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'only the successor rows draw',
+    ).toEqual(['n1', 'n2']);
+    expect(liveAsksFor(server.connection, key), 'the successor ask was answered').toBe(0);
+    expect(pendingAsksFor(server.connection, key), 'no ask is left pending').toBe(0);
+    stop();
   });
 
   it("reads the wire's null seat as this seat's, not as a throw", () => {
@@ -8514,6 +8768,43 @@ describe('the conversation the chat draws', () => {
     expect(chat.takeOlderLanding(), 'a new older ask retires the previous outcome').toBeNull();
   });
 
+  it('retires an older landing outcome when a newest ask goes out', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    chat.start();
+    server.send(page([turn('t1', 'second')], 'c0'));
+    chat.older();
+    server.send(page([turn('t0', 'first')], 'c0'));
+    // Leave the repeated outcome unconsumed; a newest ask retires it too.
+    expect(chat.refresh(), 'precondition: the newest page is asked').toBe(true);
+    expect(chat.olderAskBefore(), 'the newest ask names no older cursor').toBeNull();
+    expect(chat.takeOlderLanding(), 'a newest ask retires the previous outcome').toBeNull();
+  });
+
+  it('reports an older ask cursor and none for a cut newest ask', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    const big = (name: string): string => `${name} ${'x'.repeat(3 << 20)}`;
+    server.send(page([turn('t1', big('t1')), turn('t2', big('t2')), turn('t3', big('t3'))], 'c0'));
+    expect(chat.older(), 'precondition: an older ask goes out').toBe(true);
+    expect(chat.olderAskBefore(), 'an older ask reports the cursor it went out with').toBe('c0');
+    server.send(page([turn('t0', big('t0'))], 'c0'));
+    expect(chat.takeOlderLanding(), 'precondition: a repeated older outcome is stored').toEqual({
+      before: 'c0',
+      result: 'repeated',
+    });
+    // Store the outcome again with a second repeated landing, then arm a cut.
+    chat.older();
+    server.send(page([turn('t-1', big('t-1'))], 'c0'));
+    chat.trim();
+    expect(chat.older(), 'precondition: the cut re-fetches the newest page').toBe(true);
+    expect(server.more().at(-1)?.before, 'the cut re-fetch is a newest ask').toBeNull();
+    expect(chat.olderAskBefore(), 'the cut newest ask reports no older cursor').toBeNull();
+    expect(chat.takeOlderLanding(), 'the cut newest ask retired the stale outcome').toBeNull();
+    stop();
+  });
+
   it('records a zero-row null-cursor older landing as a failed read', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
@@ -8537,6 +8828,7 @@ describe('the conversation the chat draws', () => {
     // crossing landing and must not be read as the restore's outcome.
     server.send(catchUp([turn('t1', 'first'), turn('t2', 'second')], 'c0'));
     server.send(page([turn('t0', 'old')], 'c0'));
+    expect(get(chat.value).askedFor, 'the crossing older page sets no fill stop').toBeNull();
     expect(chat.takeOlderLanding(), 'a crossing older answer records nothing').toBeNull();
 
     expect(chat.refresh(), 'precondition: the newest page is asked').toBe(true);

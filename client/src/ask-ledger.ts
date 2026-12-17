@@ -16,9 +16,9 @@ import { subjectKey, type ServerMessage } from './protocol';
  * An ask whose answer is still on the wire - superseded by a snapshot, or
  * forgotten when a seat's lifetime ends - stays in the queue as a tombstone
  * carrying its disposition, so its late answer retires its own token instead
- * of shifting the pairing for every later ask. A superseded ask's answer is
- * folded by the listener that recorded its direction; a forgotten one's is
- * dropped.
+ * of shifting the pairing for every later ask. A superseded ask's tombstone
+ * also carries the ask's direction and cursor, so its late answer is folded
+ * by whichever listener is live when it lands; a forgotten one's is dropped.
  *
  * Keyed by the connection object because a dropped socket takes every ask
  * answer with it and a reconnect starts a ledger of its own. Retirement is
@@ -27,12 +27,16 @@ import { subjectKey, type ServerMessage } from './protocol';
  */
 export type AskState = 'live' | 'superseded' | 'forgotten';
 
+/** Where an ask went out, kept with its superseded tombstone. */
+export type AskMeta = { direction: 'newest' | 'older'; before: string | null };
+
 /** A retired ask token with the disposition it held when its answer landed. */
-export type RetiredAsk = { token: number; state: AskState };
+export type RetiredAsk = { token: number; state: AskState; meta: AskMeta | null };
 
 interface PendingAsk {
   token: number;
   state: AskState;
+  meta: AskMeta | null;
 }
 
 const PENDING = new WeakMap<object, Map<string, PendingAsk[]>>();
@@ -49,7 +53,7 @@ export function noteAsk(connection: object, seatKey: string): number {
     PENDING.set(connection, seats);
   }
   const entries = seats.get(seatKey);
-  const entry: PendingAsk = { token, state: 'live' };
+  const entry: PendingAsk = { token, state: 'live', meta: null };
   if (entries === undefined) seats.set(seatKey, [entry]);
   else entries.push(entry);
   return token;
@@ -89,7 +93,9 @@ export function retireFor(connection: object, message: ServerMessage): RetiredAs
   const entries = seats?.get(seat);
   if (entries !== undefined && entries.length > 0) {
     const entry = entries.shift();
-    if (entry !== undefined) retired = { token: entry.token, state: entry.state };
+    if (entry !== undefined) {
+      retired = { token: entry.token, state: entry.state, meta: entry.meta };
+    }
     if (entries.length === 0) seats?.delete(seat);
   }
   RETIRED.set(message, retired);
@@ -125,17 +131,44 @@ export function forgetAsks(
 /**
  * Stop waiting for one pending ask token for a seat, as a landing that
  * supersedes an in-flight ask does: the token stays in the queue as a
- * superseded tombstone, so its late answer retires its own token instead of
- * another ask's. No-op for a token that is absent or already a tombstone;
- * answers whether this call marked a live ask superseded.
+ * superseded tombstone carrying `meta`, the direction and cursor the ask went
+ * out with, so its late answer retires its own token instead of another
+ * ask's and can still fold where it belongs. No-op for a token that is absent
+ * or already a tombstone; answers whether this call marked a live ask
+ * superseded.
  */
-export function forgetAsk(connection: object, seatKey: string, token: number): boolean {
+export function forgetAsk(
+  connection: object,
+  seatKey: string,
+  token: number,
+  meta: AskMeta | null = null,
+): boolean {
   const entries = PENDING.get(connection)?.get(seatKey);
   if (entries === undefined) return false;
   const entry = entries.find((ask) => ask.token === token);
   if (entry === undefined || entry.state !== 'live') return false;
   entry.state = 'superseded';
+  entry.meta = meta;
   return true;
+}
+
+/**
+ * Abandon every pending ask a seat has - live and tombstoned alike - as an
+ * occupant swap does.
+ *
+ * Every entry is marked forgotten in place and loses any recorded supersede
+ * metadata, so the old occupant's late answers retire their own queue slots
+ * and are dropped rather than folding into the successor. The queue positions
+ * stay, so the successor's asks queue behind them and pair with their own
+ * answers.
+ */
+export function abandonAsks(connection: object, seatKey: string): void {
+  const entries = PENDING.get(connection)?.get(seatKey);
+  if (entries === undefined) return;
+  for (const entry of entries) {
+    entry.state = 'forgotten';
+    entry.meta = null;
+  }
 }
 
 /**

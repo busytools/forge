@@ -23,7 +23,7 @@
 
 import { writable, type Readable } from 'svelte/store';
 
-import { dropAsks, forgetAsks, forgetAsk, noteAsk, retireFor } from '../ask-ledger';
+import { abandonAsks, dropAsks, forgetAsks, forgetAsk, noteAsk, retireFor } from '../ask-ledger';
 import { JOURNAL_CAP, pushCapped, takeJournal, type EvictedCarry } from '../eviction-journal';
 import { MORE_TURNS, seatOfSubject, slotOf, subjectKey } from '../protocol';
 import type { ServerMessage, SessionUpdate } from '../protocol';
@@ -496,6 +496,63 @@ function newestStampMs(messages: readonly unknown[]): number | null {
     if (newest === null || at > newest) newest = at;
   }
   return newest;
+}
+
+/**
+ * Place a crossing page's turns into the held order by key and stamp.
+ *
+ * A crossing answer whose cursor or stamps disagree with what is held is not
+ * the page that sits just above or below the window, so far-side placement
+ * would invert the history. Turns matching a held turn keep its place; other
+ * turns order by the newest stamp their frames carry, with the turn key as a
+ * last resort when neither side is stamped.
+ */
+function placeCrossing(
+  base: readonly Turn[],
+  drawn: readonly Turn[],
+  held: readonly Turn[],
+): Turn[] {
+  const heldAt = new Map<string, number>();
+  held.forEach((turn, index) => {
+    if (!heldAt.has(turn.key)) heldAt.set(turn.key, index);
+    for (const alias of turn.also ?? []) {
+      if (!heldAt.has(alias)) heldAt.set(alias, index);
+    }
+  });
+  const originOf = (turn: Turn): number | null => {
+    const direct = heldAt.get(turn.key);
+    if (direct !== undefined) return direct;
+    for (const alias of turn.also ?? []) {
+      const at = heldAt.get(alias);
+      if (at !== undefined) return at;
+    }
+    return null;
+  };
+  const placed: Array<{ turn: Turn; stamp: number | null; origin: number | null }> = base.map(
+    (turn) => ({ turn, stamp: newestStampMs(turn.messages), origin: originOf(turn) }),
+  );
+  for (const row of drawn) {
+    const entry = { turn: row, stamp: newestStampMs(row.messages), origin: originOf(row) };
+    let at = placed.length;
+    for (let index = 0; index < placed.length; index += 1) {
+      const other = placed[index];
+      if (other === undefined) continue;
+      let before: boolean;
+      if (entry.origin !== null && other.origin !== null && entry.origin !== other.origin) {
+        before = entry.origin < other.origin;
+      } else if (entry.stamp !== null && other.stamp !== null && entry.stamp !== other.stamp) {
+        before = entry.stamp < other.stamp;
+      } else {
+        before = entry.turn.key < other.turn.key;
+      }
+      if (before) {
+        at = index;
+        break;
+      }
+    }
+    placed.splice(at, 0, entry);
+  }
+  return placed.map((entry) => entry.turn);
 }
 
 /**
@@ -1688,26 +1745,14 @@ export class Chat {
    * token that is not this one is answered to some other ask for this seat -
    * a predecessor's, a stopped one's - and is dropped rather than allowed to
    * clear the ask this conversation is actually waiting for. A retired
-   * superseded token is folded as an unasked crossing landing in its recorded
-   * direction without touching the ask in flight; a forgotten one is dropped.
-   * A null retirement while an ask is in flight is an untracked answer and is
-   * taken as that ask's answer, so the slot cannot stay stuck.
+   * superseded token is folded as an unasked crossing landing in the
+   * direction and cursor its ledger tombstone carries, without touching the
+   * ask in flight; a forgotten one is dropped, and a superseded one with no
+   * recorded metadata is dropped rather than guessed at. A null retirement
+   * while an ask is in flight is an untracked answer and is taken as that
+   * ask's answer, so the slot cannot stay stuck.
    */
   private inFlightToken: number | null = null;
-  /**
-   * The asks this conversation stopped waiting on because a snapshot or
-   * catch-up landing superseded them, keyed by ledger token, with the
-   * direction and cursor the ask went out with.
-   *
-   * The token stays queued in the ledger as a superseded tombstone, so the
-   * ask's late answer retires its own token instead of the next ask's. This
-   * record lets that answer fold in its true direction as an unasked crossing
-   * landing that leaves the newer ask untouched.
-   */
-  private supersededAsks = new Map<
-    number,
-    { direction: 'newest' | 'older'; before: string | null }
-  >();
 
   /**
    * Whether the seat's page was last announced as on screen.
@@ -1968,13 +2013,24 @@ export class Chat {
   /** The cursor the in-flight ask went out with, so a page that repeats it stops the walk. */
   private askedBefore: string | null = null;
   /**
+   * The cursor the last successful ask carried when that ask was an older
+   * one, or `null` when it was a newest ask or no ask went out.
+   *
+   * Read by the column's restore through [`olderAskBefore`] so a cut's
+   * re-fetch - which `older()` sends as a newest ask - does not arm the
+   * restore's older-outcome comparison.
+   */
+  private lastOlderAsk: string | null = null;
+  /**
    * The outcome of the last older page landing that answered an older ask,
    * read and cleared once by the restore effect.
    *
    * `before` is the cursor the ask went out for. `failed` is a zero-row,
    * null-cursor answer, which `takePage` keeps the cursor for as a failed
    * read; `repeated` is a non-empty answer that left the held cursor where
-   * the ask went out from; `progress` is any other answer.
+   * the ask went out from; `progress` is any other answer. A new ask of any
+   * kind retires a stored outcome before its answer arrives, and a dropped
+   * socket or an occupant replacement clears it.
    */
   private lastOlderLanding: {
     before: string | null;
@@ -2501,7 +2557,7 @@ export class Chat {
         this.inFlight = null;
         this.inFlightToken = null;
         dropAsks(this.connection);
-        this.supersededAsks.clear();
+        this.lastOlderAsk = null;
         // **The cursor an ask went out for goes with the ask** (#2420): a
         // reconnect's page can spell the very cursor the dead ask carried, and
         // a landing read against it would mark the fill's stop on a page the
@@ -2680,12 +2736,26 @@ export class Chat {
    * The outcome of the last older page landing, consumed once.
    *
    * Answers `null` when no older page has landed since the last read - an ask
-   * that died without an answer leaves none.
+   * that died without an answer leaves none, and any new ask (newest or
+   * older) retires a stored outcome, as a dropped socket or an occupant
+   * replacement clears it.
    */
   takeOlderLanding(): { before: string | null; result: 'repeated' | 'failed' | 'progress' } | null {
     const outcome = this.lastOlderLanding;
     this.lastOlderLanding = null;
     return outcome;
+  }
+
+  /**
+   * The cursor the last ask carried when that ask was an older one, or `null`
+   * when the last ask was a newest one or no ask went out.
+   *
+   * A cut's re-fetch goes out through `older()` as a newest ask, so the
+   * restore uses this to arm its older-outcome comparison only for a real
+   * older ask.
+   */
+  olderAskBefore(): string | null {
+    return this.lastOlderAsk;
   }
 
   /**
@@ -3024,17 +3094,20 @@ export class Chat {
 
   private ask(before: string | null, turns: number = MORE_TURNS): boolean {
     if (this.inFlight !== null) return false;
+    // Any new ask retires the previous older landing's outcome, newest asks
+    // included: a page-cut re-fetch must not let an unconsumed older outcome
+    // decide the restore.
+    this.lastOlderLanding = null;
+    this.lastOlderAsk = null;
     this.inFlight = before === null ? 'newest' : 'older';
     this.askedBefore = before;
-    // An older landing's outcome belongs to the ask that went out for it; a
-    // new older ask retires the previous outcome before its answer arrives.
-    if (before !== null) this.lastOlderLanding = null;
     // A closed socket answers nothing, so the flag must not stay set waiting
     // on a page that was never asked for - and the caller has to know, because
     // what it does with the answer is hold a reader's place while it arrives.
     const page = Math.max(1, Math.min(MORE_TURNS, Math.round(turns)));
     if (this.connection.more(this.slot, before, page)) {
       this.inFlightToken = noteAsk(this.connection, this.key);
+      this.lastOlderAsk = before;
       // A committed newest-page ask is the evicted return's newest-page read.
       if (before === null) this.evictedReturn = false;
       // The cursor an older ask went out for is the fill's stop until a
@@ -3114,26 +3187,28 @@ export class Chat {
         }
         if (retired.state === 'superseded') {
           // **A superseded ask's late answer still folds, as an unasked
-          // crossing landing in the direction the ask went out with.** Its
-          // token stayed queued as a tombstone so it retired here instead of
+          // crossing landing in the direction and cursor its tombstone
+          // carries.** Its token stayed queued so it retired here instead of
           // pairing with the next ask's answer; the landing must not clear or
-          // steer the ask in flight now.
-          const meta = this.supersededAsks.get(retired.token);
-          this.supersededAsks.delete(retired.token);
+          // steer the ask in flight now. **With no recorded metadata there is
+          // nothing to fold it by**: after an occupant swap the old ask's
+          // answer belongs to another conversation, and guessing newest would
+          // splice it into the successor - drop it instead of guessing.
+          const meta = retired.meta;
+          if (meta === null) return;
           this.takePage(
             message.turns,
             message.cursor,
-            meta?.direction ?? 'newest',
+            meta.direction,
             false,
             'page',
             true,
             true,
-            meta?.before ?? null,
+            meta.before,
           );
           return;
         }
         // A forgotten ask's answer is dropped.
-        this.supersededAsks.delete(retired.token);
         return;
       }
       case 'settled_turns': {
@@ -3233,7 +3308,6 @@ export class Chat {
           retired !== null &&
           (retired.state !== 'live' || retired.token !== this.inFlightToken)
         ) {
-          this.supersededAsks.delete(retired.token);
           return;
         }
         // **A refused ask leaves the walk with nothing to wait for.** Closing
@@ -3341,13 +3415,14 @@ export class Chat {
             // a second copy of every message retained beside this one.
             // **This conversation's own outstanding ask is superseded, not
             // dropped from the ledger**: its token keeps its queue place as a
-            // superseded tombstone, and the direction it went out with is
-            // recorded so its late answer folds as an unasked crossing landing.
-            // Any other live ask for the seat is forgotten, its answer dropped.
+            // superseded tombstone, and the direction and cursor it went out
+            // with are recorded on the tombstone so its late answer folds as
+            // an unasked crossing landing wherever it is read. Any other live
+            // ask for the seat is forgotten, its answer dropped.
             if (this.inFlightToken !== null) {
               const token = this.inFlightToken;
-              if (forgetAsk(this.connection, this.key, token) && this.inFlight !== null) {
-                this.supersededAsks.set(token, {
+              if (this.inFlight !== null) {
+                forgetAsk(this.connection, this.key, token, {
                   direction: this.inFlight,
                   before: this.askedBefore,
                 });
@@ -3547,7 +3622,12 @@ export class Chat {
    * block handle an older page names) as an unasked landing, but it must not
    * clear or steer the ask in flight now - no token is forgotten, `inFlight`,
    * `inFlightToken` and `askedBefore` stay, no `askedFor` is set, and it
-   * neither pays nor starts a deferred ask, an evicted return or a walk.
+   * neither pays nor starts a deferred ask, an evicted return or a walk. It
+   * also leaves the newest-landing lifecycle state alone - the page floors,
+   * seed floor, empty-page beat, refusal, page count and deferred asks - and
+   * takes the cursor and prepend count only when `crossingBefore` names the
+   * place just above the held window; a page whose cursor or stamps disagree
+   * with what is held is folded into position instead.
    */
   private takePage(
     rows: unknown,
@@ -3568,13 +3648,13 @@ export class Chat {
       // `retireFor`, so `forgetAsk` is a no-op there; a snapshot or seed that
       // lands while an ask is in flight stops waiting for it without splicing
       // the token out of the queue, so the late answer retires its own token
-      // instead of the next ask's. Recording the ask's direction and cursor
-      // lets that answer fold in its true direction as an unasked crossing
-      // landing; a forgotten or other ask's answer is dropped.
+      // instead of the next ask's. Recording the ask's direction and cursor on
+      // the tombstone lets that answer fold in its true direction as an
+      // unasked crossing landing; a forgotten or other ask's answer is dropped.
       if (this.inFlightToken !== null) {
         const token = this.inFlightToken;
-        if (forgetAsk(this.connection, this.key, token) && this.inFlight !== null) {
-          this.supersededAsks.set(token, {
+        if (this.inFlight !== null) {
+          forgetAsk(this.connection, this.key, token, {
             direction: this.inFlight,
             before: this.askedBefore,
           });
@@ -3611,14 +3691,18 @@ export class Chat {
     // that carry nothing to draw is the OTHER shape - the transcript answered
     // it, so its own cursor is taken, and a null one ends the walk as always.
     // **A subscribe snapshot is not a `more` answer**: an empty record loads
-    // the seat without spending an empty-page beat or arming the retry.
+    // the seat without spending an empty-page beat or arming the retry. A
+    // crossing landing is no `more` answer either, so it stamps no beat.
     const emptied = answer === 'page' && pageRows.length === 0 && cursor === null;
-    if (emptied) this.emptyBeats += 1;
-    else this.emptyBeats = 0;
-    this.emptyAt = emptied ? Date.now() : 0;
-    const reask = emptied
-      ? Date.now() + Math.min(RETRY_MS * 2 ** (this.emptyBeats - 1), EMPTY_RETRY_MAX_MS)
-      : null;
+    if (!crossing) {
+      if (emptied) this.emptyBeats += 1;
+      else this.emptyBeats = 0;
+      this.emptyAt = emptied ? Date.now() : 0;
+    }
+    const reask =
+      !crossing && emptied
+        ? Date.now() + Math.min(RETRY_MS * 2 ** (this.emptyBeats - 1), EMPTY_RETRY_MAX_MS)
+        : null;
     // The page's frames, indexed once for everything below that asks what the
     // page carries: the heal, the ride, and the walk's own check.
     const fromPage = new Frames(pageRows.flatMap((row) => messagesOf(row)));
@@ -4188,6 +4272,10 @@ export class Chat {
       // older than the live turn (a read serialized before its frames) does not.
       const pageNewest =
         direction === 'newest' ? newestStampMs(pageRows.flatMap((row) => messagesOf(row))) : null;
+      const heldNewest =
+        crossing && direction === 'newest'
+          ? newestStampMs(held.turns.flatMap((turn) => turn.messages))
+          : null;
       const loose: Turn[] = [];
       const overtaken: Turn[] = [];
       /**
@@ -4236,8 +4324,30 @@ export class Chat {
       const aboveHeld = healed.turns
         .map((turn) => keptByKey.get(turn.key))
         .filter((turn): turn is Turn => turn !== undefined);
-      const turns =
+      // **A crossing page's recorded direction is not trust enough to place
+      // it at the far side.** The cursor the ask went out for names the place
+      // just above the held window only if `held.cursor` still names it; a
+      // newest answer belongs at the end only if its newest turn is not older
+      // than what is held. When they disagree the page goes into position by
+      // key and stamp, and it leaves the cursor and prepend count alone.
+      const crossingMismatch =
+        crossing &&
+        (direction === 'older'
+          ? askedBefore !== held.cursor
+          : pageNewest !== null && heldNewest !== null && pageNewest < heldNewest);
+      const heldForPage =
         direction === 'older'
+          ? this.walkTo !== null && this.walkBelow !== null
+            ? [
+                ...rest.filter((turn) => this.walkBelow?.has(turn.key) === true),
+                ...rest.filter((turn) => this.walkBelow?.has(turn.key) !== true),
+                ...loose,
+              ]
+            : [...rest, ...loose]
+          : [...aboveHeld, ...loose];
+      const turns = crossingMismatch
+        ? placeCrossing(heldForPage, drawn, healed.turns)
+        : direction === 'older'
           ? this.walkTo !== null && this.walkBelow !== null
             ? [
                 // **A walk page lands in the middle, not at the front.**
@@ -4273,11 +4383,11 @@ export class Chat {
       if (asked && direction === 'newest' && askedBefore === null && !(paysCut && emptied)) {
         this.pageCut = null;
       }
-      if (direction === 'newest' && drawn[0] !== undefined) {
+      if (!crossing && direction === 'newest' && drawn[0] !== undefined) {
         this.pageFloor = drawn[0].key;
         this.pageCursor = cursor;
       }
-      if (first && turns[0] !== undefined) this.seedFloor = turns[0].key;
+      if (!crossing && first && turns[0] !== undefined) this.seedFloor = turns[0].key;
       return this.answered({
         ...healed,
         loaded: true,
@@ -4291,15 +4401,15 @@ export class Chat {
         // A page that lands is the ask the refusal spoke for, answered - the
         // refusal is about THAT ask rather than about the conversation, and
         // one that outlived its ask leaves every later page undrawable.
-        refused: null,
+        refused: crossing ? held.refused : null,
         // The empty-page beat, on the record so a column that cannot scroll
         // can wait it out and ask again (#2411); a page with rows clears it.
-        reaskAt: reask,
+        reaskAt: crossing ? held.reaskAt : reask,
         // A page that answers with the cursor it was asked with is the
         // walk's stop, and the fill's with it; any other landing frees the
         // next read - moved, or empty and keeping the walk's cursor.
         askedFor: asked && cursor !== null && cursor === askedBefore ? cursor : null,
-        pages: held.pages + 1,
+        pages: crossing ? held.pages : held.pages + 1,
         // The newest page's own handle names a place just above itself, which
         // is no use to a reader who has walked further back: taking it would
         // send the walk to the top of the conversation and fetch every page
@@ -4325,12 +4435,24 @@ export class Chat {
         // `conversation.cursor` (an older server, a cut page), and keeping
         // the null would leave `older()` refusing forever with the history
         // above unreachable.
-        cursor: emptied
-          ? held.cursor
-          : direction === 'older' || !held.loaded || !reachesHeld || paysCut
-            ? cursor
-            : (held.cursor ?? cursor),
-        prepends: held.prepends + (direction === 'older' || paysCut ? 1 : 0),
+        cursor: crossing
+          ? crossingMismatch
+            ? held.cursor
+            : emptied
+              ? held.cursor
+              : direction === 'older' || !held.loaded || !reachesHeld
+                ? cursor
+                : (held.cursor ?? cursor)
+          : emptied
+            ? held.cursor
+            : direction === 'older' || !held.loaded || !reachesHeld || paysCut
+              ? cursor
+              : (held.cursor ?? cursor),
+        prepends: crossing
+          ? crossingMismatch
+            ? held.prepends
+            : held.prepends + (direction === 'older' ? 1 : 0)
+          : held.prepends + (direction === 'older' || paysCut ? 1 : 0),
       });
     });
     // The restore reads its own older ask's landing outcome rather than
@@ -4346,8 +4468,9 @@ export class Chat {
     }
     // A reread that waited for this load answers before the walk's own asks:
     // its newest-page read serves the load, and the fills below see the slot
-    // held rather than starting a second read.
-    this.fireReread();
+    // held rather than starting a second read. A crossing landing answers no
+    // ask this conversation is waiting on, so it fires no reread either.
+    if (!crossing) this.fireReread();
     // The walk's own step, after the fold: the held tail is never dropped,
     // and when this landing did not cover the newest held turn the next page
     // down is asked now - one page per landing, so the socket is never
@@ -4897,7 +5020,12 @@ export class Chat {
     const held = this.inFlight !== null;
     this.inFlight = null;
     this.inFlightToken = null;
-    this.supersededAsks.clear();
+    // **The old occupant's outstanding asks are abandoned, tombstones
+    // included.** Their queue positions stay so a successor ask queues behind
+    // them and pairs with its own answer, while any late answer the old
+    // occupant left on the wire retires a forgotten token and is dropped
+    // rather than folding into the successor in a superseded direction.
+    abandonAsks(this.connection, this.key);
     // The occupant that left took its answer with it, and nothing about the new
     // one is known until its own record or frames say - the queue it held
     // included.
@@ -4930,6 +5058,7 @@ export class Chat {
     this.walkCutPaid = false;
     this.walkSpent.clear();
     this.askedBefore = null;
+    this.lastOlderAsk = null;
     this.lastOlderLanding = null;
     // A return's want is about a conversation that is gone.
     this.returnWanted = false;

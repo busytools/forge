@@ -28,7 +28,7 @@ const { WebSocketServer, WebSocket: ClientSocket } = createRequire(import.meta.u
 
 import { get, writable, type Writable } from 'svelte/store';
 
-import { liveAsksFor, noteAsk, pendingAsksFor, retireFor } from '../ask-ledger';
+import { forgetAsk, liveAsksFor, noteAsk, pendingAsksFor, retireFor } from '../ask-ledger';
 import { git } from '../chat/git.svelte';
 import { outputs } from '../chat/outputs.svelte';
 import { places } from '../chat/conversations';
@@ -3343,16 +3343,41 @@ describe('the record a page holds over an update stream', () => {
       {
         token: oldFirst,
         state: 'forgotten',
+        meta: null,
       },
     );
     expect(retireFor(connection, page()), 'the second old answer retires its own token').toEqual({
       token: oldSecond,
       state: 'forgotten',
+      meta: null,
     });
     expect(retireFor(connection, page()), 'the successor ask pairs with its own answer').toEqual({
       token: successor,
       state: 'live',
+      meta: null,
     });
+  });
+
+  it("clears a released seat's superseded ask metadata so it cannot fold into a successor", () => {
+    const connection = drivable();
+    const first = watch(connection);
+    first.land(snapshotOf(ORCHESTRATOR));
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const old = noteAsk(connection, key);
+    forgetAsk(connection, key, old, { direction: 'older', before: 'c1' });
+
+    releaseSeat(connection, ORCHESTRATOR);
+
+    expect(liveAsksFor(connection, key), 'the released ask is forgotten').toBe(0);
+    expect(
+      retireFor(connection, {
+        kind: 'page',
+        conversation: ORCHESTRATOR,
+        turns: [],
+        cursor: null,
+      }),
+      'the late answer carries no supersede metadata to fold by',
+    ).toEqual({ token: old, state: 'forgotten', meta: null });
   });
 
   /**
