@@ -54,7 +54,7 @@ const {
   setMeasured,
   setModel,
 } = await import('./testing/records');
-const { conversationsFor, places, releaseConversation, rowHeightsFor } =
+const { conversationsFor, places, releaseConversation, rowHeightsFor, turnSizesFor } =
   await import('./conversations');
 const { echoes } = await import('./echoes.svelte');
 const { noteScrollMove } = await import('../perf');
@@ -6256,6 +6256,26 @@ describe('the remembered row heights and the composer reserve', () => {
 
     expect([...heights.keys()], 'only the kept row remains').toEqual(['a1']);
     expect([...neighbour.entries()], 'the neighbour seat is untouched').toEqual([['b1', 320]]);
+  });
+
+  it('skips the turn-size prune when the held turn keys are unchanged', async () => {
+    const server = stub();
+    await draw(server);
+    const seat = subjectKey({ session: ORCHESTRATOR });
+    const sizes = turnSizesFor(server.connection, seat);
+    const prune = vi.spyOn(sizes, 'prune');
+    prune.mockClear();
+
+    // A publish that leaves the seat, count and edge keys as they were spends
+    // no prune scan.
+    server.page([spoken('t1'), spoken('t2')], ORCHESTRATOR);
+    await settle();
+    expect(prune, 'an unchanged turn list skips the prune').not.toHaveBeenCalled();
+
+    // A page that moves the turn list prunes against it.
+    server.page([spoken('t1'), spoken('t2'), spoken('t3')], ORCHESTRATOR);
+    await settle();
+    expect(prune, 'a moved turn list prunes').toHaveBeenCalled();
   });
 
   it("seeds each part of a returning split turn at its own row's height", async () => {

@@ -1055,8 +1055,18 @@
   // mount or remount the first effect flush runs while `held` is still
   // `NOTHING`; pruning against that empty record would forget the seat's
   // measurements before the kept conversation lands and defeat the cache seed.
+  // **A cheap signature decides whether to prune at all.** Trim, append, fold
+  // and a seat switch all move the seat, count or an edge key, so a publish
+  // that leaves the turn key list as it was spends no Map scan. The Map is
+  // iterated directly: deleting a key during Map iteration is defined.
+  let prunedTurnsSig: string | null = null;
   $effect(() => {
     if (held === NOTHING || !held.loaded) return;
+    const first = held.turns[0]?.key ?? '';
+    const last = held.turns[held.turns.length - 1]?.key ?? '';
+    const sig = `${shownSeat}|${held.turns.length}|${first}|${last}`;
+    if (sig === prunedTurnsSig) return;
+    prunedTurnsSig = sig;
     rowSizes.prune(held.turns.map((turn) => turn.key));
   });
   // The measured item heights belong to the rows this conversation holds.
