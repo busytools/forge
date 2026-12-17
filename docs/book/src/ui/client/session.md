@@ -109,8 +109,22 @@ of its own.
   draws a search's rows and a folder list's names, and for a reveal draws the
   paths a read answered - one row per field, the field's name and the private
   temp file it landed in - because a read answers a path and never a value:
-  the value never reaches the client at all. A settings call has no
-  success card, so its open is the payload the tool answered with,
+  the value never reaches the client at all. A `vault__batch` call draws by
+  its action count: while held it titles itself `batching N vault actions`
+  (`batching 1 vault action` for one) and chips `waiting for your approval`;
+  once declined, refused or sent back it reads `batch of N vault actions`
+  (`batch of 1 vault action` for one) and keeps its failure tail. A batch
+  whose result carries per-item results (all applied, partly applied, all
+  failed or carrying unknown outcomes) draws its results card, titled
+  `applied N of M vault actions` when any
+  item failed or an outcome is unknown, or `applied N vault actions` when
+  all applied (singular `action` for one action), with chips `N applied`
+  and, when any failed, `M failed`, and a per-item results list of each
+  action's state, summary and tool. A partially failed batch keeps that
+  results card and its chips on the failed row instead of drawing the first
+  line of its JSON as the failure tail. A settings call has no success card, so
+  its open
+  is the payload the tool answered with,
   unchanged: collapsed it says which way the call went and what it touched -
   `settings · read gotify.url`, `settings · write gotify.url, client.theme`,
   `settings · write 4 keys` (one or two keys are named, more are counted) -

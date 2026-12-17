@@ -799,10 +799,11 @@ headroom.
 
 ## `[vault]`
 
-Optional. Absent means the vault family (`vault__search`, `vault__get`,
-`vault__create`, `vault__update`, `vault__trash`, `vault__restore`,
-`vault__fill`, `vault__attachment_get`, `vault__attachment_put` and the
-four `vault__folder_*` tools) is not injected into any session. The family is
+Optional. Absent means the vault family - the thirteen single held tools
+(`vault__search`, `vault__get`, `vault__create`, `vault__update`,
+`vault__trash`, `vault__restore`, `vault__fill`, `vault__attachment_get`,
+`vault__attachment_put` and the four `vault__folder_*` tools) plus
+`vault__batch` - is not injected into any session. The family is
 also gated per agent through `mcp_families`, like every other toggleable
 family. Adding the section does not put the family into sessions that are
 already running: a session's tool catalogue is fixed when it spawns, so a
@@ -843,10 +844,95 @@ again; `idle_minutes` adds the unused-session lock above. A reload that
 changes this section rebuilds the session, which locks it; a reload that
 leaves the section alone keeps it unlocked.
 
+`vault__batch` submits up to 50 of those single tools in one held call under
+one approval card: an ordered `actions` list of `{tool, args}` entries, where
+`args` is exactly the object that tool takes. The secret file keys
+(`password_file`, `notes_file`, `totp_file`, `number_file`, `code_file`,
+`custom_fields_files`) and the `generate` flag (a boolean that mints the
+password in process) sit inside each action's `args`, not at the batch top
+level. Every action is validated and prepared before any
+card parks: its arguments are parsed against its own tool's closed schema,
+its secret file routes and attachment upload file are resolved and read, its
+reveal destination is resolved, and the create type-field check, reveal field
+validation and attachment checks run (a patch's item-type check runs only when
+the action runs, after approval). The first invalid action refuses the whole
+batch naming its position and tool, and nothing is parked or audited. The attachment files an
+`attachment_put` action reads count against the single attachment cap across
+the batch: the total prepared bytes may not exceed 525 MiB
+(`MAX_ATTACHMENT_BYTES`), and the action that crosses it refuses the whole
+batch at prepare, naming its position and tool.
+
+Preparation needs the vault's keys only for item lookups, the fill origin
+match and the names the card draws. While the shared session is locked those
+checks are deferred: the batch parks with what can be known without keys (the
+fill action still reads the tab's origin), the unlock refills the decrypted
+item names and summaries in the unlocking batch's re-parked card (a batch card
+restamped by another call's unlock keeps its as-parked rows), and a deferred
+check that fails at run fails only that item while the rest still run.
+
+The batch card lists every action in the agent's order, with the count line
+- `N vault actions, applied in order`, or `1 vault action, applied in order`
+for one action - as its headline. One approval runs the actions in that
+order, one after another; one decline or send-back runs none and audits every
+action `not run`. If an action fails the rest still run, and the tool result
+is `{results: [{index, tool, summary, outcome, result|error}]}` in that
+order: `index` is the 1-based position (an integer), `tool` the action's
+wire name, `summary` the row's summary, `outcome` `applied` or `failed`, and
+either `result` (the named single tool's own JSON result) or `error` (a
+string). `is_error` is true when any action failed while the JSON body
+stays. Most failed write actions' `error` carries the operation's outcome
+class in prose - "the operation did not run: ..." when nothing ran, "the
+server answered but the reply could not be read; check before retrying: ..."
+when a success status came back with an unreadable reply; a write that landed
+or partly landed returns a plain message naming what landed (a create
+returning 2xx with no id, an attachment upload failing after its slot exists),
+a transport error sending a write before any step landed is wrapped "the
+operation did not run"; a transport error reading the write's own success reply
+is the unreadable-reply class; a transport error after a landed step keeps the
+plain landed message. A read the tool makes before its write keeps its own
+error text when the reply is unreadable; the exception is the fresh server
+sync a write runs just before sending to confirm the account's wrapped user
+key has not changed, whose failure is wrapped "the operation did not run".
+A failed read or a refused fill returns the operation's plain error text. The
+class is in the prose, not a JSON key. A declined or sent-back batch returns a
+plain refusal error, not a `results` list.
+
+A locked batch card's approval unlocks the shared session only: the batch
+card returns under a fresh id whose rows gain the decrypted item names and
+summaries the unlock made readable (actions with no decryptable item stay as
+they were) while the headline stays the count line, and its own approval runs
+the actions. If the session locks while that card waits, the card draws the
+unlock fields: an approval carrying unlock material offered on the card itself
+(a typed master password or the device gesture) opens the session in place and
+the already-approved batch runs; an approval carrying none re-parks the
+failure card naming the lock, and its retry
+unlock runs the batch without a further batch-approval card. A refused unlock re-parks the batch
+card as a failure card whose headline is the refusal sentence: `the master password was
+refused; type it again to retry`, `the vault locked while the card waited;
+unlock it again to retry`, or `the device unlock was refused; enter the
+master password to retry`.
+
+A `vault__get` action with `fields` in a batch lands in its own private
+subdirectory under the session's reveal root, so two gets in one batch keep
+both sets of files; the next reveal (single or batch) or a vault lock clears
+the previous plaintext, and a clean process exit removes the temp directory
+(a killed process leaves it under the temp root until the OS clears it).
+
 Every vault operation is held for the reader's approval and appends one line
 to `<app-support>/vault/audit-<config-dir-store-key>.jsonl` - when, who,
 which tool, which item and field, the decision and the outcome, never a
-value. The file rotates at 10 MB into `.1` through `.6`, so the six most
+value. Every action of a batch that is approved, declined, sent back or
+fails after it is parked appends its own line on the same terms (a batch
+refused at prepare writes none; one whose seat is torn down after prepare but
+before its card is shown writes a failed line for each action; and one
+abandoned by a seat teardown while its card is parked writes no per-action
+line, as a single call does);
+the lines carry no batch id or action index, so one batch's lines
+are correlated by caller, time and tool. The unlock-phase approval writes no
+per-action line (the unlock itself appends its own `event: "unlock"`
+lifecycle line to the same file): only the operation approval, a decline, a
+send-back or a failure writes the per-action lines. The file rotates at 10 MB
+into `.1` through `.6`, so the six most
 recent chunks and the current file are kept.
 
 ## `[[slack]]`
