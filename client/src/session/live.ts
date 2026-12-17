@@ -2189,6 +2189,23 @@ function createSeat(
           // An asking wait whose mark is already gone is stuck; clear it so
           // a latched want is not blocked behind an answer that cannot come.
           if (askingOrphaned()) clearAsking();
+          // **A stale shell answer naming another occupant can be the swap a
+          // dropped frame announced.** The `session_replaced` that would
+          // have moved the seat can be lost to a ring overflow; the record
+          // still holds the previous occupant while the anchor or seal has
+          // already named the new one. The stale record is not adopted
+          // across occupants, but when its epoch is the seat's live one (or
+          // the seat holds no epoch to call it old) one fresh whole read is
+          // armed so the new occupant's record lands. An answer naming any
+          // other non-null occupant is one the seat has already left and
+          // stays ignored.
+          const heldEpoch = seat.wire?.header.session_id ?? null;
+          const otherOccupant =
+            reach.epoch !== null &&
+            (seat.wire === null || seat.wireStale || heldEpoch !== reach.epoch);
+          if (otherOccupant && (seat.epoch === null || reach.epoch === seat.epoch)) {
+            reread();
+          }
           absorbSameEpoch(reach.epoch);
           // **A latched want waits for the in-flight page ask's answer.**
           // While a tracked ask of this generation is still out, serving the

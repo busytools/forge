@@ -10464,6 +10464,7 @@ describe('the seat sequence', () => {
       'three',
     ]);
     expect(connection.ranges, 'the stale replacement opened a phantom ask').toEqual([]);
+    expect(connection.refreshes, 'a same-occupant stale replacement armed a read').toEqual([]);
     page.stop();
   });
 
@@ -10514,7 +10515,168 @@ describe('the seat sequence', () => {
       'three',
     ]);
     expect(connection.ranges, 'the stale catch_up opened a phantom ask').toEqual([]);
+    expect(connection.refreshes, 'a same-occupant stale catch_up armed a read').toEqual([]);
     page.stop();
+  });
+
+  /**
+   * **A stale shell answer naming the live new occupant is the swap a dropped
+   * frame announced.** The shell's anchor already moved the seat to B while
+   * the record still holds A; a stale over-bound catch-up (or replacement)
+   * answer naming B must not be adopted across occupants, but it arms one
+   * fresh whole read so the new occupant's record can land.
+   */
+  it('a stale shell answer naming the live new occupant arms a fresh whole read', () => {
+    for (const kind of ['catch_up', 'replacement'] as const) {
+      const connection = drivable(false, false, true);
+      const page = watch(connection);
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          {
+            conversation: {
+              turns: [{ key: 'a', messages: [spoke('old occupant row', 'ua')] }],
+              compaction_count: 0,
+            },
+            work: { branch: 'A' },
+          },
+          { epoch: 'A', seq: 1 },
+        ),
+      );
+      paint();
+      expect(spoken(page), 'precondition: the old occupant record is drawn').toEqual([
+        'old occupant row',
+      ]);
+      // The park dropped the successive session_replaced: the shell's anchor
+      // names the new occupant while the record still holds the old one.
+      page.land({
+        kind: 'seat_anchors',
+        seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }],
+      });
+      const refreshes = connection.refreshes.length;
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          {
+            conversation: {
+              turns: [{ key: 'b', messages: [spoke('stale new row', 'sb')] }],
+              compaction_count: 0,
+            },
+            work: { branch: 'stale' },
+            diff: { truncated: true },
+            reviews: { threads: { outcome: 'read', value: [] } },
+            tree_reviews: { threads: { outcome: 'read', value: [] } },
+            resume_sessions: ['a-session'],
+          },
+          { epoch: 'B', seq: 2 },
+          { provenance: { kind, fresh: false } },
+        ),
+      );
+      paint();
+      expect(
+        page.read().wire?.header.session_id,
+        `${kind}: the stale record moved the seat occupant`,
+      ).toBe('A');
+      expect(page.read().wire?.work.branch, `${kind}: the stale record was adopted`).toBe('A');
+      expect(page.read().wire?.diff.truncated, `${kind}: slices crossed occupants`).not.toBe(true);
+      expect(spoken(page), `${kind}: the stale record replaced the conversation`).toEqual([
+        'old occupant row',
+      ]);
+      expect(
+        connection.refreshes,
+        `${kind}: no fresh whole read was armed for the new occupant`,
+      ).toHaveLength(refreshes + 1);
+      expect(connection.refreshes.at(-1)).toEqual({ review: false, ask: 'reread' });
+
+      // The armed read's answer lands and adopts the new occupant.
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          {
+            conversation: {
+              turns: [{ key: 'b', messages: [spoke('new occupant row', 'nb')] }],
+              compaction_count: 0,
+            },
+            work: { branch: 'B' },
+          },
+          { epoch: 'B', seq: 6 },
+        ),
+      );
+      paint();
+      expect(page.read().wire?.header.session_id, `${kind}: the fresh record did not land`).toBe(
+        'B',
+      );
+      expect(spoken(page), `${kind}: the new occupant row did not draw`).toContain(
+        'new occupant row',
+      );
+      page.stop();
+    }
+  });
+
+  /**
+   * **A stale shell answer naming an occupant the seat already left stays
+   * ignored.** The record stands, nothing is adopted, and no fresh read is
+   * armed for a conversation the seat has moved past.
+   */
+  it('a stale shell answer naming an old occupant arms no read', () => {
+    for (const kind of ['catch_up', 'replacement'] as const) {
+      const connection = drivable(false, false, true);
+      const page = watch(connection);
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          {
+            conversation: {
+              turns: [{ key: 'a', messages: [spoke('old occupant row', 'ua')] }],
+              compaction_count: 0,
+            },
+            work: { branch: 'A' },
+          },
+          { epoch: 'A', seq: 1 },
+        ),
+      );
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          {
+            conversation: {
+              turns: [{ key: 'b', messages: [spoke('current occupant row', 'ub')] }],
+              compaction_count: 0,
+            },
+            work: { branch: 'B' },
+          },
+          { epoch: 'B', seq: 1 },
+        ),
+      );
+      paint();
+      expect(page.read().wire?.header.session_id, 'precondition: the seat moved to B').toBe('B');
+      const refreshes = connection.refreshes.length;
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          {
+            conversation: { turns: [], compaction_count: 0 },
+            work: { branch: 'stale old' },
+            diff: { truncated: true },
+          },
+          { epoch: 'A', seq: 2 },
+          { provenance: { kind, fresh: false } },
+        ),
+      );
+      paint();
+      expect(
+        connection.refreshes,
+        `${kind}: an old occupant stale answer armed a read`,
+      ).toHaveLength(refreshes);
+      expect(page.read().wire?.header.session_id, `${kind}: the old occupant moved the seat`).toBe(
+        'B',
+      );
+      expect(page.read().wire?.work.branch, `${kind}: the old occupant record was adopted`).toBe(
+        'B',
+      );
+      expect(page.read().wire?.diff.truncated, `${kind}: slices crossed occupants`).not.toBe(true);
+      page.stop();
+    }
   });
 
   /**
