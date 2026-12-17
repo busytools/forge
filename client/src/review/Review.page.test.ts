@@ -2163,19 +2163,19 @@ describe('the diff the review read answers', () => {
       expect(seat.rereads.at(-1)).toEqual({ review: true });
     };
 
-    moved({
-      ...record(IDLE, [], [], DIFF, [first], 1, { state: 'current' }, 'main', {
-        state: 'current',
-      }),
-      work: { branch: 'other', dirt: 'clean' },
-    });
     moved(
       record(IDLE, [], [], DIFF, [first], 1, { state: 'current' }, 'develop', {
         state: 'current',
       }),
     );
-    moved(
-      record(
+    moved({
+      ...record(IDLE, [], [], DIFF, [first], 1, { state: 'current' }, 'develop', {
+        state: 'current',
+      }),
+      work: { branch: 'other', dirt: 'clean' },
+    });
+    moved({
+      ...record(
         IDLE,
         [],
         [],
@@ -2183,16 +2183,25 @@ describe('the diff the review read answers', () => {
         [first, { sha: 'bbbbbbb', subject: 'two' }],
         2,
         { state: 'current' },
-        'main',
+        'develop',
         { state: 'current' },
       ),
-    );
-    moved(
-      record(IDLE, [], [], DIFF, [first], 1, { state: 'current' }, 'main', {
-        state: 'behind',
-        behind: 1,
-      }),
-    );
+      work: { branch: 'other', dirt: 'clean' },
+    });
+    moved({
+      ...record(
+        IDLE,
+        [],
+        [],
+        DIFF,
+        [first, { sha: 'bbbbbbb', subject: 'two' }],
+        2,
+        { state: 'current' },
+        'develop',
+        { state: 'behind', behind: 1 },
+      ),
+      work: { branch: 'other', dirt: 'clean' },
+    });
   });
 
   it('never arms the review re-ask on an ordinary record whose stamp moved', async () => {
