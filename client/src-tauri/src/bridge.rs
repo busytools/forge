@@ -1914,6 +1914,13 @@ impl Bridge {
                     gap = true;
                     self.emit_anchors(&mut state);
                 }
+                // **The parked ring drains in the same critical section that
+                // makes the page fresh.** Dropping the guard between the two
+                // would let a socket-task frame be forwarded live ahead of the
+                // older parked frames the reconcile below flushes.
+                while let Some(message) = state.parked.pop_front() {
+                    self.emit(ClientEvent::Inbound(message));
+                }
             }
             // **A stream gap forces the reconcile too**: a hidden reconnect
             // stamps the pulse and clears `suppressed`, so a quick return can
@@ -3158,7 +3165,10 @@ impl Bridge {
     /// the bridge mutex; the framed facts read the subject and kind off it
     /// before it moves.
     fn forward_locked(&self, state: &mut State, message: Value, framed: Option<(usize, f64)>) {
+        // **A non-empty parked ring is not fresh**: a live frame cannot be
+        // emitted ahead of the older parked frames it would overtake.
         let fresh = state.visible
+            && state.parked.is_empty()
             && state.last_beat.is_some_and(|at| at.elapsed() < Duration::from_millis(FRESH_MS));
         if !fresh {
             state.suppressed += 1;
@@ -8355,6 +8365,58 @@ mod tests {
         let flushed = inbound_frames(&mut rx);
         assert_eq!(flushed.len(), 2, "a hidden beat flushes both unfolded updates: {flushed:?}");
         assert!(flushed.iter().all(|frame| frame.get("seq").is_none()));
+    }
+
+    /// **A live frame cannot overtake the parked ring.** A non-empty ring
+    /// keeps `forward_locked` parked even when the page reads fresh, so the
+    /// older frames go first; the visible beat drains the ring in the same
+    /// critical section that makes the page fresh.
+    #[test]
+    fn a_live_frame_cannot_overtake_the_parked_ring() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        park(&bridge);
+        let older = json!({
+            "kind": "update",
+            "update": { "tasks_changed": { "key": seat()["session"], "tasks": [] } },
+        });
+        let newer = json!({
+            "kind": "update",
+            "update": { "service_status": { "severity": "info", "message": "two" } },
+        });
+        deliver(&bridge, older.clone());
+        {
+            let mut state = bridge.lock();
+            assert_eq!(state.parked.len(), 1, "precondition: the older frame is parked");
+            // The page reads fresh while the ring still holds a frame.
+            state.visible = true;
+            state.last_beat = Some(Instant::now());
+            state.suppressed = 0;
+        }
+        deliver(&bridge, newer.clone());
+        assert!(
+            inbound_frames(&mut rx).is_empty(),
+            "a live frame was emitted ahead of the parked ring",
+        );
+        {
+            let state = bridge.lock();
+            assert_eq!(
+                state.parked.len(),
+                2,
+                "the live frame parked behind the older one: {:?}",
+                state.parked,
+            );
+            assert_eq!(state.parked[0], older, "the older frame stays first");
+            assert_eq!(state.parked[1], newer, "the live frame queues behind it");
+        }
+        bridge.heartbeat(Some(true));
+        let inbound = inbound_frames(&mut rx);
+        assert_eq!(
+            inbound,
+            vec![older, newer],
+            "the visible beat drains the ring in arrival order"
+        );
+        assert!(bridge.lock().parked.is_empty(), "the visible beat drained the ring");
     }
 
     /// **No anchors without a stream gap.** A park that held only an
