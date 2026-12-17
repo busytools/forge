@@ -141,6 +141,7 @@ mod commands {
                         }
                         app.emit("client://refused", payload)
                     }
+                    ClientEvent::Shell { event, payload } => app.emit(event, payload),
                     ClientEvent::Mic(bytes) => app.emit("client://mic", bytes),
                 };
             }

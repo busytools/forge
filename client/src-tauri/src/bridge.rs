@@ -67,7 +67,6 @@ use std::time::{Duration, Instant};
 use forge_primitives::SessionSlot;
 use forge_primitives::wire::RELEASED_BEFORE_ANSWER;
 use serde_json::{Value, json};
-use tauri::Emitter as _;
 use tauri::Manager as _;
 use tokio::sync::mpsc;
 
@@ -211,6 +210,11 @@ pub enum ClientEvent {
     /// own; a shell read's refusal (a replacement read) carries none, so the
     /// page refuses the record without losing an ask it never minted.
     Refused { key: String, why: String, ask: Option<u64> },
+    /// A shell event the page listens for by name (the browser overlay and
+    /// the terminal surface), with its payload built before the bridge guard
+    /// was taken. The pump serializes and emits it outside the lock under the
+    /// connection epoch fence.
+    Shell { event: &'static str, payload: Value },
     /// One frame of the desktop's own capture, for the page to stream.
     Mic(Vec<u8>),
 }
@@ -730,6 +734,18 @@ impl Bridge {
         }
     }
 
+    /// Hand one shell event to the page through the fenced event sink.
+    ///
+    /// **The frame-sized work stays off the bridge lock.** The payload is
+    /// built before the caller takes the state guard; the guard only moves it
+    /// into the sink (a non-blocking send), and the shipping pump serializes
+    /// and emits it outside the lock. Like every bridge event it is tagged
+    /// with the connection epoch at emit time, so one queued from a replaced
+    /// connection is dropped instead of reaching the fresh page.
+    fn shell(&self, event: &'static str, payload: Value) {
+        self.emit(ClientEvent::Shell { event, payload });
+    }
+
     /// The connection as it stands: a fresh clone per call, so a reconnect
     /// between calls is simply picked up next time.
     pub(crate) fn socket(&self) -> Option<Socket> {
@@ -827,6 +843,25 @@ impl Bridge {
             crate::browser::lost(app);
         }
         self.emit(ClientEvent::Inbound(json!({ "kind": "browser_surface_failed", "reason": why })));
+    }
+
+    /// One surface failure under the caller's state guard: the page's shell
+    /// event, the overlay lower and the frame forward. Every piece stays in
+    /// the guard that verified the socket and attach it belongs to, so a
+    /// superseded connection or attach neither lowers nor reaches the page.
+    fn surface_failed_locked(
+        &self,
+        state: &mut State,
+        id: Option<u16>,
+        tab: Option<u16>,
+        emit: Value,
+        message: Value,
+    ) {
+        self.shell("browser_surface_failed", emit);
+        if let Some(app) = &self.app {
+            crate::browser::lost_for(app, id, tab);
+        }
+        self.forward_locked(state, message, None);
     }
 
     /// The takeover lowered: stop viewing the profile, so the server's idle
@@ -2897,36 +2932,43 @@ impl Bridge {
             // the frame as itself. Its controller and this connection's own
             // viewer number go to the page's bar as an event.
             "browser_view" => {
+                // **The frame the overlay listens for is built before the
+                // guard**: the lock covers only the gate, the state write
+                // and the non-blocking sends.
+                let profile = message.get("profile").and_then(Value::as_str).map(str::to_owned);
+                let attached = match (
+                    message.get("id").and_then(Value::as_u64),
+                    message.get("tab").and_then(Value::as_u64),
+                ) {
+                    (Some(id), Some(tab)) => u16::try_from(id).ok().zip(u16::try_from(tab).ok()),
+                    _ => None,
+                };
+                let shell = message.clone();
                 let mut state = self.lock();
                 if state.socket_id != socket_id {
                     return;
                 }
-                if let Some(profile) = message.get("profile").and_then(Value::as_str) {
-                    state.view_profile = Some(profile.to_owned());
+                if let Some(profile) = profile {
+                    state.view_profile = Some(profile);
                 }
-                if let Some(app) = &self.app {
-                    if let (Some(id), Some(tab)) = (
-                        message.get("id").and_then(Value::as_u64),
-                        message.get("tab").and_then(Value::as_u64),
-                    ) && let (Ok(id), Ok(tab)) = (u16::try_from(id), u16::try_from(tab))
-                    {
-                        crate::browser::attached(app, id, tab);
-                    }
-                    let _ = app.emit("browser_view", message.clone());
+                if let Some((id, tab)) = attached
+                    && let Some(app) = &self.app
+                {
+                    crate::browser::attached(app, id, tab);
                 }
+                self.shell("browser_view", shell);
                 self.forward_locked(&mut state, message, None);
             }
             // **The strip follows the pushed tab list**: the page listens for
             // this as a shell event, and every change the connection asked
             // for arrives here rather than by polling.
             "browser_tabs" => {
+                let shell = message.clone();
                 let mut state = self.lock();
                 if state.socket_id != socket_id {
                     return;
                 }
-                if let Some(app) = &self.app {
-                    let _ = app.emit("browser_tabs", message.clone());
-                }
+                self.shell("browser_tabs", shell);
                 self.forward_locked(&mut state, message, None);
             }
             // **The terminal's attach snapshot reaches the page as its own
@@ -2934,51 +2976,60 @@ impl Bridge {
             // listens for `terminal_view`, and `client://inbound` alone would
             // leave the raised surface dark.
             "terminal_view" => {
+                let shell = message.clone();
                 let mut state = self.lock();
                 if state.socket_id != socket_id {
                     return;
                 }
-                if let Some(app) = &self.app {
-                    let _ = app.emit("terminal_view", message.clone());
-                }
+                self.shell("terminal_view", shell);
                 self.forward_locked(&mut state, message, None);
             }
             // **A controller change reaches every bar as its own event**, the
             // way the attach snapshot does: the page's surface store listens
             // for `terminal_control`.
             "terminal_control" => {
+                let shell = message.clone();
                 let mut state = self.lock();
                 if state.socket_id != socket_id {
                     return;
                 }
-                if let Some(app) = &self.app {
-                    let _ = app.emit("terminal_control", message.clone());
-                }
+                self.shell("terminal_control", shell);
                 self.forward_locked(&mut state, message, None);
             }
             // The page's surface store listens for these as shell events:
             // the history is the browser's, not something a frame reader
             // folds, and the bar draws it under the native layer.
             "browser_nav_state" => {
+                let shell = json!({
+                    "can_back": message.get("can_back").and_then(Value::as_bool).unwrap_or(false),
+                    "can_forward": message.get("can_forward").and_then(Value::as_bool).unwrap_or(false),
+                });
                 let mut state = self.lock();
                 if state.socket_id != socket_id {
                     return;
                 }
-                if let Some(app) = &self.app {
-                    let _ = app.emit(
-                        "browser_nav_state",
-                        json!({
-                            "can_back": message.get("can_back").and_then(Value::as_bool).unwrap_or(false),
-                            "can_forward": message.get("can_forward").and_then(Value::as_bool).unwrap_or(false),
-                        }),
-                    );
-                }
+                self.shell("browser_nav_state", shell);
                 self.forward_locked(&mut state, message, None);
             }
             // **A finished download is the shell's save door.** The bytes
             // come from the server's temp file; the person chooses where
             // they land here, and a refusal is said rather than saved.
             "browser_download" => {
+                // **The save's bytes are extracted before the guard**: the
+                // data can be tens of MiB of base64, and the lock covers only
+                // the gates, the spawn and the forward.
+                let save = self.app.as_ref().map(|app| DownloadSave {
+                    app: app.clone(),
+                    name: message
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("download")
+                        .to_owned(),
+                    data: message.get("data").and_then(Value::as_str).map(str::to_owned),
+                    error: message.get("error").and_then(Value::as_str).map(str::to_owned),
+                    dropped: dropped_of(&message),
+                    lost: lost_of(&message),
+                });
                 let mut state = self.lock();
                 if state.socket_id != socket_id {
                     return;
@@ -2990,15 +3041,9 @@ impl Bridge {
                     self.forward_locked(&mut state, message, None);
                     return;
                 }
-                let name =
-                    message.get("name").and_then(Value::as_str).unwrap_or("download").to_owned();
-                let data = message.get("data").and_then(Value::as_str).map(str::to_owned);
-                let error = message.get("error").and_then(Value::as_str).map(str::to_owned);
-                let dropped = dropped_of(&message);
-                let lost = lost_of(&message);
-                if let Some(app) = self.app.as_ref() {
-                    let app = app.clone();
+                if let Some(save) = save {
                     tauri::async_runtime::spawn(async move {
+                        let DownloadSave { app, name, data, error, dropped, lost } = save;
                         save_download(&app, name, data, error, dropped, lost).await;
                     });
                 }
@@ -3048,6 +3093,20 @@ impl Bridge {
             // and a page that ignored it would sit under its bar with no
             // picture and no reason.
             "error" => {
+                // **The failure the page listens for is built before the
+                // guard**: the lock only carries the gate, the refusal log
+                // and the sends.
+                let surface_failed = (message.get("what").and_then(Value::as_str)
+                    == Some("browser_view"))
+                .then(|| {
+                    Value::String(
+                        message
+                            .get("why")
+                            .and_then(Value::as_str)
+                            .unwrap_or("the browser could not be attached")
+                            .to_owned(),
+                    )
+                });
                 let mut state = self.lock();
                 if state.socket_id != socket_id {
                     return;
@@ -3072,17 +3131,11 @@ impl Bridge {
                         );
                     }
                 }
-                if message.get("what").and_then(Value::as_str) == Some("browser_view")
-                    && let Some(app) = &self.app
-                {
-                    let _ = app.emit(
-                        "browser_surface_failed",
-                        message
-                            .get("why")
-                            .and_then(Value::as_str)
-                            .unwrap_or("the browser could not be attached"),
-                    );
-                    crate::browser::lost(app);
+                if let Some(payload) = surface_failed {
+                    self.shell("browser_surface_failed", payload);
+                    if let Some(app) = &self.app {
+                        crate::browser::lost(app);
+                    }
                 }
                 self.forward_locked(&mut state, message, None);
             }
@@ -3092,30 +3145,24 @@ impl Bridge {
             // travels with it**, so a late failure for a superseded attach
             // neither lowers nor fails the surface now up.
             "browser_surface_failed" => {
-                let mut state = self.lock();
-                if state.socket_id != socket_id {
-                    return;
-                }
-                if let Some(app) = &self.app {
-                    let id = message
-                        .get("id")
-                        .and_then(Value::as_u64)
-                        .and_then(|id| u16::try_from(id).ok());
-                    let tab = message
-                        .get("tab")
-                        .and_then(Value::as_u64)
-                        .and_then(|tab| u16::try_from(tab).ok());
+                let id =
+                    message.get("id").and_then(Value::as_u64).and_then(|id| u16::try_from(id).ok());
+                let tab = message
+                    .get("tab")
+                    .and_then(Value::as_u64)
+                    .and_then(|tab| u16::try_from(tab).ok());
+                let emit = {
                     let reason = message
                         .get("reason")
                         .and_then(Value::as_str)
                         .unwrap_or("the browser stopped answering");
-                    let _ = app.emit(
-                        "browser_surface_failed",
-                        json!({ "id": id, "tab": tab, "reason": reason }),
-                    );
-                    crate::browser::lost_for(app, id, tab);
+                    json!({ "id": id, "tab": tab, "reason": reason })
+                };
+                let mut state = self.lock();
+                if state.socket_id != socket_id {
+                    return;
                 }
-                self.forward_locked(&mut state, message, None);
+                self.surface_failed_locked(&mut state, id, tab, emit, message);
             }
             // **A history page is a whole read of its own** (row 193d9eac):
             // a trimmed seat's `more` answer is ~1 MB parsed here, and it was
@@ -3520,6 +3567,17 @@ fn dropped_of(message: &Value) -> bool {
 /// server that predates the field.
 fn lost_of(message: &Value) -> Option<u64> {
     message.get("lost").and_then(Value::as_u64)
+}
+
+/// A finished download's save job, extracted from the frame before the
+/// bridge guard is taken: the bytes can be tens of MiB of base64.
+struct DownloadSave {
+    app: tauri::AppHandle,
+    name: String,
+    data: Option<String>,
+    error: Option<String>,
+    dropped: bool,
+    lost: Option<u64>,
 }
 
 /// The event name a download's refusal is logged under.
@@ -10311,6 +10369,50 @@ mod tests {
         }
         let inbound = inbound_frames(&mut rx);
         assert_eq!(inbound.len(), cases.len(), "each arm forwards its frame: {inbound:?}");
+    }
+
+    /// **A shell event is queued under the connection epoch, not emitted
+    /// under the state guard.** The browser and terminal frames the page
+    /// listens for by name leave through the fenced sink: the guard only
+    /// takes the gate and moves the prebuilt payload, the pump emits it, and
+    /// a queued event from a replaced connection is dropped at the fence.
+    #[test]
+    fn a_shell_event_rides_the_fenced_sink_and_drops_with_its_epoch() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        let id = bridge.lock().socket_id;
+        let before = bridge.locks.load(Ordering::Relaxed);
+        bridge.message(
+            id,
+            json!({ "kind": "terminal_view", "id": 1, "screen": "x".repeat(2048) }),
+            0,
+            0.0,
+        );
+        assert_eq!(bridge.locks.load(Ordering::Relaxed) - before, 1, "the arm takes its one guard");
+        let shell = rx.try_recv().expect("the shell event crossed the sink");
+        let fence = bridge.epoch_fence();
+        assert_eq!(shell.epoch, fence.load(Ordering::Acquire), "the shell event carries the epoch");
+        match &shell.event {
+            ClientEvent::Shell { event, payload } => {
+                assert_eq!(*event, "terminal_view", "the page's shell event name");
+                assert_eq!(payload["screen"], json!("x".repeat(2048)), "the whole payload crosses");
+            }
+            other => panic!("expected a shell event, got {other:?}"),
+        }
+        let frame = rx.try_recv().expect("the frame crossed after the shell event");
+        assert!(
+            matches!(frame.event, ClientEvent::Inbound(_)),
+            "the frame follows the shell event"
+        );
+        fence.store(shell.epoch.wrapping_add(1), Ordering::Release);
+        assert!(
+            crate::commands::deliverable(shell, &fence).is_none(),
+            "a shell event from a replaced connection was not dropped at the fence",
+        );
+
+        // A superseded socket's arm queues neither the shell event nor the frame.
+        bridge.message(id.wrapping_add(999), json!({ "kind": "terminal_view", "id": 1 }), 0, 0.0);
+        assert!(rx.try_recv().is_err(), "a superseded socket's shell event reached the sink");
     }
 
     /// **A replacement read from a superseded socket mints no ask on the
