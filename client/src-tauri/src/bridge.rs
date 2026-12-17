@@ -3177,6 +3177,16 @@ impl Bridge {
             }
             if let Some(key) = seat_snapshot_key {
                 state.withheld_snapshots.insert(key);
+                // **A withheld page answer still releases the page's mark.**
+                // The snapshot never reaches the page, so an AskLost for its
+                // ask keeps the page's gate marks from orphaning.
+                if message.pointer("/provenance/kind").and_then(Value::as_str) == Some("page")
+                    && let Some(ask) = message.get("ask").and_then(Value::as_u64)
+                    && let Some(seat) =
+                        message.get("subject").and_then(|subject| subject.get("session")).cloned()
+                {
+                    self.emit(ClientEvent::AskLost { seat, ask, kind: "subscribe" });
+                }
                 return;
             }
             if kind == "seat_frames" {
@@ -7617,6 +7627,64 @@ mod tests {
         assert!(
             !bridge.lock().withheld_snapshots.contains(&key),
             "the hand-off spends the withheld mark",
+        );
+    }
+
+    /// **A page ask's answer withheld from a parked page still releases the
+    /// page's mark.** The snapshot never reaches the page, so an AskLost for
+    /// its ask keeps the page's gate marks from orphaning while the snapshot
+    /// itself stays withheld.
+    #[tokio::test]
+    async fn a_withheld_page_answer_releases_the_page_ask() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.heartbeat(Some(true));
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        let _ = heard_quiet(&mut server).await;
+        drain(&mut rx);
+        let key = records::subject_key(&seat());
+
+        // A page ask answers while the page is parked.
+        park(&bridge);
+        bridge.subscribe(seat(), true, false);
+        let ask = wait_for_ask(&bridge, &key).await;
+        let _ = heard_quiet(&mut server).await;
+        drain(&mut rx);
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 2 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        let mut lost = Vec::new();
+        let mut snapshots = 0;
+        while let Ok(tagged) = rx.try_recv() {
+            match tagged.event {
+                ClientEvent::AskLost { ask: lost_ask, kind, .. } => lost.push((lost_ask, kind)),
+                ClientEvent::Inbound(message) if message["kind"] == json!("snapshot") => {
+                    snapshots += 1;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(lost, vec![(ask, "subscribe")], "the withheld page answer released its mark");
+        assert_eq!(snapshots, 0, "the parked page was handed the snapshot");
+        assert!(
+            bridge.lock().withheld_snapshots.contains(&key),
+            "the withheld snapshot is marked for the return",
         );
     }
 
