@@ -5,9 +5,9 @@
  * view this client replaced always did - so a page follows a busy seat without
  * asking for the whole session again on every frame. A read is for a cold
  * load, a reconnect and a seat swap: every slice a frame can carry has one.
- * `diff`, `reviews`, `tree_reviews` and `resume_sessions` are the four no
- * frame carries, and the server re-reads and patches them itself; a whole
- * read is what a cold load, a reconnect and a swap take.
+ * Three slices (`reviews`, `tree_reviews`, `resume_sessions`) have no frame
+ * and are patched by the server itself; `diff` is the review page's own
+ * read. A whole read is what a cold load, a reconnect and a swap take.
  *
  * **The record's shape is `crates/forge-server/src/transport/wire.rs`', and the
  * payload's is `crates/forge-workspace/src/protocol.rs`'s `SessionUpdate`. The
