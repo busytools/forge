@@ -60,9 +60,10 @@ const HELD_DEADLINE_MS = 5000;
  * The `ask` a synthetic `seat_frames` carries, built by the gate from held
  * frames rather than answered on the wire.
  *
- * Wire ask ids start at 1 on every transport, so no wire ask mints 0; the
- * synthetic frame carries it so its id can never match a real `rangeAsks`
- * entry.
+ * Wire ask ids are always >= 1 (the non-zero property this depends on): a
+ * fresh client starts at 1 and the desktop shell continues its counter
+ * across reconnects, so no wire ask mints 0; the synthetic frame carries it
+ * so its id can never match a real `rangeAsks` entry.
  */
 const SYNTHETIC_ASK = 0;
 
