@@ -9640,8 +9640,8 @@ provider = "anthropic"
         );
     }
 
-    /// The record resolves each all-changes thread against the content it
-    /// ships, and leaves a commit-scoped thread unresolved.
+    /// The record resolves each all-changes thread against the branch content
+    /// the read scanned; the `diff` field itself ships only on review reads.
     ///
     /// The landing rides the read because a client has no working tree to
     /// re-scan.
