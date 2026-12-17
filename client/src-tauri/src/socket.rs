@@ -12,11 +12,11 @@
 //! again with the role flags it carried - **except a seat, which is the
 //! page's own to re-open** and re-attaches on its next click - a refusal is
 //! attributed to the ask its error names (the subscribe it refuses, or the
-//! raw ask an undecodable frame carried), or, when it names none, to the
-//! oldest written subscribe still waiting, and a drop fails
-//! whatever a command was holding. The web client at forge.example.com has no
-//! Tauri process behind it and keeps `socket.ts`; only the desktop selects
-//! this half.
+//! raw ask an undecodable frame carried), or, for a `client_message` error
+//! that names none, to the oldest written subscribe still waiting, and a
+//! drop fails whatever a command was holding. The web client at
+//! forge.example.com has no Tauri process behind it and keeps `socket.ts`;
+//! only the desktop selects this half.
 
 use std::collections::HashMap;
 use std::pin::Pin;
