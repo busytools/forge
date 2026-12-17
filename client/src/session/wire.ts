@@ -324,14 +324,19 @@ type ReviewOutdatedReasonRecord = 'gone' | { ambiguous: { matches: number } };
  * resolved it because this side has no working tree to re-scan.
  *
  * The review read ships that content as `diff`, while an ordinary read scans
- * the branch layer and sends the placements and excerpts without the hunks.
- * A thread written inside a commit is resolved too - against the branch's
- * content, by content and neighbours rather than by its commit-numbered
- * line - which is what lets the all-changes canvas draw it beside the same
- * code. `null` means this read carries no landing at all: the branch layer
- * the scan could not read, or an anchor numbered against another base. A
- * placed landing never carries `moved_from` for a commit-scoped thread: that
- * number counts in another scope's numbering.
+ * the branch layer to place review threads anchored against the diff's default
+ * branch over a populated branch layer and sends the placements and excerpts
+ * without the hunks; it skips the scan (sending none) with no such thread or
+ * over a clean or scan_failed branch layer. A thread written inside a commit
+ * is resolved too - against the branch's content, by content and neighbours
+ * rather than by its commit-numbered line - which is what lets the
+ * all-changes canvas draw it beside the same code. `null` means this read has
+ * no landing to report: a thread numbered against another base or with no
+ * resolved default branch, a branch layer the scan did not populate, a
+ * document whose bytes are not text, a whole-file read cut before the anchored
+ * line, or a tree-review file that could not be read or whose seat has no
+ * cwd. A placed landing never carries `moved_from` for a commit-scoped thread:
+ * that number counts in another scope's numbering.
  */
 export type ReviewResolutionRecord =
   | { state: 'placed'; line: number; moved_from: number | null }
