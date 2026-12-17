@@ -5,7 +5,7 @@ import { get } from 'svelte/store';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { MORE_TURNS, subjectKey } from '../protocol';
-import { forgetAsk, forgetAsks, liveAsksFor, noteAsk, pendingAsksFor } from '../ask-ledger';
+import { dropAsks, forgetAsk, forgetAsks, noteAsk, pendingAsksFor } from '../ask-ledger';
 import { startPerfProbe, type PerfRecord } from '../perf';
 import type { ClientMessage, ServerMessage, SessionUpdate, Subject } from '../protocol';
 import type { Connection, ConnectionStatus } from '../socket';
@@ -1670,6 +1670,96 @@ describe('the conversation the chat draws', () => {
     stop();
   });
 
+  it('places an unstamped crossing page by held order and key without trusting the far side', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    chat.leaving();
+    server.send(
+      record(
+        [
+          rowAt('h1', 'held one', '2026-12-06T10:00:00.000Z'),
+          rowAt('h2', 'held two', '2026-12-06T11:00:00.000Z'),
+        ],
+        'c1',
+      ),
+    );
+    expect(chat.refresh(), 'precondition: a newest ask goes out').toBe(true);
+    server.send(
+      catchUp(
+        [
+          rowAt('h1', 'held one', '2026-12-06T10:00:00.000Z'),
+          rowAt('h2', 'held two', '2026-12-06T11:00:00.000Z'),
+        ],
+        'c2',
+      ),
+    );
+    expect(get(chat.value).cursor, 'precondition: the catch-up kept the held cursor').toBe('c1');
+
+    // Unstamped rows z then a: no stamp can be checked against the held
+    // window, so the page folds into position instead of assuming the far
+    // side, and the two unstamped rows order by key rather than page order.
+    server.send(page([turn('z', 'z words'), turn('a', 'a words')], 'cx'));
+
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the unstamped crossing folded into position, its unplaced turns key-ordered',
+    ).toEqual(['h1', 'h2', 'a', 'z']);
+    expect(get(chat.value).cursor, 'the unvalidated newest crossing kept the held cursor').toBe(
+      'c1',
+    );
+    stop();
+  });
+
+  it('keeps the held cursor when a stamped crossing cannot be checked against unstamped held turns', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    chat.leaving();
+    server.send(record([turn('h1', 'one'), turn('h2', 'two')], 'c1'));
+    expect(chat.refresh(), 'precondition: a newest ask goes out').toBe(true);
+    server.send(catchUp([turn('h1', 'one'), turn('h2', 'two')], 'c2'));
+    expect(get(chat.value).cursor, 'precondition: the catch-up kept the held cursor').toBe('c1');
+
+    // The held turns carry no stamp, so a stamped page cannot be validated as
+    // newer; it folds into position and leaves the held cursor alone.
+    server.send(page([rowAt('t', 'late', '2026-12-06T10:00:00.000Z')], 'cx'));
+
+    expect(get(chat.value).turns.map((row) => row.key)).toEqual(['h1', 'h2', 't']);
+    expect(get(chat.value).cursor, 'the unvalidated newest crossing kept the held cursor').toBe(
+      'c1',
+    );
+    stop();
+  });
+
+  it('keeps a frame-matched held turn in its origin place on a crossing page', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    chat.leaving();
+    server.send(
+      record([turn('h1', 'held one'), rowAt('h2', 'held two', '2026-12-06T10:00:00.000Z')], 'c1'),
+    );
+    expect(chat.refresh(), 'precondition: a newest ask goes out').toBe(true);
+    server.send(
+      catchUp([turn('h1', 'held one'), rowAt('h2', 'held two', '2026-12-06T10:00:00.000Z')], 'c2'),
+    );
+
+    // The page repeats h1 under a different row key sharing its frame, and
+    // brings one stamped new row older than the held window. The matched row
+    // keeps h1's place, before h2, rather than being placed by its missing
+    // stamp after the newer held row.
+    server.send(
+      page([turn('p1', 'held one'), rowAt('f1', 'fresh row', '2026-12-06T09:00:00.000Z')], 'cx'),
+    );
+
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the frame-matched row kept its origin place and the fresh row placed by stamp',
+    ).toEqual(['h1', 'f1', 'h2']);
+    stop();
+  });
+
   /**
    * A return whose page does not reach the held tail KEEPS the tail and
    * walks back to it. Dropping it (the old contract) made the stretch
@@ -1689,8 +1779,8 @@ describe('the conversation the chat draws', () => {
     chat.showing();
     // **The return's page rides its catch-up record** (#3199): the desktop
     // hands the record, not a second page event, so the landing that has to
-    // reach back is this one. A page with no ask is a crossing, and a
-    // crossing does not steer the walk.
+    // reach back is this one. The record is the seat's own answer and steers
+    // the walk.
     server.send(catchUp([turn('t2', 'a new turn')], 'newest-cursor'));
 
     expect(words(chat), 'the unreached tail is kept').toContain('kept tail');
@@ -3947,6 +4037,32 @@ describe('the conversation the chat draws', () => {
     stop();
   });
 
+  it('folds a null-token page through the untracked newest-landing path', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    chat.leaving();
+
+    // No ask in flight and no ledger token: the page is untracked, folded on
+    // the newest-landing path with crossing false and asked false. It draws,
+    // takes its handle and counts a landing; it steers no walk or cut.
+    server.send(page([turn('t1', 'untracked one')], 'c1'));
+    expect(get(chat.value).loaded, 'the untracked page loaded the conversation').toBe(true);
+    expect(get(chat.value).turns.map((row) => row.key)).toEqual(['t1']);
+    expect(get(chat.value).cursor, 'the untracked page took its handle').toBe('c1');
+    expect(get(chat.value).pages, 'the untracked page counted as a landing').toBe(1);
+
+    // With an ask in flight whose ledger token is gone, the null-token page is
+    // still taken as that ask's answer so the slot cannot stay stuck.
+    expect(chat.refresh(), 'precondition: a newest ask goes out').toBe(true);
+    dropAsks(server.connection);
+    server.send(page([turn('t2', 'untracked answer')], 'c2'));
+    expect(get(chat.value).turns.map((row) => row.key)).toEqual(['t1', 't2']);
+    expect(chat.readOwed(), 'the untracked answer cleared the ask slot').toBe(false);
+    expect(get(chat.value).cursor, 'the untracked answer took its handle').toBe('c2');
+    stop();
+  });
+
   /**
    * **A walk meets a standing cut once and still spends its budget on the
    * gap.** The newest page does not reach the held tail; the trim cuts inside
@@ -4169,8 +4285,8 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **A crossing page does not pay a cut.** Only the page the cut asked for
-   * may clear it; a page that lands with no ask is not that answer, and
+   * **An untracked page does not pay a cut.** Only the page the cut asked
+   * for may clear it; a page that lands with no ask is not that answer, and
    * clearing it there leaves the cut's rows to the cursor walk, which cannot
    * reach them.
    */
@@ -4205,14 +4321,16 @@ describe('the conversation the chat draws', () => {
     // the answer to.
     const before = get(chat.value);
     server.send(page([turn('n3', big('n3')), turn('n4', big('n4'))], 'c1'));
-    expect(get(chat.value).prepends, 'the crossing prepends nothing').toBe(before.prepends);
-    // **A crossing that REACHES the held rows keeps the held cursor.** Only
-    // the page the cut asked for may take the page's own handle; an unasked
-    // landing that shares a frame with what is held must leave the cursor
-    // where the held window put it.
+    expect(get(chat.value).prepends, 'the untracked page prepends nothing').toBe(before.prepends);
+    // **An untracked page that REACHES the held rows keeps the held cursor.**
+    // Only the page the cut asked for may take the page's own handle; an
+    // unasked landing that shares a frame with what is held must leave the
+    // cursor where the held window put it.
     const reaching = get(chat.value).cursor;
     server.send(page([turn('n2', big('n2'))], 'c2'));
-    expect(get(chat.value).cursor, 'a reaching crossing keeps the held cursor').toBe(reaching);
+    expect(get(chat.value).cursor, 'a reaching untracked page keeps the held cursor').toBe(
+      reaching,
+    );
     expect(get(chat.value).prepends, 'and still prepends nothing').toBe(before.prepends);
     expect(chat.older(), 'the cut is still owed its page').toBe(true);
     expect(server.more().at(-1)?.before, 'asked for by the newest page').toBe(null);
@@ -4223,10 +4341,6 @@ describe('the conversation the chat draws', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
     const stop = chat.start();
-    const floor = (): unknown =>
-      (chat as unknown as { pageFloor: unknown; pageCursor: unknown }).pageFloor;
-    const cursorOf = (): unknown =>
-      (chat as unknown as { pageFloor: unknown; pageCursor: unknown }).pageCursor;
     server.send(
       record(
         [
@@ -4248,16 +4362,16 @@ describe('the conversation the chat draws', () => {
         'c2',
       ),
     );
-    expect(floor(), 'precondition: the catch-up set the page floor').toBe('r2');
-    expect(cursorOf(), 'precondition: the catch-up set the page cursor').toBe('c2');
     expect(get(chat.value).pages, 'precondition: two landings so far').toBe(2);
 
-    // A crossing newest page with rows and a cursor must not move the newest
-    // page's floor or handle, nor bump the page count.
+    // A crossing newest page with rows and a cursor must not bump the page
+    // count; the trim tests below cover the page floor and handle it keeps.
     server.send(page([turn('x1', 'crossing row')], 'cx'));
-    expect(floor(), 'the crossing newest page kept the page floor').toBe('r2');
-    expect(cursorOf(), 'the crossing newest page kept the page cursor').toBe('c2');
     expect(get(chat.value).pages, 'the crossing newest page bumped no page count').toBe(2);
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the crossing newest page still draws its rows',
+    ).toContain('x1');
 
     // Leave a live ask refused so the record carries a refusal and an
     // untouched empty-page beat.
@@ -4288,6 +4402,147 @@ describe('the conversation the chat draws', () => {
       chat.older(),
       'the crossing empty page stamped no empty-page beat, so older asks at once',
     ).toBe(true);
+    stop();
+  });
+
+  it('keeps the armed retry beat when a crossing empty page lands', () => {
+    vi.useFakeTimers();
+    try {
+      const server = fakeConnection();
+      const chat = new Chat(server.connection, ORCHESTRATOR);
+      const stop = chat.start();
+      server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c0'));
+      expect(chat.refresh(), 'precondition: a newest ask goes out').toBe(true);
+      server.send(page([], null));
+      const armed = get(chat.value);
+      expect(armed.reaskAt, 'precondition: the empty read armed the retry beat').not.toBeNull();
+      expect(armed.pages, 'precondition: the empty read counted a landing').toBe(2);
+      const key = subjectKey({ session: ORCHESTRATOR });
+
+      vi.advanceTimersByTime(500);
+      const superseded = noteAsk(server.connection, key);
+      forgetAsk(server.connection, key, superseded, { direction: 'newest', before: null });
+      server.send(page([], null));
+
+      const afterCrossing = get(chat.value);
+      expect(afterCrossing.reaskAt, 'the crossing empty page kept the armed retry beat').toBe(
+        armed.reaskAt,
+      );
+      expect(afterCrossing.pages, 'the crossing empty page bumped no page count').toBe(2);
+
+      vi.advanceTimersByTime(1_500);
+      expect(chat.older(), 'the crossing empty page did not widen the empty-page beat').toBe(true);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cuts an over-budget window from the newest page floor after a crossing page', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    const stampedRow = (key: string, size: number, when: string): PageTurn => ({
+      key,
+      messages: [
+        {
+          type: 'user',
+          uuid: `u-${key}`,
+          timestamp: when,
+          message: {
+            role: 'user',
+            content: [{ type: 'text', text: `${key} ${'x'.repeat(size)}` }],
+          },
+        },
+      ],
+    });
+    server.send(
+      page(
+        [
+          stampedRow('r1', 64, '2026-12-06T10:00:00.000Z'),
+          stampedRow('r2', 64, '2026-12-06T11:00:00.000Z'),
+        ],
+        'c0',
+      ),
+    );
+    expect(chat.refresh(), 'precondition: a newest ask goes out').toBe(true);
+    server.send(
+      page(
+        [
+          stampedRow('r1', 64, '2026-12-06T10:00:00.000Z'),
+          stampedRow('r2', 64, '2026-12-06T11:00:00.000Z'),
+        ],
+        'c-handle',
+      ),
+    );
+    // A superseded newest crossing brings a turn larger than the whole window.
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const superseded = noteAsk(server.connection, key);
+    forgetAsk(server.connection, key, superseded, { direction: 'newest', before: null });
+    server.send(
+      page([stampedRow('x1', HISTORY_WINDOW_BYTES + 1024, '2026-12-06T12:00:00.000Z')], 'cx'),
+    );
+
+    chat.trim();
+
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the trim cut from the held newest page floor, not the crossing row',
+    ).toEqual(['x1']);
+    stop();
+  });
+
+  it('reads the kept top cursor from the held page cursor after a crossing page', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    const stampedRow = (key: string, size: number, when: string): PageTurn => ({
+      key,
+      messages: [
+        {
+          type: 'user',
+          uuid: `u-${key}`,
+          timestamp: when,
+          message: {
+            role: 'user',
+            content: [{ type: 'text', text: `${key} ${'x'.repeat(size)}` }],
+          },
+        },
+      ],
+    });
+    // The seed is the newest page, so its first row is the newest-page floor.
+    server.send(page([stampedRow('r1', 64, '2026-12-06T10:00:00.000Z')], 'first-cursor'));
+    // The fresh open's fill asks above; answer it with an older page heavy
+    // enough that the trim drops it by run while keeping the floor row.
+    server.send(
+      page([stampedRow('o1', HISTORY_WINDOW_BYTES + 1024, '2026-12-06T09:00:00.000Z')], 'above-o1'),
+    );
+    expect(chat.refresh(), 'precondition: a newest ask goes out').toBe(true);
+    server.send(
+      page(
+        [
+          stampedRow('r1', 64, '2026-12-06T10:00:00.000Z'),
+          stampedRow('r2', 64, '2026-12-06T11:00:00.000Z'),
+        ],
+        'page-handle',
+      ),
+    );
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const superseded = noteAsk(server.connection, key);
+    forgetAsk(server.connection, key, superseded, { direction: 'newest', before: null });
+    server.send(page([stampedRow('x1', 64, '2026-12-06T12:00:00.000Z')], 'cx'));
+
+    chat.trim();
+
+    const held = get(chat.value);
+    expect(
+      held.turns.map((row) => row.key),
+      'the older heavy run dropped and the held newest page stayed',
+    ).toEqual(['r1', 'r2', 'x1']);
+    expect(
+      held.cursor,
+      'the kept floor row asks from the held newest page cursor, not its stale before',
+    ).toBe('page-handle');
     stop();
   });
 
@@ -4389,11 +4644,12 @@ describe('the conversation the chat draws', () => {
     const walks = records.filter((held) => held.kind === 'chat' && held.what === 'walk');
     expect(walks.at(-1)?.stopped, 'the dropped ask closes the walk').toBe('lost');
 
-    // The answer to the dead ask arrives as a page with no ask in flight. It
-    // is not the walk's to use: it draws (rule 25) and asks nothing.
+    // The answer to the dead ask arrives as an untracked page with no ask in
+    // flight. It is not the walk's to use: it draws (rule 25) and asks
+    // nothing.
     const before = server.more().length;
-    server.send(page([turn('c1', 'a crossing page')], 'c-cross'));
-    expect(server.more().length, 'a crossing page cannot advance a walk').toBe(before);
+    server.send(page([turn('c1', 'an untracked page')], 'c-cross'));
+    expect(server.more().length, 'an untracked page cannot advance a walk').toBe(before);
     expect(
       get(chat.value).turns.map((held) => held.key),
       'and it still draws its turns',
@@ -4411,26 +4667,26 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **A crossing page cannot arm a walk.** Its direction is the default, not
-   * an answer, and a walk armed from it would step on the next landing that
-   * IS answered - an ask for a page nobody asked about. The crossing lands,
-   * then an answered page that reaches the held state (so it computes no walk
-   * of its own) must not step one either.
+   * **An untracked page cannot arm a walk.** Its direction is the default,
+   * not an answer, and a walk armed from it would step on the next landing
+   * that IS answered - an ask for a page nobody asked about. The untracked
+   * page lands, then an answered page that reaches the held state (so it
+   * computes no walk of its own) must not step one either.
    */
-  it('does not arm a walk from a crossing page', () => {
+  it('does not arm a walk from an untracked page', () => {
     const records = capturePerf();
     const { server, chat, stop } = walkStarted();
     const walks = (): PerfRecord[] =>
       records.filter((held) => held.kind === 'chat' && held.what === 'walk');
 
     // The refusal closes the walk and leaves no ask in flight; the would-be
-    // answer to the dead ask then lands as a crossing.
+    // answer to the dead ask then lands untracked.
     server.refuse('more', 'the transcript read failed', ORCHESTRATOR);
-    server.send(page([turn('c1', 'a crossing page')], 'c-cross'));
+    server.send(page([turn('c1', 'an untracked page')], 'c-cross'));
     const armed = walks().length;
 
     // An answered newest page that reaches the held state computes no walk of
-    // its own. A crossing walk armed by the page above would surface here -
+    // its own. A walk armed by the untracked page above would surface here -
     // stepped, or closed - and this is where the guard is read.
     expect(chat.refresh(), 'the newest page is asked again').toBe(true);
     server.send(
@@ -5248,7 +5504,6 @@ describe('the conversation the chat draws', () => {
     expect(pendingAsksFor(server.connection, key), 'the swap ask is pending').toBe(1);
 
     server.send(record([turn('t1', 'the new occupant row')], null));
-    expect(liveAsksFor(server.connection, key), 'the snapshot stopped waiting on the ask').toBe(0);
     expect(
       pendingAsksFor(server.connection, key),
       'the superseded ask stays queued as a tombstone',
@@ -5281,7 +5536,6 @@ describe('the conversation the chat draws', () => {
     expect(pendingAsksFor(server.connection, key), 'the fallback ask is pending').toBe(1);
 
     server.send(record([turn('t1', 'the late record')], null));
-    expect(liveAsksFor(server.connection, key), 'the snapshot stopped waiting on the ask').toBe(0);
     expect(
       pendingAsksFor(server.connection, key),
       'the superseded ask stays queued as a tombstone',
@@ -5309,7 +5563,6 @@ describe('the conversation the chat draws', () => {
 
     // The subscribe snapshot lands first and supersedes the seed's newest ask.
     server.send(record([turn('t1', 'snapshot row'), turn('t1b', 'and another')], 'c1'));
-    expect(liveAsksFor(server.connection, key), 'the seed ask is a tombstone, not live').toBe(0);
     expect(pendingAsksFor(server.connection, key), 'the seed ask keeps its queue place').toBe(1);
     expect(words(chat), 'the snapshot page landed').toContain('snapshot row');
 
@@ -5320,22 +5573,23 @@ describe('the conversation the chat draws', () => {
       conversation: ORCHESTRATOR,
       before: 'c1',
     });
-    expect(liveAsksFor(server.connection, key), 'the restore ask is live').toBe(1);
     expect(pendingAsksFor(server.connection, key), 'both asks await their answers').toBe(2);
 
-    // The server answers the seed ask first: its newest page folds as an
-    // unasked newest landing without clearing or steering the restore ask.
+    // The server answers the seed ask first: its superseded crossing page
+    // folds without clearing or steering the restore ask.
     server.send(page([turn('t2', 'seed answer')], 'c2'));
     expect(words(chat), 'the seed answer folded').toContain('seed answer');
     expect(chat.readOwed(), 'the restore ask is still in flight').toBe(true);
     expect(get(chat.value).askedFor, 'the crossing landing set no askedFor').toBeNull();
-    expect(liveAsksFor(server.connection, key), 'the restore ask is still live').toBe(1);
     expect(pendingAsksFor(server.connection, key), 'only the restore ask is left').toBe(1);
     expect(
       get(chat.value).turns.map((row) => row.key),
       'the seed answer folded newest',
     ).toEqual(['t1', 't1b', 't2']);
-    expect(get(chat.value).cursor, 'the newest landing took its handle').toBe('c2');
+    expect(
+      get(chat.value).cursor,
+      'the unstamped crossing kept the held cursor instead of assuming the far side',
+    ).toBe('c1');
 
     // The restore ask's own answer pairs with its own token and folds older.
     server.send(page([turn('t0', 'restore answer')], 'c1'));
@@ -5368,7 +5622,6 @@ describe('the conversation the chat draws', () => {
 
     // The desktop catch-up supersedes the older ask and lands its newest window.
     server.send(catchUp([turn('t3', 'newer'), turn('t4', 'catch-up')], 'c4'));
-    expect(liveAsksFor(server.connection, key), 'the older ask is a tombstone').toBe(0);
     expect(pendingAsksFor(server.connection, key), 'the older ask keeps its queue place').toBe(1);
     expect(words(chat), 'the catch-up landed').toContain('catch-up');
 
@@ -5379,7 +5632,6 @@ describe('the conversation the chat draws', () => {
       conversation: ORCHESTRATOR,
       before: 'c2',
     });
-    expect(liveAsksFor(server.connection, key), 'the next ask is live').toBe(1);
     expect(pendingAsksFor(server.connection, key), 'both asks await answers').toBe(2);
 
     // The superseded ask's older answer arrives first: it folds older as an
@@ -5388,7 +5640,6 @@ describe('the conversation the chat draws', () => {
     expect(words(chat), 'the late older answer folded').toContain('late older');
     expect(chat.readOwed(), 'the newer ask is still in flight').toBe(true);
     expect(get(chat.value).askedFor, 'the crossing landing set no askedFor').toBeNull();
-    expect(liveAsksFor(server.connection, key), 'the newer ask is still live').toBe(1);
     expect(pendingAsksFor(server.connection, key), 'only the newer ask is left').toBe(1);
     expect(
       get(chat.value).turns.map((row) => row.key),
@@ -5469,7 +5720,6 @@ describe('the conversation the chat draws', () => {
     // The seat's lifetime ends: its pending ask becomes a forgotten tombstone.
     forgetAsks(server.connection, key);
     stopFirst();
-    expect(liveAsksFor(server.connection, key), 'the released ask is no longer live').toBe(0);
     expect(pendingAsksFor(server.connection, key), 'the released ask keeps its queue place').toBe(
       1,
     );
@@ -5479,7 +5729,6 @@ describe('the conversation the chat draws', () => {
     const stopSuccessor = successor.start();
     server.send(record([turn('t1', 'first seed'), turn('t2', 'second seed')], 'c1'));
     expect(successor.older(), 'the successor asks its own older page').toBe(true);
-    expect(liveAsksFor(server.connection, key), 'the successor ask is live').toBe(1);
     expect(pendingAsksFor(server.connection, key), 'the tombstone and successor ask queue').toBe(2);
 
     // The released seat's answer arrives first: it retires its forgotten token
@@ -5487,7 +5736,6 @@ describe('the conversation the chat draws', () => {
     server.send(page([turn('t-old', 'released answer')], 'c0'));
     expect(words(successor), 'the released answer was dropped').not.toContain('released answer');
     expect(successor.readOwed(), 'the successor ask is still in flight').toBe(true);
-    expect(liveAsksFor(server.connection, key), 'the successor ask is still live').toBe(1);
     expect(pendingAsksFor(server.connection, key), 'only the successor ask remains').toBe(1);
 
     // The successor's own answer pairs with its own token and folds.
@@ -5562,20 +5810,17 @@ describe('the conversation the chat draws', () => {
       before: null,
     });
     expect(pendingAsksFor(server.connection, key), 'old asks stay as forgotten tombstones').toBe(3);
-    expect(liveAsksFor(server.connection, key), 'only the successor ask is live').toBe(1);
 
     // The old occupant's superseded tombstone answer arrives first.
     server.send(page([turn('t-late-super', 'old superseded answer')], 'c-old'));
     expect(words(chat), 'the old superseded answer was dropped').not.toContain(
       'old superseded answer',
     );
-    expect(liveAsksFor(server.connection, key), 'the successor ask is still live').toBe(1);
     expect(pendingAsksFor(server.connection, key), 'the old tombstone retired').toBe(2);
 
     // Then the old occupant's live answer arrives.
     server.send(page([turn('t-late-live', 'old live answer')], 'c-old-2'));
     expect(words(chat), 'the old live answer was dropped').not.toContain('old live answer');
-    expect(liveAsksFor(server.connection, key), 'the successor ask is still live').toBe(1);
     expect(pendingAsksFor(server.connection, key), 'only the successor ask remains').toBe(1);
 
     // The successor's own answer pairs with its own ask and folds.
@@ -5585,7 +5830,6 @@ describe('the conversation the chat draws', () => {
       get(chat.value).turns.map((row) => row.key),
       'only the successor rows draw',
     ).toEqual(['n1', 'n2']);
-    expect(liveAsksFor(server.connection, key), 'the successor ask was answered').toBe(0);
     expect(pendingAsksFor(server.connection, key), 'no ask is left pending').toBe(0);
     stop();
   });
@@ -8843,6 +9087,20 @@ describe('the conversation the chat draws', () => {
     expect(server.more().at(-1)?.before, 'the cut re-fetch is a newest ask').toBeNull();
     expect(chat.olderAskBefore(), 'the cut newest ask reports no older cursor').toBeNull();
     expect(chat.takeOlderLanding(), 'the cut newest ask retired the stale outcome').toBeNull();
+    stop();
+  });
+
+  it('clears the previous older ask cursor when a newest ask cannot go out', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([turn('t1', 'one'), turn('t2', 'two')], 'c0'));
+    expect(chat.older(), 'precondition: an older ask goes out').toBe(true);
+    expect(chat.olderAskBefore(), 'precondition: the older ask recorded its cursor').toBe('c0');
+    server.send(page([turn('t0', 'zero')], 'c1'));
+    server.refuseAsks();
+    expect(chat.refresh(), 'the newest ask cannot go out').toBe(false);
+    expect(chat.olderAskBefore(), 'a failed ask clears the older ask cursor').toBeNull();
     stop();
   });
 

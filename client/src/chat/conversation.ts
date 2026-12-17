@@ -512,37 +512,43 @@ function newestStampMs(messages: readonly unknown[]): number | null {
 }
 
 /**
- * Place a crossing page's turns into the held order by key and stamp.
+ * Place a superseded crossing page's turns into the held order by origin,
+ * stamp and key.
  *
- * A crossing answer whose cursor or stamps disagree with what is held is not
- * the page that sits just above or below the window, so far-side placement
- * would invert the history. Turns matching a held turn keep its place; other
- * turns order by the newest stamp their frames carry, with the turn key as a
- * last resort when neither side is stamped.
+ * A superseded crossing whose cursor or stamps disagree with what is held is
+ * not the page that sits just above or below the window, so far-side placement
+ * would invert the history. `heldOrder` is the held turns to weave the page
+ * into, `drawn` is the page's turns being placed, and `originTurns` is the
+ * held turns whose positions give a matching turn its place (the page merge
+ * has already folded every matched frame onto the held turn's own key).
+ *
+ * The ordering rule, first match wins:
+ * - a drawn turn that matches a held turn takes that held turn's place by
+ *   origin order;
+ * - otherwise two turns that both carry a stamp order by stamp, and equal
+ *   stamps keep the row already standing first;
+ * - otherwise two unstamped turns that neither side maps to a held turn
+ *   order by turn key;
+ * - otherwise the pair is not comparable - one side has a stamp or a held
+ *   origin the other lacks - so the standing order is kept and the drawn
+ *   turn goes after the row it cannot be placed against.
  */
 function placeCrossing(
-  base: readonly Turn[],
+  heldOrder: readonly Turn[],
   drawn: readonly Turn[],
-  held: readonly Turn[],
+  originTurns: readonly Turn[],
 ): Turn[] {
   const heldAt = new Map<string, number>();
-  held.forEach((turn, index) => {
+  originTurns.forEach((turn, index) => {
     if (!heldAt.has(turn.key)) heldAt.set(turn.key, index);
-    for (const alias of turn.also ?? []) {
-      if (!heldAt.has(alias)) heldAt.set(alias, index);
-    }
   });
-  const originOf = (turn: Turn): number | null => {
-    const direct = heldAt.get(turn.key);
-    if (direct !== undefined) return direct;
-    for (const alias of turn.also ?? []) {
-      const at = heldAt.get(alias);
-      if (at !== undefined) return at;
-    }
-    return null;
-  };
-  const placed: Array<{ turn: Turn; stamp: number | null; origin: number | null }> = base.map(
-    (turn) => ({ turn, stamp: newestStampMs(turn.messages), origin: originOf(turn) }),
+  const originOf = (turn: Turn): number | null => heldAt.get(turn.key) ?? null;
+  const placed: Array<{ turn: Turn; stamp: number | null; origin: number | null }> = heldOrder.map(
+    (turn) => ({
+      turn,
+      stamp: newestStampMs(turn.messages),
+      origin: originOf(turn),
+    }),
   );
   for (const row of drawn) {
     const entry = { turn: row, stamp: newestStampMs(row.messages), origin: originOf(row) };
@@ -555,8 +561,15 @@ function placeCrossing(
         before = entry.origin < other.origin;
       } else if (entry.stamp !== null && other.stamp !== null && entry.stamp !== other.stamp) {
         before = entry.stamp < other.stamp;
-      } else {
+      } else if (
+        entry.stamp === null &&
+        other.stamp === null &&
+        entry.origin === null &&
+        other.origin === null
+      ) {
         before = entry.turn.key < other.turn.key;
+      } else {
+        before = false;
       }
       if (before) {
         at = index;
@@ -1764,8 +1777,9 @@ export class Chat {
    *
    * Cleared in lockstep with `inFlight`. A retired token that is not this one
    * is another ask's answer: a live one is dropped, a superseded one folds as
-   * an unasked crossing landing by its tombstone's direction and cursor, and
-   * a forgotten one or one without metadata is dropped (see `ask-ledger.ts`).
+   * a superseded crossing landing by its tombstone's direction and cursor,
+   * and a forgotten one or one without metadata is dropped (see
+   * `ask-ledger.ts`).
    * A null retirement while an ask is in flight is an untracked answer and is
    * taken as that ask's answer, so the slot cannot stay stuck.
    */
@@ -2046,12 +2060,14 @@ export class Chat {
   /** The cursor the in-flight ask went out with, so a page that repeats it stops the walk. */
   private askedBefore: string | null = null;
   /**
-   * The cursor the last successful ask carried when that ask was an older
-   * one, or `null` when it was a newest ask or no ask went out.
+   * The cursor the most recent ask attempt that actually went out carried
+   * when that ask was older, or `null` when it was a newest ask or no
+   * attempt went out.
    *
-   * Read by the column's restore through [`olderAskBefore`] so a cut's
-   * re-fetch - which `older()` sends as a newest ask - does not arm the
-   * restore's older-outcome comparison.
+   * An attempted ask the socket refused (cannot send) clears it, and so do a
+   * dropped socket and an occupant replacement. Read by the column's restore
+   * through [`olderAskBefore`] so a cut's re-fetch - which `older()` sends as
+   * a newest ask - does not arm the restore's older-outcome comparison.
    */
   private lastOlderAsk: string | null = null;
   /**
@@ -2436,12 +2452,14 @@ export class Chat {
   }
 
   /**
-   * Snapshot the live-only state this held Chat carries out of an eviction.
+   * Snapshot the state this held Chat carries out of an eviction.
    *
    * Every field the fresh return cannot rebuild from its seed alone is listed
-   * on [`EvictedCarry`] with its own reason. A Chat that never loaded hands on
-   * the carry it drained, and `released` starts empty because only a journal's
-   * `connected` moves drained rows there.
+   * on [`EvictedCarry`] with its own reason. A Chat that never loaded returns
+   * the carry on its pending replay exactly as it stands, `released` rows
+   * included, or an empty carry when it has none. A loaded Chat has no such
+   * pending carry and leaves `released` empty, because only a journal's
+   * `connected` moves rows from `drained` into `released`.
    */
   evictCarry(): EvictedCarry {
     // A Chat evicted before its first load hands its undrained batch on:
@@ -2784,12 +2802,14 @@ export class Chat {
   }
 
   /**
-   * The cursor the last ask carried when that ask was an older one, or `null`
-   * when the last ask was a newest one or no ask went out.
+   * The cursor the most recent ask attempt that actually went out carried
+   * when that ask was older, or `null` when it was newest or no ask went
+   * out.
    *
-   * A cut's re-fetch goes out through `older()` as a newest ask, so the
-   * restore uses this to arm its older-outcome comparison only for a real
-   * older ask.
+   * An attempt that could not go out clears it, as a dropped socket and an
+   * occupant replacement do. A cut's re-fetch goes out through `older()` as a
+   * newest ask, so the restore uses this to arm its older-outcome comparison
+   * only for a real older ask.
    */
   olderAskBefore(): string | null {
     return this.lastOlderAsk;
@@ -3198,16 +3218,22 @@ export class Chat {
         if (!sameSlot(message.conversation, this.slot)) return;
         if (retired === null) {
           // **The ask is what a page's direction is read from, and a page with
-          // no ledger token is a crossing**: the ledger holds no ask for the
-          // seat after `dropAsks` on a dropped socket or a seatless refusal,
-          // or the page answered an ask this client never sent. It is still
-          // folded - a page is the conversation, and the merge is keyed by
-          // what it carries - but it may not start, stop or advance a walk.
-          // That was the second half of the 2026-12-06 storm: a crossing page
-          // folded as a newest page recomputed the walk target and re-armed
-          // the walk a settle had just ended. A page with no ledger token
-          // while an ask is in flight is an untracked answer, and is treated
-          // as that ask's answer so the slot cannot stay stuck.
+          // no ledger token is an UNTRACKED page**: the ledger holds no ask
+          // for the seat after `dropAsks` on a dropped socket or a seatless
+          // refusal, or the page answered an ask this client never sent. It
+          // is still folded - a page is the conversation, and the merge is
+          // keyed by what it carries - but with no ask in flight it may not
+          // start, stop or advance a walk (`asked` false). It still takes the
+          // newest-landing lifecycle path (`crossing` false): its direction
+          // defaults to newest, it takes the newest-page floors and cursor
+          // under the normal newest cursor rule, advances the landing count
+          // and clears a refusal; the ask-gated walk steering, cut pay or
+          // clear and `askedFor` stay untouched. That was the second half of
+          // the 2026-12-06 storm: a page with no ask folded as an answered
+          // newest page recomputed the walk target and re-armed the walk a
+          // settle had just ended. A page with no ledger token while an ask is
+          // in flight is an untracked answer, and is treated as that ask's
+          // answer so the slot cannot stay stuck.
           const asked = this.inFlight !== null;
           if (asked) this.claimAsk(this.inFlightToken);
           this.takePage(
@@ -3245,10 +3271,11 @@ export class Chat {
           return;
         }
         if (retired.state === 'superseded') {
-          // A superseded tombstone's late answer folds as an unasked crossing
-          // landing by its recorded direction and cursor; no metadata drops it
-          // (`ask-ledger.ts`). It settles the column's count only when the
-          // tombstone is one this conversation sent, not a predecessor's.
+          // A superseded tombstone's late answer folds as a superseded
+          // crossing landing by its recorded direction and cursor; no
+          // metadata drops it (`ask-ledger.ts`). It settles the column's
+          // count only when the tombstone is one this conversation sent, not
+          // a predecessor's.
           const meta = retired.meta;
           const settles = this.claimAsk(retired.token);
           if (meta === null) return;
@@ -3665,9 +3692,10 @@ export class Chat {
    * ask this conversation made may, and so may the seat's own record - a
    * subscribe's snapshot, the desktop's catch-up, the store's seed - whose
    * page is the seat's answer even with no ask in flight. A page with no ask
-   * is a crossing (see `case 'page'`) and may not: its direction is a guess,
-   * and the walk is the one thing that guess must not steer. Every caller
-   * passes this explicitly, so a new landing kind has to say which it is.
+   * is an untracked page (see `case 'page'`) and may not: its direction is a
+   * guess, and the walk is the one thing that guess must not steer. Every
+   * caller passes this explicitly, so a new landing kind has to say which it
+   * is.
    *
    * `answer` says what kind of landing this is. `'page'` is a `more` answer;
    * `'snapshot'` is a subscribe, catch-up or newer-record page; `'seed'` is
@@ -3680,17 +3708,30 @@ export class Chat {
    * rows-but-no-handle record leaves a deferred ask owed until a real page
    * lands.
    *
-   * `crossing` marks a late answer to an ask this conversation stopped waiting
-   * for: it still folds its rows in `direction` (and `crossingBefore` for the
-   * block handle an older page names) as an unasked landing, but it must not
-   * clear or steer the ask in flight now - no token is forgotten, `inFlight`,
-   * `inFlightToken` and `askedBefore` stay, no `askedFor` is set, and it
-   * neither pays nor starts a deferred ask, an evicted return or a walk. It
-   * also leaves the newest-landing lifecycle state alone - the page floors,
-   * seed floor, empty-page beat, refusal, page count and deferred asks - and
-   * takes the cursor and prepend count only when `crossingBefore` names the
-   * place just above the held window; a page whose cursor or stamps disagree
-   * with what is held is folded into position instead.
+   * `crossing` marks a SUPERSEDED CROSSING: a late answer to an ask this
+   * conversation stopped waiting for (a superseded tombstone's answer; an
+   * untracked page with no ledger token is not a crossing and takes the
+   * `crossing` false path). It still folds its rows in `direction` (and
+   * `crossingBefore` for the block handle an older page names) as an unasked
+   * landing, but it must not clear or steer the ask in flight now - no token
+   * is forgotten, `inFlight`, `inFlightToken` and `askedBefore` stay, no
+   * `askedFor` is set, and it neither pays nor starts a deferred ask, an
+   * evicted return or a walk. It also leaves the newest-landing lifecycle
+   * state alone - the page floors, seed floor, empty-page beat, refusal, page
+   * count and deferred asks.
+   *
+   * A crossing landing's cursor and prepend count follow its matched side:
+   * - older: `crossingBefore` must equal `held.cursor` (null matches null);
+   *   a matched older crossing counts one prepend and takes the page's
+   *   cursor (unless it is empty, which keeps `held.cursor` like any failed
+   *   read);
+   * - newest: the normal newest cursor rule - a page that does not reach the
+   *   held rows takes its own cursor, one that reaches them keeps
+   *   `held.cursor` (falling back to its own when that is null), and an empty
+   *   page keeps `held.cursor` - and it counts no prepend.
+   * A crossing whose cursor (older) or stamps (newest) do not validate is
+   * placed into position by origin, stamp and key and leaves the held cursor
+   * and prepend count alone.
    *
    * `settles` marks a landing that settles a `more` ask this conversation sent
    * - a live answer or its own superseded tombstone's crossing - so the
@@ -4244,7 +4285,7 @@ export class Chat {
       // either - the 2026-12-06 storm walked the whole history for one. The
       // walk's own reach is the turns a file writes rows for (`carriable`).
       // **An unasked page does not compute a walk.** Its direction is the
-      // default, not an answer, and a newest reading of a crossing page is
+      // default, not an answer, and a newest reading of an untracked page is
       // exactly what re-armed the walk mid-storm on 2026-12-06.
       //
       // **And a seat nobody is drawing walks nothing** (row 193d9eac): its
@@ -4389,17 +4430,21 @@ export class Chat {
       const aboveHeld = healed.turns
         .map((turn) => keptByKey.get(turn.key))
         .filter((turn): turn is Turn => turn !== undefined);
-      // **A crossing page's recorded direction is not trust enough to place
-      // it at the far side.** The cursor the ask went out for names the place
-      // just above the held window only if `held.cursor` still names it; a
-      // newest answer belongs at the end only if its newest turn is not older
-      // than what is held. When they disagree the page goes into position by
-      // key and stamp, and it leaves the cursor and prepend count alone.
+      // **A superseded crossing's recorded direction is not trust enough to
+      // place it at the far side.** The cursor the ask went out for names the
+      // place just above the held window only if `held.cursor` still names
+      // it; a newest answer belongs at the end only when both sides carry
+      // stamps and the page's newest turn is not older than what is held. A
+      // newest crossing with a missing stamp on either side cannot be
+      // validated, so it takes the same in-position path and leaves the
+      // cursor alone rather than assuming the far side. When they disagree
+      // the page goes into position by origin, stamp and key, and it leaves
+      // the cursor and prepend count alone.
       const crossingMismatch =
         crossing &&
         (direction === 'older'
           ? askedBefore !== held.cursor
-          : pageNewest !== null && heldNewest !== null && pageNewest < heldNewest);
+          : pageNewest === null || heldNewest === null || pageNewest < heldNewest);
       const heldForPage =
         direction === 'older'
           ? this.walkTo !== null && this.walkBelow !== null
@@ -4436,9 +4481,9 @@ export class Chat {
       // **A cut's landing is a prepend to the column**: it restores rows above
       // the kept top, so the column's outstanding count drains on it like any
       // older page's.
-      // **Only an answered landing pays or clears a cut.** A page with no ask
-      // is a crossing: it is not the page the cut asked for, so a standing
-      // cut stays armed for the answer it is owed.
+      // **Only an answered landing pays or clears a cut.** An untracked page
+      // with no ask is not the page the cut asked for, so a standing cut
+      // stays armed for the answer it is owed.
       const paysCut =
         asked && direction === 'newest' && askedBefore === null && this.pageCut !== null;
       // **A failed cut re-fetch keeps the cut.** An empty answer restored

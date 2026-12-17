@@ -2020,9 +2020,9 @@
         if (loadOlder(MORE_TURNS)) {
           // **Only an older ask arms the restore's outcome comparison.** A
           // standing cut's re-fetch goes out through `loadOlder` too but asks
-          // for the newest page; it has no cursor whose repeated outcome could
-          // exhaust the restore, and leaving the mark null keeps a stale older
-          // outcome from being read against it.
+          // for the newest page; it carries no cursor whose repeated outcome
+          // could exhaust the restore, so the mark stays null and the restore
+          // continues from that landing's own result.
           restoreCursor = working?.olderAskBefore() ?? null;
           if (restoreStarted === 0) restoreStarted = Date.now();
           return;

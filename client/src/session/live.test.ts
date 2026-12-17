@@ -28,7 +28,7 @@ const { WebSocketServer, WebSocket: ClientSocket } = createRequire(import.meta.u
 
 import { get, writable, type Writable } from 'svelte/store';
 
-import { forgetAsk, liveAsksFor, noteAsk, pendingAsksFor, retireFor } from '../ask-ledger';
+import { forgetAsk, noteAsk, pendingAsksFor, retireFor } from '../ask-ledger';
 import { git } from '../chat/git.svelte';
 import { outputs } from '../chat/outputs.svelte';
 import { conversationsFor, places } from '../chat/conversations';
@@ -3325,11 +3325,9 @@ describe('the record a page holds over an update stream', () => {
     const oldFirst = noteAsk(connection, key);
     const oldSecond = noteAsk(connection, key);
     expect(pendingAsksFor(connection, key), 'precondition: the seat has asks pending').toBe(2);
-    expect(liveAsksFor(connection, key), 'precondition: both asks are live').toBe(2);
 
     releaseSeat(connection, ORCHESTRATOR);
 
-    expect(liveAsksFor(connection, key), 'the released seat left live asks').toBe(0);
     expect(pendingAsksFor(connection, key), 'the released asks stay as tombstones').toBe(2);
 
     const successor = noteAsk(connection, key);
@@ -3368,7 +3366,6 @@ describe('the record a page holds over an update stream', () => {
 
     releaseSeat(connection, ORCHESTRATOR);
 
-    expect(liveAsksFor(connection, key), 'the released ask is forgotten').toBe(0);
     expect(
       retireFor(connection, {
         kind: 'page',
@@ -5735,7 +5732,6 @@ describe('an occupant change settles a saved place with no live Chat', () => {
     connection.land(updateOf({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } }));
 
     expect(conversationsFor(connection).live.has(key), 'precondition: no live Chat').toBe(false);
-    expect(liveAsksFor(connection, key), 'no old ask stays live').toBe(0);
     expect(retireFor(connection, pageOf()), 'the superseded tombstone is forgotten').toEqual({
       token: superseded,
       state: 'forgotten',
@@ -5759,7 +5755,6 @@ describe('an occupant change settles a saved place with no live Chat', () => {
 
     connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'second', seq: 1 }));
 
-    expect(liveAsksFor(connection, key), 'no old ask stays live').toBe(0);
     expect(retireFor(connection, pageOf()), 'the superseded tombstone is forgotten').toEqual({
       token: superseded,
       state: 'forgotten',

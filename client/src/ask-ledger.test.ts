@@ -5,7 +5,6 @@ import {
   dropAsks,
   forgetAsk,
   forgetAsks,
-  liveAsksFor,
   noteAsk,
   pendingAsksFor,
   retireFor,
@@ -117,7 +116,6 @@ describe('the per-connection ask ledger', () => {
     forgetAsks(connection, KEY);
 
     expect(pendingAsksFor(connection, KEY), 'the tombstones keep their queue place').toBe(2);
-    expect(liveAsksFor(connection, KEY), 'no ask is live').toBe(0);
     expect(pendingAsksFor(connection, OTHER_KEY)).toBe(1);
     expect(retireFor(connection, page(SEAT))).toEqual({
       token: first,
@@ -144,7 +142,6 @@ describe('the per-connection ask ledger', () => {
     forgetAsks(connection, KEY);
 
     expect(pendingAsksFor(connection, KEY)).toBe(3);
-    expect(liveAsksFor(connection, KEY)).toBe(0);
     expect(retireFor(connection, page(SEAT))).toEqual({
       token: first,
       state: 'forgotten',
@@ -172,10 +169,8 @@ describe('the per-connection ask ledger', () => {
     expect(forgetAsk(connection, KEY, second), 'a tombstoned token is a no-op').toBe(false);
 
     expect(pendingAsksFor(connection, KEY), 'the queue keeps its length').toBe(2);
-    expect(liveAsksFor(connection, KEY)).toBe(1);
     const third = noteAsk(connection, KEY);
     expect(pendingAsksFor(connection, KEY)).toBe(3);
-    expect(liveAsksFor(connection, KEY)).toBe(2);
 
     expect(retireFor(connection, page(SEAT))).toEqual({ token: first, state: 'live', meta: null });
     expect(retireFor(connection, page(SEAT))).toEqual({
@@ -196,7 +191,6 @@ describe('the per-connection ask ledger', () => {
     const successor = noteAsk(connection, KEY);
 
     expect(pendingAsksFor(connection, KEY)).toBe(2);
-    expect(liveAsksFor(connection, KEY)).toBe(1);
     expect(retireFor(connection, page(SEAT))).toEqual({
       token: old,
       state: 'forgotten',
@@ -216,7 +210,6 @@ describe('the per-connection ask ledger', () => {
     expect(forgetAsk(connection, KEY, first + 1000)).toBe(false);
     expect(forgetAsk(connection, OTHER_KEY, first)).toBe(false);
     expect(pendingAsksFor(connection, KEY)).toBe(1);
-    expect(liveAsksFor(connection, KEY)).toBe(1);
     expect(retireFor(connection, page(SEAT))).toEqual({ token: first, state: 'live', meta: null });
   });
 
@@ -243,7 +236,6 @@ describe('the per-connection ask ledger', () => {
     abandonAsks(connection, KEY);
 
     expect(pendingAsksFor(connection, KEY), 'the queue keeps its positions').toBe(2);
-    expect(liveAsksFor(connection, KEY), 'no old ask is live').toBe(0);
     expect(retireFor(connection, page(SEAT)), 'the old tombstone is forgotten').toEqual({
       token: first,
       state: 'forgotten',

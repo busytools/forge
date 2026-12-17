@@ -1,6 +1,6 @@
 /**
- * The live-only chat frames an evicted seat's stopped Chat missed, and the
- * live-only state it carried out of its held conversation.
+ * The chat frames an evicted seat's stopped Chat missed, and the state it
+ * carried out of its held conversation.
  *
  * A seat's Chat stops once the seat leaves the held working set
  * (`chat/conversations.ts`), and the seat's store keeps only what its two
@@ -9,10 +9,12 @@
  * own: one is open only for an evicted seat, takes that seat's live-only
  * frames until its return drains it, and its lifetime ends with the seat.
  *
- * The journal also holds the carry a Chat snapshots at eviction: live-only
- * state no page or store record carries - queue holds, forged rows, drawn
- * prompt ids, emptied turns, unturned frames, client-only rows and released
- * prompt rows - which the fresh Chat applies after its seed page.
+ * The journal also holds the carry a Chat snapshots at eviction: the
+ * live-only state no page or store record carries - queue holds, forged rows,
+ * drawn prompt ids, emptied turns, unturned frames and client-only rows - and,
+ * beside it, the released prompt rows, which are page-restorable rows a
+ * `connected` update released from the held forged rows and which the seed
+ * page may still lack. The fresh Chat applies the carry after its seed page.
  *
  * Keyed by the connection because the frames belong to the socket that routed
  * them: a reconnect keeps the same connection object and its journal survives
@@ -32,7 +34,11 @@ export interface CarriedWaiting {
   mine: boolean;
 }
 
-/** The live-only state a stopped Chat carried out of its held conversation. */
+/**
+ * The state a stopped Chat carried out of its held conversation: live-only
+ * state no page or store record carries, plus `released` prompt rows that a
+ * page can restore but the seed may lack.
+ */
 export interface EvictedCarry {
   /** Queue holds still waiting for their prompt to start, with their wait details. */
   waiting: CarriedWaiting[];
@@ -85,12 +91,13 @@ export interface TakenJournal {
 const JOURNALS = new WeakMap<object, Map<string, Journal>>();
 
 /**
- * How many frames a seat's journal or pending replay keeps, and how many
- * carried client rows a carry holds, before the oldest are dropped.
+ * How many entries a seat's journal or pending replay buffer keeps, and how
+ * many rows each carry array (`rows` and `released`) holds, before the oldest
+ * are dropped.
  *
- * A busy evicted seat can stream live-only frames for as long as it stays
- * evicted, and the store's own ceiling is not shared: the journal holds what
- * compaction drops. The newest frames are the ones a return draws.
+ * A busy evicted seat can stream frames for as long as it stays evicted, and
+ * the store's own ceiling is not shared: the journal holds what compaction
+ * drops. The newest entries are the ones a return draws.
  */
 export const JOURNAL_CAP = 500;
 
@@ -174,12 +181,14 @@ export interface CappedEpisode {
 }
 
 /**
- * Append one frame to a bounded live-only buffer, dropping the oldest past
+ * Append one entry to a bounded replay buffer, dropping the oldest past
  * `JOURNAL_CAP`.
  *
  * Shared by a journal and a Chat's pending replay so both bound the same way:
  * the overflow counts against the connection and is reported once per
- * episode.
+ * episode. The pending replay buffers whichever updates arrive before its
+ * load, page-restorable ones included, so the report names neither journal
+ * nor live-only frames.
  */
 export function pushCapped<T>(
   connection: object,
@@ -197,7 +206,7 @@ export function pushCapped<T>(
   // report once per frame per evicted seat.
   if (episode.overflowReported) return;
   episode.overflowReported = true;
-  report('a bounded live-only buffer dropped its oldest frames at its cap', {
+  report('a bounded live replay buffer dropped its oldest entries at its cap', {
     seat: seatKey,
     dropped: over,
   });
@@ -324,8 +333,8 @@ export function takeJournal(connection: object, seatKey: string): TakenJournal {
 }
 
 /**
- * How many frames a connection's bounded live-only buffers dropped at the cap,
- * counting both eviction journals and a Chat's pending replay.
+ * How many entries a connection's bounded live replay buffers dropped at the
+ * cap, counting both eviction journals and a Chat's pending replay.
  */
 export function journalOverflows(connection: object): number {
   return DROPPED.get(connection) ?? 0;

@@ -14,13 +14,16 @@ import { subjectKey, type ServerMessage } from './protocol';
  *
  * **A token the client stopped waiting for keeps its place in the queue.**
  * An ask whose answer is still on the wire - superseded by a snapshot, or
- * forgotten when a seat's lifetime ends - stays in the queue as a tombstone
- * carrying its disposition, so its late answer retires its own token instead
- * of shifting the pairing for every later ask. A superseded ask's tombstone
- * also carries the ask's direction and cursor, so its late answer is folded
- * by whichever listener is live when it lands; a forgotten one's is dropped.
- * An occupant swap abandons every ask the seat had, tombstones included,
- * clearing any recorded metadata so the old occupant's late answers drop.
+ * forgotten by a refusal or a catch-up that leaves it queued - stays in the
+ * queue as a tombstone carrying its disposition, so its late answer retires
+ * its own token instead of shifting the pairing for every later ask. A
+ * superseded ask's tombstone also carries the ask's direction and cursor, so
+ * its late answer is folded by whichever listener is live when it lands; a
+ * forgotten one's is dropped. A seat release and an occupant swap (a live
+ * Chat's `replaced` and an evicted seat's occupant change on the live stream
+ * alike) call `abandonAsks`, which marks every ask the seat had - tombstones
+ * included - forgotten and clears any recorded metadata so the old occupant's
+ * late answers drop.
  *
  * Keyed by the connection object because a dropped socket takes every ask
  * answer with it and a reconnect starts a ledger of its own. Retirement is
@@ -110,13 +113,14 @@ export function dropAsks(connection: object): void {
 }
 
 /**
- * Stop waiting for every live ask a seat has outstanding, as a handled refusal
- * or a seat release does.
+ * Stop waiting for every live ask a seat has outstanding, as a handled
+ * refusal or the catch-up snapshot that leaves a newer ask in flight does.
  *
- * Each live ask keeps its queue position as a forgotten tombstone, so a later
- * ask queues behind it and the old answers retire their own tokens instead of
- * pairing with the later ask's. An entry already tombstoned keeps the
- * disposition it had.
+ * Seat release and occupant swap call `abandonAsks` instead, which also
+ * clears metadata from asks already tombstoned. Each live ask here keeps its
+ * queue position as a forgotten tombstone, so a later ask queues behind it
+ * and the old answers retire their own tokens instead of pairing with the
+ * later ask's. An entry already tombstoned keeps the disposition it had.
  */
 export function forgetAsks(connection: object, seatKey: string): void {
   const entries = PENDING.get(connection)?.get(seatKey);
@@ -151,14 +155,16 @@ export function forgetAsk(
 }
 
 /**
- * Abandon every pending ask a seat has - live and tombstoned alike - as an
- * occupant swap does.
+ * Abandon every pending ask a seat has - live and tombstoned alike - as a
+ * seat release or an occupant swap does.
  *
- * Every entry is marked forgotten in place and loses any recorded supersede
- * metadata, so the old occupant's late answers retire their own queue slots
- * and are dropped rather than folding into the successor. The queue positions
- * stay, so the successor's asks queue behind them and pair with their own
- * answers.
+ * Seat release and both occupant swaps call it: a live Chat's `replaced`,
+ * and an evicted seat's occupant change on the live stream (`session_replaced`
+ * or an epoch move). Every entry is marked forgotten in place and loses any
+ * recorded supersede metadata, so the old occupant's late answers retire
+ * their own queue slots and are dropped rather than folding into the
+ * successor. The queue positions stay, so the successor's asks queue behind
+ * them and pair with their own answers.
  */
 export function abandonAsks(connection: object, seatKey: string): void {
   const entries = PENDING.get(connection)?.get(seatKey);
@@ -175,13 +181,4 @@ export function abandonAsks(connection: object, seatKey: string): void {
  */
 export function pendingAsksFor(connection: object, seatKey: string): number {
   return PENDING.get(connection)?.get(seatKey)?.length ?? 0;
-}
-
-/** How many of a seat's pending asks are still live, for tests to read. */
-export function liveAsksFor(connection: object, seatKey: string): number {
-  return (
-    PENDING.get(connection)
-      ?.get(seatKey)
-      ?.filter((entry) => entry.state === 'live').length ?? 0
-  );
 }

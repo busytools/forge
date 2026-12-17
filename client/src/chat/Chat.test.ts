@@ -3,7 +3,7 @@ import { createRawSnippet, flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { pendingAsksFor } from '../ask-ledger';
-import { Chat as HandedChat, type Conversation } from './conversation';
+import { Chat as HandedChat, HISTORY_WINDOW_BYTES, type Conversation } from './conversation';
 import { conversationsFor, places } from './conversations';
 import parityEvents from './testing/parity-events.json';
 import { fold, pageFactsOf } from './units';
@@ -5113,74 +5113,95 @@ describe('the held conversation working set', () => {
   });
 
   it('does not give up a restore on a stale older outcome when a page cut sends a newest ask', async () => {
+    vi.useFakeTimers();
     const server = stub();
     const other: SessionSlot = { ...ORCHESTRATOR, label: 'w1' };
+    const otherKey = subjectKey({ session: other });
     const key = subjectKey({ session: ORCHESTRATOR });
     places.forget(key);
-    places.forget(subjectKey({ session: other }));
-    server.seed(ORCHESTRATOR, {
-      slot: ORCHESTRATOR,
-      header: { session_id: 's-1' },
-      conversation: {
-        turns: [
-          { key: 't-1a', messages: [saidWord('seed-1a')] },
-          { key: 't-1b', messages: [saidWord('seed-1b')] },
-        ],
+    places.forget(otherKey);
+    try {
+      server.seed(ORCHESTRATOR, {
+        slot: ORCHESTRATOR,
+        header: { session_id: 's-1' },
+        conversation: {
+          turns: [
+            { key: 't-1a', messages: [saidWord('seed-1a')] },
+            { key: 't-1b', messages: [saidWord('seed-1b')] },
+          ],
+          cursor: 'c0',
+        },
+      });
+      server.seed(other, {
+        slot: other,
+        header: { session_id: 's-2' },
+        conversation: {
+          turns: [{ key: 't-2', messages: [saidWord('other seat')] }],
+          cursor: null,
+        },
+      });
+
+      clear();
+      setMeasured(1000, 300);
+      const column = mount(SeatSwitch, {
+        target: document.body,
+        props: { connection: server.connection, first: ORCHESTRATOR, second: other },
+      }) as unknown as { flip: () => void };
+      app = column;
+      flushSync();
+      await painted();
+      const chat = conversationsFor(server.connection).live.get(key)?.chat;
+      expect(chat, 'precondition: the first seat built its chat').toBeDefined();
+      // Keep the column from auto-trimming so the stale outcome is laid down
+      // before the cut is armed.
+      chat?.following(false);
+      expect(chat?.older(), 'precondition: an older ask goes out').toBe(true);
+      server.send({
+        kind: 'page',
+        conversation: ORCHESTRATOR,
+        turns: [{ key: 't-other', messages: [saidWord('still not it')] }],
         cursor: 'c0',
-      },
-    });
-    server.seed(other, {
-      slot: other,
-      header: { session_id: 's-2' },
-      conversation: { turns: [{ key: 't-2', messages: [saidWord('other seat')] }], cursor: null },
-    });
+      });
+      await painted();
+      // Grow the window over budget and trim to arm the cut re-fetch. The
+      // size rides an unread field so the frame is large without drawing it.
+      const heavy = {
+        ...(prompting('big live') as Record<string, unknown>),
+        padding: 'x'.repeat(HISTORY_WINDOW_BYTES + 1024),
+      };
+      server.send(appended(heavy));
+      await painted();
+      chat?.trim();
+      // The restore's row is missing; the page cut's re-fetch is a newest ask.
+      places.keep(key, 's-1', { key: 't-old:u-old-row#0', into: 10 });
+      column.flip();
+      flushSync();
+      await painted();
+      column.flip();
+      flushSync();
+      await painted();
+      expect(
+        server.asks.filter((ask) => ask.kind === 'more').at(-1),
+        'precondition: the restore re-fetches the cut newest page',
+      ).toMatchObject({ kind: 'more', conversation: ORCHESTRATOR, before: null });
 
-    clear();
-    setMeasured(1000, 300);
-    const column = mount(SeatSwitch, {
-      target: document.body,
-      props: { connection: server.connection, first: ORCHESTRATOR, second: other },
-    }) as unknown as { flip: () => void };
-    app = column;
-    flushSync();
-    await painted();
-    const chat = conversationsFor(server.connection).live.get(key)?.chat;
-    expect(chat, 'precondition: the first seat built its chat').toBeDefined();
-    // Keep the column from auto-trimming so the stale outcome is laid down
-    // before the cut is armed.
-    chat?.following(false);
-    expect(chat?.older(), 'precondition: an older ask goes out').toBe(true);
-    server.send({
-      kind: 'page',
-      conversation: ORCHESTRATOR,
-      turns: [{ key: 't-other', messages: [saidWord('still not it')] }],
-      cursor: 'c0',
-    });
-    await painted();
-    // Grow the window over budget and trim to arm the cut re-fetch.
-    server.send(appended(prompting(`${'x'.repeat(9 << 20)} big live`)));
-    await painted();
-    chat?.trim();
-    // The restore's row is missing; the page cut's re-fetch is a newest ask.
-    places.keep(key, 's-1', { key: 't-old:u-old-row#0', into: 10 });
-    column.flip();
-    flushSync();
-    await painted();
-    column.flip();
-    flushSync();
-    await painted();
-    expect(
-      server.asks.filter((ask) => ask.kind === 'more').at(-1),
-      'precondition: the restore re-fetches the cut newest page',
-    ).toMatchObject({ kind: 'more', conversation: ORCHESTRATOR, before: null });
-
-    server.send({ kind: 'page', conversation: ORCHESTRATOR, turns: [], cursor: null });
-    await painted();
-    await painted();
-    expect(places.of(key)?.givenUp ?? false, 'the stale outcome did not give the place up').toBe(
-      false,
-    );
-    expect(places.of(key), 'the kept place waits on the retry beat').toBeDefined();
+      const asksBeforeEmpty = server.asks.filter((ask) => ask.kind === 'more').length;
+      server.send({ kind: 'page', conversation: ORCHESTRATOR, turns: [], cursor: null });
+      await painted();
+      await painted();
+      expect(places.of(key)?.givenUp ?? false, 'the stale outcome did not give the place up').toBe(
+        false,
+      );
+      expect(places.of(key), 'the kept place waits on the retry beat').toBeDefined();
+      expect(
+        server.asks.filter((ask) => ask.kind === 'more').slice(asksBeforeEmpty),
+        'the retry beat holds the place without asking again',
+      ).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+      places.forget(key);
+      places.forget(otherKey);
+    }
   });
 
   it('does not give up a restore on a failed empty older page and retries after the beat', async () => {
