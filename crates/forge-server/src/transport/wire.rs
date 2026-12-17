@@ -949,6 +949,7 @@ fn reviewed_threads(
 }
 
 /// One whole file an anchor needed, and whether the read carried all of it.
+#[derive(Clone)]
 struct WholeFile {
     lines: Vec<String>,
     truncated: bool,
@@ -956,6 +957,22 @@ struct WholeFile {
 
 /// The whole files an anchor needed, one per `(path, side)`.
 type WholeFiles = std::collections::HashMap<(String, ReviewSide), WholeFile>;
+
+/// One whole-file read's outcome, with the ceiling it was taken at.
+#[derive(Clone)]
+struct WholeFileRead {
+    ceiling: u64,
+    file: Option<WholeFile>,
+}
+
+/// Whole-file resolution remembered beside a cached branch scan: each
+/// old-side base's merge-base resolve and each `(rev, path)` file read,
+/// including a failed attempt so a failure is not re-spawned on every encode.
+#[derive(Default)]
+struct WholeFileCache {
+    merge_bases: HashMap<String, Option<String>>,
+    reads: HashMap<(String, String), WholeFileRead>,
+}
 
 /// At most this many whole-file reads per record encode. An ordinary read
 /// that skips the scan reads none; one that scans the branch layer may read
@@ -996,7 +1013,9 @@ fn line_carried(anchor: &ReviewAnchor, files: &[FileContent]) -> bool {
 /// the resolver's answer. A read that fails leaves the anchor to the bounded
 /// content, as before. `branch_files` is `None` on a read that skipped the
 /// scan or found no populated branch layer, which needs no whole-file read
-/// either.
+/// either. A cached branch-scan `entry` remembers each merge-base and each
+/// `(rev, path)` read (a failed attempt included), so an ordinary cache hit
+/// spawns no git subprocess for a file it already read.
 async fn whole_files_for(
     cwd: &std::path::Path,
     ceiling: u64,
@@ -1008,6 +1027,10 @@ async fn whole_files_for(
     // read at the name's merge-base would place anchors against a base the
     // diff does not describe.
     base_rev: Option<&str>,
+    // The cached branch-scan entry whose whole-file cache this read reuses,
+    // when the branch scan was itself a cache hit or a fresh scan an ordinary
+    // read keeps. `None` on a review read, which scans fresh every time.
+    entry: Option<&BranchScanEntry>,
 ) -> WholeFiles {
     let Some(files) = branch_files else {
         return WholeFiles::new();
@@ -1019,6 +1042,7 @@ async fn whole_files_for(
     // and the read bound below never sees those attempts.
     let mut old_rev: Option<Option<String>> = None;
     let mut reads = 0_usize;
+    let mut attempted: HashSet<(String, ReviewSide)> = HashSet::new();
     for thread in threads {
         let anchor = &thread.anchor;
         if thread.commit.is_some() || default_branch != Some(anchor.base_ref.as_str()) {
@@ -1031,7 +1055,7 @@ async fn whole_files_for(
             continue;
         }
         let key = (anchor.path.clone(), anchor.side);
-        if whole.contains_key(&key) || reads >= WHOLE_FILE_READS_PER_RECORD {
+        if attempted.contains(&key) || reads >= WHOLE_FILE_READS_PER_RECORD {
             continue;
         }
         let (rev, path) = match anchor.side {
@@ -1041,7 +1065,27 @@ async fn whole_files_for(
                     continue;
                 };
                 if old_rev.is_none() {
-                    old_rev = Some(merge_base(cwd, base).await);
+                    let cached = entry.and_then(|entry| {
+                        let cache =
+                            entry.whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        cache.merge_bases.get(base).cloned()
+                    });
+                    old_rev = Some(match cached {
+                        Some(found) => found,
+                        None => {
+                            note_whole_file_work();
+                            let found = merge_base(cwd, base).await;
+                            if let Some(entry) = entry {
+                                entry
+                                    .whole
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .merge_bases
+                                    .insert(base.to_owned(), found.clone());
+                            }
+                            found
+                        }
+                    });
                 }
                 let Some(found) = old_rev.as_ref().and_then(|held| held.as_deref()) else {
                     continue;
@@ -1049,9 +1093,37 @@ async fn whole_files_for(
                 (found.to_owned(), file.old_path.clone().unwrap_or_else(|| file.path.clone()))
             }
         };
+        attempted.insert(key.clone());
         reads += 1;
-        if let Ok(read) = read_file_lines(cwd, &rev, &path, ceiling).await {
-            whole.insert(key, WholeFile { lines: read.lines, truncated: read.truncated });
+        let cached: Option<Option<WholeFile>> = entry.and_then(|entry| {
+            let cache = entry.whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache
+                .reads
+                .get(&(rev.clone(), path.clone()))
+                .filter(|held| held.ceiling == ceiling)
+                .map(|held| held.file.clone())
+        });
+        let read = match cached {
+            Some(file) => file,
+            None => {
+                note_whole_file_work();
+                let file = read_file_lines(cwd, &rev, &path, ceiling)
+                    .await
+                    .ok()
+                    .map(|read| WholeFile { lines: read.lines, truncated: read.truncated });
+                if let Some(entry) = entry {
+                    entry
+                        .whole
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .reads
+                        .insert((rev, path), WholeFileRead { ceiling, file: file.clone() });
+                }
+                file
+            }
+        };
+        if let Some(file) = read {
+            whole.insert(key, file);
         }
     }
     whole
@@ -3965,6 +4037,33 @@ fn reset_content_scans() {
     CONTENT_SCAN_KINDS.with(|kinds| kinds.borrow_mut().clear());
 }
 
+// Counts the git subprocesses whole-file resolution spawned this thread: one
+// merge-base resolve or one whole-file read. Thread-local for the same reason
+// the scan counters are.
+#[cfg(any(test, feature = "testing"))]
+thread_local! {
+    static WHOLE_FILE_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Record one whole-file git call. Production compiles to nothing.
+#[cfg(any(test, feature = "testing"))]
+fn note_whole_file_work() {
+    WHOLE_FILE_WORK.with(|work| work.set(work.get().saturating_add(1)));
+}
+
+#[cfg(not(any(test, feature = "testing")))]
+fn note_whole_file_work() {}
+
+#[cfg(test)]
+fn whole_file_work() -> usize {
+    WHOLE_FILE_WORK.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn reset_whole_file_work() {
+    WHOLE_FILE_WORK.with(|work| work.set(0));
+}
+
 /// Whether this read needs the diff content scanned: the review page's own
 /// read, or a review thread anchored against the diff's default branch that
 /// has to be placed against a populated branch layer. A thread over a `Clean`
@@ -3999,18 +4098,22 @@ const BRANCH_SCAN_CACHE_SLOTS: usize = 16;
 /// patches the seat up to once a second, and re-scanning the unchanged branch
 /// layer on every patch was a `git diff --name-status` plus one subprocess per
 /// changed file for content that cannot have moved. A read whose branch
-/// identity matches the held entry reuses it without a scan. A moved identity
+/// identity matches the held entry reuses it without a scan, and reuses the
+/// whole-file reads it already took for the same `(revision, path)` and the
+/// merge-base it resolved. A moved identity
 /// (a branch switch, a new commit, a changed base or default branch, or a
 /// changed layer state) replaces it. A review read never reads or writes this
 /// cache: it scans both layers fresh every time.
 pub struct BranchScanCache {
-    entries: std::sync::Mutex<HashMap<SessionSlot, BranchScanEntry>>,
+    entries: std::sync::Mutex<HashMap<SessionSlot, Arc<BranchScanEntry>>>,
 }
 
-/// One seat's cached branch-layer scan under the identity it was taken for.
+/// One seat's cached branch-layer scan under the identity it was taken for,
+/// with the whole-file reads an ordinary read took against it.
 struct BranchScanEntry {
     key: BranchScanKey,
     layer: Arc<LayerState<Vec<FileContent>>>,
+    whole: std::sync::Mutex<WholeFileCache>,
 }
 
 /// What must hold for a cached branch-layer scan to still describe the
@@ -4067,13 +4170,9 @@ impl BranchScanCache {
 
     /// The cached branch-layer scan for `slot`, when `key` is the identity
     /// the held scan was taken under.
-    fn cached(
-        &self,
-        slot: &SessionSlot,
-        key: &BranchScanKey,
-    ) -> Option<Arc<LayerState<Vec<FileContent>>>> {
+    fn cached(&self, slot: &SessionSlot, key: &BranchScanKey) -> Option<Arc<BranchScanEntry>> {
         let entries = self.entries();
-        entries.get(slot).filter(|entry| &entry.key == key).map(|entry| Arc::clone(&entry.layer))
+        entries.get(slot).filter(|entry| &entry.key == key).map(Arc::clone)
     }
 
     /// Keep `layer` for `slot` under `key`, replacing the seat's previous
@@ -4083,7 +4182,12 @@ impl BranchScanCache {
         slot: &SessionSlot,
         key: BranchScanKey,
         layer: Arc<LayerState<Vec<FileContent>>>,
-    ) {
+    ) -> Arc<BranchScanEntry> {
+        let entry = Arc::new(BranchScanEntry {
+            key,
+            layer,
+            whole: std::sync::Mutex::new(WholeFileCache::default()),
+        });
         let mut entries = self.entries();
         if !entries.contains_key(slot)
             && entries.len() >= BRANCH_SCAN_CACHE_SLOTS
@@ -4091,12 +4195,13 @@ impl BranchScanCache {
         {
             entries.remove(&evicted);
         }
-        entries.insert(slot.clone(), BranchScanEntry { key, layer });
+        entries.insert(slot.clone(), Arc::clone(&entry));
+        entry
     }
 
     /// A panicking task must not take the cache with it: the map holds no
     /// invariant a panic can break.
-    fn entries(&self) -> std::sync::MutexGuard<'_, HashMap<SessionSlot, BranchScanEntry>> {
+    fn entries(&self) -> std::sync::MutexGuard<'_, HashMap<SessionSlot, Arc<BranchScanEntry>>> {
         self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
@@ -4349,25 +4454,24 @@ async fn session(
         held.diff.branch_ahead.is_populated(),
     );
     let at = std::time::Instant::now();
-    let (diff, branch_scan) = if needs_content {
+    let (diff, branch_scan, branch_entry) = if needs_content {
         if review {
             note_content_scan();
             let diff = scan_content(&held.cwd, &held.diff, base, base_ref, base_error).await;
-            (Some(diff), None)
+            (Some(diff), None, None)
         } else {
             let key = BranchScanKey::of(&held, base_ref);
-            let layer = if let Some(held_layer) = state.branch_scans.cached(slot, &key) {
-                held_layer
+            let entry = if let Some(held_entry) = state.branch_scans.cached(slot, &key) {
+                held_entry
             } else {
                 note_branch_scan();
                 let scanned = Arc::new(scan_branch(&held.cwd, &held.diff, base_ref).await);
-                state.branch_scans.store(slot, key, Arc::clone(&scanned));
-                scanned
+                state.branch_scans.store(slot, key, scanned)
             };
-            (None, Some(layer))
+            (None, Some(Arc::clone(&entry.layer)), Some(entry))
         }
     } else {
-        (None, None)
+        (None, None, None)
     };
     let branch_files = match (&diff, &branch_scan) {
         (Some(content), _) => match &content.branch_ahead {
@@ -4403,6 +4507,7 @@ async fn session(
                 // The sha this diff was pinned to, when the read refreshed and
                 // pinned one; the name stands in when it did not.
                 base_ref,
+                branch_entry.as_deref(),
             )
             .await
         }
@@ -10355,6 +10460,137 @@ provider = "anthropic"
         }
     }
 
+    /// **An ordinary read reuses its whole-file reads while the branch
+    /// identity holds.** A worktree-only move patches the seat up to once a
+    /// second; the branch tip and the merge-base cannot move on it, so a
+    /// second encode spawns no git subprocess for a whole file already read
+    /// for the same revision. A new branch commit moves the identity and
+    /// reads afresh.
+    #[tokio::test]
+    async fn an_ordinary_read_reuses_whole_file_reads_until_the_branch_identity_changes() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        fleet.start("TestOrg", "proj").expect("the project starts");
+        let seat = fixture_seat();
+        let surface = fleet.surface();
+        let repo = tempfile::tempdir().expect("a repository directory");
+        wide_repo(repo.path());
+        let diff = forge_workspace::env::git_diff::scan(
+            repo.path(),
+            &std::collections::HashMap::new(),
+            None,
+        )
+        .await;
+        surface.store_work_snapshot(
+            &seat,
+            forge_workspace::work::WorkSnapshot {
+                diff,
+                cwd: repo.path().to_owned(),
+                read_at: std::time::Instant::now(),
+                base: None,
+                base_at: None,
+                base_error: None,
+            },
+        );
+        let thread = |id: &str, side| forge_primitives::review::ReviewThread {
+            id: id.to_owned(),
+            anchor: forge_primitives::review::ReviewAnchor {
+                path: "wide.txt".to_owned(),
+                side,
+                line: 2,
+                content_hash: forge_workspace::env::git_diff::resolver::anchor_hash("wide 2"),
+                context: vec!["wide 1".to_owned(), "wide 3".to_owned()],
+                base_ref: "main".to_owned(),
+            },
+            comments: Vec::new(),
+            status: forge_primitives::review::ReviewStatus::Open,
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+            updated_at: "2026-01-01T00:00:00Z".to_owned(),
+            commit: None,
+        };
+        for held in
+            [thread("revealed-new", ReviewSide::New), thread("revealed-old", ReviewSide::Old)]
+        {
+            assert!(
+                fleet.workspace().upsert_review_thread("proj", "worktree-pr", held),
+                "the thread stores",
+            );
+        }
+        let state = TransportState {
+            surface,
+            work: Arc::new(WorkCache::new()),
+            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
+            live: Mutex::new(crate::live::Live::new()),
+            conversation_reads: TransportState::reads_for(fleet.workspace()),
+            uploads: TransportState::no_uploads(),
+            settings: crate::transport::settings_channel(),
+            browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
+            heartbeat: Heartbeat::default(),
+        };
+
+        reset_content_scans();
+        reset_whole_file_work();
+        let first = encode_subject(&state, &Subject::Session(seat.clone()))
+            .await
+            .expect("the seat encodes");
+        assert_eq!(content_scans(), 1, "the first ordinary read scans the branch layer once");
+        assert_eq!(
+            whole_file_work(),
+            3,
+            "the first encode resolves the merge-base once and reads both whole files",
+        );
+        let placed = serde_json::json!({"state": "placed", "line": 2, "moved_from": null});
+        assert_eq!(landing(&first, "revealed-new"), placed, "the new-side anchor places: {first}");
+        assert_eq!(landing(&first, "revealed-old"), placed, "the old-side anchor places: {first}");
+
+        // A worktree-only move: the branch identity holds.
+        std::fs::write(repo.path().join("wide.txt"), "working tree edit\n").expect("write");
+        store_repo_scan(&state.surface, &seat, repo.path()).await;
+        let again = encode_subject(&state, &Subject::Session(seat.clone()))
+            .await
+            .expect("the seat re-encodes");
+        assert_eq!(content_scans(), 1, "a worktree-only move reuses the cached branch scan");
+        assert_eq!(
+            whole_file_work(),
+            3,
+            "and reuses the whole-file reads: no git subprocess ran for them",
+        );
+        assert_eq!(
+            landing(&again, "revealed-new"),
+            placed,
+            "the cached whole file places the new-side anchor: {again}",
+        );
+        assert_eq!(
+            landing(&again, "revealed-old"),
+            placed,
+            "the cached whole file places the old-side anchor: {again}",
+        );
+
+        // A new commit on the branch moves the branch identity, with the
+        // branch's own line still outside the hunks.
+        std::fs::write(repo.path().join("wide.txt"), wide_lines("wide ten changed again"))
+            .expect("write");
+        git_in(repo.path(), &["add", "-A"]);
+        git_in(repo.path(), &["commit", "-qm", "second"]);
+        store_repo_scan(&state.surface, &seat, repo.path()).await;
+        let third = encode_subject(&state, &Subject::Session(seat))
+            .await
+            .expect("the seat encodes after the commit");
+        assert_eq!(content_scans(), 2, "a new branch commit re-scans the branch layer");
+        assert_eq!(whole_file_work(), 6, "and whole-file resolution reads the branch tip afresh",);
+        assert_eq!(
+            landing(&third, "revealed-new"),
+            placed,
+            "the fresh whole file places the new-side anchor: {third}",
+        );
+        assert_eq!(
+            landing(&third, "revealed-old"),
+            placed,
+            "the fresh whole file places the old-side anchor: {third}",
+        );
+    }
+
     /// Run one git command in a fixture repository, with pinned dates.
     fn git_in(path: &Path, args: &[&str]) {
         let out = std::process::Command::new("git")
@@ -10591,6 +10827,7 @@ provider = "anthropic"
             Some(&branch),
             Some("main"),
             Some(&base),
+            None,
         )
         .await;
         assert!(pinned.contains_key(&key), "the pinned base places the anchor");
@@ -10606,6 +10843,7 @@ provider = "anthropic"
             Some(&branch),
             Some("main"),
             Some(&moved),
+            None,
         )
         .await;
         assert_eq!(
@@ -10762,6 +11000,7 @@ provider = "anthropic"
             Some(&files),
             Some("main"),
             Some("main"),
+            None,
         )
         .await;
         assert_eq!(whole.len(), 8, "the encode stops at its eight-file bound");
