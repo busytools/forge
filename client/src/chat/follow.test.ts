@@ -6699,4 +6699,59 @@ describe('the remembered row heights and the composer reserve', () => {
       composerRest.reset();
     }
   });
+
+  it('clamps the follow circle inside the conversation box when a tall pile lifts it', async () => {
+    const server = stub();
+    await draw(server);
+    readerAt(0);
+    resized();
+    await settle();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const button = document.querySelector<HTMLButtonElement>('button.follow');
+    if (button === null) throw new Error('the parked reader drew no follow circle');
+    try {
+      expect(
+        document.querySelector<HTMLElement>('.conv')?.clientHeight,
+        'precondition: the box reported its height',
+      ).toBe(VIEWPORT);
+      composerRest.set(key, 92);
+      composerRest.setLive(key, 148);
+
+      // A pile that still clears the box keeps the whole needed offset.
+      pileExtent.set(key, 60);
+      flushSync();
+      expect(button.style.bottom, 'a pile inside the box keeps the whole offset').toBe(
+        `${148 + 8 + 60 + 14}px`,
+      );
+
+      // A pile deeper than the column would push the circle past the box top
+      // and over the header; the lift stops 14px under the top edge instead.
+      pileExtent.set(key, 200);
+      flushSync();
+      expect(button.style.bottom, 'a tall pile clamps the circle inside the box').toBe(
+        `${VIEWPORT - 44 - 14}px`,
+      );
+
+      // An unmeasured viewport (reported as zero) keeps the needed offset.
+      setMeasured(TOTAL, 0);
+      resized();
+      await settle();
+      pileExtent.set(key, 200);
+      flushSync();
+      expect(button.style.bottom, 'an unmeasured viewport keeps the plain offset').toBe(
+        `${148 + 8 + 200 + 14}px`,
+      );
+
+      // No pile drawn returns to the stylesheet rule with no inline offset.
+      pileExtent.clear(key);
+      flushSync();
+      expect(
+        button.getAttribute('style') ?? '',
+        'no pile drawn leaves the stylesheet offset in charge again',
+      ).toBe('');
+    } finally {
+      pileExtent.clear(key);
+      composerRest.reset();
+    }
+  });
 });

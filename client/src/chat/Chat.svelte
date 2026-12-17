@@ -177,6 +177,13 @@
    */
   let viewport: HTMLElement | null = $state(null);
   /**
+   * The conversation box's height in pixels, as the scroll viewport measures
+   * it. Zero until the viewport attaches or reports; the follow lift stays
+   * unclamped while it is zero, so a column with no layout yet keeps the plain
+   * offset.
+   */
+  let viewHeight = $state(0);
+  /**
    * The viewport's own top padding, read once where it is bound.
    *
    * The list's measured size stops at its content, so this is the whole of
@@ -882,10 +889,20 @@
    * top sits its own height above the composer's live box plus the 8px gap,
    * and the circle keeps the 14px gap it uses above the composer. No pile
    * drawn leaves the stylesheet's own `bottom` in charge.
+   *
+   * **Clamped to the conversation box once its height is measured**, so a pile
+   * deeper than the column cannot lift the circle past the box's top edge and
+   * over the session header: the circle stays 14px under the top, the same gap
+   * it keeps above the composer, and the floor stops a box shorter than the
+   * circle from pushing it below that baseline. An unmeasured box keeps the
+   * needed offset as before.
    */
-  const followLift = $derived(
-    pileHeight > 0 ? `bottom: ${composerRest.liveOf(seat) + 8 + pileHeight + 14}px` : undefined,
-  );
+  const followLift = $derived.by(() => {
+    if (pileHeight <= 0) return undefined;
+    const needed = composerRest.liveOf(seat) + 8 + pileHeight + 14;
+    if (viewHeight <= 0) return `bottom: ${needed}px`;
+    return `bottom: ${Math.max(14, Math.min(needed, viewHeight - 44 - 14))}px`;
+  });
 
   /** Stop the glide in flight, if any, without touching where it reached. */
   function stopGlide(): void {
@@ -1201,6 +1218,7 @@
 
   function scrollViewport(node: HTMLElement): () => void {
     viewport = node;
+    viewHeight = node.clientHeight;
     padTop = Number.parseFloat(getComputedStyle(node).paddingTop) || 0;
     // A token armed against a previous viewport must not eat this one's first event.
     pinEcho = null;
@@ -1329,6 +1347,7 @@
     window.addEventListener('blur', onRelease);
     const content = node.firstElementChild;
     const watcher = new ResizeObserver(() => {
+      viewHeight = node.clientHeight;
       // **A returning list has not measured when this first arrives**: the
       // delivery can report an estimate that fits while the drawn rows
       // overflow, and a re-arm here would carry the reader to the foot under
@@ -1441,6 +1460,7 @@
       // A glide aimed at the element that is going must not write into it.
       stopGlide();
       viewport = null;
+      viewHeight = 0;
     };
   }
 
