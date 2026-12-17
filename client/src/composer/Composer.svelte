@@ -490,9 +490,11 @@
    * clears every transient lane the composer draws, not only the resting
    * surface. The `.composer` wrapper's 2px foot padding is part of that box.
    *
-   * **Open popovers reach above the box's own rect** - the `/` autocomplete
-   * (`.ac`, inside `.surf`) and the dictation panel (`.pop`, off `.comp`) - so
-   * the extent runs to whichever of the box top and their tops is highest.
+   * **Open popovers reach above the box's own rect** - the autocomplete
+   * popover (`.ac`, inside `.surf`, shared by the `/`, `/resume`, `@`, `&` and
+   * emoji lists) and the dictation panel (`.pop`, a child of `.comp`,
+   * positioned off it) - so the extent runs to whichever of the box top and
+   * their tops is highest.
    */
   const FOOT_PAD_PX = 2;
   let compBox = $state<HTMLElement | null>(null);
@@ -996,10 +998,11 @@
   const list = $derived(box.closed === box.draft ? null : held);
 
   // **An open popover extends the composer's published live box**, so the
-  // queue pile clears the `/` list and the dictation panel too. The
-  // ResizeObserver on the box sees neither (both are out of flow), and they
-  // can grow while they stay open, so measure again once the render that
-  // draws or removes them has landed and observe each open popover itself.
+  // queue pile clears the autocomplete popover and the dictation panel too.
+  // The ResizeObserver on the box sees neither (both are out of flow), and
+  // they can grow while they stay open, so measure again once the render
+  // that draws or removes them has landed and observe each open popover
+  // itself.
   $effect(() => {
     void list;
     void dictate.panel;

@@ -37,8 +37,9 @@ class ComposerRest {
 export const composerRest = new ComposerRest();
 
 /** Surface border (1.5px x 2) + composer foot padding (2px). Holds while
- * `.slot` and `.surf .slot > .line` in `web.css` add no gap or padding of
- * their own. */
+ * `.slot` in `web.css` adds no gap or padding of its own and the
+ * `.surf .slot > .line` row's own padding (`padding: 10px 12px 10px 14px`)
+ * rides inside its measured height. */
 export const REST_CHROME = 5;
 
 /** The resting composer height the conversation scroller reserves: 0 until
