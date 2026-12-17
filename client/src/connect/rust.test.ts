@@ -1165,6 +1165,7 @@ describe('frames from the bridge', () => {
       connection.dispatch({ read_call_output: { key: slot, call_id: 'c1' } }),
       'and a command still crosses after a frame',
     ).resolves.toBeNull();
+    connection.close();
   });
 
   it('a stale answer does not rewind the count on this transport', async () => {
@@ -1989,6 +1990,7 @@ describe('frames from the bridge', () => {
       },
     });
     expect(store.snapshot(), 'another occupant slices were merged into the record').toEqual(held);
+    connection.close();
   });
 
   /**
@@ -2108,6 +2110,93 @@ describe('frames from the bridge', () => {
     expect(store.updates()).toEqual([]);
     expect(store.unexpected()).toEqual([]);
     expect(store.version()).toBe(11);
+  });
+
+  /**
+   * **A page-origin answer the shell judged stale takes the stale path.** The
+   * shell forwards its page ask's answer with `provenance: { kind: 'page',
+   * fresh: false }` when the frames have outrun it: the held record, its
+   * update tail, unplaced patches, version and read bound stay, and the four
+   * read-only slices of the same occupant merge in. A page answer judged
+   * fresh still seeds the store whole.
+   */
+  it('keeps the held record on a stale page-provenance snapshot and seeds on a fresh one', async () => {
+    vi.useFakeTimers();
+    const connection = await opened(OPEN, 12, 1_000);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const store = connection.subscribe(subject);
+    const held = {
+      header: { session_id: 'occ', seq: 4, turn_in_flight: true },
+      conversation: { turns: [{ key: 'current' }], cursor: null },
+      branch: 'feat/current',
+      diff: { files: [{ path: 'current.ts' }] },
+      reviews: [],
+      tree_reviews: { threads: { outcome: 'read', value: [] } },
+      resume_sessions: null,
+    };
+    fire('client://inbound', { kind: 'snapshot', subject, ask: 1, version: 7, data: held });
+    const update = { turn_error: { key: slot } };
+    const patch = { composer: { machine: 'compacting', bind: 'hold', mode: 'toggle' } };
+    fire('client://inbound', { kind: 'update', update });
+    store.unplaced(patch);
+    expect(connection.refresh(subject)).toBe(true);
+    const timersBefore = vi.getTimerCount();
+
+    const stale = {
+      header: { session_id: 'occ', seq: 1, turn_in_flight: false },
+      conversation: { turns: [{ key: 'older' }], cursor: null },
+      branch: 'feat/older',
+      diff: { files: [{ path: 'newer.ts' }] },
+      reviews: [{ id: 'newer-review' }],
+      tree_reviews: { threads: { outcome: 'read', value: ['newer-tree'] } },
+      resume_sessions: [{ session_id: 'another' }],
+    };
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 42,
+      version: 3,
+      provenance: { kind: 'page', fresh: false },
+      data: stale,
+    });
+    expect(store.snapshot(), 'the stale page answer replaced the held record').toEqual({
+      ...held,
+      diff: stale.diff,
+      reviews: stale.reviews,
+      tree_reviews: stale.tree_reviews,
+      resume_sessions: stale.resume_sessions,
+    });
+    expect(store.updates(), 'the update tail was cleared').toEqual([update]);
+    expect(store.unexpected(), 'the held patch was dropped').toEqual([patch]);
+    expect(store.version(), 'the stale answer moved the version').toBe(7);
+    expect(store.state()).toEqual({ kind: 'ready' });
+    expect(vi.getTimerCount(), 'the stale page answer disarmed the bound').toBe(timersBefore);
+
+    const fresh = {
+      header: { session_id: 'occ', seq: 9 },
+      conversation: { turns: [{ key: 'fresh' }], cursor: null },
+      branch: 'feat/fresh',
+      diff: [],
+      reviews: [],
+      tree_reviews: { threads: { outcome: 'read', value: [] } },
+      resume_sessions: [],
+    };
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 43,
+      version: 9,
+      provenance: { kind: 'page', fresh: true },
+      data: fresh,
+    });
+    expect(store.snapshot(), 'the fresh page answer did not seed the store').toEqual(fresh);
+    expect(store.updates()).toEqual([]);
+    expect(store.unexpected()).toEqual([]);
+    expect(store.version()).toBe(9);
+    expect(store.state()).toEqual({ kind: 'ready' });
+    expect(vi.getTimerCount(), 'the fresh page answer did not clear the bound').toBe(
+      timersBefore - 1,
+    );
   });
 
   /**

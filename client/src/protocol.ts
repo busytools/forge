@@ -287,13 +287,18 @@ export interface SeatAnchor {
 
 /**
  * What a snapshot the desktop shell forwards is: the kind of read that
- * answered it, and for a shell-initiated read whether the answer is current
- * or stale. The web build never sees it; the shell stamps it on every
- * snapshot it forwards.
+ * answered it, and whether the answer is current or stale. The web build
+ * never sees it; the shell stamps it on every snapshot it forwards.
  */
 export interface SnapshotProvenance {
   kind: 'page' | 'replacement' | 'catch_up' | 'handoff';
-  /** For a shell-initiated read: whether the answer is current or stale. */
+  /**
+   * Whether the answer is current or stale. Present on a shell-initiated
+   * read (`replacement`, `catch_up`) and on a page-origin answer the shell
+   * judged stale or fresh for its folded record; the page layer judges its
+   * own view by its ask marks. Absent on `handoff`, which carries the folded
+   * record itself.
+   */
   fresh?: boolean;
   /** For a replacement read: the occupant it was asked for (null for spawning). */
   occupant?: string | null;
@@ -651,8 +656,9 @@ export type ServerMessage =
    *
    * `provenance` is the desktop shell's own mark on a snapshot it forwards:
    * the kind of read that answered (`page`, `replacement`, `catch_up` or
-   * `handoff`) and, for a shell-initiated read, whether the answer is fresh
-   * or stale. The web build never sees it.
+   * `handoff`) and whether the answer is fresh or stale, on a shell-initiated
+   * read and on a page answer the shell judged for its folded record. The web
+   * build never sees it.
    */
   | {
       kind: 'snapshot';
