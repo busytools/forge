@@ -53,6 +53,8 @@ import {
 } from '../protocol';
 import { onRefusal, type Refusal } from '../refusals';
 import { variantOf } from '../session/apply';
+import { rereadSeat, watchSession } from '../session/live';
+import type { StreamGate } from '../session/stream';
 import { SILENCE_MS, silenceOf } from '../silence';
 import { ANSWERS_THROUGH_A_REPLY, type BrowserFrame, type Connection } from '../socket';
 import { DEFAULT_SETTINGS, type SessionSlot } from '../wire/types';
@@ -1494,6 +1496,125 @@ describe('frames from the bridge', () => {
       { seat: slot, ask: 2, kind: 'range', state: 'sent' },
       { seat: slot, ask: 3, kind: 'range', state: 'sent' },
     ]);
+  });
+
+  /**
+   * **A desktop socket drop clears the seat's marks and range asks.** The
+   * live seat drops its mark queue and range-ask entries on a non-open
+   * status, the gate drops its own, and a latched wanted read is served after
+   * reconnect rather than staying blocked behind an orphan mark.
+   */
+  it('clears the seat marks and range asks on a socket drop and serves a latched read after reconnect', async () => {
+    const state: State = { status: 'open', generation: 1, connection: 1, greeting: null };
+    const connection = await opened(state);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    // A second seat (not watched by the live page) gives the gate's own
+    // marks and range-ask entries a subject the live seat does not share.
+    const probeSlot: SessionSlot = { org: 'Busytools', project: 'forge', label: 'probe' };
+    const probeSubject = { session: probeSlot };
+    connection.subscribe(probeSubject);
+    const gate = (connection as unknown as { gate: StreamGate }).gate;
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject: probeSubject,
+      ask: 100,
+      data: { header: { session_id: 'probe-occ', seq: 5 } },
+    });
+    fire('client://ask', { seat: probeSlot, ask: 101, kind: 'subscribe' });
+    fire('client://ask', { seat: probeSlot, ask: 102, kind: 'range' });
+    expect(gate.generation(probeSlot), 'precondition: the gate is at generation 0').toBe(0);
+
+    const view = watchSession(connection, slot, false);
+    const stopView = view.subscribe(() => {});
+    // The page's seat subscribed; the shell reports the wire ask.
+    fire('client://ask', { seat: slot, ask: 2, kind: 'subscribe' });
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 2,
+      data: { slot, state: { scan_cwd: '/tmp' }, header: { session_id: 'occ', seq: 1 } },
+    });
+    // A refresh read is in flight (ask 3) with a range ask beside it (ask 4),
+    // and a review read latches behind the in-flight one.
+    rereadSeat(connection, slot);
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_refresh', {
+        what: subject,
+        review: false,
+        instance: SOCKET,
+      }),
+    );
+    fire('client://ask', { seat: slot, ask: 3, kind: 'subscribe' });
+    fire('client://ask', { seat: slot, ask: 4, kind: 'range' });
+    invoke.mockClear();
+    rereadSeat(connection, slot, { review: true });
+    expect(
+      invoke.mock.calls.filter(([command]) => command === 'client_refresh'),
+      'a latched read went out before the answer',
+    ).toEqual([]);
+
+    // The socket drops and the shell replaces it with a new socket.
+    state.status = 'connecting';
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('connecting'));
+
+    // The gate's own mark and range-ask entry went with the socket: a
+    // pre-drop range refusal is spent and a pre-drop mark judges nothing.
+    fire('client://inbound', {
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed since those numbers were minted",
+      seat: probeSlot,
+      ask: 102,
+    });
+    expect(gate.generation(probeSlot), 'the drop left a range ask in the gate').toBe(0);
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject: probeSubject,
+      ask: 101,
+      data: { header: { session_id: 'probe-occ', seq: 4 } },
+    });
+    expect(gate.generation(probeSlot), 'the drop left a subscribe mark in the gate').toBe(0);
+
+    state.status = 'open';
+    state.generation = 2;
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_relist', {
+        what: subject,
+        answering: false,
+        review: true,
+        instance: SOCKET,
+      }),
+    );
+
+    // A pre-drop range refusal is spent: it resets nothing and buys no read.
+    fire('client://inbound', {
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed since those numbers were minted",
+      seat: slot,
+      ask: 4,
+    });
+    expect(
+      invoke.mock.calls.filter(([command]) => command === 'client_refresh'),
+      'a pre-drop range refusal bought a read',
+    ).toEqual([]);
+
+    // The reconnect's relist ask is reported sent and then lost; the latched
+    // review read is still served, not blocked behind the old marks.
+    fire('client://ask', { seat: slot, ask: 5, kind: 'subscribe' });
+    fire('client://ask_lost', { seat: slot, ask: 5, kind: 'subscribe' });
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_refresh', {
+        what: subject,
+        review: true,
+        instance: SOCKET,
+      }),
+    );
+    stopView();
+    connection.close();
   });
 
   describe('the parked stream resumed with anchors', () => {
