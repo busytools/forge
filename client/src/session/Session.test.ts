@@ -769,29 +769,46 @@ describe('the app grid', () => {
   });
 
   /**
-   * **The end of a conversation reads like the middle of one.** The last row's
-   * own trailing space is the whole of the space between them: the column
-   * draws no bottom padding, the composer adds none of its own above the
-   * surface, and it cancels the grid's row gap for its own row alone, because
-   * a `row-gap` the app drops for one row is a gap it drops for every row
-   * added later.
+   * **The composer overlays the conversation's foot in its one grid cell.**
+   * `main.chat` fills the cell and `.composer` anchors to the cell's end at
+   * content height over it, so composer chrome changing never resizes the
+   * conversation viewport. The scroller reserves only the resting composer
+   * height through `--composer-rest`, and no margin reopens a gap above the
+   * composer.
    */
-  it('ends the conversation at the composer, with the foot as one row', () => {
+  it('overlays the composer on the conversation foot in one grid cell', () => {
+    expect(body('.session-page'), 'the page grid has a second row again').toContain(
+      'grid-template-rows: minmax(0, 1fr)',
+    );
+    expect(body('.session-page main.chat'), 'the chat leaves the shared row').toContain(
+      'grid-row: 1',
+    );
+    const slot = body('.session-page .composer');
+    expect(slot, 'the composer leaves the chat cell it overlays').toContain('grid-row: 1');
+    expect(slot, 'the composer is not anchored to the cell end').toContain('align-self: end');
+    expect(slot, 'the overlay box intercepts clicks meant for the conversation').toContain(
+      'pointer-events: none',
+    );
     // Every rule the sheet writes for `.composer`, not just the last: the
     // grid placement is the sheet's last one and would answer for it.
     const composer = [...sheet.matchAll(/^\s*\.composer\s*\{([^}]*)\}/gm)].map(
       (hit) => hit[1] ?? '',
     );
-    expect(
-      composer.some((rule) => rule.includes('margin-top: calc(-1 * var(--ins))')),
-      'the grid row gap is back above the composer',
-    ).toBe(true);
+    expect(composer.length, 'the sheet spells .composer at all').toBeGreaterThan(0);
+    expect(composer.join(' '), 'the grid row gap is back above the composer').not.toContain(
+      'margin-top',
+    );
     expect(
       composer.some((rule) => rule.includes('padding: 0 0 2px')),
       'the surface adds padding above itself, so the foot reads looser than the rows',
     ).toBe(true);
+    const comp = [...sheet.matchAll(/^\s*\.comp\s*\{([^}]*)\}/gm)].map((hit) => hit[1] ?? '');
+    expect(
+      comp.some((rule) => rule.includes('pointer-events: auto')),
+      'the surface cannot be clicked through the overlay box',
+    ).toBe(true);
     expect(body('.conv'), 'the column reserves bottom padding again').toContain(
-      'padding: 2px 8px 0 0',
+      'padding: 2px 8px var(--composer-rest, 0px) 0',
     );
   });
 });

@@ -3,12 +3,24 @@ import { describe, expect, it } from 'vitest';
 import {
   backgroundTaskFrom,
   diffFrom,
+  type DiffRecord,
   gitFrom,
   patchRecord,
   reviewThreadFrom,
   reviewsFrom,
   sessionFrom,
 } from './wire';
+
+/**
+ * `diffFrom` over a fixture the diff cases expect to parse. The null path has
+ * its own pin: an absent or null diff must stay null rather than becoming an
+ * empty diff a page would draw as a clean tree.
+ */
+function diffOrThrow(value: unknown): DiffRecord {
+  const held = diffFrom(value);
+  if (held === null) throw new Error('the fixture parses to a diff record');
+  return held;
+}
 
 describe('the background-task registry parse', () => {
   it('drops a row missing its id, its kind or its words rather than drawing it blank', () => {
@@ -248,7 +260,7 @@ describe('the reviews parse', () => {
 
 describe('the diff parse', () => {
   it('reads the layers, the hunks and the lines, keeping every state named', () => {
-    const diff = diffFrom({
+    const diff = diffOrThrow({
       worktree: {
         populated: [
           {
@@ -328,14 +340,14 @@ describe('the diff parse', () => {
     // The plausible regression is folding an unnamed layer state into
     // `clean`: an empty changes list and an unread scan draw the same
     // "nothing here" and mean opposite things.
-    expect(diffFrom({ worktree: 'scan_failed', branch_ahead: 'sulking' }).worktree).toEqual({
+    expect(diffOrThrow({ worktree: 'scan_failed', branch_ahead: 'sulking' }).worktree).toEqual({
       state: 'scan_failed',
     });
     expect(
-      diffFrom({ worktree: 'sulking', branch_ahead: 'clean' }).worktree,
+      diffOrThrow({ worktree: 'sulking', branch_ahead: 'clean' }).worktree,
       'and a state this build cannot name is kept as itself',
     ).toEqual({ state: 'unknown', raw: 'sulking' });
-    expect(diffFrom({}).worktree, 'an absent layer is named, not invented clean').toEqual({
+    expect(diffOrThrow({}).worktree, 'an absent layer is named, not invented clean').toEqual({
       state: 'unknown',
       raw: 'absent',
     });
@@ -348,12 +360,12 @@ describe('the diff parse', () => {
     // `{"behind": {"behind": 3}}`. A flat read answered unknown, which drew
     // no caveat at all - exactly the silence the reviewer reported.
     const drawn = (base: unknown): unknown =>
-      diffFrom({ branch_ahead: { populated: [] }, base }).base;
+      diffOrThrow({ branch_ahead: { populated: [] }, base }).base;
     expect(drawn('current')).toEqual({ state: 'current' });
     expect(drawn('local')).toEqual({ state: 'local' });
     expect(drawn('unverified')).toEqual({ state: 'unverified' });
     expect(drawn({ behind: { behind: 3 } })).toEqual({ state: 'behind', behind: 3 });
-    expect(diffFrom({}).base, 'an absent base claims nothing').toBeNull();
+    expect(diffOrThrow({}).base, 'an absent base claims nothing').toBeNull();
     expect(drawn('lagging'), 'and an unnamed state is kept as itself').toEqual({
       state: 'unknown',
       raw: 'lagging',
@@ -366,7 +378,7 @@ describe('the diff parse', () => {
    * state it left and is never invented for a layer with nothing to describe.
    */
   it("reads the base fetch's failure words, absent as none", () => {
-    const drawn = (record: unknown): unknown => diffFrom(record).baseError;
+    const drawn = (record: unknown): unknown => diffOrThrow(record).baseError;
     expect(
       drawn({ branch_ahead: { populated: [] }, base: 'unverified', base_error: 'fatal: nope' }),
       "git's words cross as they were",
@@ -403,10 +415,10 @@ describe('the diff parse', () => {
    * which is the one claim nobody checked.
    */
   it('reads an absent base over a drawn branch layer as unknown', () => {
-    const skew = diffFrom({ branch_ahead: { populated: [] } });
+    const skew = diffOrThrow({ branch_ahead: { populated: [] } });
     expect(skew.base?.state, 'the older server never checked, so the page says so').toBe('unknown');
     expect(
-      diffFrom({ branch_ahead: 'clean' }).base,
+      diffOrThrow({ branch_ahead: 'clean' }).base,
       'a layer with nothing to describe carries no base claim',
     ).toBeNull();
   });
