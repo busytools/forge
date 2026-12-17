@@ -3395,6 +3395,76 @@ describe('whether the column follows the newest end', () => {
   });
 
   /**
+   * **A cut's failed re-fetch retries through the beat timer as a column ask.**
+   * A trim cut leaves an overflowing column, so the fill refuses; the reask
+   * beat's timer is what retries the cut page, and that retry is the column's
+   * own ask: it holds the loading line until its page lands and drains the
+   * count when settled.
+   */
+  it('retries a failed cut from the beat timer and counts the retry as a column ask', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
+    // The newest page is over the held window, so the follow's own settle
+    // trims its oldest row and arms the cut.
+    server.page([huge('n1', 9 << 20), huge('n2', 128)], ORCHESTRATOR, 'c1');
+    await settle();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const chat = conversationsFor(server.connection).live.get(key)?.chat;
+    expect(chat, 'precondition: the seat has a live Chat').toBeDefined();
+    if (chat === undefined) throw new Error('the seat opened no Chat');
+
+    // The reader's scroll at the top asks for the cut page whole.
+    layOut(40);
+    readerAt(50);
+    await settle();
+    expect(document.querySelector('.older-loading'), 'the cut ask is out').not.toBeNull();
+    expect(server.asks.at(-1), 'the cut page is asked by the newest page').toBe(null);
+
+    // The cut re-fetch fails empty. Its empty-page beat arms `reaskAt`.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      server.page([], ORCHESTRATOR, null);
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+      flushSync();
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+      flushSync();
+      expect(get(chat.value).reaskAt, 'precondition: the empty beat armed a retry').not.toBeNull();
+      expect(get(chat.value).settledAsks, 'the empty answer settled the column cut ask').toBe(1);
+      expect(
+        document.querySelector('.older-loading'),
+        'the empty answer cleared the first line',
+      ).toBeNull();
+
+      vi.advanceTimersByTime(2_001);
+    } finally {
+      vi.useRealTimers();
+    }
+    flushSync();
+    await settle();
+
+    expect(server.asks.at(-1), 'the beat timer asked the cut page again').toBe(null);
+    expect(
+      document.querySelector('.older-loading'),
+      'the retried cut ask holds the line',
+    ).not.toBeNull();
+    expect(get(chat.value).settledAsks, 'the retried cut ask is still owed').toBe(1);
+
+    // The retry's page lands: it settles the column ask once and clears the
+    // line, and the cut is paid.
+    server.page([spoken('restored')], ORCHESTRATOR, 'c0');
+    await settle();
+    expect(get(chat.value).settledAsks, 'the retry page settled the column ask').toBe(2);
+    expect(document.querySelector('.older-loading'), 'the retry page cleared the line').toBeNull();
+  });
+
+  /**
    * **An occupant swap forgets an ask too, and has to say so.** The swap resets
    * the conversation (a page for it can name no occupant), and its whole-debt
    * clear is what drains the column's count - without the swap reporting its

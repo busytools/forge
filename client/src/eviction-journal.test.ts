@@ -3,13 +3,13 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   JOURNAL_CAP,
   clearJournal,
-  journalOverflows,
   journalRefusal,
   journalUpdate,
   openJournal,
   takeJournal,
   type EvictedCarry,
 } from './eviction-journal';
+import { journalOverflows } from './eviction-journal.testing';
 import { subjectKey, type SessionUpdate } from './protocol';
 import type { SessionSlot } from './wire/types';
 

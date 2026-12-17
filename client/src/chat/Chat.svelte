@@ -742,7 +742,8 @@
    * socket refused arms nothing, and a second ask still in flight must not be
    * disarmed by the first page landing. Only the asks the column itself
    * launches (`loadOlder`, and the cut's retry) increment it; the
-   * conversation's own refresh, walk and fill asks settle without draining it.
+   * conversation's own asks - a return's refresh, a `walkTo` step, the
+   * fresh-fill pull in `takePage` - settle without draining it.
    */
   let outstanding = $state(0);
   /**

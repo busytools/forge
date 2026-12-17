@@ -377,16 +377,19 @@ export interface Conversation {
    */
   prepends: number;
   /**
-   * How many `more` asks the COLUMN issued that this conversation settled - a
-   * page answer, a superseded crossing answer, a refusal, or a forgotten ask.
+   * How many settlement events for asks the COLUMN issued this conversation
+   * reported: one per page answer (live or a superseded crossing answer) and
+   * one per crossing refusal, plus one for a whole-debt clear (a refusal, a
+   * dropped socket, or an occupant swap) when any column ask was still held.
    *
    * **The column keeps a count of the asks it is holding, and this is what
    * drains it one at a time.** A page answer drains one even when its landing
    * folds into position and leaves `prepends` untouched, which is the case a
    * count tied to the head movement missed for the life of the seat. Asks the
-   * conversation issues on its own - a return's refresh, a walk or fill step -
-   * stay off this count, so their settlements cannot drain an ask the column
-   * is still holding.
+   * conversation issues on its own - a return's refresh, a `walkTo` step, the
+   * fresh-fill pull in `takePage` - stay off this count, so their settlements
+   * cannot drain an ask the column is still holding. A whole-debt clear bumps
+   * this once while `dropped` resets the column's whole outstanding count.
    */
   settledAsks: number;
   /**
@@ -537,6 +540,13 @@ function newestStampMs(messages: readonly unknown[]): number | null {
  * - otherwise the pair is not comparable - one side has a stamp or a held
  *   origin the other lacks - so the standing order is kept and the drawn
  *   turn goes after the row it cannot be placed against.
+ *
+ * **Drawn turns keep the page's own order without exception.** Each drawn
+ * turn is placed after the drawn turn before it, and its order against the
+ * held turns is decided only against the held turns that follow that one.
+ * When the page's stamps contradict its order, page order wins among the
+ * drawn turns, so a drawn turn can sit past held rows its own stamp would
+ * have put it before rather than jump ahead of the drawn turn before it.
  */
 function placeCrossing(
   heldOrder: readonly Turn[],
@@ -552,34 +562,30 @@ function placeCrossing(
     turn: Turn;
     stamp: number | null;
     origin: number | null;
-    drawn: boolean;
   }> = heldOrder.map((turn) => ({
     turn,
     stamp: newestStampMs(turn.messages),
     origin: originOf(turn),
-    drawn: false,
   }));
+  // The last drawn row's index: each drawn row is inserted after it, so the
+  // scan starts past it and sees held rows only.
+  let lastDrawn = -1;
   for (const row of drawn) {
     const entry = {
       turn: row,
       stamp: newestStampMs(row.messages),
       origin: originOf(row),
-      drawn: true,
     };
     let at = placed.length;
-    for (let index = 0; index < placed.length; index += 1) {
+    for (let index = lastDrawn + 1; index < placed.length; index += 1) {
       const other = placed[index];
       if (other === undefined) continue;
       let before: boolean;
-      if (other.drawn) {
-        // Two rows of the crossing page keep the server's own order.
-        before = false;
-      } else if (entry.origin !== null && other.origin !== null && entry.origin !== other.origin) {
+      if (entry.origin !== null && other.origin !== null && entry.origin !== other.origin) {
         before = entry.origin < other.origin;
       } else if (entry.stamp !== null && other.stamp !== null && entry.stamp !== other.stamp) {
         before = entry.stamp < other.stamp;
       } else if (
-        !other.drawn &&
         entry.stamp === null &&
         other.stamp === null &&
         entry.origin === null &&
@@ -595,6 +601,7 @@ function placeCrossing(
       }
     }
     placed.splice(at, 0, entry);
+    lastDrawn = at;
   }
   return placed.map((entry) => entry.turn);
 }
@@ -1811,11 +1818,12 @@ export class Chat {
   /**
    * The ledger tokens of asks the column issued and has not yet settled.
    *
-   * The column keeps its own count of asks in flight (`Chat.svelte`'s
-   * outstanding), and only these settlements drain it: a return's refresh, a
-   * walk or fill step, and the other asks the conversation sends on its own
-   * stay off the count so their answers cannot drain an ask the column is
-   * still holding.
+   * **The column keeps its own count of asks in flight (`Chat.svelte`'s
+   * `outstanding`), and this is what drains it one at a time.** A settlement
+   * drains one only when its token is in this set; asks the conversation
+   * issues on its own - a return's refresh, a `walkTo` step, the fresh-fill
+   * pull in `takePage` - stay off this set, so their settlements cannot drain
+   * an ask the column is still holding.
    */
   private readonly columnAsks = new Set<number>();
 
@@ -2745,8 +2753,11 @@ export class Chat {
    * Record that the ask the column just launched is column-issued, so its
    * settlement is the one that drains the column's own outstanding count.
    *
-   * The column calls this right after `older()` or `retryCut()` returns true;
-   * asks the conversation issues on its own are never marked.
+   * Always succeeds right after `older()` or `retryCut()` returns true:
+   * `ask` recorded the token in `owed` synchronously before returning, and no
+   * answer can settle it in between. The caller must call this synchronously
+   * after that true return, with no await between; asks the conversation
+   * issues on its own are never marked.
    */
   markColumnAsk(): void {
     if (this.inFlightToken !== null && this.owed.has(this.inFlightToken)) {
@@ -5257,9 +5268,9 @@ export class Chat {
     this.pageCut = null;
     this.seedFloor = null;
     // **A swap opens a new chat.** The successor's transcript is its own, so
-    // nothing the previous occupant drew is carried across. The running
-    // settlement and forgotten-ask counts stay monotonic, so a column watching
-    // them sees the swap's settlement instead of a reset that reads as none.
+    // nothing the previous occupant drew is carried across. The settlement and
+    // forgotten-ask counts survive the reset unchanged, so the reset reports
+    // no settlement by itself.
     const settledAsks = this.held.settledAsks;
     const dropped = this.held.dropped;
     this.held = { ...NOTHING, settledAsks, dropped };
@@ -5268,14 +5279,9 @@ export class Chat {
     this.settleLookup = null;
     this.flush();
     // **The swap forgets every ask the outgoing occupant still owed.** The
-    // settled and dropped counts stay monotonic above, so the column does not
-    // read the reset as none; what a column holding an ask still needs is the
-    // whole-debt clear - `forgot` empties the owed set and bumps `dropped`, so
-    // the column's count drains and `compensating` stands down. Without it the
-    // column kept holding the ask, `compensating` stayed on for the life of
-    // the seat, and the observer's restore never ran for a parked reader
-    // (measured: the offset left at 50 where the row above them had moved it
-    // to 290).
+    // reset above reports no settlement by itself, so `forgot` is what drains
+    // the column's count: it bumps `dropped` to reset the whole debt and
+    // advances `settledAsks` once when a column ask was still held.
     if (held) this.forgot();
     this.clearRetry();
     // **And the empty-page beat goes with it.** The backoff belonged to the

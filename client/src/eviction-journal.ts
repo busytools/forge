@@ -21,6 +21,7 @@
  * the reconnect's whole reads, while a new connection starts its own.
  */
 
+import { DROPPED } from './eviction-journal-state';
 import { slotOf, subjectKey, type SessionUpdate } from './protocol';
 import { report } from './report';
 import { variantOf } from './session/apply';
@@ -100,14 +101,6 @@ const JOURNALS = new WeakMap<object, Map<string, Journal>>();
  * drops. The newest entries are the ones a return draws.
  */
 export const JOURNAL_CAP = 500;
-
-/**
- * How many frames `pushCapped` dropped on each connection, for tests and
- * reports. Only `pushCapped`'s own evictions count: carry-row and
- * released-row slices, and `openJournal`'s truncation of carried frames, are
- * not counted or reported here.
- */
-const DROPPED = new WeakMap<object, number>();
 
 /** The variants that carry live-only chat content and are journaled. */
 const JOURNALED: readonly string[] = [
@@ -335,12 +328,4 @@ export function takeJournal(connection: object, seatKey: string): TakenJournal {
             released: [...journal.carry.released],
           },
   };
-}
-
-/**
- * How many entries a connection's bounded live replay buffers dropped at the
- * cap, counting both eviction journals and a Chat's pending replay.
- */
-export function journalOverflows(connection: object): number {
-  return DROPPED.get(connection) ?? 0;
 }
