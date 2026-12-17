@@ -1816,7 +1816,7 @@ describe('the conversation the chat draws', () => {
     expect(get(chat.value).cursor, 'precondition: the catch-up moved the held cursor').toBe('c2');
 
     // The late older page's rows straddle the held stamps in reverse page
-    // order: a is newer than every held row and b is older than the first.
+    // order: a sits between h2 and n1; b is older than h1.
     server.send(
       page(
         [
@@ -5949,7 +5949,7 @@ describe('the conversation the chat draws', () => {
     stop();
   });
 
-  it('does not advance the column count on an internal live answer after a superseded column ask', () => {
+  it('does not advance settledAsks on an internal live answer after a superseded column ask', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
     const stop = chat.start();

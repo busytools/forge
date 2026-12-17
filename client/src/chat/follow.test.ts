@@ -3425,7 +3425,7 @@ describe('whether the column follows the newest end', () => {
     readerAt(50);
     await settle();
     expect(document.querySelector('.older-loading'), 'the cut ask is out').not.toBeNull();
-    expect(server.asks.at(-1), 'the cut page is asked by the newest page').toBe(null);
+    expect(server.asks.at(-1), 'the cut page is asked as the newest page (no cursor)').toBe(null);
 
     // The cut re-fetch fails empty. Its empty-page beat arms `reaskAt`.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
@@ -3454,7 +3454,7 @@ describe('whether the column follows the newest end', () => {
       document.querySelector('.older-loading'),
       'the retried cut ask holds the line',
     ).not.toBeNull();
-    expect(get(chat.value).settledAsks, 'the retried cut ask is still owed').toBe(1);
+    expect(get(chat.value).settledAsks, 'the retried cut ask has not settled yet').toBe(1);
 
     // The retry's page lands: it settles the column ask once and clears the
     // line, and the cut is paid.
@@ -3467,11 +3467,8 @@ describe('whether the column follows the newest end', () => {
   /**
    * **An occupant swap forgets an ask too, and has to say so.** The swap resets
    * the conversation (a page for it can name no occupant), and its whole-debt
-   * clear is what drains the column's count - without the swap reporting its
-   * forgotten ask, the column keeps holding one, `compensating` stays on for
-   * the life of the seat, and the observer's restore never runs for a parked
-   * reader (measured: the offset left at 50 where the row above them had moved
-   * it to 290).
+   * clear is what drains the column's count; the column's prepend
+   * compensation depends on this count draining.
    */
   it('reports the ask an occupant swap forgot, so the drain fires', async () => {
     const server = stub();

@@ -1819,11 +1819,12 @@ export class Chat {
    * The ledger tokens of asks the column issued and has not yet settled.
    *
    * **The column keeps its own count of asks in flight (`Chat.svelte`'s
-   * `outstanding`), and this is what drains it one at a time.** A settlement
-   * drains one only when its token is in this set; asks the conversation
-   * issues on its own - a return's refresh, a `walkTo` step, the fresh-fill
-   * pull in `takePage` - stay off this set, so their settlements cannot drain
-   * an ask the column is still holding.
+   * `outstanding`).** A settlement of a token in this set advances
+   * `settledAsks`, which is what drains the column's outstanding count;
+   * membership only gates the settlement. Asks the conversation issues on its
+   * own - a return's refresh, a `walkTo` step, the fresh-fill pull in
+   * `takePage` - stay off this set, so their settlements cannot drain an ask
+   * the column is still holding.
    */
   private readonly columnAsks = new Set<number>();
 

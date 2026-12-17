@@ -1,5 +1,5 @@
 /**
- * The eviction journal's overflow count per connection.
+ * The bounded live replay buffers' overflow count per connection.
  *
  * Kept apart from the journal's own functions so the test-side inspection
  * helper (`eviction-journal.testing.ts`) can read it without the production
