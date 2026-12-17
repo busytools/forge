@@ -11541,6 +11541,83 @@ describe('the seat sequence', () => {
   });
 
   /**
+   * **A pre-reset answer for the retargeted ask ends the asking wait.** After
+   * an older answer retargets the wait to the newest pending mark, a run
+   * reset makes that mark pre-reset; its answer must clear the wait so the
+   * latched want is served rather than re-latched behind a stuck asking flag.
+   */
+  it('a pre-reset answer for the retargeted ask ends the wait and serves the want', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'start' } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    // Two subscribe asks reported while no asking wait is open; the wait's
+    // own ask id is reported later, so `askingAsk` starts null.
+    connection.emitAsk({ seat: ORCHESTRATOR, ask: 10, kind: 'subscribe', state: 'sent' });
+    connection.emitAsk({ seat: ORCHESTRATOR, ask: 11, kind: 'subscribe', state: 'sent' });
+    const refresh = connection.refresh.bind(connection);
+    let suppress = true;
+    connection.refresh = (what, options) => {
+      if (suppress) {
+        suppress = false;
+        return true;
+      }
+      return refresh(what, options);
+    };
+    const refreshes = connection.refreshes.length;
+    rereadSeat(connection, ORCHESTRATOR);
+    expect(connection.refreshes, 'precondition: the read waits for its ask').toHaveLength(
+      refreshes,
+    );
+    rereadSeat(connection, ORCHESTRATOR, { review: true });
+    expect(connection.refreshes, 'precondition: the review want latched').toHaveLength(refreshes);
+
+    // The older answer retargets the wait to ask 11.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'older' } },
+        { epoch: 'occ', seq: 2 },
+        { ask: 10 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the older answer was not adopted').toBe('older');
+    expect(connection.refreshes, 'the older answer served the want').toHaveLength(refreshes);
+
+    // A run reset makes ask 11's mark pre-reset; its answer cannot be adopted
+    // but must end the retargeted wait and serve the latched want.
+    page.land({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 5 }],
+    });
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'pre-reset' } },
+        { epoch: 'occ', seq: 6 },
+        { ask: 11 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the pre-reset answer was adopted').toBe('older');
+    expect(
+      connection.refreshes,
+      'the pre-reset answer left the retargeted wait stuck with the want latched',
+    ).toHaveLength(refreshes + 1);
+    expect(connection.refreshes.at(-1), 'the served want lost its scope').toEqual({
+      review: true,
+      ask: 'reread',
+    });
+    page.stop();
+  });
+
+  /**
    * **A range ask from before the anchor is spent.** The anchor reset the run
    * and cleared its range-ask entries, so the refusal answering the pre-anchor
    * ask is ignored and buys no read. The echoed `epoch` is the anchor's own
