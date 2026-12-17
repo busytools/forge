@@ -12200,8 +12200,9 @@ mod tests {
 
     /// **A refusal for a superseded attach generation neither lowers nor
     /// fails the surface now up.** The failure is pinned to the socket and
-    /// attach token the re-attach started under, and the lower, the shell
-    /// event and the frame share the one guard that checked them.
+    /// attach token the re-attach started under: the check, the shell event
+    /// and the frame share the one guard, while the lower runs after it,
+    /// pinned to the same token in the viewer's own state.
     #[test]
     fn a_superseded_reattach_failure_leaves_the_live_attach_alone() {
         let (bridge, mut rx) = bridge();
@@ -12775,10 +12776,11 @@ mod tests {
     }
 
     /// **Every browser failure path lowers the viewer off the bridge guard.**
-    /// The viewer lower takes the viewer's state lock and the overlay lock,
-    /// and a main-thread layout can hold the former; a lower under the bridge
-    /// guard would stall every bridge user behind it. Each path also carries
-    /// the attach token it read under the guard.
+    /// The viewer lower takes the viewer's surface lock, and a main-thread
+    /// layout (`surface::attach` in `show`/`set_rect`) can hold it; a lower
+    /// under the bridge guard would stall every bridge user behind it. The
+    /// viewer's state lock is released before every surface call. Each path
+    /// also carries the attach token it read under the guard.
     #[test]
     fn the_browser_failure_lowers_run_off_the_bridge_guard() {
         let (bridge, mut rx) = bridge();

@@ -416,8 +416,8 @@ impl Viewer {
         };
         // **The decode runs outside the viewer-state lock.** A WebP decode is
         // this type's longest hold, and a lower (`browser::lost_if`) takes
-        // the same guard, so decoding under it would stall the lower and
-        // every bridge user waiting behind it.
+        // the same lock, so decoding under it would stall the lower's caller
+        // and the surface layouts waiting behind it.
         let Some(frame) = super::cef::surface::decode(
             profile,
             tab,
