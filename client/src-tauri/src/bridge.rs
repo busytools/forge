@@ -201,8 +201,10 @@ pub enum ClientEvent {
     Ask { seat: Value, ask: u64, kind: &'static str },
     /// A page ask that was cancelled before its answer: its mark is lost.
     AskLost { seat: Value, ask: u64, kind: &'static str },
-    /// A subscribe was refused, with the core's own words and the ask id
-    /// the page's mark is keyed by.
+    /// A subscribe was refused, with the core's own words. `ask` names the
+    /// ask id the page's mark is keyed by when the refused ask was the page's
+    /// own; a shell read's refusal (a replacement read) carries none, so the
+    /// page refuses the record without losing an ask it never minted.
     Refused { key: String, why: String, ask: Option<u64> },
     /// One frame of the desktop's own capture, for the page to stream.
     Mic(Vec<u8>),
@@ -266,6 +268,7 @@ fn bump_run(runs: &mut HashMap<String, u64>, key: &str) {
 
 /// The oldest (smallest id) outstanding ask for `key`, which is the one the
 /// server answers first when several are out.
+#[cfg(test)]
 fn oldest_ask(asks: &HashMap<u64, WireAsk>, key: &str) -> Option<u64> {
     asks.iter().filter(|(_, ask)| ask.key == key).min_by_key(|(id, _)| **id).map(|(id, _)| *id)
 }
@@ -2269,16 +2272,10 @@ impl Bridge {
                     return;
                 }
                 // **The ask record names the read this answer belongs to.**
-                // An error without an id (a `client_message` the socket
-                // attributed to its oldest ask) resolves by the same oldest
-                // rule over the ledger.
-                let (wire, resolved) = match ask {
-                    Some(ask) => (state.asks.remove(&ask), Some(ask)),
-                    None => match oldest_ask(&state.asks, &key) {
-                        Some(ask) => (state.asks.remove(&ask), Some(ask)),
-                        None => (None, None),
-                    },
-                };
+                // The socket always names its ask - the error's echoed id, or
+                // the oldest written ask still waiting when a `client_message`
+                // carried none - so the ledger lookup is by that id alone.
+                let wire = state.asks.remove(&ask);
                 let origin = wire.as_ref().map(|wire| wire.origin.clone());
                 // **The released-before-answer sentence is socket
                 // bookkeeping, never the seat's refusal.** A refresh's own
@@ -2291,7 +2288,7 @@ impl Bridge {
                     let mut lost = None;
                     match origin {
                         Some(AskOrigin::Page) => {
-                            if let (Some(ask), Some(seat)) = (resolved, seat_of_key(&key)) {
+                            if let Some(seat) = seat_of_key(&key) {
                                 lost = Some((seat, ask));
                             }
                         }
@@ -2349,7 +2346,12 @@ impl Bridge {
                     return;
                 }
                 state.records.refuse(&key, &why);
-                self.emit(ClientEvent::Refused { key, why, ask: resolved });
+                // **Only a refusal to the page's own ask names a page ask.**
+                // A shell read's refusal (a replacement read) carries no ask,
+                // so the page refuses the record without losing a mark it
+                // never made.
+                let page_ask = matches!(origin, Some(AskOrigin::Page)).then_some(ask);
+                self.emit(ClientEvent::Refused { key, why, ask: page_ask });
             }
             SocketEvent::Malformed(text) => {
                 tauri_plugin_log::log::warn!("client socket: {text}");
@@ -4511,7 +4513,7 @@ mod tests {
             SocketEvent::Refused {
                 key: key.clone(),
                 why: RELEASED_BEFORE_ANSWER.to_owned(),
-                ask: Some(released),
+                ask: released,
             },
         );
         let mut lost = Vec::new();
@@ -5627,7 +5629,7 @@ mod tests {
             SocketEvent::Refused {
                 key: key.clone(),
                 why: RELEASED_BEFORE_ANSWER.to_owned(),
-                ask: Some(catch_up_ask),
+                ask: catch_up_ask,
             },
         );
         let mut refused = false;
@@ -5722,7 +5724,7 @@ mod tests {
             SocketEvent::Refused {
                 key: key.clone(),
                 why: RELEASED_BEFORE_ANSWER.to_owned(),
-                ask: Some(catch_up_ask),
+                ask: catch_up_ask,
             },
         );
         let mut refused = false;
@@ -5822,7 +5824,7 @@ mod tests {
             SocketEvent::Refused {
                 key: key.clone(),
                 why: "the seat is not running".to_owned(),
-                ask: Some(catch_up_ask),
+                ask: catch_up_ask,
             },
         );
         let mut refused = false;
@@ -5878,11 +5880,7 @@ mod tests {
         let id = bridge.lock().socket_id;
         bridge.socket_event(
             id,
-            SocketEvent::Refused {
-                key,
-                why: RELEASED_BEFORE_ANSWER.to_owned(),
-                ask: Some(catch_up_ask),
-            },
+            SocketEvent::Refused { key, why: RELEASED_BEFORE_ANSWER.to_owned(), ask: catch_up_ask },
         );
         bridge.heartbeat(Some(true));
         let again = heard_quiet(&mut server).await;
@@ -6058,7 +6056,7 @@ mod tests {
             SocketEvent::Refused {
                 key: key.clone(),
                 why: "the seat is not running".to_owned(),
-                ask: Some(page_ask),
+                ask: page_ask,
             },
         );
         let ClientEvent::Refused { key: refused_key, ask, .. } =
@@ -6340,7 +6338,7 @@ mod tests {
             SocketEvent::Refused {
                 key,
                 why: "the seat is not running".to_owned(),
-                ask: Some(catch_up_ask),
+                ask: catch_up_ask,
             },
         );
         // An ordinary answer lands (the page's own read): the retry is no
@@ -6735,7 +6733,8 @@ mod tests {
     }
 
     /// A refused subscribe reaches the page with the core's own words, under
-    /// the key the shim's store is held at.
+    /// the key the shim's store is held at. An ask the ledger does not track
+    /// (a refusal whose origin is not the page's) carries no ask id.
     #[tokio::test]
     async fn a_refused_subscribe_reaches_the_page() {
         let (bridge, mut rx) = bridge();
@@ -6746,7 +6745,7 @@ mod tests {
             SocketEvent::Refused {
                 key: key.to_owned(),
                 why: "no session there".to_owned(),
-                ask: None,
+                ask: 99,
             },
         );
         let ClientEvent::Refused { key: seen, why, ask } = event(&mut rx, |_| true).await else {
@@ -6754,11 +6753,95 @@ mod tests {
         };
         assert_eq!(seen, key);
         assert_eq!(why, "no session there");
-        assert_eq!(ask, None, "an error with no ask carries none");
+        assert_eq!(ask, None, "an untracked refusal carries no page ask");
         assert!(
             matches!(bridge.lock().records.read(key), Some(Err("no session there"))),
             "the record holds the refusal for the reconcile too"
         );
+    }
+
+    /// **A shell-origin refusal carries no page ask, and a page refusal
+    /// carries its own.** A replacement read's refusal makes the page refuse
+    /// the record without an ask-lost for an ask it never minted; the page's
+    /// own refused ask names its mark.
+    #[tokio::test]
+    async fn a_shell_refusal_carries_no_ask_and_a_page_refusal_carries_its_own() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        let _ = heard_quiet(&mut server).await;
+        drain(&mut rx);
+        let key = records::subject_key(&seat());
+
+        // A numbered seal issues the shell's replacement read.
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 2,
+                "span": 1,
+                "update": { "session_replaced": { "key": slot(), "session_id": "occ-2" } },
+            }),
+        )
+        .await;
+        let replacement_ask = wait_for_ask(&bridge, &key).await;
+        let _ = heard_quiet(&mut server).await;
+        drain(&mut rx);
+        let id = bridge.lock().socket_id;
+        bridge.socket_event(
+            id,
+            SocketEvent::Refused {
+                key: key.clone(),
+                why: "no such seat".to_owned(),
+                ask: replacement_ask,
+            },
+        );
+        let mut lost = false;
+        let mut refused = None;
+        while let Ok(tagged) = rx.try_recv() {
+            match tagged.event {
+                ClientEvent::AskLost { .. } => lost = true,
+                ClientEvent::Refused { key, why, ask } => refused = Some((key, why, ask)),
+                _ => {}
+            }
+        }
+        assert!(!lost, "a shell refusal is not an ask-lost for the page");
+        let (refused_key, why, ask) = refused.expect("the refusal reached the page");
+        assert_eq!(refused_key, key);
+        assert_eq!(why, "no such seat");
+        assert_eq!(ask, None, "a shell refusal carries no page ask");
+        assert!(
+            matches!(bridge.lock().records.read(&key), Some(Err("no such seat"))),
+            "the page still refuses the record",
+        );
+
+        // The page's own ask is refused: the page hears its ask id.
+        bridge.subscribe(seat(), true, false);
+        let page_ask = wait_for_ask(&bridge, &key).await;
+        let _ = heard_quiet(&mut server).await;
+        drain(&mut rx);
+        bridge.socket_event(
+            id,
+            SocketEvent::Refused { key: key.clone(), why: "not running".to_owned(), ask: page_ask },
+        );
+        let ClientEvent::Refused { ask, why, .. } =
+            event(&mut rx, |event| matches!(event, ClientEvent::Refused { .. })).await
+        else {
+            unreachable!("filtered to refused");
+        };
+        assert_eq!(why, "not running");
+        assert_eq!(ask, Some(page_ask), "a page refusal carries its ask mark");
     }
 
     /// **A stale heartbeat reconciles the DRAWN seat even with NOTHING
@@ -8792,7 +8875,7 @@ mod tests {
         bridge.socket_event(old, SocketEvent::Message { value: answer, bytes: 10, parse_ms: 0.0 });
         bridge.socket_event(
             old,
-            SocketEvent::Refused { key: key.clone(), why: "no".to_owned(), ask: Some(new_ask) },
+            SocketEvent::Refused { key: key.clone(), why: "no".to_owned(), ask: new_ask },
         );
         bridge.socket_event(old, SocketEvent::Status(Status::Open));
         {

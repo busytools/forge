@@ -361,9 +361,8 @@ pub enum SocketEvent {
     Written { key: String, declared: bool, waited_ms: f64 },
     /// A subscribe the core refused, attributed to the ask its error echoed,
     /// or to the oldest written ask still waiting when a `client_message`
-    /// error carried none. `ask` is the id the refused ask was written with,
-    /// when the frame named one.
-    Refused { key: String, why: String, ask: Option<u64> },
+    /// error carried none. `ask` is the id the refused ask was written with.
+    Refused { key: String, why: String, ask: u64 },
     /// A frame that could not be read as JSON. Reading goes on: a frame we
     /// cannot parse is not a reason to lose the ones after it.
     Malformed(String),
@@ -2733,13 +2732,11 @@ fn receive(
             if matches!(what, Some("subscribe" | "client_message")) {
                 let asked = value.get("ask").and_then(Value::as_u64);
                 let found = match asked {
-                    Some(ask) => awaiting.remove(&ask).map(|entry| (entry.key, Some(ask))),
+                    Some(ask) => awaiting.remove(&ask).map(|entry| (entry.key, ask)),
                     None if what == Some("client_message") => {
                         let oldest =
                             awaiting.iter().min_by_key(|(_, entry)| entry.seq).map(|(ask, _)| *ask);
-                        oldest.and_then(|ask| {
-                            awaiting.remove(&ask).map(|entry| (entry.key, Some(ask)))
-                        })
+                        oldest.and_then(|ask| awaiting.remove(&ask).map(|entry| (entry.key, ask)))
                     }
                     None => None,
                 };
@@ -3609,7 +3606,7 @@ pub(crate) mod tests {
             SocketEvent::Refused { key, why, ask } => {
                 assert_eq!(key, "home");
                 assert_eq!(why, "no");
-                assert_eq!(ask, first["ask"].as_u64());
+                assert_eq!(ask, first["ask"].as_u64().expect("the echoed ask"));
             }
             other => panic!("a refusal expected, got {other:?}"),
         }
@@ -3619,8 +3616,8 @@ pub(crate) mod tests {
     /// matched by it.** The server echoes the id, so a snapshot or a refusal
     /// lands on the ask it names rather than on whichever key happens to be
     /// oldest; an error the server could not attach an id to (a
-    /// `client_message` decode failure) falls back to the oldest ask still
-    /// waiting.
+    /// `client_message` decode failure) falls back to the oldest written ask
+    /// still waiting.
     #[tokio::test]
     async fn a_subscribe_frame_carries_a_minted_ask_and_answers_match_by_it() {
         let mut stub = stub().await;
@@ -3649,12 +3646,12 @@ pub(crate) mod tests {
             SocketEvent::Refused { key, why, ask } => {
                 assert_eq!(key, "usage");
                 assert_eq!(why, "no");
-                assert_eq!(ask, Some(2), "the refusal carries the ask it echoes");
+                assert_eq!(ask, 2, "the refusal carries the ask it echoes");
             }
             other => panic!("a refusal expected, got {other:?}"),
         }
 
-        // An error without an ask falls back to the oldest ask still waiting.
+        // An error without an ask falls back to the oldest written ask still waiting.
         socket.subscribe(json!("home"), true, false);
         let third = stub.heard_until(|v| v["kind"] == "subscribe").await;
         assert_eq!(third["ask"], json!(3), "the next ask after a refusal is 3");
@@ -3665,7 +3662,7 @@ pub(crate) mod tests {
             SocketEvent::Refused { key, why, ask } => {
                 assert_eq!(key, "home");
                 assert_eq!(why, "unknown");
-                assert_eq!(ask, Some(3), "the fallback names the oldest waiting ask");
+                assert_eq!(ask, 3, "the fallback names the oldest waiting ask");
             }
             other => panic!("a refusal expected, got {other:?}"),
         }
@@ -4760,7 +4757,11 @@ pub(crate) mod tests {
             key, "session:a\u{0}b\u{0}orchestrator",
             "the refusal lands on the ask that is really outstanding, not the answered one"
         );
-        assert_eq!(ask, seat["ask"].as_u64(), "and carries that ask's id");
+        assert_eq!(
+            ask,
+            seat["ask"].as_u64().expect("the answered ask"),
+            "and carries that ask's id"
+        );
     }
 
     /// **A subscription the server holds twice is given back twice.** A role
@@ -4964,7 +4965,7 @@ pub(crate) mod tests {
         match event_of(&mut rx, "refused").await {
             SocketEvent::Refused { key, ask, .. } => {
                 assert_eq!(key, "home", "the refusal belongs to the frame written first");
-                assert_eq!(ask, Some(3), "the re-ask's id, not the queued smaller one");
+                assert_eq!(ask, 3, "the re-ask's id, not the queued smaller one");
             }
             other => panic!("a refusal expected, got {other:?}"),
         }
@@ -5023,7 +5024,7 @@ pub(crate) mod tests {
         let refused = event_of(&mut rx, "refused").await;
         let SocketEvent::Refused { key, ask, .. } = refused else { unreachable!("filtered") };
         assert_eq!(key, "home", "the second ask was still outstanding");
-        assert_eq!(ask, Some(2), "attributed by the echoed ask");
+        assert_eq!(ask, 2, "attributed by the echoed ask");
         // ...and the one after that has nothing left to attribute to.
         stub.say
             .send(json!({ "kind": "error", "what": "subscribe", "why": "nothing" }))

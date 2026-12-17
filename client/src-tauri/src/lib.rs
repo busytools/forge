@@ -132,10 +132,15 @@ mod commands {
                         "client://ask_lost",
                         serde_json::json!({ "seat": seat, "ask": ask, "kind": kind }),
                     ),
-                    ClientEvent::Refused { key, why, ask } => app.emit(
-                        "client://refused",
-                        serde_json::json!({ "key": key, "why": why, "ask": ask }),
-                    ),
+                    ClientEvent::Refused { key, why, ask } => {
+                        let mut payload = serde_json::json!({ "key": key, "why": why });
+                        if let Some(ask) = ask
+                            && let Some(object) = payload.as_object_mut()
+                        {
+                            object.insert("ask".to_owned(), serde_json::json!(ask));
+                        }
+                        app.emit("client://refused", payload)
+                    }
                     ClientEvent::Mic(bytes) => app.emit("client://mic", bytes),
                 };
             }
