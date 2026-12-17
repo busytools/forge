@@ -9721,6 +9721,190 @@ async fn a_worktree_move_patches_tree_reviews_without_a_whole_read() {
     }
 }
 
+/// **A branch move patches a branch review thread's placement and excerpt.**
+/// The review rows' landing and excerpt ride the record and no frame carries
+/// them, so a `WorkChanged` re-reads the seat; the patch carries the moved
+/// placement and excerpt without a diff or a whole read.
+#[tokio::test]
+async fn a_branch_move_patches_branch_review_placement_and_excerpt_without_a_whole_read() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let fleet = Fleet::in_dir(root.path(), &[("TestOrg", &["proj"])]).expect("the fleet builds");
+    fleet.start("TestOrg", "proj").expect("the project starts");
+    let repo = root.path().join("proj");
+    std::fs::create_dir_all(&repo).expect("the project directory");
+    git_at(&repo, &["init", "-q", "-b", "main"]);
+    git_at(&repo, &["config", "user.email", "test@example.test"]);
+    git_at(&repo, &["config", "user.name", "test"]);
+    git_at(&repo, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(repo.join("base.txt"), "base\n").expect("write");
+    git_at(&repo, &["add", "-A"]);
+    git_at(&repo, &["commit", "-qm", "base"]);
+    git_at(&repo, &["checkout", "-q", "-b", "feature"]);
+    std::fs::write(
+        repo.join("branch.txt"),
+        "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n",
+    )
+    .expect("write");
+    git_at(&repo, &["add", "-A"]);
+    git_at(&repo, &["commit", "-qm", "branch"]);
+
+    let mut stored = forge_workspace::env::git_diff::scan_serving_cached_pr(
+        &repo,
+        &std::collections::HashMap::new(),
+        None,
+    )
+    .await;
+    stored.pr_fetched_at = Some(std::time::SystemTime::now());
+    fleet.workspace().store_work_snapshot(
+        &orchestrator_seat(),
+        forge_workspace::work::WorkSnapshot {
+            diff: stored,
+            cwd: repo.clone(),
+            read_at: Instant::now(),
+            base: None,
+            base_at: None,
+            base_error: None,
+        },
+    );
+    let thread = forge_primitives::review::ReviewThread {
+        id: "t-place".to_owned(),
+        anchor: forge_primitives::review::ReviewAnchor {
+            path: "branch.txt".to_owned(),
+            side: forge_primitives::review::ReviewSide::New,
+            line: 4,
+            content_hash: forge_workspace::env::git_diff::resolver::anchor_hash("l4"),
+            context: vec![
+                "l1".to_owned(),
+                "l2".to_owned(),
+                "l3".to_owned(),
+                "l5".to_owned(),
+                "l6".to_owned(),
+                "l7".to_owned(),
+            ],
+            base_ref: "main".to_owned(),
+        },
+        comments: vec![forge_primitives::review::ReviewComment {
+            author: forge_primitives::review::ReviewAuthor::User,
+            text: "c".to_owned(),
+            at: "2026-01-01T00:00:00Z".to_owned(),
+            review_id: None,
+        }],
+        status: forge_primitives::review::ReviewStatus::Open,
+        created_at: "2026-01-01T00:00:00Z".to_owned(),
+        updated_at: "2026-01-01T00:00:00Z".to_owned(),
+        commit: None,
+    };
+    assert!(
+        fleet.workspace().upsert_review_thread("proj", "feature", thread),
+        "the branch thread stores",
+    );
+    let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
+
+    let mut conn = connect(&url).await;
+    send(
+        &mut conn,
+        ClientMessage::Subscribe {
+            what: Subject::Session(orchestrator_seat()),
+            answering: true,
+            review: false,
+        },
+    )
+    .await;
+    let (_, plain, _) = snapshot_answering(&mut conn).await;
+    assert_eq!(
+        plain["work"]["branch"], "feature",
+        "precondition: the seat reads the feature branch: {plain}",
+    );
+    assert_eq!(
+        plain["reviews"]["threads"]["value"][0]["resolution"],
+        serde_json::json!({"state": "placed", "line": 4, "moved_from": null}),
+        "precondition: the thread sits where it was written: {plain}",
+    );
+    assert_eq!(
+        plain["reviews"]["threads"]["value"][0]["excerpt"],
+        serde_json::json!(["l2", "l3", "l4", "l5", "l6"]),
+        "precondition: the record carries the hunk window around the line: {plain}",
+    );
+    assert!(plain["diff"].is_null(), "precondition: an ordinary read carries no diff: {plain}");
+
+    // A line above the anchor on the branch moves the placement and window.
+    std::fs::write(
+        repo.join("branch.txt"),
+        "l1\nl2\nl3\ninserted\nl4\nl5\nl6\nl7\nl8\n",
+    )
+    .expect("write");
+    git_at(&repo, &["add", "-A"]);
+    git_at(&repo, &["commit", "-qm", "move"]);
+    let mut moved = forge_workspace::env::git_diff::scan_serving_cached_pr(
+        &repo,
+        &std::collections::HashMap::new(),
+        None,
+    )
+    .await;
+    moved.pr_fetched_at = Some(std::time::SystemTime::now());
+    fleet.workspace().store_work_snapshot(
+        &orchestrator_seat(),
+        forge_workspace::work::WorkSnapshot {
+            diff: moved,
+            cwd: repo.clone(),
+            read_at: Instant::now(),
+            base: None,
+            base_at: None,
+            base_error: None,
+        },
+    );
+    fleet.emit(SessionUpdate::WorkChanged {
+        key: orchestrator_seat(),
+        work: forge_workspace::work::WorkState {
+            branch: Some("feature".to_owned()),
+            changed: Some(0),
+            ..Default::default()
+        },
+        git: forge_primitives::git_diff::GitWorkView {
+            default_branch: Some("main".to_owned()),
+            worktree: None,
+            ahead: Some(forge_primitives::git_diff::GitBranchAhead {
+                commit_count: 2,
+                stats: forge_primitives::git_diff::GitDiffStats::default(),
+                commits: Vec::new(),
+            }),
+            base: None,
+            base_error: None,
+        },
+        pr: None,
+        closes: Vec::new(),
+    });
+
+    let patch = seat_patch_carrying(&mut conn, &orchestrator_seat(), "reviews", 5_000)
+        .await
+        .expect("the branch move never crossed as a patch");
+    assert!(patch.get("diff").is_none(), "a branch move patched a diff: {patch}");
+    let threads = patch["reviews"]["threads"]["value"]
+        .as_array()
+        .expect("the patch carries the review rows");
+    let placed = threads
+        .iter()
+        .find(|held| held["id"] == "t-place")
+        .expect("the patch carries the branch thread");
+    assert_eq!(
+        placed["resolution"],
+        serde_json::json!({"state": "placed", "line": 5, "moved_from": 4}),
+        "the patch carries the moved placement: {patch}",
+    );
+    assert_eq!(
+        placed["excerpt"],
+        serde_json::json!(["l3", "inserted", "l4", "l5", "l6"]),
+        "and the excerpt window around the moved line: {patch}",
+    );
+
+    while let Some(frame) = next_server_within(&mut conn, 400).await {
+        assert!(
+            !matches!(frame, ServerMessage::Snapshot { subject: Subject::Session(_), .. }),
+            "the branch move bought a whole read: {frame:?}",
+        );
+    }
+}
+
 /// **A session's own review reply patches the held seat.** The MCP write
 /// paths announce `reviews_changed` at the write, not only through the
 /// turn-end notice - so a different client on the same scope hears it even
