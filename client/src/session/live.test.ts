@@ -7204,14 +7204,13 @@ describe('the seat sequence', () => {
     expect(connection.ranges, 'the untracked snapshot opened a range ask').toHaveLength(ranges);
     expect(spoken(page), 'an unanchored frame drew').toEqual(['one']);
 
-    // A tracked fresh answer anchors the seat; its successor draws.
+    // The pending tracked ask is still in flight; a read wanted now latches
+    // behind it rather than spending a second whole encode.
     const refreshes = connection.refreshes.length;
     rereadSeat(connection, ORCHESTRATOR);
-    expect(connection.refreshes, 'precondition: the fresh read went out').toHaveLength(
-      refreshes + 1,
-    );
+    expect(connection.refreshes, 'the refused seat launched a second read').toHaveLength(refreshes);
     const ask = connection.asks.filter((entry) => entry.kind === 'subscribe').at(-1)?.ask;
-    expect(ask, 'precondition: the fresh read ask went out').toBeDefined();
+    expect(ask, 'precondition: the tracked ask went out').toBeDefined();
     page.land(
       snapshotOf(
         ORCHESTRATOR,
@@ -7222,10 +7221,126 @@ describe('the seat sequence', () => {
     );
     paint();
     expect(page.read().wire?.work.branch, 'the tracked answer did not anchor').toBe('fresh');
+    expect(connection.refreshes, 'the tracked answer did not serve the latched read').toHaveLength(
+      refreshes + 1,
+    );
     page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('seven', 'u7') } }, 7));
     paint();
     expect(spoken(page), 'the anchored successor did not draw').toEqual(['seven']);
     page.stop();
+  });
+
+  /**
+   * **An untracked snapshot does not spend a refused seat's asking wait.**
+   * The wait's tracked ask is still in flight, so its mark and the wait stay
+   * for the tracked answer that anchors the seat; taking the mark on the
+   * untracked snapshot left the real answer unattributable and froze the
+   * seat with the store ahead of the live record.
+   */
+  it('adopts the tracked answer after an untracked snapshot on a refused seat', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'A' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    expect(connection.ranges, 'precondition: the hole asked for its range').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'A', from: 1, to: 2 },
+    ]);
+    page.land(rangeRefusal());
+    const ask = connection.asks.filter((entry) => entry.kind === 'subscribe').at(-1)?.ask;
+    expect(ask, 'precondition: the refusal read ask went out').toBeDefined();
+    const asked = connection.refreshes.length;
+    expect(asked, 'precondition: the refusal bought a read').toBe(1);
+
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'untracked' } },
+        { epoch: 'A', seq: 2 },
+        { ask: 999 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the untracked snapshot anchored the refused seat').toBe(
+      'A',
+    );
+
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'answer22' } },
+        { epoch: 'A', seq: 3 },
+        { ask: ask ?? 0 },
+      ),
+    );
+    paint();
+    expect(
+      page.read().wire?.work.branch,
+      'the tracked answer was ignored after the untracked snapshot',
+    ).toBe('answer22');
+    expect(
+      connection.refreshes,
+      'a second whole read was spent for the tracked answer',
+    ).toHaveLength(asked);
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    paint();
+    expect(spoken(page), 'the anchored successor did not draw').toEqual(['three']);
+    page.stop();
+  });
+
+  it('re-arms the read beat for a refused seat on an untracked snapshot with no pending ask', () => {
+    vi.useFakeTimers({
+      toFake: ['requestAnimationFrame', 'cancelAnimationFrame', 'setTimeout', 'clearTimeout'],
+    });
+    try {
+      const connection = drivable();
+      const page = watch(connection);
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'A' } },
+          { epoch: 'A', seq: 1 },
+        ),
+      );
+      page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+      page.land(rangeRefusal());
+      const ask = connection.asks.filter((entry) => entry.kind === 'subscribe').at(-1)?.ask;
+      expect(ask, 'precondition: the refusal read ask went out').toBeDefined();
+      const asked = connection.refreshes.length;
+      // The refusal's read ask is lost before any answer lands.
+      connection.emitAsk({ seat: ORCHESTRATOR, ask: ask ?? 0, kind: 'subscribe', state: 'lost' });
+
+      // An untracked snapshot cannot judge the wait; with no ask left it
+      // re-arms the refused seat's read beat instead of stranding it.
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'untracked' } },
+          { epoch: 'A', seq: 2 },
+          { ask: 999 },
+        ),
+      );
+      expect(
+        connection.refreshes,
+        'the untracked snapshot bought a read synchronously',
+      ).toHaveLength(asked);
+      vi.advanceTimersByTime(1_900);
+      expect(connection.refreshes, 'the refused seat was asked before the beat').toHaveLength(
+        asked,
+      );
+      vi.advanceTimersByTime(200);
+      expect(connection.refreshes, 'the refused seat was stranded with no next read').toHaveLength(
+        asked + 1,
+      );
+      page.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   /**

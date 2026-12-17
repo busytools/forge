@@ -2409,6 +2409,24 @@ function createSeat(
         // ignored as stale.
         const mark = takeMark(message.ask);
         if (mark === undefined) {
+          // **On a refused seat an untracked answer cannot judge the wait.**
+          // Its tracked ask is still in flight, so the mark and the asking
+          // wait stay for the answer that anchors the seat; with no
+          // current-generation ask left the wait ends and the refused seat's
+          // read is served or re-armed on the beat, never as a synchronous
+          // re-ask.
+          if (seat.unanchored) {
+            absorbSameEpoch(reach.epoch);
+            if (!pendingMarks()) {
+              if (seat.asking) clearAsking();
+              if (seat.wanted !== null) {
+                serveWanted();
+              } else if (!seat.asking) {
+                retrySeat();
+              }
+            }
+            return;
+          }
           // **The answer names no tracked ask**: it is a cancelled or raced
           // snapshot rather than the seat's own asking ask, so it is not
           // adopted - but any asking wait is ended with it (its tracked mark
