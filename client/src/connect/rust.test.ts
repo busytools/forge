@@ -58,7 +58,7 @@ import type { StreamGate } from '../session/stream';
 import { SILENCE_MS, silenceOf } from '../silence';
 import { ANSWERS_THROUGH_A_REPLY, type BrowserFrame, type Connection } from '../socket';
 import { DEFAULT_SETTINGS, type SessionSlot } from '../wire/types';
-import { connectRust as connectRustForTest } from './rust';
+import { connectRust as connectRustForTest, STATE_READ_BOUND_MS } from './rust';
 
 /**
  * Connections a case started, closed when it ends so no read bound or beat
@@ -3153,6 +3153,125 @@ describe("the connection's own facts", () => {
     status = 'open';
     fire('client://connection', undefined);
     await vi.waitFor(() => expect(moves).toEqual(['open']));
+  });
+
+  /**
+   * **One failed state read does not skip the notices queued behind it.**
+   * Notices chain their reads in order; a rejection from the first must not
+   * poison the chain a second notice waits on, or every notice behind the
+   * failure would silently lose its status move.
+   */
+  it('runs the next notice after a failed state read and reports the failure', async () => {
+    const shell: State = { status: 'open', generation: 1, connection: 1, greeting: null };
+    const connection = await opened(shell);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      let rejectState: (why: Error) => void = () => {};
+      let stateCalls = 0;
+      invoke.mockImplementation((command: string) => {
+        if (command === 'client_state') {
+          stateCalls += 1;
+          if (stateCalls === 1) {
+            return new Promise<unknown>((_resolve, reject) => {
+              rejectState = reject;
+            });
+          }
+          return Promise.resolve({ ...shell, status: 'connecting' });
+        }
+        return Promise.resolve(undefined);
+      });
+      // Two notices: the second queues behind the first's pending read.
+      fire('client://connection', undefined);
+      fire('client://connection', undefined);
+      await vi.waitFor(() => expect(stateCalls).toBe(1));
+      rejectState(new Error('the shell could not read its state'));
+      await vi.waitFor(() =>
+        expect(warned, 'the failed read was not reported').toHaveBeenCalledWith(
+          'forge client: a connection state read failed',
+          expect.any(Error),
+        ),
+      );
+      // The notice queued behind the failed one still reads state and moves.
+      await vi.waitFor(() => expect(connection.status()).toBe('connecting'));
+      expect(stateCalls, 'the queued notice never read state').toBe(2);
+    } finally {
+      warned.mockRestore();
+    }
+    connection.close();
+  });
+
+  /**
+   * **A rejected state read at open is handled too.** Nothing awaits the
+   * connection's opening state read; its rejection must be reported rather
+   * than left as an unhandled rejection that also strands the chain.
+   */
+  it('reports a failed opening state read and still handles the next notice', async () => {
+    let stateCalls = 0;
+    const state: State = { status: 'connecting', generation: 1, connection: 1, greeting: null };
+    invoke.mockImplementation((command: string) => {
+      if (command === 'client_state') {
+        stateCalls += 1;
+        if (stateCalls === 1) return Promise.reject(new Error('no state at open'));
+        return Promise.resolve(state);
+      }
+      if (command === 'client_connect') return Promise.resolve(SOCKET);
+      return Promise.resolve(undefined);
+    });
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const connection = connectRust('ws://127.0.0.1:7777/socket');
+      await vi.waitFor(() => expect(handlers.size).toBe(12));
+      await vi.waitFor(() =>
+        expect(warned, 'the opening failure was not reported').toHaveBeenCalledWith(
+          'forge client: a connection state read failed',
+          expect.any(Error),
+        ),
+      );
+      state.status = 'open';
+      fire('client://connection', undefined);
+      await vi.waitFor(() => expect(connection.status()).toBe('open'));
+      connection.close();
+    } finally {
+      warned.mockRestore();
+    }
+  });
+
+  /**
+   * **A hung state read is bounded.** An `invoke` that never answers must not
+   * stall every notice queued behind it for the connection's life: the read
+   * times out, reports, and the next notice proceeds.
+   */
+  it('bounds a hung state read and lets a later notice proceed', async () => {
+    const shell: State = { status: 'open', generation: 1, connection: 1, greeting: null };
+    const connection = await opened(shell);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    vi.useFakeTimers();
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      let hang = true;
+      invoke.mockImplementation((command: string) => {
+        if (command === 'client_state') {
+          if (hang) return new Promise<unknown>(() => {});
+          return Promise.resolve({ ...shell, status: 'connecting' });
+        }
+        return Promise.resolve(undefined);
+      });
+      fire('client://connection', undefined);
+      await vi.advanceTimersByTimeAsync(STATE_READ_BOUND_MS);
+      await vi.waitFor(() =>
+        expect(warned, 'the hung read was not reported').toHaveBeenCalledWith(
+          'forge client: a connection state read failed',
+          expect.any(Error),
+        ),
+      );
+      hang = false;
+      fire('client://connection', undefined);
+      await vi.waitFor(() => expect(connection.status()).toBe('connecting'));
+    } finally {
+      warned.mockRestore();
+    }
+    connection.close();
   });
 
   /**

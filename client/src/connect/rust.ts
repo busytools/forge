@@ -81,6 +81,13 @@ import type { ClientSettings, SessionSlot } from '../wire/types';
  */
 const HEARTBEAT_MS = 5_000;
 
+/**
+ * The bound on one `client_state` read. The shell answers it from memory; a
+ * read that hangs (the shell's main thread stuck) must not stall every notice
+ * queued behind it for the connection's life.
+ */
+export const STATE_READ_BOUND_MS = 10_000;
+
 /** A command's variant name, thrown on when the command is not one variant. */
 function variantOf(command: Command): string {
   if (typeof command === 'string') return command;
@@ -661,19 +668,51 @@ class RustConnection implements Connection {
     void this.scheduleStateMoved(epoch);
   }
 
-  /** One state read after another, in the order their notices were taken. */
+  /**
+   * One state read after another, in the order their notices were taken.
+   *
+   * **The chain never rejects.** A failed read is reported to the reader and
+   * settles its link in the chain, so the next notice still reads state and
+   * moves the status; a rejected promise left on the chain would make every
+   * notice behind it skip its read.
+   */
   private scheduleStateMoved(epoch: number): Promise<void> {
     const run = (): Promise<void> => this.stateMoved(epoch);
-    const next = this.moving === null ? run() : this.moving.then(run);
-    this.moving = next;
-    const settle = (): void => {
-      if (this.moving === next) this.moving = null;
-    };
-    void next.then(settle, (why: unknown) => {
-      settle();
-      report('a connection state read failed', why);
+    const next = this.moving === null ? run() : this.moving.then(run, run);
+    const settled = next.then(
+      () => undefined,
+      (why: unknown) => {
+        report('a connection state read failed', why);
+      },
+    );
+    this.moving = settled;
+    void settled.then(() => {
+      if (this.moving === settled) this.moving = null;
     });
-    return next;
+    return settled;
+  }
+
+  /**
+   * Read the shell's connection state, bounded: a hung `invoke` rejects at
+   * the bound rather than stalling every notice behind it. The timer is
+   * cleared when the read settles either way.
+   */
+  private readState(): Promise<DesktopState> {
+    return new Promise<DesktopState>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error(`the shell answered no client_state within ${STATE_READ_BOUND_MS} ms`));
+      }, STATE_READ_BOUND_MS);
+      void invoke<DesktopState>('client_state').then(
+        (state) => {
+          clearTimeout(timer);
+          resolve(state);
+        },
+        (why: unknown) => {
+          clearTimeout(timer);
+          reject(why instanceof Error ? why : new Error(String(why)));
+        },
+      );
+    });
   }
 
   /**
@@ -734,7 +773,7 @@ class RustConnection implements Connection {
 
   private async stateMoved(epoch: number): Promise<void> {
     try {
-      const state = await invoke<DesktopState>('client_state');
+      const state = await this.readState();
       // The greeting is read by value: two reads of one greeting are two
       // objects, and the surfaces draw the skew notice off the message itself.
       const greeting = state.greeting === null ? null : JSON.stringify(state.greeting);
