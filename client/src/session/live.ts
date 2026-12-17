@@ -496,9 +496,17 @@ export function clearReview(connection: Connection, slot: SessionSlot): void {
   const seat = seats(connection).get(subjectKey(subject));
   if (seat === undefined) return;
   seat.review = false;
+  // **The ask in flight was asked for the page that left.** Its answer stands
+  // as an ordinary read: its diff is not installed and it is not marked as a
+  // review read, so the scope goes with the page.
+  seat.askingReview = false;
   // Nothing this page read belongs to a review sitting any more: a later
   // mount draws the held record without a base line until its own read lands.
   seat.readReview = false;
+  // **A want latched behind that ask is no longer the review page's.** Left
+  // at review scope, the answer landing would fire a fresh review read for a
+  // page nobody draws.
+  if (seat.wanted?.review === true) seat.wanted = { ...seat.wanted, review: false };
   // The held diff is the review page's own read: letting the seat go drops it
   // so a stale diff is not retained for the next ordinary page.
   if (seat.wire !== null && seat.wire.diff !== null) seat.wire = { ...seat.wire, diff: null };
@@ -882,7 +890,12 @@ function createSeat(
     }
     const data = seat.held.snapshot();
     if (data === null) return;
-    publish(withHeldObservations(sessionFrom(data), seat.wire), null);
+    const next = sessionFrom(data);
+    // **A review page's diff belongs to the ask it answered.** An answer
+    // landing after the page let the seat go carries no diff for a later
+    // ordinary page, so only a review ask still in flight installs one.
+    const answered = seat.askingReview ? next : { ...next, diff: null };
+    publish(withHeldObservations(answered, seat.wire), null);
   }
 
   /**
@@ -907,7 +920,9 @@ function createSeat(
     publish(
       {
         ...seat.wire,
-        diff: answer.diff ?? seat.wire.diff,
+        // **Only a review ask still the page's takes its diff**: a late
+        // outrun review answer after `clearReview` keeps the dropped diff out.
+        diff: seat.askingReview ? (answer.diff ?? seat.wire.diff) : seat.wire.diff,
         reviews: answer.reviews,
         tree_reviews: answer.tree_reviews,
         resume_sessions: answer.resume_sessions,

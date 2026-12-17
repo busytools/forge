@@ -5491,6 +5491,14 @@ describe('the seat sequence', () => {
 });
 
 describe('the review read', () => {
+  const reviewDiff = {
+    worktree: 'clean',
+    branch_ahead: { populated: [] },
+    base: 'local',
+    base_error: null,
+    truncated: false,
+  };
+
   /**
    * **The review scope belongs to the seat, not to one ask.** A read dropped
    * for one in flight, a want served when an answer lands, a replacement
@@ -5668,6 +5676,97 @@ describe('the review read', () => {
     });
     firstStop();
     secondStop();
+  });
+
+  /**
+   * **A review answer that lands after the page let the seat go installs no
+   * diff and marks no review read.** The answer was asked by a page that is
+   * gone, so the dropped diff must stay dropped rather than be reinstalled
+   * behind the ordinary record.
+   */
+  it('drops a late review answer after the review page lets the seat go', () => {
+    const connection = drivable();
+    const view = watchSession(connection, ORCHESTRATOR, true, { review: true });
+    const stop = view.subscribe(() => {});
+
+    // The review open is still in flight when the page lets the seat go.
+    clearReview(connection, ORCHESTRATOR);
+    connection.land(snapshotOf(ORCHESTRATOR, { diff: reviewDiff }, { epoch: 'e1', seq: 1 }));
+
+    expect(get(view).wire?.diff, 'a late review answer reinstalled the dropped diff').toBeNull();
+    expect(get(view).review, 'a late review answer marked the record as a review read').toBe(false);
+    stop();
+  });
+
+  /**
+   * **A review read wanted mid-flight does not fire after the page let the
+   * seat go.** The latched want is downgraded to an ordinary read, so the
+   * answer landing for the page that left cannot ask a review read for nobody.
+   */
+  it('does not ask a review read latched before the review page lets the seat go', () => {
+    const connection = drivable();
+    const view = watchSession(connection, ORCHESTRATOR, true, { review: true });
+    const stop = view.subscribe(() => {});
+
+    rereadSeat(connection, ORCHESTRATOR, { review: true });
+    expect(connection.refreshes, 'nothing is asked behind the ask in flight').toEqual([]);
+
+    clearReview(connection, ORCHESTRATOR);
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'e1', seq: 1 }));
+
+    expect(
+      connection.refreshes.some((ask) => ask.review === true),
+      'a review read fired after the page let the seat go',
+    ).toBe(false);
+    stop();
+  });
+
+  /**
+   * **An outrun review answer after the page let the seat go keeps the diff
+   * dropped.** A frame carried the record past the answer's encode point, so
+   * the answer is absorbed for its slices only, and its diff belongs to the
+   * review page that left.
+   */
+  it('keeps the diff dropped when an outrun review answer lands after clearReview', () => {
+    const connection = drivable();
+    const view = watchSession(connection, ORCHESTRATOR, true, { review: true });
+    const stop = view.subscribe(() => {});
+    connection.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, diff: reviewDiff },
+        { epoch: 'one', seq: 1 },
+      ),
+    );
+    expect(get(view).wire?.diff?.base, 'precondition: the diff is held').toEqual({
+      state: 'local',
+    });
+    connection.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('hello') } }, 1));
+    paint();
+
+    // The review read is in flight when a frame carries the record past its
+    // encode point and the page lets the seat go.
+    rereadSeat(connection, ORCHESTRATOR, { review: true });
+    connection.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('more', 'u2') } }, 2));
+    paint();
+    clearReview(connection, ORCHESTRATOR);
+    connection.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, diff: reviewDiff },
+        { epoch: 'one', seq: 1 },
+      ),
+    );
+    paint();
+
+    expect(
+      get(view).wire?.diff,
+      'a late outrun review answer reinstalled the dropped diff',
+    ).toBeNull();
+    expect(get(view).review, 'a late outrun review answer marked the record as a review read').toBe(
+      false,
+    );
+    stop();
   });
 });
 
