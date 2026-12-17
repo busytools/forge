@@ -10108,6 +10108,83 @@ mod tests {
         assert_eq!(reads_of(&heard, &seat()), 1, "the live read crossed the wire: {heard:?}");
     }
 
+    /// **Every direct arm rejects a superseded socket's frame.** After a
+    /// second connect, the old connection's snapshot, update, replacement,
+    /// repair, browser, status, liveness and progress calls leave the live
+    /// ledger, records, generation, replacement reads and event stream
+    /// untouched.
+    #[tokio::test]
+    async fn a_superseded_socket_id_leaves_every_arm_inert() {
+        let first = stub().await;
+        let mut second = stub().await;
+        let (bridge, mut rx) = bridge();
+        let old = bridge.connect(first.url.clone());
+        connected(&bridge).await;
+        let live = bridge.connect(second.url.clone());
+        connected(&bridge).await;
+        assert_ne!(old, live, "precondition: the connect replaced the socket");
+        bridge.subscribe(seat(), true, false);
+        let key = records::subject_key(&seat());
+        let ask = wait_for_ask(&bridge, &key).await;
+        let generation = bridge.lock().generation;
+        let _ = heard_quiet(&mut second).await;
+        drain(&mut rx);
+
+        let mut answer = snapshot(json!({
+            "header": { "session_id": "occ", "seq": 4 },
+            "conversation": { "turns": ["old"] },
+        }));
+        answer["ask"] = json!(ask);
+        bridge.message(old, answer, 0, 0.0);
+        bridge.message(old, context_usage(0.5), 0, 0.0);
+        bridge.message(
+            old,
+            json!({
+                "kind": "update",
+                "seq": 6,
+                "span": 1,
+                "update": {
+                    "session_replaced": { "key": slot(), "session_id": "occ-2" },
+                },
+            }),
+            0,
+            0.0,
+        );
+        bridge.message(
+            old,
+            json!({ "kind": "seat_frames", "slot": slot(), "epoch": "occ", "frames": [] }),
+            0,
+            0.0,
+        );
+        bridge.message(old, json!({ "kind": "browser_view", "id": 1, "tab": 2 }), 0, 0.0);
+        bridge.message(old, json!({ "kind": "error", "what": "browser_view" }), 0, 0.0);
+        bridge.status_moved(old, Status::Open);
+        bridge.alive(old);
+        bridge.progress(old);
+        bridge.acted(old, vec![key.clone()], Some("occ-2"));
+
+        {
+            let state = bridge.lock();
+            assert!(state.asks.contains_key(&ask), "the old socket consumed the live ask");
+            assert!(
+                !state
+                    .asks
+                    .values()
+                    .any(|wire| matches!(wire.origin, AskOrigin::Replacement { .. })),
+                "the old socket minted a replacement read",
+            );
+            assert!(state.records.read(&key).is_none(), "the old socket wrote the record");
+            assert_eq!(state.records.moved(&key), 0, "the old socket folded a frame");
+            assert_eq!(state.generation, generation, "the old socket bumped the generation");
+        }
+        assert!(inbound_frames(&mut rx).is_empty(), "an old socket's frame reached the page");
+        let heard = heard_quiet(&mut second).await;
+        assert!(
+            heard.iter().all(|frame| frame["kind"] != json!("subscribe")),
+            "an old socket's arm crossed the live wire: {heard:?}",
+        );
+    }
+
     /// **Ask ids advance across sockets and are never reused.** The bridge
     /// holds one counter for its life, so a new connection's first ask does
     /// not restart at one and can never alias a page mark from the last one.
