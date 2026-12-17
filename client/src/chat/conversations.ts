@@ -23,10 +23,12 @@
  *
  * **The held conversations are a working set, not the whole fleet.** Eight
  * most recently shown seats keep theirs; a seat beyond that keeps its
- * subscription and record current - header, strip, file index and diff -
- * while its folded conversation is released by eviction. A later show of it
- * returns through a fresh Chat that seeds from the store's newest page and
- * asks one newest-page read to catch up.
+ * subscription and record current - header, strip and file index - while its
+ * folded conversation is released by eviction. `diff` is not a seat-patch
+ * field: only the review page's own review-scoped read returns it, and an
+ * ordinary record carries `null`. A later show of it returns through a fresh
+ * Chat that seeds from the store's newest page and asks one newest-page read
+ * to catch up.
  */
 import { SvelteMap } from 'svelte/reactivity';
 
