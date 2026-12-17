@@ -222,6 +222,15 @@ interface Seat {
    */
   askingGeneration: number | null;
   /**
+   * The wire ask id the `asking` wait belongs to.
+   *
+   * A separate older ask's answer can land mid-flight (a pre-reset ask whose
+   * mark outlived a handoff or reset); clearing `asking` for that wait would
+   * let a wanted read launch a second whole encode beside the live ask. The
+   * flag is cleared only when the mark it tracks is consumed or lost.
+   */
+  askingAsk: number | null;
+  /**
    * Whether an ask of ours is in flight.
    *
    * **A wanted record is recorded at the moment it is wanted.** A read is the
@@ -857,6 +866,7 @@ function createSeat(
     wanted: null,
     replaceFor: undefined,
     askingGeneration: null,
+    askingAsk: null,
     asking: false,
     epoch: null,
     lastSeq: 0,
@@ -1098,6 +1108,7 @@ function createSeat(
     // The answers its calls were opened with are the same conversation's.
     outputs.clear(key);
     clearHeld();
+    clearAsking();
     seat.marks.length = 0;
     seat.rangeAsks.clear();
     seat.generation = 0;
@@ -1294,6 +1305,14 @@ function createSeat(
     reread(wanted);
   }
 
+  /** End the seat's asking wait, dropping the ask it tracked. */
+  function clearAsking(): void {
+    seat.asking = false;
+    seat.askingAsk = null;
+    seat.askingGeneration = null;
+    seat.replaceFor = undefined;
+  }
+
   /**
    * Ask the server for the record again.
    *
@@ -1336,6 +1355,7 @@ function createSeat(
       return;
     }
     seat.asking = true;
+    seat.askingAsk = null;
     // **What the ask is for**, so a burst of frames naming the same
     // replacement joins it rather than buying a second encode.
     seat.replaceFor = options?.replace;
@@ -1440,6 +1460,7 @@ function createSeat(
     // store and counts no second reader. The one case that is a real new
     // subscription is a page arriving with a stronger role on a seat already
     // held, which the server has never been asked for.
+    const marksBefore = seat.marks.length;
     if (seat.held !== null && !connection.holds(subject)) {
       connection.relist(subject, { answering: seat.answering, review: seat.review });
     } else {
@@ -1456,6 +1477,12 @@ function createSeat(
     seat.askingReview = seat.review;
     seat.replaceFor = undefined;
     seat.askingGeneration = seat.asking ? seat.generation : null;
+    seat.askingAsk = null;
+    if (seat.asking && seat.marks.length > marksBefore) {
+      // The subscribe ask a synchronous transport reported on its way out.
+      const mark = seat.marks[seat.marks.length - 1];
+      if (mark !== undefined) seat.askingAsk = mark.ask;
+    }
     watchStore();
   }
 
@@ -1920,6 +1947,7 @@ function createSeat(
         if (event.state === 'sent') {
           if (event.kind === 'subscribe') {
             seat.marks.push({ ask: event.ask, generation: seat.generation, seen: seat.seen });
+            if (seat.asking && seat.askingAsk === null) seat.askingAsk = event.ask;
           } else {
             seat.rangeAsks.set(event.ask, seat.generation);
           }
@@ -1929,6 +1957,12 @@ function createSeat(
         const at = seat.marks.findIndex((mark) => mark.ask === event.ask);
         if (at >= 0) seat.marks.splice(at, 1);
         seat.rangeAsks.delete(event.ask);
+        if (event.kind === 'subscribe' && seat.asking && seat.askingAsk === event.ask) {
+          // The ask the asking wait tracked is gone, so no answer is coming
+          // for it; a latched want is served rather than staying behind it.
+          clearAsking();
+          if (seat.marks.length === 0) serveWanted();
+        }
       }) ?? null;
     stopMessages = connection.onMessage((message) => {
       if (message.kind === 'seat_anchors') {
@@ -1982,7 +2016,7 @@ function createSeat(
           const ours =
             named === undefined || (typeof named !== 'string' && subjectKey(named) === key);
           if (ours && seat.held?.state().kind === 'refused') {
-            seat.asking = false;
+            clearAsking();
             // A refusal is the seat's own answer and a page draws why from it,
             // rather than keeping the record it read before the refusal.
             // A read wanted mid-flight is served by the refusal beat, which
@@ -1997,7 +2031,7 @@ function createSeat(
           // seat stays blank for the connection's life (#3002). The ask that
           // goes is an open - a read has no subscription to ride.
           if (ours && !connection.holds(subject)) {
-            seat.asking = false;
+            clearAsking();
             retrySeat();
           }
           return;
@@ -2078,14 +2112,14 @@ function createSeat(
         // read-only slices when same-epoch and not stale-wired.
         if (prov?.kind === 'handoff') {
           resetRun(reach.epoch, reach.seq);
-          seat.asking = false;
+          clearAsking();
           answeredRead();
           return;
         }
         if (prov?.kind === 'replacement' || prov?.kind === 'catch_up') {
           if (prov.fresh === true) {
             resetRun(reach.epoch, reach.seq);
-            seat.asking = false;
+            clearAsking();
             answeredRead();
             return;
           }
@@ -2103,7 +2137,10 @@ function createSeat(
           return;
         }
         const preReset = mark.generation !== seat.generation;
-        seat.asking = false;
+        // **Only the ask the wait belongs to ends it.** An older ask's answer
+        // landing mid-flight is pre-reset for the run but still leaves the
+        // newer ask outstanding and any latched want waiting for that one.
+        if (seat.asking && seat.askingAsk === mark.ask) clearAsking();
         if (preReset) {
           // A pre-reset ask cannot judge this run: never adopted, read-only
           // slices absorbed when safe, a latched want served.
@@ -2216,7 +2253,7 @@ function createSeat(
         // The ask in flight went with the drop, and the record this seat holds
         // is from before it: the answer the reconnect brings is the whole
         // record, so one is wanted.
-        seat.asking = false;
+        clearAsking();
         // **The run is unknown while the socket is down.** A reconnect's
         // seat answer can beat the home answer that names the new run, and a
         // stored proof must not be compared against the run it left.

@@ -9563,6 +9563,94 @@ describe('the seat sequence', () => {
     page.stop();
   });
 
+  /**
+   * **An older ask's pre-reset answer leaves the newer ask's wait alone.** A
+   * handoff resets and serves a latched want, sending ask B while old ask A
+   * is still in flight; A's answer is pre-reset and must not clear the
+   * asking flag that belongs to B, or a read in that window would send a
+   * second concurrent whole read.
+   */
+  it('a pre-reset answer to an older ask leaves the newer ask asking', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    // The open's ask A is in flight; a read wanted behind it latches.
+    rereadSeat(connection, ORCHESTRATOR, { review: true });
+    expect(connection.refreshes, 'precondition: the wanted read latched').toHaveLength(0);
+
+    // The handoff resets the run and serves the latched want: ask B goes out
+    // while A is still in flight.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'handoff' } },
+        { epoch: 'occ', seq: 5 },
+        { provenance: { kind: 'handoff' } },
+      ),
+    );
+    paint();
+    expect(connection.refreshes, 'the handoff did not serve the latched want').toHaveLength(1);
+    const sent = connection.refreshes.length;
+
+    // A's answer arrives with the pre-reset mark; B is still outstanding.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'old' } },
+        { epoch: 'occ', seq: 6 },
+        { ask: 1 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the pre-reset answer was adopted').toBe('handoff');
+
+    // A read wanted in this window latches behind B instead of launching a
+    // second concurrent whole read.
+    rereadSeat(connection, ORCHESTRATOR);
+    expect(
+      connection.refreshes,
+      'the pre-reset answer cleared the newer ask so a second whole read went out',
+    ).toHaveLength(sent);
+
+    // B's answer lands, clears the asking wait, and serves the latched read.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'B' } },
+        { epoch: 'occ', seq: 6 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'B answer was not adopted').toBe('B');
+    expect(connection.refreshes, 'B answer did not serve the latched read').toHaveLength(sent + 1);
+    page.stop();
+  });
+
+  /**
+   * **A lost ask ends the seat's asking wait so a latched want is served.**
+   * The transport cancels an ask when it is superseded or released; without
+   * clearing the asking flag for that ask, a wanted read stays latched
+   * forever behind an answer that is never coming.
+   */
+  it('a lost subscribe ask clears asking and serves a latched want', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    const ask = connection.asks.at(-1)?.ask;
+    expect(ask, 'precondition: the open ask went out').toBeDefined();
+    rereadSeat(connection, ORCHESTRATOR, { review: true });
+    expect(connection.refreshes, 'precondition: the want latched behind the ask').toHaveLength(0);
+
+    connection.emitAsk({
+      seat: ORCHESTRATOR,
+      ask: ask ?? 0,
+      kind: 'subscribe',
+      state: 'lost',
+    });
+
+    expect(connection.refreshes, 'the lost ask left the want latched forever').toHaveLength(1);
+    expect(connection.refreshes.at(-1)).toEqual({ review: true, ask: 'reread' });
+    page.stop();
+  });
+
   it('a refusal with a stale echoed epoch is spent', () => {
     const connection = drivable();
     const page = watch(connection);
