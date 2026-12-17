@@ -10050,6 +10050,94 @@ describe('the seat sequence', () => {
     expect(connection.ranges, 'the stale replacement opened a phantom ask').toEqual([]);
     page.stop();
   });
+
+  /**
+   * **A stale catch_up snapshot leaves the run alone and absorbs read-only
+   * slices.** Like a stale replacement, it is a shell-origin answer the
+   * frames outran: the frames' record stands, the four frame-less slices are
+   * taken when the epoch matches and the wire is not stale, and the successor
+   * applies.
+   */
+  it('a stale catch_up snapshot leaves the run and absorbs read-only slices', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'start' } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('two', 'u2') } }, 2));
+    paint();
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        {
+          conversation: { turns: [], compaction_count: 0 },
+          work: { branch: 'stale' },
+          diff: { truncated: true },
+          reviews: { threads: { outcome: 'read', value: [] } },
+          tree_reviews: { threads: { outcome: 'read', value: [] } },
+          resume_sessions: ['a-session'],
+        },
+        { epoch: 'occ', seq: 1 },
+        { provenance: { kind: 'catch_up', fresh: false } },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the stale catch_up was adopted').toBe('start');
+    expect(spoken(page), 'the stale catch_up replaced the conversation').toEqual(['one', 'two']);
+    expect(page.read().wire?.diff.truncated, 'the read-only slices were not absorbed').toBe(true);
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    paint();
+    expect(spoken(page), 'the successor did not apply after the stale catch_up').toEqual([
+      'one',
+      'two',
+      'three',
+    ]);
+    expect(connection.ranges, 'the stale catch_up opened a phantom ask').toEqual([]);
+    page.stop();
+  });
+
+  /**
+   * **A fresh catch_up snapshot resets the run to its count.** The shell's own
+   * current catch-up read is authority for its epoch and count: the lower
+   * count lands and the restarted run's first frame applies with no hole.
+   */
+  it('a fresh catch_up snapshot resets the run', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'start' } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    for (let at = 1; at <= 5; at += 1) {
+      page.land(
+        frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke(`line ${at}`, `u${at}`) } }, at),
+      );
+    }
+    paint();
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'fresh' } },
+        { epoch: 'occ', seq: 1 },
+        { provenance: { kind: 'catch_up', fresh: true } },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the fresh catch_up was not adopted').toBe('fresh');
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('new first', 'n1') } }, 1));
+    paint();
+    expect(spoken(page), 'the fresh catch_up did not reset the run').toEqual(['new first']);
+    expect(connection.ranges, 'the fresh catch_up opened a phantom ask').toEqual([]);
+    page.stop();
+  });
 });
 
 describe('the review read', () => {
