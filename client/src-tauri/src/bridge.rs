@@ -520,11 +520,11 @@ fn page_is_fresh(state: &State) -> bool {
         && state.last_beat.is_some_and(|at| at.elapsed() < Duration::from_millis(FRESH_MS))
 }
 
-/// Whether a shell-initiated answer is current: its ask's run is still the
-/// seat's run, and frames folded since the ask have not carried the record
-/// past the answer's own number (same occupant, answer `header.seq` behind
-/// the folded record's). A same-occupant lowering with no folds since the ask
-/// is a server restart and fresh.
+/// Whether an answer is current: its ask's run is still the seat's run, and
+/// frames folded since the ask have not carried the record past the answer's
+/// own number (same occupant, answer `header.seq` behind the folded record's).
+/// A same-occupant lowering with no folds since the ask is a server restart
+/// and fresh.
 fn shell_answer_fresh(state: &State, key: &str, wire: &WireAsk, data: &Value) -> bool {
     if state.runs.get(key).copied().unwrap_or(0) != wire.run {
         return false;
@@ -2613,15 +2613,15 @@ impl Bridge {
                     }
                     None => AskOrigin::Page,
                 };
-                // **A shell-initiated answer is fresh only while its ask's
-                // run is current and folded frames have not outrun it.** The
-                // page's own answer is adopted as the record it asked for;
-                // the page's marks judge its staleness.
-                let fresh = match (&origin, &wire) {
-                    (AskOrigin::Replacement { .. } | AskOrigin::CatchUp, Some(wire)) => {
-                        shell_answer_fresh(&state, &key, wire, &data)
-                    }
-                    _ => true,
+                // **An answer is fresh only while its ask's run is current
+                // and folded frames have not outrun it**, whichever origin
+                // asked: an outrun page answer keeps the folded record too
+                // (absorbing only the read-only slices), so frames folded
+                // after the ask are never rewound. Its provenance stays
+                // `page`, so the page's own marks still judge its view.
+                let fresh = match &wire {
+                    Some(wire) => shell_answer_fresh(&state, &key, wire, &data),
+                    None => true,
                 };
                 let (seat_written, run_changed) =
                     state.records.adopt_snapshot(subject, data, fresh);
@@ -2639,7 +2639,7 @@ impl Bridge {
                 // **Every whole read's answer that wrote the record is that
                 // beat's read.** The page's own ask, a reconnect's
                 // re-subscribe and a replacement read all answer here; a
-                // stale shell answer kept the folded record and is not.
+                // stale answer kept the folded record and is not.
                 if seat_written {
                     let folds = state.records.moved(&key);
                     state
@@ -4792,6 +4792,115 @@ mod tests {
             "whole, not merged: {record}",
         );
         assert_eq!(record["diff"], json!({ "fresh": false }));
+    }
+
+    /// **A page answer outrun by folded frames is stale too.** Frames folded
+    /// past an outstanding page ask's answer keep the folded record on a
+    /// same-epoch reply, absorb only the read-only slices and bump no run; the
+    /// frame still crosses with `page` provenance so the page judges it by its
+    /// own mark. A normal page answer is still adopted.
+    #[tokio::test]
+    async fn a_page_answer_behind_folded_frames_keeps_the_folded_record() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": {
+                    "session_id": "occ",
+                    "seq": 5,
+                    "context": { "percent": 0.1 },
+                },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        let key = records::subject_key(&seat());
+
+        // A page ask is outstanding when frames fold past its answer's count.
+        bridge.subscribe(seat(), true, false);
+        let page_ask = wait_for_ask(&bridge, &key).await;
+        let run_before = bridge.lock().runs.get(&key).copied().unwrap_or(0);
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 6,
+                "span": 2,
+                "update": { "context_usage_snapshot": { "percentage": 0.5, "key": slot() } },
+            }),
+        )
+        .await;
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 6 },
+                "conversation": { "turns": ["stale"] },
+                "diff": { "fresh": true },
+            })),
+        )
+        .await;
+        let ClientEvent::Inbound(stale) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(stale["ask"], json!(page_ask));
+        assert_eq!(stale["provenance"]["kind"], json!("page"));
+        assert!(stale["provenance"].get("fresh").is_none(), "page provenance stays bare: {stale}");
+        {
+            let guard = bridge.lock();
+            let record = guard.records.read(&key).expect("held").expect("record");
+            assert_eq!(record["header"]["seq"], json!(8), "the folded count stands: {record}");
+            assert_eq!(
+                record["conversation"]["turns"],
+                json!([]),
+                "the folded conversation stands: {record}",
+            );
+            assert_eq!(
+                record["header"]["context"]["percent"],
+                json!(0.5),
+                "the folded frame stands: {record}",
+            );
+            assert_eq!(
+                record["diff"],
+                json!({ "fresh": true }),
+                "the read-only slice was taken: {record}",
+            );
+            assert_eq!(
+                guard.runs.get(&key).copied().unwrap_or(0),
+                run_before,
+                "the lowering answer bumped the run",
+            );
+        }
+
+        // A normal page answer is still adopted whole.
+        bridge.subscribe(seat(), true, false);
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 12 },
+                "conversation": { "turns": ["fresh"] },
+                "diff": { "fresh": false },
+            })),
+        )
+        .await;
+        let ClientEvent::Inbound(fresh) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(fresh["provenance"]["kind"], json!("page"));
+        let guard = bridge.lock();
+        let record = guard.records.read(&key).expect("held").expect("record");
+        assert_eq!(record["header"]["seq"], json!(12), "the fresh answer was adopted: {record}");
+        assert_eq!(
+            record["conversation"]["turns"],
+            json!(["fresh"]),
+            "whole, not merged: {record}",
+        );
     }
 
     /// **The forward half runs under a state guard the caller holds.** The
