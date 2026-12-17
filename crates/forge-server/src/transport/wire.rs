@@ -4262,6 +4262,34 @@ impl BranchLayerKey {
     fn is_unidentified(&self) -> bool {
         matches!(self, Self::Unidentified)
     }
+
+    /// Whether this stored layer key describes `snapshot`'s branch layer,
+    /// compared in place: no chain or stats list is cloned, though the stats
+    /// compare walks both per-file lists element-wise. A count above zero
+    /// with an empty commit chain is unidentified and matches nothing.
+    fn matches(&self, snapshot: &forge_workspace::work::WorkSnapshot) -> bool {
+        match &snapshot.diff.branch_ahead {
+            LayerState::Clean => matches!(self, Self::Clean),
+            LayerState::ScanFailed => matches!(self, Self::ScanFailed),
+            LayerState::Populated(ahead) => self.matches_ahead(ahead),
+        }
+    }
+
+    fn matches_ahead(&self, ahead: &forge_primitives::git_diff::GitBranchAhead) -> bool {
+        if ahead.commit_count > 0 && ahead.commits.is_empty() {
+            return false;
+        }
+        let Self::Populated { commit_count, chain, stats } = self else {
+            return false;
+        };
+        *commit_count == ahead.commit_count
+            && chain.len() == ahead.commits.len()
+            && chain
+                .iter()
+                .zip(&ahead.commits)
+                .all(|((sha, time), commit)| sha == &commit.sha && *time == commit.time)
+            && stats == &ahead.stats
+    }
 }
 
 impl BranchScanKey {
@@ -4279,6 +4307,22 @@ impl BranchScanKey {
             layer,
         }
     }
+
+    /// Whether this stored key still describes `snapshot` and `base_ref`,
+    /// compared by reference so a cache hit builds no owned key: no chain,
+    /// path, branch or stats list is cloned. Stats equality is still a
+    /// borrowed element-wise compare over its per-file list.
+    fn matches(
+        &self,
+        snapshot: &forge_workspace::work::WorkSnapshot,
+        base_ref: Option<&str>,
+    ) -> bool {
+        self.cwd == snapshot.cwd
+            && self.branch == snapshot.diff.branch
+            && self.base_ref.as_deref() == base_ref
+            && self.default_branch.as_deref() == snapshot.diff.default_branch.as_deref()
+            && self.layer.matches(snapshot)
+    }
 }
 
 impl Default for BranchScanCache {
@@ -4292,16 +4336,21 @@ impl BranchScanCache {
         Self { inner: std::sync::Mutex::new(BranchScanInner { entries: HashMap::new(), tick: 0 }) }
     }
 
-    /// The cached branch-layer scan for `slot`, when `key` is the identity
-    /// the held scan was taken under. A cached `ScanFailed` result is a miss
-    /// so the next ordinary read retries the scan.
-    fn cached(&self, slot: &SessionSlot, key: &BranchScanKey) -> Option<Arc<BranchScanEntry>> {
-        if key.layer.is_unidentified() {
-            return None;
-        }
+    /// The cached branch-layer scan for `slot`, when the held entry's key
+    /// still describes `snapshot` and `base_ref`. Compared in place, so a hit
+    /// allocates nothing; stats equality still compares the per-file list
+    /// element-wise. A cached `ScanFailed` result is a miss so the next
+    /// ordinary read retries the scan.
+    fn cached(
+        &self,
+        slot: &SessionSlot,
+        snapshot: &forge_workspace::work::WorkSnapshot,
+        base_ref: Option<&str>,
+    ) -> Option<Arc<BranchScanEntry>> {
         let mut inner = self.inner();
         if !inner.entries.get(slot).is_some_and(|held| {
-            &held.entry.key == key && !matches!(held.entry.layer.as_ref(), LayerState::ScanFailed)
+            held.entry.key.matches(snapshot, base_ref)
+                && !matches!(held.entry.layer.as_ref(), LayerState::ScanFailed)
         }) {
             return None;
         }
@@ -4611,12 +4660,12 @@ async fn session(
             let diff = scan_content(&held.cwd, &held.diff, base, base_ref, base_error).await;
             (Some(diff), None, None)
         } else {
-            let key = BranchScanKey::of(&held, base_ref);
-            let entry = if let Some(held_entry) = state.branch_scans.cached(slot, &key) {
+            let entry = if let Some(held_entry) = state.branch_scans.cached(slot, &held, base_ref) {
                 held_entry
             } else {
                 note_branch_scan();
                 let scanned = Arc::new(scan_branch(&held.cwd, &held.diff, base_ref).await);
+                let key = BranchScanKey::of(&held, base_ref);
                 state.branch_scans.store(slot, key, scanned)
             };
             (None, Some(Arc::clone(&entry.layer)), Some(entry))
@@ -10278,15 +10327,52 @@ provider = "anthropic"
         assert_eq!(content_scans(), 2, "a second review read scans both layers again");
     }
 
-    /// A branch-scan key for `cwd` under `layer`, with the fixture branch and
-    /// base.
-    fn scan_key(cwd: &Path, layer: BranchLayerKey) -> BranchScanKey {
-        BranchScanKey {
+    /// A work snapshot for `cwd` under `layer`, with the fixture branch and
+    /// base; its branch-ahead layer carries the key `layer` describes.
+    fn scan_snapshot(cwd: &Path, layer: BranchLayerKey) -> forge_workspace::work::WorkSnapshot {
+        let branch_ahead = match layer {
+            BranchLayerKey::Clean => LayerState::Clean,
+            BranchLayerKey::ScanFailed => LayerState::ScanFailed,
+            BranchLayerKey::Populated { commit_count, chain, stats } => {
+                LayerState::Populated(forge_primitives::git_diff::GitBranchAhead {
+                    commit_count,
+                    stats,
+                    commits: chain
+                        .into_iter()
+                        .map(|(sha, time)| forge_primitives::git::GitCommit {
+                            sha,
+                            subject: String::new(),
+                            stats: forge_primitives::git_diff::GitDiffStats::default(),
+                            time,
+                        })
+                        .collect(),
+                })
+            }
+            BranchLayerKey::Unidentified => {
+                LayerState::Populated(forge_primitives::git_diff::GitBranchAhead {
+                    commit_count: 1,
+                    stats: forge_primitives::git_diff::GitDiffStats::default(),
+                    commits: Vec::new(),
+                })
+            }
+        };
+        forge_workspace::work::WorkSnapshot {
+            diff: forge_primitives::git_diff::GitDiffSnapshot {
+                branch: forge_primitives::git::GitBranch::Named("worktree-pr".to_owned()),
+                pushed_sha: None,
+                pr_fetched_at: None,
+                default_branch: Some("main".to_owned()),
+                repo_gate: forge_primitives::git_diff::RepoGate::InRepo,
+                worktree: LayerState::Clean,
+                branch_ahead,
+                pr: None,
+                closes: Vec::new(),
+            },
             cwd: cwd.to_path_buf(),
-            branch: forge_primitives::git::GitBranch::Named("worktree-pr".to_owned()),
-            base_ref: None,
-            default_branch: Some("main".to_owned()),
-            layer,
+            read_at: std::time::Instant::now(),
+            base: None,
+            base_at: None,
+            base_error: None,
         }
     }
 
@@ -10312,19 +10398,40 @@ provider = "anthropic"
         let slot = fixture_seat();
         let cwd = Path::new("/tmp/scan-key-repo");
         let layer: Arc<LayerState<Vec<FileContent>>> = Arc::new(LayerState::Clean);
-        let original = scan_key(cwd, populated_layer(2, &[("tip", 20), ("older", 10)], 1));
-        cache.store(&slot, original.clone(), Arc::clone(&layer));
-        assert!(cache.cached(&slot, &original).is_some(), "the identical identity hits");
+        let original = scan_snapshot(cwd, populated_layer(2, &[("tip", 20), ("older", 10)], 1));
+        cache.store(&slot, BranchScanKey::of(&original, None), Arc::clone(&layer));
+        assert!(cache.cached(&slot, &original, None).is_some(), "the identical identity hits");
 
-        let rewritten = scan_key(cwd, populated_layer(2, &[("tip", 20), ("other", 10)], 1));
+        let rewritten = scan_snapshot(cwd, populated_layer(2, &[("tip", 20), ("other", 10)], 1));
         assert!(
-            cache.cached(&slot, &rewritten).is_none(),
+            cache.cached(&slot, &rewritten, None).is_none(),
             "the same count and tip with a different chain behind it misses",
         );
-        let moved = scan_key(cwd, populated_layer(2, &[("newer", 21), ("older", 10)], 1));
-        assert!(cache.cached(&slot, &moved).is_none(), "a different tip misses");
-        let restatted = scan_key(cwd, populated_layer(2, &[("tip", 20), ("older", 10)], 2));
-        assert!(cache.cached(&slot, &restatted).is_none(), "changed stats miss");
+        let moved = scan_snapshot(cwd, populated_layer(2, &[("newer", 21), ("older", 10)], 1));
+        assert!(cache.cached(&slot, &moved, None).is_none(), "a different tip misses");
+        let restatted = scan_snapshot(cwd, populated_layer(2, &[("tip", 20), ("older", 10)], 2));
+        assert!(cache.cached(&slot, &restatted, None).is_none(), "changed stats miss");
+
+        let mut elsewhere = original.clone();
+        elsewhere.cwd = Path::new("/tmp/other-repo").to_path_buf();
+        assert!(cache.cached(&slot, &elsewhere, None).is_none(), "a different cwd misses");
+        let mut other_branch = original.clone();
+        other_branch.diff.branch = forge_primitives::git::GitBranch::Named("other".to_owned());
+        assert!(cache.cached(&slot, &other_branch, None).is_none(), "a different branch misses");
+        let mut other_default = original.clone();
+        other_default.diff.default_branch = Some("master".to_owned());
+        assert!(
+            cache.cached(&slot, &other_default, None).is_none(),
+            "a different default branch misses",
+        );
+        assert!(
+            cache.cached(&slot, &original, Some("origin/main")).is_none(),
+            "a different base ref misses",
+        );
+        assert!(
+            cache.cached(&slot, &original, None).is_some(),
+            "the unchanged identity still hits after the misses",
+        );
     }
 
     /// **An ahead count above zero with an empty commit chain is
@@ -10356,11 +10463,11 @@ provider = "anthropic"
 
         let cache = BranchScanCache::new();
         let slot = fixture_seat();
-        let key = scan_key(Path::new("/tmp/scan-key-repo"), BranchLayerKey::Unidentified);
+        let snapshot = scan_snapshot(Path::new("/tmp/scan-key-repo"), BranchLayerKey::Unidentified);
         let layer: Arc<LayerState<Vec<FileContent>>> = Arc::new(LayerState::Populated(Vec::new()));
-        let _ = cache.store(&slot, key.clone(), layer);
+        let _ = cache.store(&slot, BranchScanKey::of(&snapshot, None), layer);
         assert!(
-            cache.cached(&slot, &key).is_none(),
+            cache.cached(&slot, &snapshot, None).is_none(),
             "an unidentified branch identity is never served from the cache",
         );
     }
@@ -10373,7 +10480,8 @@ provider = "anthropic"
         let cache = BranchScanCache::new();
         let cwd = Path::new("/tmp/scan-key-repo");
         let layer: Arc<LayerState<Vec<FileContent>>> = Arc::new(LayerState::Clean);
-        let key = scan_key(cwd, populated_layer(1, &[("tip", 10)], 1));
+        let snapshot = scan_snapshot(cwd, populated_layer(1, &[("tip", 10)], 1));
+        let key = BranchScanKey::of(&snapshot, None);
         let slots: Vec<SessionSlot> = (0..=BRANCH_SCAN_CACHE_SLOTS)
             .map(|n| SessionSlot::thread("TestOrg", "proj", format!("seat-{n}")))
             .collect();
@@ -10386,7 +10494,10 @@ provider = "anthropic"
             "the cache fills to its slot bound",
         );
 
-        assert!(cache.cached(&slots[0], &key).is_some(), "the oldest seat is still held");
+        assert!(
+            cache.cached(&slots[0], &snapshot, None).is_some(),
+            "the oldest seat is still held"
+        );
         cache.store(&slots[BRANCH_SCAN_CACHE_SLOTS], key.clone(), Arc::clone(&layer));
 
         assert_eq!(
@@ -10395,15 +10506,15 @@ provider = "anthropic"
             "the bound holds after eviction",
         );
         assert!(
-            cache.cached(&slots[1], &key).is_none(),
+            cache.cached(&slots[1], &snapshot, None).is_none(),
             "the least-recently-used seat was evicted",
         );
         assert!(
-            cache.cached(&slots[0], &key).is_some(),
+            cache.cached(&slots[0], &snapshot, None).is_some(),
             "the seat touched by a hit survived the eviction",
         );
         assert!(
-            cache.cached(&slots[BRANCH_SCAN_CACHE_SLOTS], &key).is_some(),
+            cache.cached(&slots[BRANCH_SCAN_CACHE_SLOTS], &snapshot, None).is_some(),
             "the seat just stored is held",
         );
     }
@@ -10415,19 +10526,24 @@ provider = "anthropic"
     fn a_failed_branch_scan_is_not_cached_or_served() {
         let cache = BranchScanCache::new();
         let slot = fixture_seat();
-        let key = scan_key(Path::new("/tmp/scan-key-repo"), populated_layer(1, &[("tip", 10)], 1));
+        let snapshot =
+            scan_snapshot(Path::new("/tmp/scan-key-repo"), populated_layer(1, &[("tip", 10)], 1));
+        let key = BranchScanKey::of(&snapshot, None);
         let failed: Arc<LayerState<Vec<FileContent>>> = Arc::new(LayerState::ScanFailed);
         let _ = cache.store(&slot, key.clone(), failed);
-        assert!(cache.cached(&slot, &key).is_none(), "a failed scan is not served from the cache");
+        assert!(
+            cache.cached(&slot, &snapshot, None).is_none(),
+            "a failed scan is not served from the cache",
+        );
         assert!(cache.inner().entries.is_empty(), "a failed scan is not stored");
 
         let clean: Arc<LayerState<Vec<FileContent>>> = Arc::new(LayerState::Clean);
         cache.store(&slot, key.clone(), clean);
-        assert!(cache.cached(&slot, &key).is_some(), "a clean scan is cached");
+        assert!(cache.cached(&slot, &snapshot, None).is_some(), "a clean scan is cached");
         let populated: Arc<LayerState<Vec<FileContent>>> =
             Arc::new(LayerState::Populated(Vec::new()));
         cache.store(&slot, key.clone(), populated);
-        assert!(cache.cached(&slot, &key).is_some(), "a populated scan is cached");
+        assert!(cache.cached(&slot, &snapshot, None).is_some(), "a populated scan is cached");
 
         let entry = Arc::new(BranchScanEntry {
             key: key.clone(),
@@ -10436,7 +10552,7 @@ provider = "anthropic"
         });
         cache.inner().entries.insert(slot.clone(), CachedBranchScan { entry, last_used: 1 });
         assert!(
-            cache.cached(&slot, &key).is_none(),
+            cache.cached(&slot, &snapshot, None).is_none(),
             "a cached failed scan reads as a miss even if one is present",
         );
     }
@@ -11508,7 +11624,7 @@ provider = "anthropic"
             commit: None,
         };
         let entry = BranchScanEntry {
-            key: scan_key(repo.path(), BranchLayerKey::Clean),
+            key: BranchScanKey::of(&scan_snapshot(repo.path(), BranchLayerKey::Clean), None),
             layer: Arc::new(LayerState::Clean),
             whole: std::sync::Mutex::new(WholeFileCache::default()),
         };
