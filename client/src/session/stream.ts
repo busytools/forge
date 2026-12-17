@@ -56,6 +56,16 @@ const HELD_CAP = 256;
  */
 const HELD_DEADLINE_MS = 5000;
 
+/**
+ * The `ask` a synthetic `seat_frames` carries, built by the gate from held
+ * frames rather than answered on the wire.
+ *
+ * Wire ask ids start at 1 on every transport, so no wire ask mints 0; the
+ * synthetic frame carries it so its id can never match a real `rangeAsks`
+ * entry.
+ */
+const SYNTHETIC_ASK = 0;
+
 /** One numbered frame: an update or a repaired frame, with what it covers. */
 interface Frame {
   seq: number;
@@ -626,7 +636,7 @@ export class StreamGate {
         slot: state.origin.slot,
         epoch: state.origin.epoch,
         frames: batch,
-        ask: 0,
+        ask: SYNTHETIC_ASK,
       } as unknown as ServerMessage);
       batch = [];
     };
@@ -695,7 +705,7 @@ export class StreamGate {
         slot: state.origin.slot,
         epoch: state.origin.epoch,
         frames: batch,
-        ask: 0,
+        ask: SYNTHETIC_ASK,
       } as unknown as ServerMessage);
       batch = [];
     };
