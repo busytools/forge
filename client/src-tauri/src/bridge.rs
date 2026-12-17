@@ -2303,7 +2303,8 @@ impl Bridge {
                             drop(state);
                             tauri_plugin_log::log::debug!(
                                 "a catch-up read was released and is retried (event_name \
-                                 client_refusal_released, {key}): {why}"
+                                 client_refusal_released, {}): {why}",
+                                key_name(&key)
                             );
                             return;
                         }
@@ -2311,7 +2312,8 @@ impl Bridge {
                             drop(state);
                             tauri_plugin_log::log::debug!(
                                 "the released ask is not the seat's refusal (event_name \
-                                 client_refusal_released, {key}): {why}"
+                                 client_refusal_released, {}): {why}",
+                                key_name(&key)
                             );
                             return;
                         }
@@ -2323,7 +2325,8 @@ impl Bridge {
                     drop(state);
                     tauri_plugin_log::log::debug!(
                         "the released ask is not the seat's refusal (event_name \
-                         client_refusal_released, {key}): {why}"
+                         client_refusal_released, {}): {why}",
+                        key_name(&key)
                     );
                     return;
                 }
@@ -2341,7 +2344,8 @@ impl Bridge {
                     drop(state);
                     tauri_plugin_log::log::debug!(
                         "a catch-up read was refused and is retried (event_name \
-                         client_catch_up_refused, {key}): {why}"
+                         client_catch_up_refused, {}): {why}",
+                        key_name(&key)
                     );
                     return;
                 }
@@ -3934,6 +3938,76 @@ mod tests {
             "an error that is not the browser's is not a refusal: {:?}",
             crate::log_capture::lines(),
         );
+    }
+
+    /// **The refusal debug lines spell a seat key with slashes, not the
+    /// records' NUL separator.** A line carrying its raw key is unsearchable
+    /// in `forge.log` for the slot it names.
+    #[test]
+    fn the_refusal_debug_lines_name_the_seat_with_slashes() {
+        let _held = crate::log_capture::capture();
+        let (bridge, _rx) = bridge();
+        let key = records::subject_key(&seat());
+        let id = bridge.lock().socket_id;
+        {
+            let mut state = bridge.lock();
+            state.asks.insert(
+                1,
+                WireAsk { key: key.clone(), origin: AskOrigin::CatchUp, run: 0, folds: 0 },
+            );
+            state.asks.insert(
+                2,
+                WireAsk {
+                    key: key.clone(),
+                    origin: AskOrigin::Replacement { occupant: None },
+                    run: 0,
+                    folds: 0,
+                },
+            );
+            state.asks.insert(
+                3,
+                WireAsk { key: key.clone(), origin: AskOrigin::CatchUp, run: 0, folds: 0 },
+            );
+        }
+        bridge.socket_event(
+            id,
+            SocketEvent::Refused {
+                key: key.clone(),
+                why: RELEASED_BEFORE_ANSWER.to_owned(),
+                ask: 1,
+            },
+        );
+        bridge.socket_event(
+            id,
+            SocketEvent::Refused {
+                key: key.clone(),
+                why: RELEASED_BEFORE_ANSWER.to_owned(),
+                ask: 2,
+            },
+        );
+        bridge.socket_event(
+            id,
+            SocketEvent::Refused {
+                key: key.clone(),
+                why: RELEASED_BEFORE_ANSWER.to_owned(),
+                ask: 99,
+            },
+        );
+        bridge.socket_event(id, SocketEvent::Refused { key, why: "no".to_owned(), ask: 3 });
+        let lines: Vec<String> = crate::log_capture::lines()
+            .into_iter()
+            .filter(|line| {
+                line.contains("client_refusal_released") || line.contains("client_catch_up_refused")
+            })
+            .collect();
+        assert!(lines.len() >= 4, "expected the four refusal lines: {lines:?}");
+        for line in &lines {
+            assert!(
+                line.contains("Busytools/forge/orchestrator"),
+                "the line names the slot with slashes: {line}",
+            );
+            assert!(!line.contains('\u{0}'), "the NUL separator leaked into the log: {line:?}");
+        }
     }
 
     /// What a bridge's ask notices went to, so a test can see a trigger fire.
