@@ -546,8 +546,8 @@ pub mod wire;
 /// up to five hunk lines around a placed anchor, which is the window the
 /// chat's review segment draws before falling back to the captured context.
 /// A v53 client reading an ordinary record's `diff: null` draws its layers as
-/// unknown and its chat excerpt falls back to the captured context until its
-/// own review-scoped read answers, beside the skew warning.
+/// unknown and its chat excerpt falls back to the captured context; the review
+/// page's own review-scoped read still answers, beside the skew warning.
 /// `baselines/socket/54/` is the record a v54 server emits.
 ///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
