@@ -131,7 +131,8 @@ interface StreamState {
   /**
    * The outstanding range asks, mapped to the generation they were sent
    * under. A `seat_range` refusal is active only when its ask id is here at
-   * the current generation; an answered or cancelled ask removes its entry.
+   * the current generation; an answered or cancelled ask removes its entry,
+   * and `asksLost` clears every entry on a dropped socket.
    */
   rangeAsks: Map<number, number>;
   /**
@@ -562,11 +563,14 @@ export class StreamGate {
   }
 
   /**
-   * Drop every seat's pending marks: the socket dropped, so no answer to any
-   * outstanding ask can arrive on it.
+   * Drop every seat's pending marks and range-ask entries: the socket
+   * dropped, so no answer to any outstanding ask can arrive on it.
    */
   asksLost(): void {
-    for (const state of this.streams.values()) state.marks.length = 0;
+    for (const state of this.streams.values()) {
+      state.marks.length = 0;
+      state.rangeAsks.clear();
+    }
   }
 
   /**

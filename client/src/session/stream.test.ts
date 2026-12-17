@@ -489,6 +489,19 @@ describe('the stream gate', () => {
     expect(gate.inbound(update(8)), 'the hole above the anchor is held').toHaveLength(0);
   });
 
+  it('asksLost clears range-ask entries so a later refusal is spent', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    gate.rangeAskSent(ORCHESTRATOR, 21);
+    gate.asksLost();
+    const before = gate.generation(ORCHESTRATOR);
+    gate.inbound(refusal(21));
+    expect(gate.generation(ORCHESTRATOR), 'the dropped range ask is spent').toBe(before);
+    expect(gate.inbound(update(2)), 'the seat stayed anchored').toHaveLength(1);
+    expect(asked, 'the dropped ask opened no ask').toEqual([]);
+  });
+
   it('a repair that lands while settled advances the count', () => {
     const { gate, asked } = aGate();
     gate.inbound(snap('occ', 1));
