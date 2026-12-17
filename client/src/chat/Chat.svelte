@@ -913,10 +913,11 @@
    *
    * **Clamped to the conversation box once its height is measured**, so a pile
    * deeper than the column cannot lift the circle past the box's top edge and
-   * over the session header: the circle stays 14px under the top, the same gap
-   * it keeps above the composer, and the floor stops a box shorter than the
-   * circle from pushing it below that baseline. An unmeasured box keeps the
-   * needed offset as before.
+   * over the session header: the clamp keeps the circle 14px under the box
+   * top, the same gap it keeps above the composer. The `Math.max(14, ...)`
+   * floor engages when the box is under 72px tall (the 44px circle plus the
+   * two 14px gaps), so the bottom offset never drops below the 14px bottom
+   * gap. An unmeasured box keeps the needed offset as before.
    */
   const followLift = $derived.by(() => {
     if (pileHeight <= 0) return undefined;
