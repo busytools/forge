@@ -1337,8 +1337,9 @@ function createSeat(
             : null,
         );
         // An evicted seat has no Chat to run `replaced`'s `abandonAsks`: its
-        // old occupant's tombstones settle here. A live Chat owns the call so
-        // it runs before the successor's ask goes out.
+        // old occupant's asks are marked forgotten here, tombstones included,
+        // with their metadata cleared. A live Chat owns the call so it runs
+        // before the successor's ask goes out.
         if (!conversationsFor(connection).live.has(key)) abandonAsks(connection, key);
       }
       if (occupant !== null && occupant !== seat.epoch) {

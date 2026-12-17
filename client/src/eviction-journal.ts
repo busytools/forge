@@ -101,7 +101,12 @@ const JOURNALS = new WeakMap<object, Map<string, Journal>>();
  */
 export const JOURNAL_CAP = 500;
 
-/** How many frames the cap dropped on each connection, for tests and reports. */
+/**
+ * How many frames `pushCapped` dropped on each connection, for tests and
+ * reports. Only `pushCapped`'s own evictions count: carry-row and
+ * released-row slices, and `openJournal`'s truncation of carried frames, are
+ * not counted or reported here.
+ */
 const DROPPED = new WeakMap<object, number>();
 
 /** The variants that carry live-only chat content and are journaled. */
