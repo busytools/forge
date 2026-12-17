@@ -6451,6 +6451,20 @@ describe('the remembered row heights and the composer reserve', () => {
     expect(pinned(), 'only the restore to the parked place writes the scroll').toEqual([
       { asked: 50, landed: 50 },
     ]);
+
+    // **The returned place holds like any parked one.** Grow the row above
+    // the anchor: the reader's row carries them down with it, the place stays
+    // the same, and no foot pin is written over it.
+    clear();
+    layOut(40, 240);
+    resized();
+    await settle();
+
+    expect(element.offset, 'the reader follows the row when the layout above grows').toBe(250);
+    expect(places.of(key)?.anchor, 'and the place stays the same row').toEqual(before);
+    expect(pinned(), 'only the anchored restore writes the scroll, never the foot').toEqual([
+      { asked: 250, landed: 250 },
+    ]);
   });
 
   it('follows the foot the composer reserve lifts, and leaves a parked reader alone', async () => {
