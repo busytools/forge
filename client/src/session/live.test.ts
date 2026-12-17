@@ -5888,6 +5888,40 @@ describe('the review read', () => {
   });
 
   /**
+   * **Clearing the review scope keeps the rest of a latched want.** A review
+   * want inherits a replacement a prior want latched, and clearReview
+   * downgrades only the review flag: dropping the replacement lets a frame
+   * naming that occupant buy a second read behind the one already carrying
+   * it.
+   */
+  it('keeps a latched replacement when clearReview drops the review scope', () => {
+    const connection = drivable();
+    const view = watchSession(connection, ORCHESTRATOR, true);
+    const stop = view.subscribe(() => {});
+
+    // The open ask is still in flight when a replacement frame latches the
+    // replace want and the page asks its own review read behind it; then the
+    // page lets the seat go.
+    connection.land(updateOf(occupant('e2')));
+    rereadSeat(connection, ORCHESTRATOR, { review: true });
+    clearReview(connection, ORCHESTRATOR);
+
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'e1', seq: 1 }));
+    expect(connection.refreshes, 'the downgraded want asked one ordinary read').toEqual([
+      { review: false, ask: 'reread' },
+    ]);
+
+    // The follow-up ask still carries the replacement, so the frame naming
+    // that occupant joins it rather than buying a second read behind it.
+    connection.land(updateOf(occupant('e2')));
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'e2', seq: 1 }));
+    expect(connection.refreshes, 'the covered replacement asked a second read').toEqual([
+      { review: false, ask: 'reread' },
+    ]);
+    stop();
+  });
+
+  /**
    * **An outrun review answer after the page let the seat go keeps the diff
    * dropped.** A frame carried the record past the answer's encode point, so
    * the answer is absorbed for its slices only, and its diff belongs to the
