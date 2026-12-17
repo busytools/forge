@@ -2285,11 +2285,12 @@ impl Bridge {
                     if state.retired.contains(&ask) {
                         // **A duplicate Ask event for an ask whose answer or
                         // refusal already landed** is dropped rather than
-                        // re-adding a ledger entry nothing will answer.
+                        // re-adding a ledger entry nothing will answer or a
+                        // page mark that would block the next serve.
                         state.known.remove(&ask);
-                    } else {
-                        state.asks.insert(ask, WireAsk { key: key.clone(), origin, run, folds });
+                        return;
                     }
+                    state.asks.insert(ask, WireAsk { key: key.clone(), origin, run, folds });
                 }
                 // **Only a page-origin seat ask is a page mark.** The shell's
                 // own reads are stamped by provenance, not by a page mark.
@@ -7203,7 +7204,7 @@ mod tests {
     /// the ask is answered or refused its id leaves both maps.
     #[tokio::test]
     async fn an_answered_ask_leaves_known_and_a_replayed_ask_cannot_re_add_it() {
-        let (bridge, _rx) = bridge();
+        let (bridge, mut rx) = bridge();
         let server = stub().await;
         bridge.connect(server.url.clone());
         connected(&bridge).await;
@@ -7234,9 +7235,21 @@ mod tests {
             assert!(!state.asks.contains_key(&ask), "the answer took the ask off the ledger");
             assert!(!state.known.contains(&ask), "the answered ask stayed in known");
         }
-        // A duplicate Ask event for the answered ask cannot re-add it.
+        // A duplicate Ask event for the answered ask cannot re-add it, nor
+        // announce a page mark for an id whose answer already landed.
+        drain(&mut rx);
         bridge
             .socket_event(id, SocketEvent::Ask { key: key.clone(), ask, origin: AskOrigin::Page });
+        let mut announced = Vec::new();
+        while let Ok(tagged) = rx.try_recv() {
+            if let ClientEvent::Ask { ask, .. } = tagged.event {
+                announced.push(ask);
+            }
+        }
+        assert!(
+            announced.is_empty(),
+            "a replayed ask for an answered ask was announced: {announced:?}",
+        );
         {
             let state = bridge.lock();
             assert!(state.asks.is_empty(), "the replayed ask re-added a ledger entry");
@@ -7247,6 +7260,7 @@ mod tests {
         bridge.subscribe(seat(), true, false);
         let refused = wait_for_ask(&bridge, &key).await;
         assert_ne!(refused, ask);
+        drain(&mut rx);
         bridge.socket_event(
             id,
             SocketEvent::Refused { key: key.clone(), why: "not running".to_owned(), ask: refused },
@@ -7254,6 +7268,16 @@ mod tests {
         bridge.socket_event(
             id,
             SocketEvent::Ask { key: key.clone(), ask: refused, origin: AskOrigin::Page },
+        );
+        let mut announced = Vec::new();
+        while let Ok(tagged) = rx.try_recv() {
+            if let ClientEvent::Ask { ask, .. } = tagged.event {
+                announced.push(ask);
+            }
+        }
+        assert!(
+            announced.is_empty(),
+            "a replayed ask for a refused ask was announced: {announced:?}",
         );
         let state = bridge.lock();
         assert!(!state.asks.contains_key(&refused), "the refusal took the ask off the ledger");
