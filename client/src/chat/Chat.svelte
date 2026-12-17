@@ -1150,6 +1150,12 @@
    * Record what a turn's row measures, so a row the send's pull-and-return
    * keeps mounted holds its own space while it draws nothing (#1890).
    *
+   * **The item's key is what `rowHeights` keeps the measured height under**:
+   * `rowKey` is `row.key` - the turn's key for a whole row or its head part,
+   * and `turn#...` for each later part - so every item a split turn draws has
+   * its own entry for the list's cache seed. **`key` is the turn's**, and only
+   * the foot writes it into `rowSizes`.
+   *
    * **`foot` is what a tall turn reports, now that it is not one row.** A turn
    * taken apart draws as several items and only its last one is where the turn
    * ends, so the height kept under the turn's key is that last slice's - and
