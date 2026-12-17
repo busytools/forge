@@ -778,6 +778,34 @@ pub struct Socket {
     poisoned: Arc<AtomicBool>,
 }
 
+/// One browser attach this connection has sent, waiting for its answer.
+///
+/// **The send is split from the wait so the bridge can enqueue the frame
+/// under the guard that claims its attach generation**: the wire order of
+/// attaches and lowers then follows their generation order, so the server's
+/// viewer ends on the newest local intent and a superseded answer needs no
+/// compensating detach.
+pub(crate) struct PendingAttach {
+    tx: mpsc::UnboundedSender<Outbound>,
+    id: u64,
+    answered: oneshot::Receiver<Result<Value, String>>,
+}
+
+impl PendingAttach {
+    /// Wait for the server's verdict on this attach, bounded by
+    /// [`ATTACH_BOUND`] and saying so by name when the socket drops.
+    pub(crate) async fn wait(self) -> Result<Value, String> {
+        match tokio::time::timeout(ATTACH_BOUND, self.answered).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err("the socket dropped before answering the attach".to_owned()),
+            Err(_) => {
+                let _ = self.tx.send(Outbound::ForgetAttach { id: self.id });
+                Err("the server did not answer the attach".to_owned())
+            }
+        }
+    }
+}
+
 impl Socket {
     /// Dial `url` and keep the connection up for as long as this handle
     /// lives, with a private ask counter starting at one. Every relayed frame,
@@ -1156,24 +1184,40 @@ impl Socket {
     /// resolved to the asking seat's own current one**, and this is the pair
     /// its Done lowers.
     pub async fn browser_view(&self, seat: Value, tab: Option<u16>) -> Result<Value, String> {
+        self.begin_browser_view(seat, tab)?.wait().await
+    }
+
+    /// Send one browser attach now and hand back its wait.
+    ///
+    /// **Split from [`Socket::browser_view`] so the bridge can enqueue the
+    /// frame under the guard that claims its generation**, keeping the wire
+    /// order of attaches and lowers equal to their generation order.
+    pub(crate) fn begin_browser_view(
+        &self,
+        seat: Value,
+        tab: Option<u16>,
+    ) -> Result<PendingAttach, String> {
         let id = self.next_reply.fetch_add(1, Ordering::Relaxed);
         let (answered, answer) = oneshot::channel();
         self.tx
             .send(Outbound::BrowserView { seat, tab, reply: Some(id), answered: Some(answered) })
             .map_err(|_| "the socket is closed".to_owned())?;
-        match tokio::time::timeout(ATTACH_BOUND, answer).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err("the socket dropped before answering the attach".to_owned()),
-            Err(_) => {
-                let _ = self.tx.send(Outbound::ForgetAttach { id });
-                Err("the server did not answer the attach".to_owned())
-            }
-        }
+        Ok(PendingAttach { tx: self.tx.clone(), id, answered: answer })
     }
 
     /// Open the page a parked hand-off named, and wait for the same answer
     /// `browser_view` gives.
     pub async fn browser_view_page(&self, seat: Value, target: String) -> Result<Value, String> {
+        self.begin_browser_view_page(seat, target)?.wait().await
+    }
+
+    /// Send one hand-off page attach now and hand back its wait, as
+    /// [`Socket::begin_browser_view`] does for a tab attach.
+    pub(crate) fn begin_browser_view_page(
+        &self,
+        seat: Value,
+        target: String,
+    ) -> Result<PendingAttach, String> {
         let id = self.next_reply.fetch_add(1, Ordering::Relaxed);
         let (answered, answer) = oneshot::channel();
         self.tx
@@ -1184,14 +1228,7 @@ impl Socket {
                 answered: Some(answered),
             })
             .map_err(|_| "the socket is closed".to_owned())?;
-        match tokio::time::timeout(ATTACH_BOUND, answer).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(_)) => Err("the socket dropped before answering the attach".to_owned()),
-            Err(_) => {
-                let _ = self.tx.send(Outbound::ForgetAttach { id });
-                Err("the server did not answer the attach".to_owned())
-            }
-        }
+        Ok(PendingAttach { tx: self.tx.clone(), id, answered: answer })
     }
 
     /// Stop viewing the attached profile: the takeover lowered.

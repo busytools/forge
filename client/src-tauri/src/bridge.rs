@@ -72,7 +72,7 @@ use tokio::sync::mpsc;
 
 use crate::perf;
 use crate::records::{self, Records};
-use crate::socket::{AskOrigin, Socket, SocketEvent, Status};
+use crate::socket::{AskOrigin, PendingAttach, Socket, SocketEvent, Status};
 
 /// The bridge's log target, kept at [`crate::DEBUG_LEVEL`]: the bridge's
 /// debug-level diagnostics ride this target - the parked-page ones (anchor
@@ -352,6 +352,15 @@ struct Attach {
     page: Option<String>,
 }
 
+/// Which kind of attach operation holds the current attach generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AttachOp {
+    /// A page-initiated attach (`browser_view` / `browser_view_page`).
+    Attach,
+    /// A reconnect's automatic re-attach of the recorded attach.
+    Reattach,
+}
+
 struct State {
     records: Records,
     held: HashMap<String, Watch>,
@@ -499,9 +508,13 @@ struct State {
     /// The takeover's live viewer, re-attached on every reconnect while it
     /// is set; a lower clears it.
     attach: Option<Attach>,
-    /// Which attach (or lower) is current. A re-attach that lands after a
-    /// later lower or a second attach is stale, and takes itself back.
+    /// Which attach operation is current: a fresh token claimed when an
+    /// attach, re-attach or lower STARTS. A completion or refusal that does
+    /// not hold the current token is superseded and reaches nothing.
     attach_generation: u64,
+    /// The attach operation that claimed the current generation and is still
+    /// in flight; `None` once it landed, failed or was lowered.
+    attach_in_flight: Option<AttachOp>,
     /// The profile the viewed page belongs to, from the last `browser_view`:
     /// **the perf marks name it**, so two profiles' tab 2s are not one page
     /// in the log (#2645).
@@ -722,6 +735,7 @@ impl Bridge {
                 behind: HashSet::new(),
                 attach: None,
                 attach_generation: 0,
+                attach_in_flight: None,
                 view_profile: None,
                 awaiting_paint: None,
                 shown: None,
@@ -784,26 +798,34 @@ impl Bridge {
         self.lock().socket.clone()
     }
 
-    /// The socket `socket_id` names, if it is still the live connection.
-    fn socket_named(&self, socket_id: u64) -> Option<Socket> {
-        let state = self.lock();
-        if state.socket_id != socket_id {
-            return None;
-        }
-        state.socket.clone()
-    }
-
     /// Attach this connection to a seat's browser tab as a viewer, answering
     /// the profile and tab the server attached: a refused attach is the
     /// surface's sentence. **The answer is the pair the surface's Done
     /// lowers**, since a raise that named no tab resolved to the asking
     /// seat's own current one.
     pub async fn browser_view(&self, seat: Value, tab: Option<u16>) -> Result<Value, String> {
-        let (socket_id, socket, generation) = self.attach_start()?;
-        let attached = match socket.browser_view(seat.clone(), tab).await {
+        let (socket_id, token, request) = {
+            let mut state = self.lock();
+            let socket = state.socket.clone().ok_or_else(|| "the socket is not open".to_owned())?;
+            let token = claim_attach(&mut state, AttachOp::Attach);
+            // **The request goes out under the guard that claimed its
+            // token**: a newer attach or lower that starts after this one is
+            // enqueued after it on the wire, so the server's viewer ends on
+            // the newest local intent.
+            let request = socket.begin_browser_view(seat.clone(), tab);
+            (state.socket_id, token, request)
+        };
+        let pending = match request {
+            Ok(pending) => pending,
+            Err(why) => {
+                self.drop_attach(socket_id, token, &why);
+                return Err(why);
+            }
+        };
+        let attached = match pending.wait().await {
             Ok(attached) => attached,
             Err(why) => {
-                self.drop_attach(socket_id, generation, &why);
+                self.drop_attach(socket_id, token, &why);
                 return Err(why);
             }
         };
@@ -814,12 +836,12 @@ impl Bridge {
         let resolved =
             attached.get("tab").and_then(Value::as_u64).and_then(|tab| u16::try_from(tab).ok());
         let mut state = self.lock();
-        // **The answer belongs to the connection and attach generation it
+        // **The answer belongs to the connection and attach token it
         // started under**: a connect, a lower or a newer attach that landed
         // while this was in flight owns the surface now.
-        if state.socket_id == socket_id && state.attach_generation == generation {
+        if state.socket_id == socket_id && state.attach_generation == token {
             state.attach = Some(Attach { seat, tab: resolved, page: None });
-            state.attach_generation = state.attach_generation.wrapping_add(1);
+            state.attach_in_flight = None;
         }
         Ok(attached)
     }
@@ -829,30 +851,35 @@ impl Bridge {
     /// **The page is what a reconnect asks for**: a tab number survives a
     /// host replacement in name only.
     pub async fn browser_view_page(&self, seat: Value, target: String) -> Result<Value, String> {
-        let (socket_id, socket, generation) = self.attach_start()?;
-        let attached = match socket.browser_view_page(seat.clone(), target.clone()).await {
+        let (socket_id, token, request) = {
+            let mut state = self.lock();
+            let socket = state.socket.clone().ok_or_else(|| "the socket is not open".to_owned())?;
+            let token = claim_attach(&mut state, AttachOp::Attach);
+            let request = socket.begin_browser_view_page(seat.clone(), target.clone());
+            (state.socket_id, token, request)
+        };
+        let pending = match request {
+            Ok(pending) => pending,
+            Err(why) => {
+                self.drop_attach(socket_id, token, &why);
+                return Err(why);
+            }
+        };
+        let attached = match pending.wait().await {
             Ok(attached) => attached,
             Err(why) => {
-                self.drop_attach(socket_id, generation, &why);
+                self.drop_attach(socket_id, token, &why);
                 return Err(why);
             }
         };
         let resolved =
             attached.get("tab").and_then(Value::as_u64).and_then(|tab| u16::try_from(tab).ok());
         let mut state = self.lock();
-        if state.socket_id == socket_id && state.attach_generation == generation {
+        if state.socket_id == socket_id && state.attach_generation == token {
             state.attach = Some(Attach { seat, tab: resolved, page: Some(target) });
-            state.attach_generation = state.attach_generation.wrapping_add(1);
+            state.attach_in_flight = None;
         }
         Ok(attached)
-    }
-
-    /// The live socket and the attach generation an attach starts under,
-    /// captured in one guard so its answer can be pinned to both.
-    fn attach_start(&self) -> Result<(u64, Socket, u64), String> {
-        let state = self.lock();
-        let socket = state.socket.clone().ok_or_else(|| "the socket is not open".to_owned())?;
-        Ok((state.socket_id, socket, state.attach_generation))
     }
 
     /// A refused attach is the surface's failure, not the last tab's picture
@@ -864,13 +891,13 @@ impl Bridge {
     /// connection swap reaches nothing - the surface now belongs to that
     /// later owner. The check, the drop, the lower, the failure frame and
     /// the forward share one guard.
-    fn drop_attach(&self, socket_id: u64, generation: u64, why: &str) {
+    fn drop_attach(&self, socket_id: u64, token: u64, why: &str) {
         let mut state = self.lock();
-        if state.socket_id != socket_id || state.attach_generation != generation {
+        if state.socket_id != socket_id || state.attach_generation != token {
             return;
         }
         state.attach = None;
-        state.attach_generation = state.attach_generation.wrapping_add(1);
+        state.attach_in_flight = None;
         if let Some(app) = &self.app {
             crate::browser::lost(app);
         }
@@ -904,15 +931,18 @@ impl Bridge {
     /// more than one can fire for one takeover; each one used to tell the
     /// server to detach an attachment that was already gone.
     pub fn browser_detach(&self) {
-        let held = {
+        let send = {
             let mut state = self.lock();
             let held = take_attach(&mut state);
+            let pending = state.attach_in_flight.take();
             state.attach_generation = state.attach_generation.wrapping_add(1);
-            held
+            // **An attach in flight has its request out ahead of this lower**,
+            // so the server can hold a viewer for it even with nothing landed
+            // here yet: the detach goes out behind that request and clears it.
+            let send = held.is_some() || pending == Some(AttachOp::Attach);
+            if send { state.socket.clone() } else { None }
         };
-        if held.is_some()
-            && let Some(socket) = self.socket()
-        {
+        if let Some(socket) = send {
             socket.browser_detach();
         }
     }
@@ -1308,6 +1338,10 @@ impl Bridge {
             state.asks.clear();
             state.known.clear();
             state.retired.clear();
+            // **An attach in flight on the replaced socket is void**: its
+            // completion is pinned to the old socket id, and the fresh
+            // connection's open re-attaches whatever landed here.
+            state.attach_in_flight = None;
             let mut wanted = Vec::with_capacity(state.order.len());
             let mut spent = Vec::new();
             // The order is copied out so each watch can be spent or marked
@@ -2567,7 +2601,7 @@ impl Bridge {
     }
 
     fn status_moved(self: &Arc<Self>, socket_id: u64, status: Status) {
-        {
+        let reattach = {
             let mut state = self.lock();
             // **The gate and the mutation are one critical section**: a
             // replaced socket's late status must not move the live connection
@@ -2580,6 +2614,7 @@ impl Bridge {
                 Status::Open => "open",
                 Status::Closed => "closed",
             };
+            let mut reattach = None;
             if status == Status::Open {
                 // **A socket opened**, which is the generation the page
                 // compares: see the field's own comment for why a greeting
@@ -2615,6 +2650,28 @@ impl Bridge {
                 state.asks.clear();
                 state.known.clear();
                 state.retired.clear();
+                // **A live takeover's viewer dies with the connection it was
+                // attached on**, so a fresh open asks for it again. The token
+                // claim and the request share this guard: a page attach or
+                // lower that starts after this one is ordered after it on the
+                // wire, and a page attach already in flight owns the surface
+                // instead.
+                if state.attach_in_flight != Some(AttachOp::Attach)
+                    && let (Some(attach), Some(socket)) =
+                        (state.attach.clone(), state.socket.clone())
+                {
+                    let token = claim_attach(&mut state, AttachOp::Reattach);
+                    // **A hand-off's open asks by page.** The tab number it
+                    // landed on can name a different tab after a host
+                    // replacement.
+                    let request = match &attach.page {
+                        Some(page) => {
+                            socket.begin_browser_view_page(attach.seat.clone(), page.clone())
+                        }
+                        None => socket.begin_browser_view(attach.seat.clone(), attach.tab),
+                    };
+                    reattach = Some((token, request));
+                }
             } else {
                 // **The wire's asks died with it.** Every ask written to the
                 // connection that just went is gone, and the socket task's
@@ -2627,15 +2684,11 @@ impl Bridge {
             // them whole, and nothing else on this side has to move (a take
             // is the page's own and its own status arm clears it, #1880).
             self.emit(ClientEvent::Connection);
-        }
-        if status == Status::Open
-            && let Some((attach, generation)) = {
-                let state = self.lock();
-                state.attach.clone().map(|attach| (attach, state.attach_generation))
-            }
-        {
+            reattach
+        };
+        if let Some((token, request)) = reattach {
             let bridge = Arc::clone(self);
-            tokio::spawn(async move { bridge.reattach(socket_id, attach, generation).await });
+            tokio::spawn(async move { bridge.reattach(socket_id, token, request).await });
         }
     }
 
@@ -2644,48 +2697,52 @@ impl Bridge {
     /// **A viewer dies with the socket it attached on.** Without this the
     /// surface stays live over the page's last frame while every gesture goes
     /// nowhere - a picture that reads as alive over an input path that is not.
-    /// A re-attach the server refuses fails the surface instead. **The
-    /// re-attach is pinned to the socket it started on**: a connect that
-    /// replaced that socket while the attach was in flight owns the attachment
-    /// now, so the old connection's answer reaches nothing.
-    async fn reattach(self: Arc<Self>, socket_id: u64, attach: Attach, generation: u64) {
-        let Some(socket) = self.socket_named(socket_id) else { return };
-        // **A hand-off's open asks by page.** The tab number it landed on can
-        // name a different tab after a host replacement.
-        let attached = match &attach.page {
-            Some(page) => socket.browser_view_page(attach.seat.clone(), page.clone()).await,
-            None => socket.browser_view(attach.seat.clone(), attach.tab).await,
-        };
-        match attached {
-            Ok(_) => {
-                // A lower (or a second attach) landed while this was in
-                // flight, or the socket was replaced: nobody is showing the
-                // viewer this ask created, so it is given back rather than
-                // left holding the profile warm.
-                let stale = {
-                    let state = self.lock();
-                    state.attach_generation != generation || state.socket_id != socket_id
-                };
-                if stale {
-                    socket.browser_detach();
-                }
-            }
-            Err(why) => self.reattach_failed(socket_id, generation, &why),
+    /// A re-attach the server refuses fails the surface instead.
+    ///
+    /// **Its request went out under the guard that claimed its token** (see
+    /// [`Self::status_moved`]), and every attach and lower does the same, so
+    /// the wire order follows the generation order: the server's viewer ends
+    /// on the newest local intent. A superseded answer holds an older token
+    /// and reaches nothing, and sends no compensating detach - a
+    /// connection-wide `BrowserDetach` would detach the newer viewer the
+    /// server already moved to.
+    async fn reattach(
+        self: Arc<Self>,
+        socket_id: u64,
+        token: u64,
+        request: Result<PendingAttach, String>,
+    ) {
+        match request {
+            Ok(pending) => match pending.wait().await {
+                Ok(_) => self.reattach_landed(socket_id, token),
+                Err(why) => self.reattach_failed(socket_id, token, &why),
+            },
+            Err(why) => self.reattach_failed(socket_id, token, &why),
+        }
+    }
+
+    /// A re-attach that landed clears the in-flight mark only while its token
+    /// is still the current one: a newer attach or lower that started while
+    /// it was in flight owns the surface now.
+    fn reattach_landed(&self, socket_id: u64, token: u64) {
+        let mut state = self.lock();
+        if state.socket_id == socket_id && state.attach_generation == token {
+            state.attach_in_flight = None;
         }
     }
 
     /// A refused re-attach fails the surface, **pinned to the socket and
-    /// attach generation the re-attach started under**: the check, the drop,
-    /// the overlay lower, the shell event and the frame all happen under one
+    /// attach token the re-attach started under**: the check, the drop, the
+    /// overlay lower, the shell event and the frame all happen under one
     /// guard, so a newer attach landing in the meantime is neither lowered
     /// nor told its predecessor's refusal.
-    fn reattach_failed(&self, socket_id: u64, generation: u64, why: &str) {
+    fn reattach_failed(&self, socket_id: u64, token: u64, why: &str) {
         let mut state = self.lock();
-        if state.attach_generation != generation || state.socket_id != socket_id {
+        if state.attach_generation != token || state.socket_id != socket_id {
             return;
         }
         state.attach = None;
-        state.attach_generation = state.attach_generation.wrapping_add(1);
+        state.attach_in_flight = None;
         let emit = json!({ "id": null, "tab": null, "reason": why });
         let message = json!({ "kind": "browser_surface_failed", "reason": why });
         self.surface_failed_locked(&mut state, None, None, emit, message);
@@ -3876,6 +3933,14 @@ fn take_attach(state: &mut State) -> Option<Attach> {
     state.attach.take()
 }
 
+/// Claim the next attach generation for an operation that starts now, and
+/// record which kind of operation owns it while in flight.
+fn claim_attach(state: &mut State, op: AttachOp) -> u64 {
+    state.attach_generation = state.attach_generation.wrapping_add(1);
+    state.attach_in_flight = Some(op);
+    state.attach_generation
+}
+
 /// Whether a browser message is for the tab this connection views, read
 /// against a state guard the caller already holds.
 fn viewed_tab_allows(state: &State, message: &Value) -> bool {
@@ -4384,6 +4449,19 @@ mod tests {
                 Ok(None) | Err(_) => return frames,
             }
         }
+    }
+
+    /// Wait until the bridge takes another guard, so a spawned task's own
+    /// guarded step has run. Reads the lock counter only: taking `bridge.lock()`
+    /// here would count as the step it is waiting for.
+    async fn past_lock(bridge: &Arc<Bridge>, before: u64) {
+        for _ in 0..400 {
+            if bridge.locks.load(Ordering::Relaxed) > before {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the spawned task never took its guard");
     }
 
     /// How many subscribe frames one subject carried: a refresh is an
@@ -11603,42 +11681,53 @@ mod tests {
 
     /// **A re-attach pinned to a replaced socket touches nothing on the live
     /// connection.** A connect that swapped the socket while an attach was in
-    /// flight owns the attachment: the old connection's re-attach neither
-    /// asks the new socket nor clears or fails the fresh attachment.
+    /// flight owns the attachment: the old connection's refusal neither
+    /// clears nor fails the fresh attachment, and the live socket's own
+    /// re-attach still fails the surface when refused.
     #[tokio::test]
     async fn a_reattach_on_a_superseded_socket_leaves_the_live_connection_alone() {
-        let first = stub().await;
+        let mut first = stub().await;
         let mut second = stub().await;
         let (bridge, mut rx) = bridge();
         let old = bridge.connect(first.url.clone());
         connected(&bridge).await;
+        let opening = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(4)).await }
+        });
+        answer_attach(&mut first).await;
+        opening.await.expect("the task joins").expect("the attach landed");
+
         let live = bridge.connect(second.url.clone());
         connected(&bridge).await;
         assert_ne!(old, live, "precondition: the connect replaced the socket");
-        let attach = Attach { seat: seat(), tab: Some(4), page: None };
-        bridge.lock().attach = Some(attach.clone());
-        let generation = bridge.lock().attach_generation;
+        // The fresh connection's open re-attaches the recorded viewer by tab.
+        let asked = second.heard_until(|v| v["kind"] == "browser_view").await;
+        assert_eq!(asked["seat"], seat(), "the re-attach asked for the recorded seat");
+        assert_eq!(asked["tab"], json!(4), "and the tab it landed on");
         drain(&mut rx);
-
-        Arc::clone(&bridge).reattach(old, attach.clone(), generation).await;
-        let heard = heard_quiet(&mut second).await;
-        assert!(
-            heard.iter().all(|frame| frame["kind"] != json!("browser_view")),
-            "the superseded re-attach asked the live socket: {heard:?}",
+        let generation = bridge.lock().attach_generation;
+        bridge.reattach_failed(old, generation, "the browser could not be attached");
+        bridge.reattach_failed(
+            live,
+            generation.wrapping_sub(1),
+            "the browser could not be attached",
         );
-        assert!(inbound_frames(&mut rx).is_empty(), "the superseded re-attach reached the page");
+        assert!(inbound_frames(&mut rx).is_empty(), "a superseded re-attach reached the page");
         {
             let state = bridge.lock();
-            assert!(state.attach.is_some(), "the superseded re-attach cleared the live attach");
-            assert_eq!(state.attach_generation, generation, "and moved the generation");
+            assert_eq!(
+                state.attach.as_ref().and_then(|attach| attach.tab),
+                Some(4),
+                "a superseded re-attach cleared the live attach",
+            );
+            assert_eq!(
+                state.attach_generation, generation,
+                "a superseded re-attach moved the generation",
+            );
         }
 
         // The live socket's own re-attach still fails the surface when refused.
-        let refused = tokio::spawn({
-            let bridge = Arc::clone(&bridge);
-            async move { bridge.reattach(live, attach, generation).await }
-        });
-        let asked = second.heard_until(|v| v["kind"] == "browser_view").await;
         let id = asked["reply_to"].as_u64().expect("the asker minted a reply id");
         second
             .say
@@ -11648,7 +11737,6 @@ mod tests {
                 "body": { "ok": false, "why": "the browser could not be attached" },
             }))
             .expect("broadcast");
-        refused.await.expect("the task joins");
         let ClientEvent::Inbound(frame) =
             event(&mut rx, is_inbound_kind("browser_surface_failed")).await
         else {
@@ -11660,7 +11748,7 @@ mod tests {
 
     /// **A refusal for a superseded attach generation neither lowers nor
     /// fails the surface now up.** The failure is pinned to the socket and
-    /// generation the re-attach started under, and the lower, the shell
+    /// attach token the re-attach started under, and the lower, the shell
     /// event and the frame share the one guard that checked them.
     #[test]
     fn a_superseded_reattach_failure_leaves_the_live_attach_alone() {
@@ -11691,7 +11779,8 @@ mod tests {
         {
             let state = bridge.lock();
             assert!(state.attach.is_none(), "the live refusal kept the dead attach");
-            assert_eq!(state.attach_generation, 5, "the live refusal moved the generation");
+            assert_eq!(state.attach_in_flight, None, "the refusal left an attach in flight");
+            assert_eq!(state.attach_generation, 4, "the live refusal moved the generation");
         }
         let shell = rx.try_recv().expect("the failure's shell event crossed the sink");
         match &shell.event {
@@ -11711,6 +11800,257 @@ mod tests {
         assert_eq!(frames.len(), 1, "the live refusal reaches the page once: {frames:?}");
         assert_eq!(frames[0]["kind"], json!("browser_surface_failed"));
         assert_eq!(frames[0]["reason"], json!("the browser could not be attached"));
+    }
+
+    /// **Overlapping attach answers answered in request order keep the last
+    /// attach.** Each attach claims a fresh token when it starts, so the
+    /// earlier answer is already superseded when it lands and cannot leave
+    /// the bridge recording the earlier tab while the page shows the later.
+    #[tokio::test]
+    async fn overlapping_in_order_attach_answers_keep_the_last_attach() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        let generation = bridge.lock().attach_generation;
+        drain(&mut rx);
+
+        let early = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(4)).await }
+        });
+        let asked = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let early_id = asked["reply_to"].as_u64().expect("the early asker minted a reply id");
+        let late = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(7)).await }
+        });
+        let asked = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let late_id = asked["reply_to"].as_u64().expect("the late asker minted a reply id");
+        assert_eq!(
+            asked["tab"],
+            json!(7),
+            "the wire order follows the generation order: the later request went out second",
+        );
+
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": early_id,
+                "body": { "ok": true, "profile": "Busytools/work", "tab": 4 },
+            }))
+            .expect("broadcast");
+        early.await.expect("the task joins").expect("the early attach answered");
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": late_id,
+                "body": { "ok": true, "profile": "Busytools/work", "tab": 7 },
+            }))
+            .expect("broadcast");
+        late.await.expect("the late task joins").expect("the late attach landed");
+        {
+            let state = bridge.lock();
+            assert_eq!(
+                state.attach.as_ref().and_then(|attach| attach.tab),
+                Some(7),
+                "the earlier answer overwrote the later attach",
+            );
+            assert_eq!(
+                state.attach_generation,
+                generation + 2,
+                "both starts claimed a token and the last one owns the surface",
+            );
+            assert_eq!(state.attach_in_flight, None, "the landed attach left a mark in flight");
+        }
+        assert!(inbound_frames(&mut rx).is_empty(), "a landed attach emitted a failure");
+    }
+
+    /// **An earlier refused attach does not clear or lower a later one.** The
+    /// later attach claimed a newer token, so the earlier refusal is stale:
+    /// it clears nothing, lowers nothing and reaches no page.
+    #[tokio::test]
+    async fn a_refused_early_attach_does_not_clear_a_later_one() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        drain(&mut rx);
+
+        let early = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(4)).await }
+        });
+        let asked = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let early_id = asked["reply_to"].as_u64().expect("the early asker minted a reply id");
+        let late = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(7)).await }
+        });
+        let asked = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let late_id = asked["reply_to"].as_u64().expect("the late asker minted a reply id");
+
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": early_id,
+                "body": { "ok": false, "why": "tab 4 is not open" },
+            }))
+            .expect("broadcast");
+        assert!(
+            early.await.expect("the task joins").is_err(),
+            "the refusal is the caller's answer",
+        );
+        assert!(
+            inbound_frames(&mut rx).is_empty(),
+            "a superseded attach's refusal reached the page",
+        );
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": late_id,
+                "body": { "ok": true, "profile": "Busytools/work", "tab": 7 },
+            }))
+            .expect("broadcast");
+        late.await.expect("the task joins").expect("the late attach landed");
+        {
+            let state = bridge.lock();
+            assert_eq!(
+                state.attach.as_ref().and_then(|attach| attach.tab),
+                Some(7),
+                "the earlier refusal cleared the later attach",
+            );
+            assert_eq!(state.attach_in_flight, None, "the landed attach left a mark in flight");
+        }
+        assert!(inbound_frames(&mut rx).is_empty(), "the refused attach reached the page");
+    }
+
+    /// **A stale re-attach answer sends no detach.** The server's
+    /// `BrowserDetach` detaches the whole connection's viewer; a re-attach
+    /// whose answer lands after a newer attach owns the socket must leave it
+    /// alone, since the newer attach's request is already ordered behind it
+    /// on the wire.
+    #[tokio::test]
+    async fn a_stale_reattach_answer_does_not_detach_a_newer_attach() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        let opening = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(4)).await }
+        });
+        answer_attach(&mut server).await;
+        opening.await.expect("the task joins").expect("the attach landed");
+
+        server.kill.send(()).expect("the stub drops its connections");
+        let reattached = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let reattach_id = reattached["reply_to"].as_u64().expect("the re-attach minted a reply id");
+        assert_eq!(reattached["tab"], json!(4), "the reconnect re-attached the recorded tab");
+
+        let newer = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(7)).await }
+        });
+        let asked = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let newer_id = asked["reply_to"].as_u64().expect("the newer asker minted a reply id");
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": newer_id,
+                "body": { "ok": true, "profile": "Busytools/work", "tab": 7 },
+            }))
+            .expect("broadcast");
+        newer.await.expect("the task joins").expect("the newer attach landed");
+        drain(&mut rx);
+
+        let before = bridge.locks.load(Ordering::Relaxed);
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": reattach_id,
+                "body": { "ok": true, "profile": "Busytools/work", "tab": 4 },
+            }))
+            .expect("broadcast");
+        past_lock(&bridge, before).await;
+        let heard = heard_quiet(&mut server).await;
+        assert!(
+            heard.iter().all(|frame| frame["kind"] != json!("browser_detach")),
+            "a stale re-attach answer detached the newer viewer: {heard:?}",
+        );
+        assert_eq!(
+            bridge.lock().attach.as_ref().and_then(|attach| attach.tab),
+            Some(7),
+            "a stale re-attach answer overwrote the newer attach",
+        );
+        assert!(inbound_frames(&mut rx).is_empty(), "a stale re-attach answer reached the page");
+    }
+
+    /// **A superseded re-attach failure does not fail the surface a later
+    /// re-attach restored.** Each re-attach claims a fresh token when it
+    /// starts, so the earlier failure holds an older token and reaches
+    /// nothing.
+    #[tokio::test]
+    async fn a_superseded_reattach_failure_leaves_the_restored_surface_alone() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        let opening = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(4)).await }
+        });
+        answer_attach(&mut server).await;
+        opening.await.expect("the task joins").expect("the attach landed");
+
+        server.kill.send(()).expect("the stub drops its connections");
+        let first = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let first_id = first["reply_to"].as_u64().expect("the first re-attach minted a reply id");
+        let live = bridge.lock().socket_id;
+        bridge.socket_event(live, SocketEvent::Status(Status::Open));
+        let second = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let second_id = second["reply_to"].as_u64().expect("the later re-attach minted a reply id");
+
+        let before = bridge.locks.load(Ordering::Relaxed);
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": second_id,
+                "body": { "ok": true, "profile": "Busytools/work", "tab": 4 },
+            }))
+            .expect("broadcast");
+        past_lock(&bridge, before).await;
+        drain(&mut rx);
+
+        let before = bridge.locks.load(Ordering::Relaxed);
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": first_id,
+                "body": { "ok": false, "why": "the browser could not be attached" },
+            }))
+            .expect("broadcast");
+        past_lock(&bridge, before).await;
+        {
+            let state = bridge.lock();
+            assert_eq!(
+                state.attach.as_ref().and_then(|attach| attach.tab),
+                Some(4),
+                "a superseded re-attach's failure cleared the restored attach",
+            );
+        }
+        assert!(
+            inbound_frames(&mut rx).is_empty(),
+            "a superseded re-attach's failure reached the page",
+        );
     }
 
     /// **A refused Open is the surface's failure, not the last tab's
@@ -11798,8 +12138,8 @@ mod tests {
             );
             assert_eq!(
                 state.attach_generation,
-                generation + 1,
-                "the landed attach bumped the generation once",
+                generation + 2,
+                "each attach claimed a token when it started; the later one owns the surface",
             );
         }
 
@@ -11823,7 +12163,7 @@ mod tests {
             );
             assert_eq!(
                 state.attach_generation,
-                generation + 1,
+                generation + 2,
                 "a superseded attach answer moved the generation",
             );
         }
@@ -11887,7 +12227,7 @@ mod tests {
             );
             assert_eq!(
                 state.attach_generation,
-                generation + 1,
+                generation + 2,
                 "a superseded attach's refusal moved the generation",
             );
         }
@@ -11897,7 +12237,8 @@ mod tests {
         );
 
         let live = bridge.lock().socket_id;
-        bridge.drop_attach(live.wrapping_add(999), generation + 1, "the old socket went");
+        let token = bridge.lock().attach_generation;
+        bridge.drop_attach(live.wrapping_add(999), token, "the old socket went");
         {
             let state = bridge.lock();
             assert_eq!(
@@ -11907,7 +12248,7 @@ mod tests {
             );
             assert_eq!(
                 state.attach_generation,
-                generation + 1,
+                generation + 2,
                 "a superseded socket's refusal moved the generation",
             );
         }
