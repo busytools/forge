@@ -72,6 +72,8 @@ const seat = vi.hoisted(() => ({
   /** Every `clearReview`, which is the page letting its read go. */
   cleared: [] as unknown[],
   rereads: [] as { review?: boolean }[],
+  /** Every ask with the seat it named, so a case can tell which seat read. */
+  asked: [] as { slot: unknown; options: { review?: boolean } }[],
 }));
 
 vi.mock('../session/live', () => ({
@@ -85,6 +87,9 @@ vi.mock('../session/live', () => ({
     return {
       subscribe: (fn: (read: unknown) => void) => {
         seat.listeners.add(fn);
+        // A store hands its value over on subscribe: a page handed another
+        // seat starts from nothing until that seat's own record lands.
+        fn({ wire: null, refused: null, review: false });
         return () => {
           seat.listeners.delete(fn);
         };
@@ -95,8 +100,9 @@ vi.mock('../session/live', () => ({
   clearReview: (_connection: unknown, slot: unknown) => {
     seat.cleared.push(slot);
   },
-  rereadSeat: (_connection: unknown, _slot: unknown, options?: { review?: boolean }) => {
+  rereadSeat: (_connection: unknown, slot: unknown, options?: { review?: boolean }) => {
     seat.rereads.push(options ?? {});
+    seat.asked.push({ slot, options: options ?? {} });
   },
 }));
 
@@ -114,9 +120,11 @@ import type { Connection } from '../socket';
 import type { SessionRecord } from '../session/wire';
 import type { SessionSlot } from '../wire/types';
 import Review from './Review.svelte';
+import SlotHarness from './testing/SlotHarness.svelte';
 import { anchorHash } from './write';
 
 const SLOT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
+const SLOT_B: SessionSlot = { org: 'Busytools', project: 'forge', label: 'review-slice' };
 
 /** One file with one line, which the comment box's door is drawn on. */
 const DIFF = {
@@ -468,6 +476,7 @@ async function draw(
   viewer.built = [];
   scrolled = [];
   seat.rereads = [];
+  seat.asked = [];
   seat.watched = [];
   seat.cleared = [];
   app = mount(Review, {
@@ -2471,6 +2480,129 @@ describe('the diff the review read answers', () => {
       listened.every((fn) => taken.includes(fn)),
       'the visibility listener was left on the document',
     ).toBe(true);
+  });
+
+  /** The page mounted once over two seats it can be handed between. */
+  function openTwo(): { flip: () => void } {
+    seat.rereads = [];
+    seat.asked = [];
+    seat.watched = [];
+    seat.cleared = [];
+    // `mount` hands back the component's exports, and the test drives the
+    // switch through them.
+    const column = mount(SlotHarness, {
+      target: document.body,
+      props: { connection: connection(), first: SLOT, second: SLOT_B, dictation: true },
+    }) as unknown as { flip: () => void };
+    app = column;
+    flushSync();
+    return column;
+  }
+
+  /** The record an answer carries, for the seat it answers. */
+  function answered(
+    at: SessionSlot,
+    commits: { sha: string; subject: string }[],
+    total: number,
+  ): unknown {
+    return {
+      ...record(IDLE, [], [], DIFF, commits, total, { state: 'current' }, 'main', {
+        state: 'current',
+      }),
+      slot: at,
+    };
+  }
+
+  const ONE = { sha: 'aaaaaaa', subject: 'one' };
+  const TWO = { sha: 'bbbbbbb', subject: 'two' };
+
+  it('drops a pending ask when the page is handed another seat', () => {
+    const column = openTwo();
+    push({ wire: answered(SLOT, [ONE], 1), refused: null, review: true });
+    flushSync();
+    expect(seat.rereads, 'precondition: the first answer is the baseline').toEqual([]);
+
+    vi.useFakeTimers();
+    push({ wire: answered(SLOT, [ONE, TWO], 2), refused: null, review: true });
+    flushSync();
+    expect(seat.rereads, 'precondition: the moved stamp armed the debounce').toEqual([]);
+
+    column.flip();
+    flushSync();
+    push({ wire: answered(SLOT_B, [], 0), refused: null, review: true });
+    flushSync();
+    vi.advanceTimersByTime(10_001);
+    flushSync();
+
+    expect(seat.rereads, 'a pending ask from the first seat read the second').toEqual([]);
+    expect(
+      seat.asked.filter((call) => call.slot === SLOT_B),
+      'the second seat was asked before it owed a read',
+    ).toEqual([]);
+  });
+
+  it('holds no owed ask from a seat the page no longer holds', () => {
+    const column = openTwo();
+    push({ wire: answered(SLOT, [ONE], 1), refused: null, review: true });
+    flushSync();
+
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    push({ wire: answered(SLOT, [ONE, TWO], 2), refused: null, review: true });
+    flushSync();
+    vi.advanceTimersByTime(10_001);
+    flushSync();
+    expect(seat.rereads, 'a hidden page read while nobody was looking').toEqual([]);
+
+    column.flip();
+    flushSync();
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    flushSync();
+    vi.advanceTimersByTime(10_001);
+    flushSync();
+
+    expect(seat.rereads, "the first seat's owed ask ran for the second").toEqual([]);
+    expect(
+      seat.asked.filter((call) => call.slot === SLOT_B),
+      "the return asked the second seat for the first seat's move",
+    ).toEqual([]);
+  });
+
+  it("does not let the first seat's ask throttle the second seat's first move", () => {
+    const column = openTwo();
+    push({ wire: answered(SLOT, [ONE], 1), refused: null, review: true });
+    flushSync();
+
+    vi.useFakeTimers();
+    push({ wire: answered(SLOT, [ONE, TWO], 2), refused: null, review: true });
+    flushSync();
+    vi.advanceTimersByTime(2_001);
+    flushSync();
+    expect(seat.rereads, 'precondition: the first seat asked its own read').toEqual([
+      { review: true },
+    ]);
+
+    column.flip();
+    flushSync();
+    push({ wire: answered(SLOT_B, [ONE], 1), refused: null, review: true });
+    flushSync();
+    vi.advanceTimersByTime(2_001);
+    flushSync();
+    expect(seat.rereads, "the second seat's first answer is its baseline").toEqual([
+      { review: true },
+    ]);
+
+    push({ wire: answered(SLOT_B, [ONE, TWO], 2), refused: null, review: true });
+    flushSync();
+    expect(seat.rereads, 'the debounce runs first').toEqual([{ review: true }]);
+    vi.advanceTimersByTime(2_001);
+    flushSync();
+    expect(seat.rereads, "the second seat's ask waited on the first seat's floor").toEqual([
+      { review: true },
+      { review: true },
+    ]);
+    expect(seat.asked.at(-1)?.slot, 'the ask named the second seat').toBe(SLOT_B);
   });
 });
 

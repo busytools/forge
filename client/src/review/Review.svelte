@@ -198,6 +198,15 @@
     return () => {
       stop();
       clearReview(connection, at);
+      // **The ask scheduler belongs to the seat this page was handed.** A
+      // timer armed by this seat's stamp move reads the live `slot` prop, so
+      // left running it would spend a review read on the arriving seat; the
+      // floor from this seat's own ask would throttle the next seat's first
+      // move, and the stamp baseline starts over for that seat.
+      cancelAsk();
+      lastAskAt = 0;
+      drawnStamp = null;
+      stampSeat = null;
     };
   });
 
