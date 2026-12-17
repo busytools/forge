@@ -1651,6 +1651,67 @@ describe('the connection', () => {
   });
 
   /**
+   * **A subscribe refusal is applied before the ask is reported lost.** A
+   * page's lost handler serves a latched want; if the loss is reported first
+   * the store still reads loading and the want is served into a seat the
+   * server just refused. The error frame reaches the page with the refused
+   * store already in place, and the ask_lost event follows it.
+   */
+  it('applies a subscribe refusal before reporting its ask lost', async () => {
+    const { server, conn } = await connected();
+    const seat: Subject = { session: ORCHESTRATOR };
+    const store = conn.subscribe(seat); // ask 2
+    await until(() => server.received.length === 1, 'the subscribe');
+    const order: string[] = [];
+    conn.onMessage((message) => {
+      if (message.kind === 'error') order.push(`error:${store.state().kind}`);
+    });
+    conn.onAsk((event) => {
+      if (event.state === 'lost') order.push(`lost:${store.state().kind}`);
+    });
+    server.send({
+      kind: 'error',
+      what: 'subscribe',
+      why: 'forge holds no session for that seat',
+      ask: 2,
+    });
+    await until(() => order.length === 2, 'the refusal frame and the lost event');
+    expect(order, 'the loss was reported before the refusal landed').toEqual([
+      'error:refused',
+      'lost:refused',
+    ]);
+  });
+
+  /**
+   * **A released ask is still reported lost without refusing the seat.** The
+   * released-before-answer sentence marks only its own ask lost; the store
+   * stays loading and the fresh ask's mark is untouched.
+   */
+  it('still reports a released ask lost without refusing its seat', async () => {
+    const { server, conn } = await connected();
+    const seat: Subject = { session: ORCHESTRATOR };
+    const store = conn.subscribe(seat); // ask 2
+    await until(() => server.received.length === 1, 'the subscribe');
+    conn.refresh(seat); // unsubscribe + ask 3
+    await until(() => server.received.length === 3, 'the refresh pair');
+    const asks: AskEvent[] = [];
+    conn.onAsk((event) => asks.push(event));
+    server.send({
+      kind: 'error',
+      what: 'subscribe',
+      why: RELEASED_BEFORE_ANSWER,
+      seat: ORCHESTRATOR,
+      ask: 2,
+    });
+    await until(
+      () => asks.some((event) => event.state === 'lost'),
+      'the released ask to be marked lost',
+    );
+    expect(store.state(), 'a released ask refused its seat').toEqual({ kind: 'loading' });
+    expect(asks.at(-1)).toEqual({ seat: ORCHESTRATOR, ask: 2, kind: 'subscribe', state: 'lost' });
+  });
+
+  /**
    * **A released read's sentence is bookkeeping, not the seat's refusal.** A
    * page refresh replaces the read outstanding on a seat, and the server
    * answers the superseded read with the released-before-answer sentence,

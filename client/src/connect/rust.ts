@@ -831,13 +831,15 @@ class RustConnection implements Connection {
     const ask = typeof payload.ask === 'number' ? payload.ask : null;
     // **The refused ask will get no snapshot**, so its pending mark goes -
     // by the wire ask id the shell echoed, when it named one.
-    if (ask !== null && seat !== null) {
+    const lost = (): void => {
+      if (ask === null || seat === null) return;
       this.gate.askLost(seat, ask);
       this.emitAsk({ seat, ask, kind: 'subscribe', state: 'lost' });
-    }
+    };
     const store = this.stores.byKey(payload.key);
     if (store === undefined) {
       report(`the server refused ${payload.key}, which this client no longer holds`, payload.why);
+      lost();
       return;
     }
     // A refusal is an answer: nothing is owed on that subject any more.
@@ -862,6 +864,11 @@ class RustConnection implements Connection {
       subject: refused,
       ...(ask !== null ? { ask } : {}),
     });
+    // **The loss is reported after the refusal.** The page's lost handler
+    // serves a latched want, and the error frame's own arm is what clears
+    // that want for a refused seat; reporting the loss first served the want
+    // as a fresh read into the seat the server had just refused.
+    lost();
   }
 
   /**

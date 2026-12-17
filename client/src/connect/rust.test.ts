@@ -1782,6 +1782,79 @@ describe('frames from the bridge', () => {
     connection.close();
   });
 
+  /**
+   * **A refused ask is reported lost after the refusal lands.** A seat with
+   * a review read latched behind the in-flight ask keys off the refused
+   * store in its error arm; if the ask_lost event lands first, the lost
+   * handler serves that want as a fresh read into the refused seat - one
+   * extra refused round trip per refusal. The refusal frame reaches the page
+   * first, so the want is cleared rather than served.
+   */
+  it('applies a refusal before reporting its ask lost, so a latched want is not served', async () => {
+    const connection = await opened();
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const view = watchSession(connection, slot, false);
+    const stopView = view.subscribe(() => {});
+    const events: AskEvent[] = [];
+    connection.onAsk((event) => events.push(event));
+    fire('client://ask', { seat: slot, ask: 2, kind: 'subscribe' });
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 2,
+      data: { slot, state: { scan_cwd: '/tmp' }, header: { session_id: 'occ', seq: 1 } },
+    });
+    await vi.waitFor(() => expect(connection.store(subject)?.state()).toEqual({ kind: 'ready' }));
+
+    // A refresh is in flight (ask 3), and a review read latches behind it.
+    rereadSeat(connection, slot);
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_refresh', {
+        what: subject,
+        review: false,
+        instance: SOCKET,
+      }),
+    );
+    fire('client://ask', { seat: slot, ask: 3, kind: 'subscribe' });
+    rereadSeat(connection, slot, { review: true });
+    invoke.mockClear();
+
+    // The server refuses ask 3: the store is refused before the loss is
+    // reported, so the latched want is cleared rather than served.
+    fire('client://refused', { key: subjectKey(subject), why: 'no session there', ask: 3 });
+    expect(connection.store(subject)?.state(), 'the refusal did not land').toEqual({
+      kind: 'refused',
+      why: 'no session there',
+    });
+    await Promise.resolve();
+    expect(
+      invoke.mock.calls.filter(([command]) => command === 'client_refresh'),
+      'a latched want was served into the refused seat',
+    ).toEqual([]);
+    expect(events.at(-1)).toEqual({ seat: slot, ask: 3, kind: 'subscribe', state: 'lost' });
+
+    // A released ask is still reported lost without refusing its seat.
+    const otherSlot: SessionSlot = { org: 'Busytools', project: 'forge', label: 'other' };
+    const other: Subject = { session: otherSlot };
+    const otherStore = connection.subscribe(other);
+    fire('client://ask', { seat: otherSlot, ask: 4, kind: 'subscribe' });
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject: other,
+      ask: 4,
+      data: { header: { session_id: 'other-occ', seq: 1 } },
+    });
+    await vi.waitFor(() => expect(otherStore.state()).toEqual({ kind: 'ready' }));
+    connection.refresh(other);
+    fire('client://ask', { seat: otherSlot, ask: 5, kind: 'subscribe' });
+    fire('client://ask_lost', { seat: otherSlot, ask: 4, kind: 'subscribe' });
+    expect(otherStore.state(), 'a released ask refused its seat').toEqual({ kind: 'ready' });
+    expect(events.at(-1)).toEqual({ seat: otherSlot, ask: 4, kind: 'subscribe', state: 'lost' });
+
+    stopView();
+    connection.close();
+  });
+
   describe('the parked stream resumed with anchors', () => {
     const answer = (seq: number, ask: number): void => {
       fire('client://inbound', {

@@ -1135,7 +1135,7 @@ export function connect(
     return true;
   }
 
-  function handle(message: ServerMessage): void {
+  function handle(message: ServerMessage): (() => void) | void {
     switch (message.kind) {
       // **The liveness answer, drawn by nothing.** The transport cleared its
       // deadline in `onmessage` before this ran; a page has no row for it.
@@ -1269,12 +1269,18 @@ export function connect(
             }
             return;
           }
-          if (seat !== null) {
-            gate?.askLost(seat, id);
-            emitAsk({ seat, ask: id, kind: 'subscribe', state: 'lost' });
-          }
           const refused = refuse(message.why, entry);
           if (refused !== null) message.subject = refused;
+          if (seat === null) return;
+          // **The loss is reported after the refusal reaches the page.** A
+          // page's lost handler serves a latched want, and the error frame's
+          // own arm is what clears that want for a refused seat; reporting
+          // the loss first served the want into the seat the server had just
+          // refused. The frame has reached the listeners when this runs.
+          return () => {
+            gate?.askLost(seat, id);
+            emitAsk({ seat, ask: id, kind: 'subscribe', state: 'lost' });
+          };
         } else {
           report(`the server refused a ${message.what}`, { why: message.why, seat: message.seat });
         }
@@ -1401,8 +1407,9 @@ export function connect(
     // held for all of them at once - the connection's own handling and the
     // pages' listeners alike (`session/stream`).
     const deliver = (message: ServerMessage): void => {
+      let after: (() => void) | null = null;
       try {
-        handle(message);
+        after = handle(message) ?? null;
       } catch (why) {
         // A frame that parses but is not the shape this client expects lands
         // here rather than out of the handler, where it would take the frames
@@ -1417,6 +1424,7 @@ export function connect(
           report('a message listener threw', why);
         }
       }
+      if (after !== null) after();
     };
     const opened = new StreamGate({
       ask: (slot, epoch, from, to) => sendRange(slot, epoch, from, to),
