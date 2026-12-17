@@ -4128,13 +4128,38 @@ struct BranchScanKey {
 }
 
 /// The branch layer's own state, with the identity of its ahead chain when
-/// populated: the count and newest commit sha move whenever the range the
-/// scan reads could.
+/// populated: the count, the ordered commit chain (each sha and commit time)
+/// and the aggregate stats move whenever the range the scan reads could.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum BranchLayerKey {
     Clean,
     ScanFailed,
-    Populated { commit_count: u32, newest: Option<String> },
+    Populated {
+        commit_count: u32,
+        chain: Vec<(String, u64)>,
+        stats: forge_primitives::git_diff::GitDiffStats,
+    },
+    /// The snapshot says the branch is ahead but its commit chain is empty
+    /// (the chain read failed or was cut off), so the range's exact commits
+    /// are unknown: never cached or reused.
+    Unidentified,
+}
+
+impl BranchLayerKey {
+    fn of_ahead(ahead: &forge_primitives::git_diff::GitBranchAhead) -> Self {
+        if ahead.commit_count > 0 && ahead.commits.is_empty() {
+            return Self::Unidentified;
+        }
+        Self::Populated {
+            commit_count: ahead.commit_count,
+            chain: ahead.commits.iter().map(|commit| (commit.sha.clone(), commit.time)).collect(),
+            stats: ahead.stats.clone(),
+        }
+    }
+
+    fn is_unidentified(&self) -> bool {
+        matches!(self, Self::Unidentified)
+    }
 }
 
 impl BranchScanKey {
@@ -4142,10 +4167,7 @@ impl BranchScanKey {
         let layer = match &snapshot.diff.branch_ahead {
             LayerState::Clean => BranchLayerKey::Clean,
             LayerState::ScanFailed => BranchLayerKey::ScanFailed,
-            LayerState::Populated(ahead) => BranchLayerKey::Populated {
-                commit_count: ahead.commit_count,
-                newest: ahead.commits.first().map(|commit| commit.sha.clone()),
-            },
+            LayerState::Populated(ahead) => BranchLayerKey::of_ahead(ahead),
         };
         Self {
             cwd: snapshot.cwd.clone(),
@@ -4171,31 +4193,38 @@ impl BranchScanCache {
     /// The cached branch-layer scan for `slot`, when `key` is the identity
     /// the held scan was taken under.
     fn cached(&self, slot: &SessionSlot, key: &BranchScanKey) -> Option<Arc<BranchScanEntry>> {
+        if key.layer.is_unidentified() {
+            return None;
+        }
         let entries = self.entries();
         entries.get(slot).filter(|entry| &entry.key == key).map(Arc::clone)
     }
 
     /// Keep `layer` for `slot` under `key`, replacing the seat's previous
-    /// scan and evicting another seat's entry when the cache is full.
+    /// scan and evicting another seat's entry when the cache is full. An
+    /// unidentified key is not stored.
     fn store(
         &self,
         slot: &SessionSlot,
         key: BranchScanKey,
         layer: Arc<LayerState<Vec<FileContent>>>,
     ) -> Arc<BranchScanEntry> {
+        let cacheable = !key.layer.is_unidentified();
         let entry = Arc::new(BranchScanEntry {
             key,
             layer,
             whole: std::sync::Mutex::new(WholeFileCache::default()),
         });
-        let mut entries = self.entries();
-        if !entries.contains_key(slot)
-            && entries.len() >= BRANCH_SCAN_CACHE_SLOTS
-            && let Some(evicted) = entries.keys().next().cloned()
-        {
-            entries.remove(&evicted);
+        if cacheable {
+            let mut entries = self.entries();
+            if !entries.contains_key(slot)
+                && entries.len() >= BRANCH_SCAN_CACHE_SLOTS
+                && let Some(evicted) = entries.keys().next().cloned()
+            {
+                entries.remove(&evicted);
+            }
+            entries.insert(slot.clone(), Arc::clone(&entry));
         }
-        entries.insert(slot.clone(), Arc::clone(&entry));
         entry
     }
 
@@ -10077,6 +10106,93 @@ provider = "anthropic"
             .await
             .expect("the review read encodes again");
         assert_eq!(content_scans(), 2, "a second review read scans both layers again");
+    }
+
+    /// A branch-scan key for `cwd` under `layer`, with the fixture branch and
+    /// base.
+    fn scan_key(cwd: &Path, layer: BranchLayerKey) -> BranchScanKey {
+        BranchScanKey {
+            cwd: cwd.to_path_buf(),
+            branch: forge_primitives::git::GitBranch::Named("worktree-pr".to_owned()),
+            base_ref: None,
+            default_branch: Some("main".to_owned()),
+            layer,
+        }
+    }
+
+    /// A populated layer key over `chain` with `files` changed files.
+    fn populated_layer(count: u32, chain: &[(&str, u64)], files: usize) -> BranchLayerKey {
+        BranchLayerKey::Populated {
+            commit_count: count,
+            chain: chain.iter().map(|(sha, time)| ((*sha).to_owned(), *time)).collect(),
+            stats: forge_primitives::git_diff::GitDiffStats {
+                total_files: files,
+                ..forge_primitives::git_diff::GitDiffStats::default()
+            },
+        }
+    }
+
+    /// **The branch-scan identity covers the whole ahead chain, not only its
+    /// newest commit.** A count-preserving rewrite whose chain differs behind
+    /// the same tip, or whose tip differs, must not reuse the old scan; a
+    /// changed stats block invalidates too.
+    #[test]
+    fn a_branch_scan_key_covers_the_whole_commit_chain() {
+        let cache = BranchScanCache::new();
+        let slot = fixture_seat();
+        let cwd = Path::new("/tmp/scan-key-repo");
+        let layer: Arc<LayerState<Vec<FileContent>>> = Arc::new(LayerState::Clean);
+        let original = scan_key(cwd, populated_layer(2, &[("tip", 20), ("older", 10)], 1));
+        cache.store(&slot, original.clone(), Arc::clone(&layer));
+        assert!(cache.cached(&slot, &original).is_some(), "the identical identity hits");
+
+        let rewritten = scan_key(cwd, populated_layer(2, &[("tip", 20), ("other", 10)], 1));
+        assert!(
+            cache.cached(&slot, &rewritten).is_none(),
+            "the same count and tip with a different chain behind it misses",
+        );
+        let moved = scan_key(cwd, populated_layer(2, &[("newer", 21), ("older", 10)], 1));
+        assert!(cache.cached(&slot, &moved).is_none(), "a different tip misses");
+        let restatted = scan_key(cwd, populated_layer(2, &[("tip", 20), ("older", 10)], 2));
+        assert!(cache.cached(&slot, &restatted).is_none(), "changed stats miss");
+    }
+
+    /// **An ahead count above zero with an empty commit chain is
+    /// unidentified**: the range's commits are unknown, so the key is never
+    /// stored and never served from the cache.
+    #[test]
+    fn an_unidentified_branch_layer_is_never_cached_or_reused() {
+        let ahead = forge_primitives::git_diff::GitBranchAhead {
+            commit_count: 3,
+            stats: forge_primitives::git_diff::GitDiffStats::default(),
+            commits: Vec::new(),
+        };
+        assert!(
+            matches!(BranchLayerKey::of_ahead(&ahead), BranchLayerKey::Unidentified),
+            "a positive count with no commits is unidentified",
+        );
+        let empty = forge_primitives::git_diff::GitBranchAhead {
+            commit_count: 0,
+            stats: forge_primitives::git_diff::GitDiffStats::default(),
+            commits: Vec::new(),
+        };
+        assert!(
+            matches!(
+                BranchLayerKey::of_ahead(&empty),
+                BranchLayerKey::Populated { commit_count: 0, .. }
+            ),
+            "a clean ahead range stays populated",
+        );
+
+        let cache = BranchScanCache::new();
+        let slot = fixture_seat();
+        let key = scan_key(Path::new("/tmp/scan-key-repo"), BranchLayerKey::Unidentified);
+        let layer: Arc<LayerState<Vec<FileContent>>> = Arc::new(LayerState::Populated(Vec::new()));
+        let _ = cache.store(&slot, key.clone(), layer);
+        assert!(
+            cache.cached(&slot, &key).is_none(),
+            "an unidentified branch identity is never served from the cache",
+        );
     }
 
     /// The review read carries the changed files' hunks, bounded and flagged:
