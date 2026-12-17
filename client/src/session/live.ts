@@ -960,9 +960,11 @@ function createSeat(
   };
 
   /**
-   * The next arrival order for a take frame, moment or patch held while the
-   * record is stale or unanchored, so `publish` replays all three kinds
-   * (takes, moments and patches) in the order they arrived.
+   * The next arrival order for a take frame, moment or patch held for the
+   * fresh record: takes and moments are held while the record is stale or
+   * the seat is unanchored, patches only while the seat is unanchored (a
+   * patch on a stale-only seat is dropped), and `publish` replays every held
+   * kind (takes, moments and patches) in the order they arrived.
    */
   let holdOrder = 0;
 
@@ -1309,16 +1311,18 @@ function createSeat(
       seat.wireStale = false;
       replayHeld = false;
       if (stale) {
-        // **The takes, moments and patches held while the record was stale
-        // or unanchored replay onto the fresh record in arrival order across
-        // all three kinds.** Each buffered frame carries one per-seat order,
-        // so a page-only moment that arrived between two take frames replays
-        // between them, while a repeated `dictate_level` still holds only the
-        // newest frame of its take (tagged with that newest frame's arrival
-        // order). **Only entries tagged with the fresh record's occupant
-        // replay**: a moment, take or patch buffered for another epoch (or a
-        // reset run) is not this record's to draw, so it is dropped with the
-        // rest.
+        // **The held takes and moments, and the patches held while the seat
+        // was unanchored, replay onto the fresh record in arrival order
+        // across all three kinds.** (Takes and moments are held while the
+        // record is stale or the seat is unanchored; a patch is held only
+        // while the seat is unanchored and is dropped on a stale-only seat.)
+        // Each buffered frame carries one per-seat order, so a page-only
+        // moment that arrived between two take frames replays between them,
+        // while a repeated `dictate_level` still holds only the newest frame
+        // of its take (tagged with that newest frame's arrival order). **Only
+        // entries tagged with the fresh record's occupant replay**: a moment,
+        // take or patch buffered for another epoch (or a reset run) is not
+        // this record's to draw, so it is dropped with the rest.
         const epoch = record.header.session_id;
         type ReplayEntry =
           | { order: number; kind: 'take'; update: SessionUpdate }

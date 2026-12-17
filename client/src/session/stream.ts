@@ -35,9 +35,12 @@
  * adopted; a `seat_range` refusal is active only when its ask id is in
  * `rangeAsks` at the current generation. Run resets bump the generation and
  * follow the shared event list: a numbered `connected`/`session_replaced`
- * seal, a `seat_anchors` entry, a `handoff` snapshot, a fresh `replacement` or
- * `catch_up` snapshot, an adopted answer that changes the occupant, an
- * adopted answer that restarts the run, and an active `seat_range` refusal.
+ * seal on an anchored or refused seat (a never-anchored or released seat's
+ * seal passes through as fleet news without anchoring or bumping the
+ * generation), a `seat_anchors` entry, a `handoff` snapshot, a fresh
+ * `replacement` or `catch_up` snapshot, an adopted answer that changes the
+ * occupant, an adopted answer that restarts the run, and an active
+ * `seat_range` refusal.
  */
 
 import { slotOf, subjectKey, type ServerMessage, type SessionUpdate } from '../protocol';
@@ -144,7 +147,9 @@ interface StreamState {
    */
   marks: Mark[];
   /**
-   * Bumped by every run reset - a numbered seal, a seat anchor, a handoff or
+   * Bumped by every run reset - a numbered seal on an anchored or refused
+   * seat (a never-anchored or released seat's seal passes through as fleet
+   * news without anchoring or bumping this), a seat anchor, a handoff or
    * fresh replacement/catch-up snapshot, an occupant change, a restarting
    * answer, and an active `seat_range` refusal. **A mark from before one
    * cannot judge an answer to it**: the answer is counting a run that no

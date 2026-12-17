@@ -228,11 +228,14 @@ pub enum ClientEvent {
 /// epoch that is still waiting in the channel is superseded and never
 /// delivered to the fresh page.
 ///
-/// **The parked ring's hand-over is exempt (`epoch: None`).** Frames the park
-/// kept back are not rebuildable, and the ring outlives the connection it was
-/// kept across: a second connect that advances the fence before the pump
-/// drains the queue must not drop them, so they carry no epoch and are
-/// delivered whatever the live fence is when the pump reads them.
+/// **The parked ring's hand-over is exempt (`epoch: None`).** The ring
+/// outlives the connection it was kept across, and its frames cannot all be
+/// rebuilt from a record: it holds page-only frames no record rebuilds
+/// (`releasing`, notices, errors, unknown variants) alongside frames the
+/// record folds yet the page still receives (a seat's patch, non-chat numbered
+/// updates). A second connect that advances the fence before the pump drains
+/// the queue must not drop them, so they carry no epoch and are delivered
+/// whatever the live fence is when the pump reads them.
 #[derive(Debug)]
 pub struct Emitted {
     /// The connection epoch the event was emitted under, or `None` for a
@@ -375,9 +378,11 @@ enum ViewerLower {
     /// Lower unless a newer attach already installed its viewer, pinned to
     /// the attach token the refusal started under.
     IfToken(u64),
-    /// Lower only when the failure names the viewed tab and no newer attach
-    /// already owns the viewer, pinned to the attach token read under the
-    /// guard.
+    /// Lower unless a newer attach already owns the viewer or the failure
+    /// names a different known pair, pinned to the attach token read under
+    /// the guard. A failure naming no identity, or arriving before a pair
+    /// was named, is not filtered; only a failure naming a different known
+    /// pair is.
     For { id: Option<u16>, tab: Option<u16>, token: u64 },
 }
 
@@ -540,7 +545,10 @@ struct State {
     attach_expect_tab: Option<u16>,
     /// The `(profile id, tab)` the current attach's `browser_view` push
     /// named. Relayed frames and later pushes must match it; cleared when an
-    /// attach starts or a lower or failure ends it.
+    /// attach starts (`claim_attach`), on a lower or attach refusal
+    /// (`browser_detach`, `drop_attach`, `reattach_failed`) and on connect.
+    /// The `error` (`what: browser_view`) and `browser_surface_failed`
+    /// message arms lower the viewer without clearing this or `attach`.
     viewer_pair: Option<(u16, u16)>,
     /// The profile the viewed page belongs to, from the last `browser_view`:
     /// **the perf marks name it**, so two profiles' tab 2s are not one page
@@ -830,9 +838,12 @@ impl Bridge {
 
     /// Hand one parked frame to the page, **outside the connection fence**.
     ///
-    /// The ring outlives the connection it was held across and its frames are
-    /// not rebuildable: a connect that advances the fence before the pump
-    /// drains the queued hand-over must not drop them, so they carry no epoch
+    /// The ring outlives the connection it was held across and its frames
+    /// cannot all be rebuilt from a record - page-only frames (`releasing`,
+    /// notices, errors, unknown variants) sit beside frames the record folds
+    /// yet the page still receives (a seat's patch, non-chat numbered
+    /// updates): a connect that advances the fence before the pump drains the
+    /// queued hand-over must not drop them, so they carry no epoch
     /// (`Emitted::epoch: None`).
     fn emit_parked(&self, message: Value) {
         let event = ClientEvent::Inbound(message);
@@ -10881,8 +10892,9 @@ mod tests {
 
     /// **A parked ring frame survives a double connect.** The ring's hand-over
     /// is emitted unfenced, so a second connect that moves the epoch fence
-    /// before the pump drains the queue cannot drop the non-rebuildable parked
-    /// frames, while the first connection's own live events still drop.
+    /// before the pump drains the queue cannot drop the parked frames
+    /// (page-only frames and patches among them), while the first connection's
+    /// own live events still drop.
     #[tokio::test]
     async fn a_double_connect_does_not_drop_the_parked_ring_handover() {
         let (bridge, mut rx) = bridge();

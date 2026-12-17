@@ -113,8 +113,10 @@ impl State {
         true
     }
 
-    /// Clear only when this failure names the viewed tab and no newer attach
-    /// owns the viewer: another tab's failure never lowers the page now up.
+    /// Clear only when no newer attach owns the viewer and the failure does
+    /// not name a different known pair: another tab's failure never lowers
+    /// the page now up, while a failure naming no identity, or arriving
+    /// before a pair was named, is not filtered.
     fn clear_for_failure(&mut self, id: Option<u16>, tab: Option<u16>, token: u64) -> bool {
         if newer_than(self.token, token) {
             return false;
@@ -311,8 +313,9 @@ impl Viewer {
     }
 
     /// A lower pinned to a failure's identity and attach generation: lower
-    /// only when the failure names the viewed tab and no newer attach owns
-    /// the viewer.
+    /// only when no newer attach owns the viewer and the failure does not
+    /// name a different known pair; a failure naming no identity, or
+    /// arriving before a pair was named, is not filtered.
     pub fn lost_for(&self, id: Option<u16>, tab: Option<u16>, token: u64) {
         let _surface = self.surface.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let cleared = {

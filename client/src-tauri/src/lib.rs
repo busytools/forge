@@ -100,7 +100,8 @@ mod commands {
     /// One queued event's fate at the pump: dropped when a newer connection
     /// has moved the fence since the event was emitted, delivered otherwise.
     /// **A parked ring hand-over carries no epoch and is always delivered**:
-    /// the ring outlives the connection and its frames are not rebuildable.
+    /// the ring outlives the connection and its frames cannot all be rebuilt
+    /// from a record - page-only frames and patches among them.
     pub(crate) fn deliverable(tagged: Emitted, fence: &AtomicU64) -> Option<ClientEvent> {
         match tagged.epoch {
             None => Some(tagged.event),
