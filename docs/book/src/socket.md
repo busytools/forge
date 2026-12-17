@@ -1143,8 +1143,8 @@ answers file-gone. Nothing is parsed out of prose on either side.
   landing frame reaches only the connection that dictated, so the patch is
   how every other reader hears them), for the composer; a review turn's
   tally and a review write for the review rows; the branch layer and the
-  working tree moving for the tree placements and excerpts those review rows
-  carry; another NON-THREAD session's connect and first turn in the same
+  working tree moving for the review rows' placements and excerpts (branch
+  and tree); another NON-THREAD session's connect and first turn in the same
   tree, and the boot catalog landing, for an ORCHESTRATOR seat's `/resume`
   list (a thread's is its own directory, which only its own occupant
   changes) - so each of those moves reaches the page as this patch rather
