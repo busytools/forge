@@ -618,12 +618,15 @@ class RustConnection implements Connection {
    *
    * **The notice is a boundary in the shell's ask events.** The shell emits
    * it on every socket status move, on `client_connect`, and on each greeting
-   * it receives. The marks the shell reported before the notice belong to the
-   * socket that is going away; those reported after it belong to the socket
-   * arriving. While the page is not open the gate's marks are dropped here,
-   * synchronously, before the state read is awaited; the state read then
-   * confirms which notices were real socket changes and drops the earlier
-   * marks for the rest.
+   * it receives. The gate's marks the shell reported before the notice belong
+   * to the socket that is going away; those reported after it belong to the
+   * socket arriving. While the page is not open the gate's marks and
+   * range-ask entries are dropped here, synchronously, before the state read
+   * is awaited; the state read then confirms which notices were real socket
+   * changes and drops the earlier marks for the rest. **Only the gate's own
+   * marks are cleared here**: the seat store clears its own marks and
+   * range-ask entries on the non-open status move (`session/live.ts`), and an
+   * ask event leaked in while connecting is not cleared from that store here.
    */
   private connectionNotice(): void {
     this.connectionEpoch += 1;
@@ -819,10 +822,10 @@ class RustConnection implements Connection {
     // taken with no socket is the shell's to carry (`Bridge::connect` asks for
     // it), so nothing is re-asked from this side.
     if (next === 'open') {
-      // Marks the shell reported before the open notice were dropped at the
+      // The gate's marks from before the open notice were dropped at the
       // notice (connectionNotice while the page was not open, stateMoved for
-      // the earlier epochs); an ask reported after the notice keeps its mark
-      // through this move.
+      // the earlier epochs), so an ask reported after the notice keeps its
+      // mark through this move.
       this.bounds.rearmLoading();
       // Before the listeners, as the web's `onopen` does: a surface that
       // draws on `open` reads the stamp.
