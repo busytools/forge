@@ -6058,6 +6058,49 @@ describe('the remembered row heights and the composer reserve', () => {
     expect(element.offset, 'and the reader is there').toBe(FOOT);
   });
 
+  it('keeps the remembered heights through a column remount', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    const first = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    app = first;
+    flushSync();
+    server.page([spoken('a1'), spoken('a2'), spoken('a3')], ORCHESTRATOR);
+    await settle();
+    // Two rows measure at distinct heights; the third stays unmeasured.
+    resized(140, (node) => node.getAttribute('data-t') !== 'a1');
+    resized(260, (node) => node.getAttribute('data-t') !== 'a2');
+    await settle();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const sizes = conversationsFor(server.connection).turnSizes.get(key);
+    expect(sizes?.sizeOf('a1'), 'precondition: the turn measured before the leave').toBe(140);
+
+    // Leaving the route unmounts the column and returning mounts a fresh one
+    // against the kept conversation.
+    await unmount(first);
+    app = null;
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
+    await settle();
+
+    expect(caches.length, 'the returning mount seeded its list').toBeGreaterThanOrEqual(1);
+    expect(caches[0], 'the remembered heights survive the remount').toEqual([140, 260, -1]);
+    expect(
+      conversationsFor(server.connection).turnSizes.get(key)?.sizeOf('a1'),
+      'the turn sizes survive the remount as well',
+    ).toBe(140);
+  });
+
   it('keeps a parked reader on their place through a switch and back', async () => {
     const server = stub();
     clear();

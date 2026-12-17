@@ -962,9 +962,17 @@
   /** The resting composer height per seat, which the scroller reserves. */
   const reserve = $derived(composerRest.of(seat));
   // The measured heights belong to the turns this conversation holds.
-  $effect(() => rowSizes.prune(held.turns.map((turn) => turn.key)));
+  // **Not before the arriving seat's conversation is handed over.** On a
+  // mount or remount the first effect flush runs while `held` is still
+  // `NOTHING`; pruning against that empty record would forget the seat's
+  // measurements before the kept conversation lands and defeat the cache seed.
+  $effect(() => {
+    if (held === NOTHING || !held.loaded) return;
+    rowSizes.prune(held.turns.map((turn) => turn.key));
+  });
   // The measured item heights belong to the rows this conversation holds.
   $effect(() => {
+    if (held === NOTHING || !held.loaded) return;
     const kept = new Set(rows.map((row) => row.key));
     for (const key of [...rowHeights.keys()]) if (!kept.has(key)) rowHeights.delete(key);
   });
