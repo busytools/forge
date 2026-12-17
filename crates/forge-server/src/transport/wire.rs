@@ -4102,10 +4102,26 @@ const BRANCH_SCAN_CACHE_SLOTS: usize = 16;
 /// whole-file reads it already took for the same `(revision, path)` and the
 /// merge-base it resolved. A moved identity
 /// (a branch switch, a new commit, a changed base or default branch, or a
-/// changed layer state) replaces it. A review read never reads or writes this
-/// cache: it scans both layers fresh every time.
+/// changed layer state) replaces it. **Bounded by recency**: when the cache
+/// is full a store evicts the least-recently-used seat, and a cache hit
+/// refreshes a seat's recency so a hot seat outlives an idle one. A review
+/// read never reads or writes this cache: it scans both layers fresh every
+/// time.
 pub struct BranchScanCache {
-    entries: std::sync::Mutex<HashMap<SessionSlot, Arc<BranchScanEntry>>>,
+    inner: std::sync::Mutex<BranchScanInner>,
+}
+
+/// The cache's map and its recency clock: a monotonically increasing tick
+/// stamped on each store and refreshed on each hit.
+struct BranchScanInner {
+    entries: HashMap<SessionSlot, CachedBranchScan>,
+    tick: u64,
+}
+
+/// One stored scan and the tick it was last stored or hit at.
+struct CachedBranchScan {
+    entry: Arc<BranchScanEntry>,
+    last_used: u64,
 }
 
 /// One seat's cached branch-layer scan under the identity it was taken for,
@@ -4187,7 +4203,7 @@ impl Default for BranchScanCache {
 
 impl BranchScanCache {
     pub fn new() -> Self {
-        Self { entries: std::sync::Mutex::new(HashMap::new()) }
+        Self { inner: std::sync::Mutex::new(BranchScanInner { entries: HashMap::new(), tick: 0 }) }
     }
 
     /// The cached branch-layer scan for `slot`, when `key` is the identity
@@ -4196,13 +4212,22 @@ impl BranchScanCache {
         if key.layer.is_unidentified() {
             return None;
         }
-        let entries = self.entries();
-        entries.get(slot).filter(|entry| &entry.key == key).map(Arc::clone)
+        let mut inner = self.inner();
+        if !inner.entries.get(slot).is_some_and(|held| &held.entry.key == key) {
+            return None;
+        }
+        let tick = inner.tick.saturating_add(1);
+        inner.tick = tick;
+        let Some(held) = inner.entries.get_mut(slot) else {
+            return None;
+        };
+        held.last_used = tick;
+        Some(Arc::clone(&held.entry))
     }
 
     /// Keep `layer` for `slot` under `key`, replacing the seat's previous
-    /// scan and evicting another seat's entry when the cache is full. An
-    /// unidentified key is not stored.
+    /// scan and evicting the least-recently-used seat's entry when the cache
+    /// is full. An unidentified key is not stored.
     fn store(
         &self,
         slot: &SessionSlot,
@@ -4216,22 +4241,31 @@ impl BranchScanCache {
             whole: std::sync::Mutex::new(WholeFileCache::default()),
         });
         if cacheable {
-            let mut entries = self.entries();
-            if !entries.contains_key(slot)
-                && entries.len() >= BRANCH_SCAN_CACHE_SLOTS
-                && let Some(evicted) = entries.keys().next().cloned()
-            {
-                entries.remove(&evicted);
+            let mut inner = self.inner();
+            let tick = inner.tick.saturating_add(1);
+            inner.tick = tick;
+            if !inner.entries.contains_key(slot) && inner.entries.len() >= BRANCH_SCAN_CACHE_SLOTS {
+                let evicted = inner
+                    .entries
+                    .iter()
+                    .min_by_key(|(_, held)| held.last_used)
+                    .map(|(held_slot, _)| held_slot.clone());
+                if let Some(evicted) = evicted {
+                    inner.entries.remove(&evicted);
+                }
             }
-            entries.insert(slot.clone(), Arc::clone(&entry));
+            inner.entries.insert(
+                slot.clone(),
+                CachedBranchScan { entry: Arc::clone(&entry), last_used: tick },
+            );
         }
         entry
     }
 
     /// A panicking task must not take the cache with it: the map holds no
     /// invariant a panic can break.
-    fn entries(&self) -> std::sync::MutexGuard<'_, HashMap<SessionSlot, Arc<BranchScanEntry>>> {
-        self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn inner(&self) -> std::sync::MutexGuard<'_, BranchScanInner> {
+        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -10192,6 +10226,49 @@ provider = "anthropic"
         assert!(
             cache.cached(&slot, &key).is_none(),
             "an unidentified branch identity is never served from the cache",
+        );
+    }
+
+    /// **Eviction drops the least-recently-used seat's scan, not an arbitrary
+    /// one.** Filling past the slot bound evicts the oldest entry; a seat
+    /// touched by a cache hit survives ahead of an untouched one.
+    #[test]
+    fn the_branch_scan_cache_evicts_the_least_recently_used_seat() {
+        let cache = BranchScanCache::new();
+        let cwd = Path::new("/tmp/scan-key-repo");
+        let layer: Arc<LayerState<Vec<FileContent>>> = Arc::new(LayerState::Clean);
+        let key = scan_key(cwd, populated_layer(1, &[("tip", 10)], 1));
+        let slots: Vec<SessionSlot> = (0..=BRANCH_SCAN_CACHE_SLOTS)
+            .map(|n| SessionSlot::thread("TestOrg", "proj", format!("seat-{n}")))
+            .collect();
+        for slot in &slots[..BRANCH_SCAN_CACHE_SLOTS] {
+            cache.store(slot, key.clone(), Arc::clone(&layer));
+        }
+        assert_eq!(
+            cache.inner().entries.len(),
+            BRANCH_SCAN_CACHE_SLOTS,
+            "the cache fills to its slot bound",
+        );
+
+        assert!(cache.cached(&slots[0], &key).is_some(), "the oldest seat is still held");
+        cache.store(&slots[BRANCH_SCAN_CACHE_SLOTS], key.clone(), Arc::clone(&layer));
+
+        assert_eq!(
+            cache.inner().entries.len(),
+            BRANCH_SCAN_CACHE_SLOTS,
+            "the bound holds after eviction",
+        );
+        assert!(
+            cache.cached(&slots[1], &key).is_none(),
+            "the least-recently-used seat was evicted",
+        );
+        assert!(
+            cache.cached(&slots[0], &key).is_some(),
+            "the seat touched by a hit survived the eviction",
+        );
+        assert!(
+            cache.cached(&slots[BRANCH_SCAN_CACHE_SLOTS], &key).is_some(),
+            "the seat just stored is held",
         );
     }
 
