@@ -19,7 +19,7 @@ vi.mock('virtua/svelte', async () => {
 vi.mock('@tauri-apps/plugin-clipboard-manager', () => ({ writeText: vi.fn() }));
 
 const { default: Harness } = await import('./Harness.svelte');
-const { record, take, wire } = await import('./testing');
+const { permissionAsk, record, take, wire } = await import('./testing');
 
 describe('the resting composer height store', () => {
   it('keeps a height per seat and falls back to the last measured', () => {
@@ -76,6 +76,10 @@ describe('the resting composer height', () => {
 
   it('sums the two resting rows and the surface chrome', () => {
     expect(restingHeight(34, 44)).toBe(34 + 44 + REST_CHROME);
+  });
+
+  it('pins the surface chrome to the borders plus the foot padding', () => {
+    expect(REST_CHROME, 'two 1.5px borders plus the 2px foot padding').toBe(5);
   });
 });
 
@@ -440,5 +444,207 @@ describe('the composer measurement', () => {
       watchersFor(ac).every((watcher) => !watcher.active),
       'the closed popover observer is disconnected',
     ).toBe(true);
+  });
+
+  it('keeps a notice and paste chips out of the resting reserve', async () => {
+    const slot: SessionSlot = { org: 'Busytools', project: 'forge', label: 'rest-transient' };
+    const key = subjectKey({ session: slot });
+    app = mount(Harness, {
+      target: document.body,
+      props: { wire: wire(), initial: { slot }, dictation: false },
+    }) as Record<string, unknown>;
+    flushSync();
+    const harness = app as unknown as { page: { record: unknown } };
+    const comp = document.querySelector('.comp');
+    const live = document.querySelector('.live-measure');
+    const line = document.querySelector('.surf .slot > .line');
+    if (comp === null || live === null || line === null) {
+      throw new Error('the composer drew no resting rows');
+    }
+    const liveHeight = 34;
+    const lineHeight = 46;
+    heightOf(live, () => liveHeight);
+    heightOf(line, () => lineHeight);
+    rectOf(comp, 500, 632);
+    fire(live);
+    fire(line);
+    fire(comp);
+    flushSync();
+    expect(composerRest.of(key), 'precondition: the resting rows measured').toBe(
+      34 + 46 + REST_CHROME,
+    );
+
+    // A line notice draws its row above the box; the row is transient chrome
+    // and neither it nor the taller box it makes moves the resting reserve.
+    harness.page.record = record({
+      slot,
+      composer: {
+        take: null,
+        notice: { kind: 'line', tone: 'q', text: 'nothing above -50 dBFS in 4s' },
+        machine: null,
+      },
+    });
+    flushSync();
+    expect(
+      document.querySelector('.notice.q'),
+      'precondition: the notice row is drawn',
+    ).not.toBeNull();
+    rectOf(comp, 500, 700);
+    fire(live);
+    fire(line);
+    fire(comp);
+    flushSync();
+    expect(composerRest.of(key), 'a notice row is transient chrome, not a reserve').toBe(
+      34 + 46 + REST_CHROME,
+    );
+    expect(composerRest.liveOf(key), 'while the live box grew with the notice').toBe(202);
+
+    // A landed notice record that draws no row leaves the reserve alone too.
+    harness.page.record = record({
+      slot,
+      composer: {
+        take: null,
+        notice: {
+          kind: 'landed',
+          text: 'push it once CI is green',
+          truncated: false,
+          generation: 1,
+        },
+        machine: null,
+      },
+    });
+    flushSync();
+    expect(document.querySelector('.notice'), 'a landed notice draws no row here').toBeNull();
+    fire(live);
+    fire(line);
+    flushSync();
+    expect(composerRest.of(key), 'a landed notice leaves the resting reserve unchanged').toBe(
+      34 + 46 + REST_CHROME,
+    );
+
+    // Pasted image chips draw above the box and are transient chrome too.
+    harness.page.record = record({ slot });
+    flushSync();
+    const field = document.querySelector('textarea');
+    if (!(field instanceof HTMLTextAreaElement)) throw new Error('the composer drew no field');
+    const file = {
+      name: 'shot.png',
+      type: 'image/png',
+      size: 2,
+      arrayBuffer: () => Promise.resolve(new Uint8Array([104, 105]).buffer.slice(0)),
+    };
+    const event = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', {
+      value: { items: [{ kind: 'file', type: file.type, getAsFile: () => file }] },
+    });
+    field.dispatchEvent(event);
+    flushSync();
+    await Promise.resolve();
+    await Promise.resolve();
+    flushSync();
+    expect(
+      document.querySelectorAll('.comp .paste'),
+      'precondition: the paste chip is drawn',
+    ).toHaveLength(1);
+    rectOf(comp, 500, 720);
+    fire(live);
+    fire(line);
+    fire(comp);
+    flushSync();
+    expect(composerRest.of(key), 'paste chips are transient chrome, not a reserve').toBe(
+      34 + 46 + REST_CHROME,
+    );
+    expect(composerRest.liveOf(key), 'while the live box grew with the chip row').toBe(222);
+  });
+
+  it('keeps a dock ask out of the resting reserve', () => {
+    const slot: SessionSlot = { org: 'Busytools', project: 'forge', label: 'rest-dock' };
+    const key = subjectKey({ session: slot });
+    app = mount(Harness, {
+      target: document.body,
+      props: { wire: wire(), initial: { slot }, dictation: false },
+    }) as Record<string, unknown>;
+    flushSync();
+    const harness = app as unknown as { page: { record: unknown } };
+    const comp = document.querySelector('.comp');
+    const live = document.querySelector('.live-measure');
+    const line = document.querySelector('.surf .slot > .line');
+    if (comp === null || live === null || line === null) {
+      throw new Error('the composer drew no resting rows');
+    }
+    let liveHeight = 34;
+    const lineHeight = 46;
+    heightOf(live, () => liveHeight);
+    heightOf(line, () => lineHeight);
+    rectOf(comp, 500, 632);
+    fire(live);
+    fire(line);
+    flushSync();
+    expect(composerRest.of(key), 'precondition: the resting rows measured').toBe(
+      34 + 46 + REST_CHROME,
+    );
+
+    // A dock ask takes the body slot, so the field row leaves; its lane is
+    // transient chrome and the reserve stays where the resting rows put it.
+    harness.page.record = record({ slot, pending_asks: [permissionAsk()] });
+    flushSync();
+    expect(document.querySelector('.dock'), 'precondition: the dock drew').not.toBeNull();
+    expect(
+      document.querySelector('.surf .slot > .line'),
+      'precondition: the field row left',
+    ).toBeNull();
+    liveHeight = 50;
+    rectOf(comp, 500, 760);
+    fire(live);
+    fire(comp);
+    flushSync();
+    expect(composerRest.of(key), 'a dock ask does not move the resting reserve').toBe(
+      34 + 46 + REST_CHROME,
+    );
+    expect(composerRest.liveOf(key), 'while the live box grew with the dock lane').toBe(262);
+  });
+
+  it('opens a cold seat straight onto a dock ask at zero until its field row mounts', () => {
+    composerRest.reset();
+    const slot: SessionSlot = { org: 'Busytools', project: 'forge', label: 'rest-cold-dock' };
+    const key = subjectKey({ session: slot });
+    app = mount(Harness, {
+      target: document.body,
+      props: {
+        wire: wire(),
+        initial: { slot, record: record({ slot, pending_asks: [permissionAsk()] }) },
+        dictation: false,
+      },
+    }) as Record<string, unknown>;
+    flushSync();
+    const harness = app as unknown as { page: { record: unknown } };
+    expect(
+      document.querySelector('.dock'),
+      'precondition: the cold seat opened on a dock ask',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.surf .slot > .line'),
+      'precondition: the dock took the field row',
+    ).toBeNull();
+    expect(composerRest.of(key), 'nothing is invented for a seat with no measured row').toBe(0);
+    expect(composerRest.liveOf(key), 'and no live box is invented either').toBe(0);
+
+    // The ask clears, the field row mounts, and the seat lands at its sum.
+    const live = document.querySelector('.live-measure');
+    if (live === null) throw new Error('the composer drew no live row wrapper');
+    const liveHeight = 34;
+    const lineHeight = 46;
+    heightOf(live, () => liveHeight);
+    harness.page.record = record({ slot });
+    flushSync();
+    const line = document.querySelector('.surf .slot > .line');
+    if (line === null) throw new Error('the field row did not mount');
+    heightOf(line, () => lineHeight);
+    fire(live);
+    fire(line);
+    flushSync();
+    expect(composerRest.of(key), 'the field row measured once it mounted').toBe(
+      34 + 46 + REST_CHROME,
+    );
   });
 });

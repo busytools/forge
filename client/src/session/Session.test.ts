@@ -835,6 +835,10 @@ describe('the app grid', () => {
     expect(Number.isFinite(stack), 'the composer declares a z-index').toBe(true);
     expect(Number.isFinite(circle), 'the follow button declares a z-index').toBe(true);
     expect(stack, 'composer chrome paints over the follow button').toBeGreaterThan(circle);
+    expect(
+      body('.conv-body'),
+      'the conversation box is the containing block for the pile and the follow circle',
+    ).toContain('position: relative');
   });
 
   /**
