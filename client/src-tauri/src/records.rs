@@ -161,7 +161,12 @@ impl Records {
     /// no folds since the ask is a server restart. A record this side does
     /// not hold yet, a normal advance and a non-seat subject never change
     /// the run.
-    pub fn adopt_snapshot(&mut self, subject: &Value, data: Value, fresh: bool) -> (bool, bool) {
+    pub fn adopt_snapshot(
+        &mut self,
+        subject: &Value,
+        mut data: Value,
+        fresh: bool,
+    ) -> (bool, bool) {
         let key = subject_key(subject);
         if key.is_empty() || (subject.get("session").is_none() && key != "home") {
             return (false, false);
@@ -177,11 +182,11 @@ impl Records {
             );
             if same_epoch
                 && let Some(Held::Ready(record)) = self.subjects.get_mut(&key)
-                && let (Some(record), Some(answer)) = (record.as_object_mut(), data.as_object())
+                && let (Some(record), Some(answer)) = (record.as_object_mut(), data.as_object_mut())
             {
                 for field in READ_ONLY_SLICES {
-                    if let Some(value) = answer.get(field) {
-                        record.insert(field.to_owned(), value.clone());
+                    if let Some(value) = answer.remove(field) {
+                        record.insert(field.to_owned(), value);
                     }
                 }
             }
