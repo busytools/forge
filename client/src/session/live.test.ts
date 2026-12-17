@@ -10138,6 +10138,58 @@ describe('the seat sequence', () => {
     expect(connection.ranges, 'the fresh catch_up opened a phantom ask').toEqual([]);
     page.stop();
   });
+
+  /**
+   * **A provenance `page` answer still takes the tracked-ask mark path.** The
+   * desktop shell stamps every forwarded seat answer with provenance; `page`
+   * names the answer to a page ask and carries its wire ask id, so the mark is
+   * consumed and the answer adopted on its generation, while a pre-reset page
+   * answer is still dropped rather than early-returned as a shell answer.
+   */
+  it('a provenance page answer takes the tracked-ask mark path', () => {
+    const connection = drivable(false, false, true);
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'start' } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    rereadSeat(connection, ORCHESTRATOR);
+    const ask = connection.asks.filter((entry) => entry.kind === 'subscribe').at(-1)?.ask;
+    expect(ask, 'precondition: the page read ask went out').toBeDefined();
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'page-answer' } },
+        { epoch: 'occ', seq: 2 },
+        { ask: ask ?? 0, provenance: { kind: 'page' } },
+      ),
+    );
+    paint();
+    expect(
+      page.read().wire?.work.branch,
+      'a provenance page answer did not take the mark path',
+    ).toBe('page-answer');
+
+    // A page answer to a pre-reset ask is dropped by its mark, not adopted.
+    connection.emitAsk({ seat: ORCHESTRATOR, ask: 77, kind: 'subscribe', state: 'sent' });
+    page.land(frameOf(occupant('occ'), 5));
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'pre-reset' } },
+        { epoch: 'occ', seq: 9 },
+        { ask: 77, provenance: { kind: 'page' } },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'a pre-reset page answer bypassed its mark').toBe(
+      'page-answer',
+    );
+    page.stop();
+  });
 });
 
 describe('the review read', () => {
