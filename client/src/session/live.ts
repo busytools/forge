@@ -63,11 +63,11 @@ export interface SessionRead {
   review: boolean;
   /**
    * Whether `wire.diff` came from an answer the frames outran: the absorb
-   * kept the frames' newer stamp (branch, chain, measured base) and took the
-   * answer's diff, so the diff is older than the stamp beside it. The record's
-   * stamp becomes this seat's baseline anyway: the page asks once for a fresh
-   * review read, and the fresh answer carries the same stamp and asks nothing
-   * more.
+   * kept the frames' newer stamp (branch, default branch, chain, measured
+   * base) and took the answer's diff, so the diff is older than the stamp
+   * beside it. The record's stamp becomes this seat's baseline anyway: the
+   * page asks once for a fresh review read, and the fresh answer carries the
+   * same stamp and asks nothing more.
    */
   outran?: boolean;
   /**
