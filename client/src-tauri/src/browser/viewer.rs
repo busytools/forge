@@ -51,6 +51,10 @@ struct State {
     /// no attach has named it. A lower pinned to an older token leaves a
     /// newer attach's viewer alone.
     token: Option<u64>,
+    /// Whether a claimed attach's push has not yet named its pair. The old
+    /// pair stays on screen while this is set, so a pair-named failure
+    /// refuses to lower it until the push names the new pair.
+    pair_pending: bool,
     /// Bumped whenever an attach, show or lower moves what the viewer holds,
     /// so a frame decoding across one can tell its snapshot is stale.
     generation: u64,
@@ -88,6 +92,7 @@ impl State {
             frame: None,
             frame_seq: None,
             token: None,
+            pair_pending: false,
             generation: 0,
         }
     }
@@ -100,6 +105,7 @@ impl State {
         self.frame = None;
         self.frame_seq = None;
         self.token = None;
+        self.pair_pending = false;
         self.generation = self.generation.wrapping_add(1);
     }
 
@@ -116,9 +122,14 @@ impl State {
     /// Clear only when no newer attach owns the viewer and the failure does
     /// not name a different known pair: another tab's failure never lowers
     /// the page now up, while a failure naming no identity, or arriving
-    /// before a pair was named, is not filtered.
+    /// before a pair was named, is not filtered. A pair-named failure while
+    /// a claim is pending refuses: the viewer still holds the old pair until
+    /// the push names the new one.
     fn clear_for_failure(&mut self, id: Option<u16>, tab: Option<u16>, token: u64) -> bool {
         if newer_than(self.token, token) {
+            return false;
+        }
+        if self.pair_pending && id.is_some() && tab.is_some() {
             return false;
         }
         if !super::names_viewed(id, tab, self.id.zip(self.tab)) {
@@ -132,11 +143,14 @@ impl State {
     /// push repeating the pair still moves the generation: a frame from the
     /// previous attach must not commit over it. A new token starts a new
     /// frame sequence, so a same-pair reattach after a server restart drops
-    /// the old high sequence rather than discarding the new server's frames.
+    /// the old high sequence rather than discarding the new server's frames;
+    /// so does the push of a claimed attach, whose pending window may have
+    /// committed an old-pair frame into the kept sequence.
     fn attach(&mut self, id: u16, tab: u16, token: u64) {
-        if self.token != Some(token) {
+        if self.token != Some(token) || self.pair_pending {
             self.frame_seq = None;
         }
+        self.pair_pending = false;
         self.token = Some(token);
         self.generation = self.generation.wrapping_add(1);
         if self.id != Some(id) || self.tab != Some(tab) {
@@ -150,8 +164,10 @@ impl State {
     /// Stamp the token of an attach already claimed, before its push names
     /// the pair. The pair, kept frame and visibility stay as they are until
     /// the push lands, so a stale lower pinned to an older token refuses; the
-    /// token only advances, and the new attach starts a fresh frame sequence
-    /// so a frame decoding across the claim cannot reinstate the old one.
+    /// token only advances, the pending pair marks pair-named failures as
+    /// refused until the push lands, and the new attach starts a fresh frame
+    /// sequence so a frame decoding across the claim cannot reinstate the old
+    /// one.
     fn claim_token(&mut self, token: u64) {
         if newer_than(self.token, token) {
             return;
@@ -159,6 +175,7 @@ impl State {
         if self.token != Some(token) {
             self.frame_seq = None;
             self.generation = self.generation.wrapping_add(1);
+            self.pair_pending = true;
         }
         self.token = Some(token);
     }
@@ -722,6 +739,78 @@ mod tests {
             matches!(outcome, FrameCommit::Stored { draw: false }),
             "a claimed same-pair reattach kept the old sequence and dropped frame 1",
         );
+    }
+
+    /// **A failure processed after a new claim leaves the claimed attach
+    /// alone.** The pump and the attach command run concurrently: a
+    /// `browser_surface_failed` naming the pair the viewer still shows, read
+    /// after the next attach claimed its token, must not clear that claim.
+    /// An identity-less failure still lowers.
+    #[test]
+    fn a_failure_after_a_new_claim_leaves_the_claimed_attach_alone() {
+        let mut state = State::fresh();
+        state.attach(5, 2, 3);
+        state.shown = true;
+        state.claim_token(4);
+        assert!(
+            !state.clear_for_failure(Some(5), Some(2), 4),
+            "a failure naming the old pair cleared the claimed attach",
+        );
+        assert!(state.shown, "the claimed attach's overlay was lowered");
+        assert_eq!(
+            (state.id, state.tab, state.token),
+            (Some(5), Some(2), Some(4)),
+            "the refused failure moved the claimed viewer",
+        );
+
+        // The push names the pair, and the pair's own failure lowers it.
+        state.attach(5, 2, 4);
+        assert!(
+            state.clear_for_failure(Some(5), Some(2), 4),
+            "the named pair's own failure did not lower after its push",
+        );
+        assert!(!state.shown, "the named pair's own failure left the overlay up");
+
+        // An identity-less failure is not filtered while the pair is pending.
+        let mut state = State::fresh();
+        state.attach(5, 2, 3);
+        state.shown = true;
+        state.claim_token(4);
+        assert!(
+            state.clear_for_failure(None, None, 4),
+            "an identity-less failure did not lower a claimed viewer",
+        );
+        assert!(!state.shown, "the identity-less failure left the claimed overlay up");
+    }
+
+    /// **A claimed attach resets the frame sequence when its push lands.** An
+    /// old-pair frame committed during the claim-to-push window must not
+    /// poison the new attach's sequence: the push clears the pending pair and
+    /// starts the new attach's frame numbers from the first one.
+    #[test]
+    fn claimed_attach_resets_the_frame_sequence_when_its_push_lands() {
+        let mut state = State::fresh();
+        state.attach(5, 2, 3);
+        state.claim_token(4);
+        let ticket = match state.begin_frame(5, 2) {
+            FrameStart::Decode(ticket) => ticket,
+            FrameStart::Other => panic!("the viewed tab decodes"),
+        };
+        let stored = state.commit_frame(ticket, 5, 2, 7, empty_frame(5, 2));
+        assert!(matches!(stored, FrameCommit::Stored { draw: false }), "the old-pair frame stores");
+        assert_eq!(state.frame_seq, Some(7), "the old-pair frame set the kept sequence");
+
+        state.attach(5, 2, 4);
+        let ticket = match state.begin_frame(5, 2) {
+            FrameStart::Decode(ticket) => ticket,
+            FrameStart::Other => panic!("the viewed tab decodes"),
+        };
+        let outcome = state.commit_frame(ticket, 5, 2, 1, empty_frame(5, 2));
+        assert!(
+            matches!(outcome, FrameCommit::Stored { draw: false }),
+            "the claimed attach's push kept the old sequence and dropped frame 1",
+        );
+        assert_eq!(state.frame_seq, Some(1), "frame 1 is the claimed attach's kept sequence");
     }
 
     /// **A failure's lower leaves another tab's viewer and a newer attach's

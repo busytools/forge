@@ -550,6 +550,12 @@ struct State {
     /// The `error` (`what: browser_view`) and `browser_surface_failed`
     /// message arms lower the viewer without clearing this or `attach`.
     viewer_pair: Option<(u16, u16)>,
+    /// The bridge attach generation whose push installed the pair the viewer
+    /// still shows. The failure arms pin their lower to it when known, so a
+    /// failure processed after a new claim does not name the freshly claimed
+    /// generation; a claim keeps it because the viewer holds the old pair
+    /// until the new push lands.
+    viewer_pair_generation: Option<u64>,
     /// The profile the viewed page belongs to, from the last `browser_view`:
     /// **the perf marks name it**, so two profiles' tab 2s are not one page
     /// in the log (#2645).
@@ -786,6 +792,7 @@ impl Bridge {
                 attach_in_flight: None,
                 attach_expect_tab: None,
                 viewer_pair: None,
+                viewer_pair_generation: None,
                 view_profile: None,
                 awaiting_paint: None,
                 shown: None,
@@ -986,6 +993,7 @@ impl Bridge {
             state.attach_in_flight = None;
             state.attach_expect_tab = None;
             state.viewer_pair = None;
+            state.viewer_pair_generation = None;
             self.emit(ClientEvent::Inbound(json!({
                 "kind": "browser_surface_failed",
                 "reason": why,
@@ -1057,6 +1065,7 @@ impl Bridge {
         let pending = state.attach_in_flight.take();
         state.attach_expect_tab = None;
         state.viewer_pair = None;
+        state.viewer_pair_generation = None;
         state.attach_generation = state.attach_generation.wrapping_add(1);
         // **An attach in flight has its request out ahead of this lower**, so
         // the server can hold a viewer for it even with nothing landed here
@@ -1482,6 +1491,7 @@ impl Bridge {
             state.attach_in_flight = None;
             state.attach_expect_tab = None;
             state.viewer_pair = None;
+            state.viewer_pair_generation = None;
             let mut wanted = Vec::with_capacity(state.order.len());
             let mut spent = Vec::new();
             // The order is copied out so each watch can be spent or marked
@@ -2904,6 +2914,7 @@ impl Bridge {
             state.attach_in_flight = None;
             state.attach_expect_tab = None;
             state.viewer_pair = None;
+            state.viewer_pair_generation = None;
             let emit = json!({ "id": null, "tab": null, "reason": why });
             let message = json!({ "kind": "browser_surface_failed", "reason": why });
             self.surface_failed_locked(&mut state, emit, message);
@@ -3246,6 +3257,7 @@ impl Bridge {
                 let token = state.attach_generation;
                 if let Some((id, tab)) = attached {
                     state.viewer_pair = Some((id, tab));
+                    state.viewer_pair_generation = Some(token);
                 }
                 if let Some(profile) = profile {
                     state.view_profile = Some(profile);
@@ -3435,7 +3447,7 @@ impl Bridge {
                             );
                         }
                     }
-                    let token = state.attach_generation;
+                    let token = state.viewer_pair_generation.unwrap_or(state.attach_generation);
                     if let Some(payload) = surface_failed {
                         self.shell("browser_surface_failed", payload);
                     }
@@ -3473,7 +3485,7 @@ impl Bridge {
                     if state.socket_id != socket_id {
                         return;
                     }
-                    let token = state.attach_generation;
+                    let token = state.viewer_pair_generation.unwrap_or(state.attach_generation);
                     self.surface_failed_locked(&mut state, emit, message);
                     token
                 };
@@ -4147,6 +4159,10 @@ fn claim_attach(state: &mut State, op: AttachOp, expected_tab: Option<u16>) -> u
     state.attach_in_flight = Some(op);
     state.attach_expect_tab = expected_tab;
     state.viewer_pair = None;
+    // The viewer keeps showing the last pushed pair until the new push
+    // lands, so `viewer_pair_generation` stays as the generation that
+    // installed it: a failure processed during the claim pins its lower
+    // there rather than at the freshly claimed generation.
     state.attach_generation
 }
 
@@ -12841,6 +12857,49 @@ mod tests {
             bridge.lowers_unlocked.load(Ordering::Relaxed) - before_unlocked,
             4,
             "a browser failure lowered the viewer under the bridge guard",
+        );
+    }
+
+    /// **A failure processed after a new claim pins its lower to the
+    /// generation that installed the pair the viewer still shows, not the
+    /// freshly claimed one.** The pump and the attach command run
+    /// concurrently: an old pair's failure read after the next attach
+    /// claimed its token must not name the new generation, or the claimed
+    /// attach's viewer is lowered.
+    #[test]
+    fn a_failure_after_a_new_claim_pins_the_installed_pairs_generation() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        {
+            let mut state = bridge.lock();
+            state.socket_id = 7;
+            state.attach = Some(Attach { seat: seat(), tab: Some(2), page: None });
+            state.attach_generation = 3;
+        }
+        deliver(&bridge, json!({ "kind": "browser_view", "id": 5, "tab": 2, "profile": "p" }));
+        let pair = bridge.lock().viewer_pair;
+        assert_eq!(pair, Some((5, 2)), "the push named the viewed pair");
+        drain(&mut rx);
+
+        let claimed = {
+            let mut state = bridge.lock();
+            claim_attach(&mut state, AttachOp::Attach, Some(3))
+        };
+        assert_eq!(claimed, 4, "the new attach claimed the next generation");
+        assert_eq!(bridge.lock().viewer_pair, None, "the claim clears the pending pair");
+
+        let before = bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner).len();
+        deliver(
+            &bridge,
+            json!({ "kind": "browser_surface_failed", "id": 5, "tab": 2, "reason": "stopped" }),
+        );
+        deliver(&bridge, json!({ "kind": "error", "what": "browser_view", "why": "no" }));
+        drain(&mut rx);
+        let lowers = bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert_eq!(
+            &lowers[before..],
+            &[ViewerLower::For { id: Some(5), tab: Some(2), token: 3 }, ViewerLower::IfToken(3)],
+            "a failure after a new claim pinned its lower to the freshly claimed generation",
         );
     }
 
