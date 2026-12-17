@@ -709,7 +709,10 @@ answered from the session's transcript instead. **An `error` naming
 or one whose occupant has changed since those numbers were minted - a repair
 across two epochs would splice one conversation onto another. That error
 echoes the range ask's `ask` and the `epoch` that ask named (absent when the
-ask named none), so a client judges which of its asks the refusal answers.
+ask named none). A client judges which of its asks a refusal answers by the
+range ask id's entry in its ledger - the generation the ask was sent under -
+and does not consult the echoed `epoch`; the wire type carries it for the
+record and diagnostics.
 
 **A page that cannot be answered is REFUSED rather than answered empty.** An
 empty page carries `cursor: null`, which a client reads as "nothing above" and
