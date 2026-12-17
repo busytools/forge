@@ -190,6 +190,17 @@ interface Seat {
    */
   heldMoments: HeldMoment[];
   /**
+   * Seat patches that arrived while the seat was unanchored, waiting for the
+   * anchoring record to replay them onto.
+   *
+   * **A patch carries no number or epoch of its own**, so each is tagged with
+   * the `epoch` current when it was buffered and the per-seat arrival order;
+   * `publish` replays only the ones whose epoch tag matches the fresh record's
+   * occupant and drops the rest. **Bounded:** past `HELD_MOMENTS_CAP` the
+   * oldest entry is evicted and reported once per episode.
+   */
+  heldPatches: HeldPatch[];
+  /**
    * The server's own words for turning the subscription down, or `null`.
    *
    * Beside the record because the store carries the two as one value, and a
@@ -408,6 +419,15 @@ interface HeldMoment {
   /** The per-seat arrival order shared with held take frames for replay merge. */
   order: number;
   update: SessionUpdate;
+}
+
+/** One seat patch held while the record is unanchored. */
+interface HeldPatch {
+  /** The `seat.epoch` current when this patch was buffered. */
+  epoch: string | null;
+  /** The per-seat arrival order shared with held takes and moments. */
+  order: number;
+  data: unknown;
 }
 
 /**
@@ -890,6 +910,7 @@ function createSeat(
     unanchoredSeen: 0,
     heldTakes: [],
     heldMoments: [],
+    heldPatches: [],
     refused: null,
     held: null,
     answering,
@@ -929,6 +950,14 @@ function createSeat(
    */
   let reportedMomentsOverflow = false;
   let reportedTakesOverflow = false;
+  let reportedPatchesOverflow = false;
+
+  /**
+   * Whether the next published record should replay the takes, moments and
+   * patches held while the seat was unanchored. Set when a same-epoch answer
+   * anchors a refused seat without a run reset; `publish` consumes it.
+   */
+  let replayHeld = false;
 
   /**
    * The frame a publish is waiting for, or `null`.
@@ -1165,6 +1194,7 @@ function createSeat(
     seat.marks.length = 0;
     seat.rangeAsks.clear();
     seat.generation = 0;
+    replayHeld = false;
     pageReturns?.release();
     visited.delete(key);
   }
@@ -1173,12 +1203,14 @@ function createSeat(
   // that would release it, so it takes no page listener at all.
   if (connection.status() !== 'closed') pageReturns?.listen();
 
-  /** Drop the takes and moments held for a previous occupant or run. */
+  /** Drop the takes, moments and patches held for a previous occupant or run. */
   function clearHeld(): void {
     seat.heldTakes.length = 0;
     seat.heldMoments.length = 0;
+    seat.heldPatches.length = 0;
     reportedMomentsOverflow = false;
     reportedTakesOverflow = false;
+    reportedPatchesOverflow = false;
   }
 
   /**
@@ -1225,6 +1257,7 @@ function createSeat(
     seat.rangeAsks.clear();
     seat.notedRepoEvents.length = 0;
     clearHeld();
+    replayHeld = false;
     seat.epoch = epoch;
     seat.unanchored = !anchored;
     seat.unanchoredSeen = 0;
@@ -1248,33 +1281,54 @@ function createSeat(
       // Only a fresh record clears the stale mark: a refusal or a patch
       // leaves the previous occupant's record in place. Cleared before the
       // replay so draw's stale guard never covers a held frame.
-      const stale = seat.wireStale;
+      const stale = seat.wireStale || replayHeld;
       seat.wireStale = false;
+      replayHeld = false;
       if (stale) {
-        // **The takes and moments held while the record was stale replay
-        // onto the fresh record in arrival order across both kinds.** Each
-        // buffered frame carries one per-seat order, so a page-only moment
-        // that arrived between two take frames replays between them, while a
-        // repeated `dictate_level` still holds only the newest frame of its
-        // take (tagged with that newest frame's arrival order). **Only
-        // entries tagged with the fresh record's occupant replay**: a moment
-        // or take buffered for another epoch (or a reset run) is not this
-        // record's to draw, so it is dropped with the rest.
+        // **The takes, moments and patches held while the record was stale
+        // or unanchored replay onto the fresh record in arrival order across
+        // all three kinds.** Each buffered frame carries one per-seat order,
+        // so a page-only moment that arrived between two take frames replays
+        // between them, while a repeated `dictate_level` still holds only the
+        // newest frame of its take (tagged with that newest frame's arrival
+        // order). **Only entries tagged with the fresh record's occupant
+        // replay**: a moment, take or patch buffered for another epoch (or a
+        // reset run) is not this record's to draw, so it is dropped with the
+        // rest.
         const epoch = record.header.session_id;
-        const replay: { order: number; take: boolean; update: SessionUpdate }[] = [];
+        type ReplayEntry =
+          | { order: number; kind: 'take'; update: SessionUpdate }
+          | { order: number; kind: 'moment'; update: SessionUpdate }
+          | { order: number; kind: 'patch'; data: unknown };
+        const replay: ReplayEntry[] = [];
         for (const take of seat.heldTakes) {
           if (take.epoch !== epoch) continue;
           for (const frame of take.frames) {
-            replay.push({ order: frame.order, take: true, update: frame.update });
+            replay.push({ order: frame.order, kind: 'take', update: frame.update });
           }
         }
         for (const moment of seat.heldMoments) {
           if (moment.epoch !== epoch) continue;
-          replay.push({ order: moment.order, take: false, update: moment.update });
+          replay.push({ order: moment.order, kind: 'moment', update: moment.update });
+        }
+        for (const patch of seat.heldPatches) {
+          if (patch.epoch !== epoch) continue;
+          replay.push({ order: patch.order, kind: 'patch', data: patch.data });
         }
         replay.sort((a, b) => a.order - b.order);
         for (const held of replay) {
-          record = held.take ? applyTake(record, held.update) : applyUpdate(record, held.update);
+          if (held.kind === 'take') {
+            record = applyTake(record, held.update);
+          } else if (held.kind === 'moment') {
+            record = applyUpdate(record, held.update);
+          } else {
+            const patched = patchRecord(record, held.data);
+            if (patched === null) {
+              report('a seat patch carried no field this client draws', held.data);
+            } else {
+              record = withHeldTake(patched, record);
+            }
+          }
         }
         clearHeld();
       }
@@ -2176,8 +2230,26 @@ function createSeat(
         if (subjectKey(message.subject) !== key) return;
         // **A patch is the shell's fold for the fresh record.** While the
         // record in hand belongs to a previous occupant it is not the stale
-        // record's to apply; the fresh record carries the patch.
-        if (seat.wireStale || seat.unanchored) return;
+        // record's to apply; the fresh record carries the patch. While the
+        // seat is unanchored the patch is held for the anchoring record, like
+        // takes and moments, rather than dropped in silence.
+        if (seat.wireStale || seat.unanchored) {
+          if (seat.unanchored) {
+            seat.heldPatches.push({ epoch: seat.epoch, order: holdOrder, data: message.data });
+            holdOrder += 1;
+            if (seat.heldPatches.length > HELD_MOMENTS_CAP) {
+              seat.heldPatches.shift();
+              if (!reportedPatchesOverflow) {
+                reportedPatchesOverflow = true;
+                report('a stale seat dropped held patches past the cap', {
+                  slot: held,
+                  cap: HELD_MOMENTS_CAP,
+                });
+              }
+            }
+          }
+          return;
+        }
         if (seat.wire === null) {
           // **A patch before the seat's first read has no base to apply to**,
           // and it can be the ONLY delivery of a landing: the take's own
@@ -2364,10 +2436,13 @@ function createSeat(
           acceptCarry();
         }
         // **The answer anchors the seat**: a refused seat sequences again
-        // from the count this answer names, and the numbered frames frozen
-        // above that encode point are owed back.
+        // from the count this answer names, the numbered frames frozen above
+        // that encode point are owed back, and the takes, moments and patches
+        // held while it was unanchored replay onto the fresh record.
+        const wasUnanchored = seat.unanchored;
         const highest = unanchoredOwed(reach.epoch, true);
         seat.unanchored = false;
+        if (wasUnanchored) replayHeld = true;
         answeredRead();
         if (highest !== null && reach.seq !== null && highest >= reach.seq) {
           owe(reach.seq, highest);

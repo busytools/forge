@@ -6728,6 +6728,152 @@ describe('the seat sequence', () => {
   });
 
   /**
+   * **Takes, moments and patches collected while a refused seat was
+   * unanchored replay onto the same-epoch answer that anchors it.** They wait
+   * for a record the answer can draw them onto rather than being abandoned
+   * when the seat sequences again; a patch belonging to the anchoring record
+   * is never silently dropped.
+   */
+  it('replays takes, moments and patches held while unanchored onto the anchoring answer', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'old' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('two', 'u2') } }, 3));
+    page.land(rangeRefusal());
+    expect(connection.refreshes, 'precondition: the refusal bought a read').toHaveLength(1);
+
+    page.land(patchOf(ORCHESTRATOR, { work: { branch: 'un-arched' } }));
+    page.land(updateOf({ dictate_started: { key: ORCHESTRATOR, floor_db: -50, generation: 1 } }));
+    page.land(
+      frameOf(
+        {
+          mcp_operation_error: {
+            key: ORCHESTRATOR,
+            error: { server_name: 'github', operation: 'mcp_status', message: 'un-arched' },
+          },
+        },
+        2,
+      ),
+    );
+    page.land(
+      updateOf({
+        dictate_ended: {
+          key: ORCHESTRATOR,
+          outcome: { landed: { text: 'the words', truncated: false } },
+          generation: 1,
+          surface: 'review',
+        },
+      }),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'a patch touched the record while unanchored').toBe(
+      'old',
+    );
+    expect(page.read().wire?.composer.take, 'a take drew while unanchored').toBeNull();
+    expect(page.read().wire?.mcp_operation_error, 'a moment drew while unanchored').toBeNull();
+
+    applyOrder.calls.length = 0;
+    applyOrder.recording = true;
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'old' } },
+        { epoch: 'A', seq: 5 },
+      ),
+    );
+    applyOrder.recording = false;
+    paint();
+    expect(
+      applyOrder.calls,
+      'the replay did not follow arrival order across takes and moments',
+    ).toEqual(['take:dictate_started', 'moment:mcp_operation_error', 'take:dictate_ended']);
+    expect(page.read().wire?.work.branch, 'the held patch did not replay').toBe('un-arched');
+    expect(page.read().wire?.composer.take, 'the replayed take was left standing').toBeNull();
+    expect(
+      page.read().wire?.composer.notice,
+      'the landing words never reached the composer',
+    ).toEqual({
+      kind: 'landed',
+      text: 'the words',
+      truncated: false,
+      generation: 1,
+      surface: 'review',
+    });
+    expect(page.read().wire?.mcp_operation_error, 'the held moment did not replay').toEqual({
+      server_name: 'github',
+      operation: 'mcp_status',
+      message: 'un-arched',
+    });
+
+    // The holds were cleared by the replay, not left latent for a later
+    // record to inherit.
+    rereadSeat(connection, ORCHESTRATOR);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'clean' } },
+        { epoch: 'A', seq: 6 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the later answer was not adopted').toBe('clean');
+    expect(
+      page.read().wire?.mcp_operation_error,
+      'a held moment replayed a second time',
+    ).toBeNull();
+    page.stop();
+  });
+
+  /**
+   * **Held entries for another epoch are cleared, not replayed.** A refused
+   * seat whose anchoring answer names another occupant leaves the old
+   * occupant's takes, moments and patches behind.
+   */
+  it('drops takes, moments and patches held while unanchored when the anchor changes epoch', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'old' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('two', 'u2') } }, 3));
+    page.land(rangeRefusal());
+    page.land(patchOf(ORCHESTRATOR, { work: { branch: 'old-epoch-patch' } }));
+    page.land(updateOf({ dictate_started: { key: ORCHESTRATOR, floor_db: -50, generation: 1 } }));
+    page.land(
+      updateOf({
+        mcp_operation_error: {
+          key: ORCHESTRATOR,
+          error: { server_name: 'github', operation: 'mcp_status', message: 'old epoch' },
+        },
+      }),
+    );
+
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'B' } },
+        { epoch: 'B', seq: 1 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.header.session_id, 'the new epoch did not land').toBe('B');
+    expect(page.read().wire?.work.branch, 'an old-epoch patch replayed').toBe('B');
+    expect(page.read().wire?.composer.take, 'an old-epoch take replayed').toBeNull();
+    expect(page.read().wire?.mcp_operation_error, 'an old-epoch moment replayed').toBeNull();
+    page.stop();
+  });
+
+  /**
    * **A refused seat hidden when the refusal lands waits for its deferred
    * read, and stays unanchored until that answer anchors it.** A frame that
    * arrives while it is hidden draws onto no old record.
