@@ -36,12 +36,18 @@ import { outputs } from '../chat/outputs.svelte';
 import { git, vcsLine } from '../chat/git.svelte';
 import { forgetRun } from '../composer/landing';
 import { cannotPaint } from '../paint';
-import { seatOfSubject, slotOf, subjectKey, type SessionUpdate, type Subject } from '../protocol';
+import {
+  seatOfSubject,
+  slotOf,
+  subjectKey,
+  type AskEvent,
+  type SessionUpdate,
+  type Subject,
+} from '../protocol';
 import { report, type Connection, type ConnectionStatus } from '../socket';
 import type { Store } from '../stores';
 import type { SessionSlot } from '../wire/types';
 import { applyTake, applyUpdate, IGNORED, isTakeUpdate, REPLACES, variantOf } from './apply';
-import { rangeAsks } from './rangeAsk';
 import { cover as coverRanges, filled as fillRanges, type Range } from './stream';
 import { patchRecord, sessionFrom, type SessionRecord } from './wire';
 
@@ -79,6 +85,16 @@ export interface SessionRead {
 }
 
 const NOTHING: SessionRead = { wire: null, refused: null, review: false };
+
+/**
+ * The ask lifecycle listener the transports report to the ordering layers.
+ *
+ * The transport slice declares `onAsk` on `Connection`; the type is repeated
+ * here so this module compiles against the ordering slice alone.
+ */
+interface AskSource {
+  onAsk(listener: (event: AskEvent) => void): () => void;
+}
 
 /**
  * One seat, held by the client rather than by the page drawing it.
@@ -216,34 +232,6 @@ interface Seat {
    */
   asking: boolean;
   /**
-   * Whether the read ask in flight was asked before an anchor or a numbered
-   * seal reset the run.
-   *
-   * **Mirrors the stream gate's generation marker.** An anchor or a numbered
-   * seal does not erase the gate's pending ask marks: it bumps the gate's
-   * generation past them, leaving an ask already in flight old-generation
-   * and refused. This seat marks the same thing: a read in flight when the
-   * run reset answers for the run before it, so its same-epoch `restarted`
-   * snapshot must not be adopted as fresh authority (an epoch change or the
-   * parked-seal witness still admit it). A reconciled catch-up landing while
-   * a read ask is in flight also sets it: the catch-up ends the wait, and
-   * that old ask's late answer is still refused fresh. Cleared by a
-   * non-reconciled snapshot answer, a new ask, and every path that ends an
-   * ask without one.
-   */
-  answerSpansReset: boolean;
-  /**
-   * Whether a whole read was already asked for after a `seat_range` refusal
-   * for the current epoch: a burst of refusals for one occupant change buys
-   * one read, not one per refusal.
-   *
-   * Cleared by a snapshot answer (a dropped stale answer included, since the
-   * clear runs before any staleness check), by any REPLACES frame (a numbered
-   * seal restarts the run and a seq-less parked seal clears it all the same),
-   * and by an epoch-changing `seat_anchors` entry.
-   */
-  refusedEpoch: boolean;
-  /**
    * The occupant whose frames this seat's record is built from: the epoch its
    * sequence belongs to.
    *
@@ -265,38 +253,6 @@ interface Seat {
    */
   lastSeq: number;
   /**
-   * The lowest next-owed number (`header.seq` scale) the last anchor or
-   * fresh answer established for this epoch, or `null` when no floor is
-   * held. It is on the same next-owed scale as the ordering gate's own
-   * `floor`.
-   *
-   * **A snapshot whose next-owed `seq` is below this predates the anchor**
-   * and is dropped rather than rewinding `lastSeq` or owing a range for
-   * numbers the anchor already accounts for. An anchor sets it to
-   * `anchor.seq`; a fresh answer sets it to its own `seq` (or `null` when
-   * the answer carries none); a stale-wire catch-up record replaces it with
-   * the record's `seq` when that number is at or above the floor (or no
-   * floor is held); and an adopted snapshot ahead of it raises it. A numbered
-   * seal or a processed `seat_range` refusal clears it to null; a refusal for
-   * an ask that predates the anchor is spent and keeps it, and an
-   * occupant-changing snapshot behind a held floor is dropped and keeps it.
-   */
-  floor: number | null;
-  /**
-   * The shared range-ask epoch at the anchor or fresh answer that set `floor`
-   * (or at a numbered-seal restart), `0` before any.
-   *
-   * **A `seat_range` refusal arriving before any post-anchor ask answers an
-   * ask from before the anchor** and is spent: it must not clear the floor,
-   * the owed ranges or the refusal mark, nor buy a read. Both ordering layers
-   * cause asks on the same connection, so the shared ask epoch
-   * (`session/rangeAsk`), advanced once per `seat_range` frame sent by the
-   * transport, is what says whether an ask went out since this baseline. A
-   * raised floor keeps the baseline; clearing or re-establishing the floor
-   * captures it anew.
-   */
-  rangeAskBaseline: number;
-  /**
    * The newest number this seat has SEEN, applied or held above a hole.
    *
    * **What tells an answer the stream has outrun.** A frame held above a hole
@@ -316,54 +272,31 @@ interface Seat {
    * release cannot note the same event twice, while a lower-numbered event
    * delivered out of order still notes. **Bounded:** the oldest span is
    * dropped past `NOTED_REPO_EVENTS_CAP`. Unnumbered events note directly
-   * without being recorded. Cleared only on a real run restart or a new
-   * epoch: a numbered seal, an epoch-changing or lowering same-epoch anchor,
-   * an epoch wipe, a restarted or epoch-changing fresh snapshot, a fresh
-   * reconciled snapshot that rewinds the count, and an ordinary same-epoch
-   * snapshot that lowers the count.
+   * without being recorded. Cleared on every run reset.
    */
   notedRepoEvents: Range[];
   /**
-   * `seen` as it stood when the ask in flight went out.
-   *
-   * **What tells a stale answer from a counter that started over.** An answer
-   * whose number is behind what the record holds is stale when frames arrived
-   * after the ask - the answer was encoded before them, and asking again
-   * converges on one encoded after. When NO frame arrived since the ask, the
-   * same shape means the seat's stream restarted under it (a resume, a server
-   * restart: the same occupant, the count from 1 again), and that answer is
-   * the truth about where the stream stands, so re-asking would never
-   * converge on anything else - except when the ask was already in flight
-   * through an anchor or numbered seal that reset the run
-   * (`answerSpansReset`): it predates the restart it would be judged by.
-   *
-   * **Re-baselined by read asks and run adoptions.** An `open` or `reread`
-   * ask sets it to `seen` as it goes out; a numbered seal (count 0), an
-   * anchor and a snapshot adoption (a fresh one, a stale-wire catch-up, an
-   * epoch wipe and an ordinary adoption) move it to `seen`, because that
-   * answer is the baseline later answers are judged against; without it an
-   * adopted lower count leaves `askedAt` above `seen` and frames arriving
-   * afterward read as no movement. The swap's outrun take (`takeOutrun`)
-   * keeps `askedAt` so the outrun stays visible, and a range ask does not
-   * move it.
+   * Bumped by every run reset - a numbered seal, a seat anchor, a handoff or
+   * fresh replacement/catch-up snapshot, an occupant change, a restarting
+   * answer, and an active `seat_range` refusal. Marks and range-ask entries
+   * from before a reset carry an older generation and are refused.
    */
-  askedAt: number;
+  generation: number;
   /**
-   * Whether a seq-less parked seal passed through since the last reset.
+   * The subscribe asks in flight, keyed by the wire ask id.
    *
-   * **The shell stripped the seal's number while parked and folded the reset
-   * itself**, so a same-epoch `restarted` snapshot behind the old anchor is
-   * adopted as fresh even when frames moved the stream after the anchor.
-   * Cleared by a numbered seal, an anchor, fresh admission (a same-epoch
-   * reconciled snapshot included; the fresh branch clears it regardless of
-   * `restarted` or an epoch change), an occupant wipe, a record-clearing
-   * refusal published with no record (`publish(null, ...)`) - an
-   * `error seat_range` refusal does not clear it - a release, a non-fresh
-   * snapshot adoption (the stale-wire catch-up, epoch wipe and ordinary
-   * adoption paths), and `publish` only when the record is adopted (a
-   * read-only absorb keeps the witness).
+   * Each records the generation and `seen` position at the moment the ask
+   * went out; the answer carrying its ask id consumes exactly that mark. A
+   * mark from an older generation is a pre-reset ask and is never adopted.
+   * A new ask never clears an older mark.
    */
-  restartSeen: boolean;
+  marks: { ask: number; generation: number; seen: number }[];
+  /**
+   * The outstanding range asks, mapped to the generation they were sent
+   * under. A `seat_range` refusal is active only when its ask id is here at
+   * the current generation; an answered or cancelled ask removes its entry.
+   */
+  rangeAsks: Map<number, number>;
   /**
    * The stretches this record has SEEN but never applied, sorted and merged.
    *
@@ -830,11 +763,6 @@ function createSeat(
   // builds it for a session subject.
   const held = seatOfSubject(subject);
 
-  /** The shared range-ask epoch for this connection and seat. */
-  function baseRangeAsks(): number {
-    return held === null ? 0 : rangeAsks(connection, held);
-  }
-
   /**
    * A page is showing this seat: nothing is asked for it.
    *
@@ -921,15 +849,12 @@ function createSeat(
     wanted: null,
     replaceFor: undefined,
     asking: false,
-    answerSpansReset: false,
-    refusedEpoch: false,
     epoch: null,
     lastSeq: 0,
-    floor: null,
-    rangeAskBaseline: 0,
     seen: 0,
-    askedAt: 0,
-    restartSeen: false,
+    generation: 0,
+    marks: [],
+    rangeAsks: new Map(),
     notedRepoEvents: [],
     owed: [],
     repairHeld: [],
@@ -1149,9 +1074,11 @@ function createSeat(
     if (released) return;
     released = true;
     clearRetry();
+    stopAsks?.();
     stopMessages?.();
     stopStatus?.();
     stopStore?.();
+    stopAsks = null;
     stopMessages = null;
     stopStatus = null;
     stopStore = null;
@@ -1162,8 +1089,9 @@ function createSeat(
     // The answers its calls were opened with are the same conversation's.
     outputs.clear(key);
     clearHeld();
-    seat.restartSeen = false;
-    seat.answerSpansReset = false;
+    seat.marks.length = 0;
+    seat.rangeAsks.clear();
+    seat.generation = 0;
     pageReturns?.release();
     visited.delete(key);
   }
@@ -1181,18 +1109,38 @@ function createSeat(
   }
 
   /**
+   * Start a new run for the seat: bump the generation, clear the run's held,
+   * owed, noted and range-ask state, and reset the count to the given
+   * baseline (never a high-water `Math.max`).
+   *
+   * **Marks stay**, now from an older generation, so an answer to an ask sent
+   * before the reset is refused as pre-reset. A record of another occupant
+   * is marked stale until the fresh record lands. `asking` and `wanted` stay
+   * for the caller to decide the pending read wait.
+   */
+  function resetRun(epoch: string | null, seq: number | null): void {
+    seat.generation += 1;
+    seat.owed.length = 0;
+    seat.repairHeld.length = 0;
+    seat.rangeAsks.clear();
+    seat.notedRepoEvents.length = 0;
+    clearHeld();
+    seat.epoch = epoch;
+    seat.lastSeq = seq === null ? 0 : seq - 1;
+    seat.seen = seat.lastSeq;
+    if (seat.wire !== null && seat.wire.header.session_id !== epoch) {
+      seat.wireStale = true;
+    }
+  }
+
+  /**
    * Take a record - and the refusal that goes with it - and write it at once.
    *
    * A read's answer is already everything the seat reads as, and a refusal is
    * the whole of it too: neither is a frame in a stream, so neither waits for
    * a paint.
    */
-  function publish(
-    next: SessionRecord | null,
-    refused: string | null,
-    /** `false` for a read-only absorb, which keeps the record it patches. */
-    adopted = true,
-  ): void {
+  function publish(next: SessionRecord | null, refused: string | null): void {
     let record = next;
     if (record !== null) {
       // Only a fresh record clears the stale mark: a refusal or a patch
@@ -1200,11 +1148,6 @@ function createSeat(
       // replay so draw's stale guard never covers a held frame.
       const stale = seat.wireStale;
       seat.wireStale = false;
-      // A fresh record landing retires a parked seal's restart witness: the
-      // run it belonged to has been answered for.
-      if (adopted) {
-        seat.restartSeen = false;
-      }
       if (stale) {
         // **The takes and moments held while the record was stale replay
         // onto the fresh record in arrival order across both kinds.** Each
@@ -1233,9 +1176,6 @@ function createSeat(
         }
         clearHeld();
       }
-    } else {
-      // A refusal clears the record and retires a parked seal's witness.
-      seat.restartSeen = false;
     }
     seat.wire = record;
     seat.refused = refused;
@@ -1297,8 +1237,23 @@ function createSeat(
         resume_sessions: answer.resume_sessions,
       },
       null,
-      false,
     );
+  }
+
+  /** Take the pending subscribe mark carrying `ask`, if one is there. */
+  function takeMark(ask: number): { ask: number; generation: number; seen: number } | undefined {
+    if (typeof ask !== 'number') return undefined;
+    const at = seat.marks.findIndex((mark) => mark.ask === ask);
+    if (at < 0) return undefined;
+    const [mark] = seat.marks.splice(at, 1);
+    return mark;
+  }
+
+  /** Absorb a stale answer's read-only slices when its epoch matches the wire. */
+  function absorbSameEpoch(epoch: string | null): void {
+    if (!seat.wireStale && seat.wire !== null && seat.wire.header.session_id === epoch) {
+      absorbReadOnly();
+    }
   }
 
   /**
@@ -1372,7 +1327,6 @@ function createSeat(
       return;
     }
     seat.asking = true;
-    seat.answerSpansReset = false;
     // **What the ask is for**, so a burst of frames naming the same
     // replacement joins it rather than buying a second encode.
     seat.replaceFor = options?.replace;
@@ -1380,9 +1334,6 @@ function createSeat(
     // record and not a base refresh; the held intent is left as it is.
     const scope = options?.review ?? seat.review;
     seat.askingReview = scope;
-    // Where the stream stood when the ask left, so the answer can be read
-    // against what has arrived since.
-    seat.askedAt = seat.seen;
     connection.refresh(subject, { review: scope, ask: 'reread' });
   }
 
@@ -1493,8 +1444,6 @@ function createSeat(
     // The read gates on the same answer, so this is the only mirror of it.
     seat.asking = connection.holds(subject);
     seat.askingReview = seat.review;
-    seat.askedAt = seat.seen;
-    seat.answerSpansReset = false;
     watchStore();
   }
 
@@ -1786,9 +1735,6 @@ function createSeat(
     // wire empties it; a seat's history arrives as a page, never as an update
     // payload) - so the new occupant's state is owed one whole read.
     if (name !== null && REPLACES.includes(name)) {
-      // **Any replacement frame clears the refusal mark**: an old epoch's
-      // refusal read cannot answer for the record that replaces it.
-      seat.refusedEpoch = false;
       // **A live numbered seal restarts the count at 1**, whatever the
       // occupant id says: the server resets its counter for every
       // `Connected`/`SessionReplaced`, a same-occupant restart included, so
@@ -1798,36 +1744,7 @@ function createSeat(
       // stands - so it passes through without resetting the run.
       const occupant = typeof payload['session_id'] === 'string' ? payload['session_id'] : null;
       if ((name === 'connected' || name === 'session_replaced') && typeof frame.seq === 'number') {
-        seat.epoch = occupant;
-        seat.lastSeq = 0;
-        seat.seen = 0;
-        seat.askedAt = 0;
-        seat.restartSeen = false;
-        // A read in flight when the seal lands answers for the run it ended,
-        // unless the desktop shell answers the replacement itself: its own
-        // answer is the post-reset run's, not this page ask's pre-reset one.
-        if (seat.asking && connection.answersReplacements !== true) seat.answerSpansReset = true;
-        seat.notedRepoEvents.length = 0;
-        seat.floor = null;
-        seat.rangeAskBaseline = baseRangeAsks();
-        // Frames held under the old run are not the restarted one's to draw.
-        seat.repairHeld.length = 0;
-        seat.owed.length = 0;
-        clearHeld();
-        // A record of another occupant is not the new run's to draw onto; the
-        // catch-up record replaces it.
-        if (seat.wire !== null && seat.wire.header.session_id !== occupant) {
-          seat.wireStale = true;
-        }
-      } else if (
-        (name === 'connected' || name === 'session_replaced') &&
-        typeof frame.seq !== 'number'
-      ) {
-        // **The shell stripped this seal's number while parked** and folded
-        // the reset itself, so it resets no count or epoch here; remembered,
-        // it lets a later same-epoch `restarted` snapshot behind the anchor
-        // still adopt.
-        seat.restartSeen = true;
+        resetRun(occupant, 1);
       }
       // **One replacement is one read.** The shell holds the socket and folds
       // every seat's record, so it answers a replacement itself (`acted`) and
@@ -1968,11 +1885,36 @@ function createSeat(
     };
   }
 
-  /** The two listeners this seat installed, unbound when it is released. */
+  /** The listeners this seat installed, unbound when it is released. */
+  let stopAsks: (() => void) | null = null;
   let stopMessages: (() => void) | null = null;
   let stopStatus: (() => void) | null = null;
 
   function watch(): void {
+    const source = connection as Connection & Partial<AskSource>;
+    stopAsks =
+      source.onAsk?.((event) => {
+        if (
+          held === null ||
+          event.seat.org !== held.org ||
+          event.seat.project !== held.project ||
+          event.seat.label !== held.label
+        ) {
+          return;
+        }
+        if (event.state === 'sent') {
+          if (event.kind === 'subscribe') {
+            seat.marks.push({ ask: event.ask, generation: seat.generation, seen: seat.seen });
+          } else {
+            seat.rangeAsks.set(event.ask, seat.generation);
+          }
+          return;
+        }
+        // lost: the ask was cancelled or superseded before it was answered.
+        const at = seat.marks.findIndex((mark) => mark.ask === event.ask);
+        if (at >= 0) seat.marks.splice(at, 1);
+        seat.rangeAsks.delete(event.ask);
+      }) ?? null;
     stopMessages = connection.onMessage((message) => {
       if (message.kind === 'seat_anchors') {
         for (const anchor of message.seats) {
@@ -1989,63 +1931,17 @@ function createSeat(
           //
           // **`anchor.seq` is the shell record's `header.seq`**: the NEXT
           // number the seat's stream owes (one past the newest folded number),
-          // not the last delivered one - so the newest folded number, and the
-          // record's new `lastSeq`, is `anchor.seq - 1`. `session_id: null`
-          // means the header names no occupant yet; it is adopted as the
-          // epoch all the same.
+          // not the last delivered one. `session_id: null` means the header
+          // names no occupant yet; it is adopted as the epoch all the same.
           //
-          // **Any anchor resets `seen` to `lastSeq`.** A lowering anchor for
-          // the same epoch is a restart, not a high-water mark: keeping the
-          // old maximum makes a jump above the lowered anchor read as already
-          // seen, so the hole between was never asked for.
-          //
-          // **What an anchor clears and keeps.** `owed` and `repairHeld` are
-          // cleared, and held takes and moments are cleared on an epoch
-          // change or a lowering same-epoch anchor (a run restart); `asking`
-          // and `wanted` stay, since a read in flight is answered by the
-          // catch-up snapshot. An epoch change also clears `refusedEpoch`, and
-          // a record whose header occupant differs from the anchor's - a
-          // `null` anchor occupant included, and a previous occupant's record
-          // after an epoch change - is marked stale (`wireStale`) so
-          // new-epoch frames wait for the fresh record. A numbered seal resets
-          // the run separately in `applyFrame`.
-          //
-          // **An ask already in flight predates this anchor.** The stream
-          // gate bumps its generation past the pending ask marks, leaving an
-          // ask already in flight old-generation and refused; mirror that so
-          // a pre-anchor answer is not adopted as restarted fresh authority.
-          if (seat.asking) seat.answerSpansReset = true;
-          const changed = anchor.session_id !== seat.epoch;
-          // A lowering same-epoch anchor is a run restart: the next owed
-          // number dropped at or below the newest one already applied.
-          const lowered = anchor.seq <= seat.lastSeq;
-          if (changed || lowered) {
-            if (changed) {
-              // A new epoch's refusals buy their own read.
-              seat.refusedEpoch = false;
-            }
-            // Held takes and moments belonged to the previous run.
-            clearHeld();
-          }
-          // A record of another occupant - `null` included - is stale until
-          // the fresh record lands.
-          if (seat.wire !== null && seat.wire.header.session_id !== anchor.session_id) {
-            seat.wireStale = true;
-          }
-          seat.owed.length = 0;
-          seat.repairHeld.length = 0;
-          seat.restartSeen = false;
-          seat.epoch = anchor.session_id;
-          seat.floor = anchor.seq;
-          seat.rangeAskBaseline = baseRangeAsks();
-          seat.lastSeq = anchor.seq - 1;
-          seat.seen = seat.lastSeq;
-          // The anchor is the baseline the next answer is judged against:
-          // frames before it are not news the answer was outrun by.
-          seat.askedAt = seat.seen;
-          // A restart starts the noted repository events fresh; a continuing
-          // anchor keeps the spans already noted in this run.
-          if (changed || lowered) seat.notedRepoEvents.length = 0;
+          // **Every anchor runs the shared run reset**: generation bump,
+          // `owed`/`repairHeld`/`rangeAsks`/`notedRepoEvents` and held takes
+          // and moments cleared, `epoch`/`lastSeq`/`seen` set to the anchor's
+          // baseline (never a high-water `Math.max`), and a record of another
+          // occupant (`null` included) marked stale until the fresh record
+          // lands. `asking` and `wanted` stay: a read in flight is answered by
+          // the catch-up snapshot.
+          resetRun(anchor.session_id, anchor.seq);
           break;
         }
         return;
@@ -2072,7 +1968,6 @@ function createSeat(
             named === undefined || (typeof named !== 'string' && subjectKey(named) === key);
           if (ours && seat.held?.state().kind === 'refused') {
             seat.asking = false;
-            seat.answerSpansReset = false;
             // A refusal is the seat's own answer and a page draws why from it,
             // rather than keeping the record it read before the refusal.
             // A read wanted mid-flight is served by the refusal beat, which
@@ -2088,7 +1983,6 @@ function createSeat(
           // goes is an open - a read has no subscription to ride.
           if (ours && !connection.holds(subject)) {
             seat.asking = false;
-            seat.answerSpansReset = false;
             retrySeat();
           }
           return;
@@ -2099,31 +1993,20 @@ function createSeat(
         // tells it where the new one stands.
         if (message.what === 'seat_range' && message.seat != null) {
           if (subjectKey({ session: message.seat }) !== key) return;
-          // **A refusal that answers an ask from before the anchor is
-          // spent.** No range ask has gone out since the anchor - neither
-          // layer's - so the refusal does not clear the floor, the holds or
-          // the refusal mark, and buys no read.
-          if (
-            seat.floor !== null &&
-            held !== null &&
-            rangeAsks(connection, held) === seat.rangeAskBaseline
-          ) {
-            return;
-          }
-          // The frames held above the hole belong to the epoch the refusal
-          // just ended; the whole read that follows answers for the new one.
-          seat.repairHeld.length = 0;
+          // **A refusal is active only for a range ask sent in this run.**
+          // The entry is keyed by the wire ask id and generation; a refusal
+          // answering an ask from before a reset is spent and ignored. An
+          // active refusal bumps the generation (so every other in-flight
+          // range ask's refusal is spent), clears the run's holds and buys
+          // one whole read.
+          const ask = message.ask;
+          const gen = typeof ask === 'number' ? seat.rangeAsks.get(ask) : undefined;
+          if (typeof ask === 'number') seat.rangeAsks.delete(ask);
+          if (typeof ask !== 'number' || gen !== seat.generation) return;
+          seat.generation += 1;
           seat.owed.length = 0;
-          seat.floor = null;
-          seat.rangeAskBaseline = baseRangeAsks();
-          // **One refusal burst buys one read.** Several asks in flight across
-          // one occupant change all come back refused for the same epoch; the
-          // read already on its way answers for the new one, and a latched
-          // want per refusal would buy a second whole encode when it lands.
-          if (seat.refusedEpoch) return;
-          // This epoch's refusals now share one read until a snapshot answer
-          // or an occupant change clears the mark.
-          seat.refusedEpoch = true;
+          seat.repairHeld.length = 0;
+          seat.rangeAsks.clear();
           reread();
         }
         return;
@@ -2171,206 +2054,86 @@ function createSeat(
         // the one the server answers with is a different object saying the same
         // thing, so `===` never matches it.
         if (subjectKey(message.subject) !== key) return;
-        // A reconciled catch-up ends the pending wait (it is the record the
-        // ask wanted), but a read that was in flight across it is still
-        // marked pre-reset so a late same-epoch `restarted` answer to that old
-        // ask is refused fresh.
-        const predates = seat.answerSpansReset || (message.reconciled === true && seat.asking);
-        seat.asking = false;
-        seat.answerSpansReset = message.reconciled === true ? predates : false;
-        // Any answer clears the refusal mark, even a stale one dropped below:
-        // the refusal burst's read has been answered for the epoch.
-        seat.refusedEpoch = false;
         const reach = reachOf(message.data);
-        // **What tells a stale answer from a counter that started over.**
-        // Frames after the ask (or after the anchor the seat resumed from)
-        // mean the answer was encoded before them; with nothing moved, a
-        // lower count is the stream restarted under it - unless the ask was
-        // already in flight when an anchor or numbered seal reset the run
-        // (`predates`), which cannot be the restarted run's authority.
-        const moved = seat.seen !== seat.askedAt;
-        const fresh =
-          message.reconciled === true ||
-          (message.restarted === true &&
-            (reach.epoch !== seat.epoch || seat.restartSeen || (!predates && !moved)));
-        if (fresh) {
-          // **A fresh answer is authority for its whole epoch and count.**
-          // The desktop shell's catch-up snapshot is marked `reconciled`, and
-          // a snapshot after its folded record saw an explicit run reset (a
-          // pending `connected`/`session_replaced` seal or an epoch change
-          // between snapshots) is marked `restarted`. A restarted snapshot
-          // the frames outran since the ask or the anchor is stale and falls
-          // through to the stale-answer handling below.
-          const previousLastSeq = seat.lastSeq;
-          const nextLastSeq = reach.seq === null ? 0 : reach.seq - 1;
-          // **A fresh snapshot that restarts the run or changes the epoch is
-          // a new run, and so is a reconciled catch-up that rewinds the
-          // count.** The run's held frames and noted repository events belong
-          // to the run it replaced.
-          const restart =
-            message.restarted === true ||
-            reach.epoch !== seat.epoch ||
-            (reach.seq !== null && nextLastSeq < previousLastSeq);
-          if (restart) {
-            clearHeld();
-            seat.notedRepoEvents.length = 0;
-          }
-          seat.restartSeen = false;
-          seat.epoch = reach.epoch;
-          seat.lastSeq = nextLastSeq;
-          seat.seen = seat.lastSeq;
-          seat.askedAt = seat.seen;
-          seat.floor = reach.seq;
-          seat.rangeAskBaseline = baseRangeAsks();
-          seat.owed.length = 0;
-          seat.repairHeld.length = 0;
+        const prov = message.provenance;
+        // **The shell names what a snapshot is.** A handoff is the folded
+        // record handed over; a fresh replacement/catch_up is the shell's own
+        // current read. Both reset the run and end any pending read wait. A
+        // stale shell answer leaves the run alone and absorbs only the four
+        // read-only slices when same-epoch and not stale-wired.
+        if (prov?.kind === 'handoff') {
+          resetRun(reach.epoch, reach.seq);
+          seat.asking = false;
           answeredRead();
           return;
         }
-        // **An answer to an ask that predates an anchor or a numbered seal
-        // is not the restarted run's authority.** Even when its `seq` is not
-        // below the record - a lowering anchor or a numbered seal can leave
-        // the restarted run's answer carrying a higher number than the run
-        // before it - adopting it would hide the frames the new run has
-        // already emitted. It is not adopted and the counts do not move,
-        // while the four read-only slices are still absorbed when the record
-        // is same-epoch and not stale (`absorbReadOnly`).
-        if (predates && message.restarted === true && reach.epoch === seat.epoch) {
-          if (
-            !seat.wireStale &&
-            seat.wire !== null &&
-            seat.wire.header.session_id === reach.epoch
-          ) {
-            absorbReadOnly();
-          }
-          serveWanted();
-          return;
-        }
-        // **A snapshot naming another occupant than the active anchor or a
-        // stale record is not this epoch's.** The anchor moved the seat to
-        // the new epoch, so an answer for another occupant cannot revert it;
-        // the shell's replacement snapshot reaches the page marked
-        // `restarted` or `reconciled`, and anything else is dropped here.
-        if (reach.epoch !== seat.epoch && (seat.floor !== null || seat.wireStale)) {
-          if (
-            !seat.wireStale &&
-            seat.wire !== null &&
-            seat.wire.header.session_id === reach.epoch
-          ) {
-            absorbReadOnly();
-          }
-          serveWanted();
-          return;
-        }
-        // **The first same-epoch record after an anchor lands in place of the
-        // stale wire when it is at or above the anchor floor**: frames were
-        // held off the stale wire above, so the record is the shell's
-        // catch-up copy rather than an answer the frames outran. An unmarked
-        // snapshot below the floor predates the anchor and is dropped below.
-        if (seat.wireStale && reach.epoch === seat.epoch) {
-          if (reach.seq === null || seat.floor === null || reach.seq >= seat.floor) {
-            if (reach.seq !== null) {
-              seat.lastSeq = reach.seq - 1;
-              seat.seen = seat.lastSeq;
-              seat.floor = reach.seq;
-            }
-            seat.restartSeen = false;
-            seat.askedAt = seat.seen;
-            seat.rangeAskBaseline = baseRangeAsks();
-            seat.owed.length = 0;
-            seat.repairHeld.length = 0;
+        if (prov?.kind === 'replacement' || prov?.kind === 'catch_up') {
+          if (prov.fresh === true) {
+            resetRun(reach.epoch, reach.seq);
+            seat.asking = false;
             answeredRead();
             return;
           }
+          absorbSameEpoch(reach.epoch);
+          if (seat.marks.length === 0 && !seat.asking) serveWanted();
+          return;
         }
-        // **An occupant change is a wipe, not a merge.** A `/new` or a
-        // `/resume` starts the seat's count again at 1, so a frame this record
-        // holds numbers belongs to a stream that is gone - and the answer is
-        // read afresh rather than reconciled with it.
+        // **The answer is matched to its ask by id.** A snapshot naming no
+        // tracked ask and no provenance is a cancelled or duplicate answer:
+        // ignored as stale.
+        const mark = takeMark(message.ask);
+        if (mark === undefined) {
+          absorbSameEpoch(reach.epoch);
+          if (seat.marks.length === 0 && !seat.asking) serveWanted();
+          return;
+        }
+        const preReset = mark.generation !== seat.generation;
+        seat.asking = false;
+        if (preReset) {
+          // A pre-reset ask cannot judge this run: never adopted, read-only
+          // slices absorbed when safe, a latched want served.
+          absorbSameEpoch(reach.epoch);
+          serveWanted();
+          return;
+        }
+        // Current generation: the answer judges the run.
         if (reach.epoch !== seat.epoch) {
-          clearHeld();
-          seat.restartSeen = false;
-          seat.epoch = reach.epoch;
-          seat.lastSeq = reach.seq === null ? 0 : reach.seq - 1;
-          seat.seen = seat.lastSeq;
-          seat.askedAt = seat.seen;
-          seat.notedRepoEvents.length = 0;
-          seat.floor = null;
-          seat.rangeAskBaseline = baseRangeAsks();
-          // Old-epoch holds and holes answer for a stream that is gone.
-          seat.owed.length = 0;
-          seat.repairHeld.length = 0;
+          // **An occupant change is a wipe, not a merge.** A `/new` or a
+          // `/resume` starts the seat's count again at 1, so a frame this
+          // record holds numbers belongs to a stream that is gone - and the
+          // answer is read afresh rather than merged with it.
+          resetRun(reach.epoch, reach.seq);
           answeredRead();
           return;
         }
-        // **An answer the frames have outrun is not taken - but only when the
-        // frames got there first.** A number behind what the record holds is
-        // stale when frames arrived after the ask: the answer was encoded
-        // before them, and one more encode would be outrun too (#1472).
-        //
-        // With no frame since the ask, the same shape is a stream that
-        // RESTARTED under the client - a resume or a server restart, the same
-        // occupant with the count from 1 again - and that answer is the truth
-        // about where the stream stands. Refusing it would ask forever for an
-        // answer that never comes, so it is taken: never a merge, and never a
-        // loop.
         if (reach.seq !== null && reach.seq - 1 < seat.lastSeq) {
-          // **An answer behind the anchor floor, or arriving while the
-          // record still belongs to a previous occupant, predates what is
-          // held.** Taking it would rewind the count or owe a range for
-          // numbers the anchor already accounts for; drop it and wait for the
-          // catch-up record.
-          if ((seat.floor !== null && reach.seq < seat.floor) || seat.wireStale) {
-            if (
-              !seat.wireStale &&
-              seat.wire !== null &&
-              seat.wire.header.session_id === reach.epoch
-            ) {
+          const moved = seat.seen !== mark.seen;
+          if (moved) {
+            // **An answer the frames have outrun is not taken.** The record
+            // the frames carried forward IS the record for everything a frame
+            // carries; its four read-only slices have no frame and are taken
+            // anyway (#2563). A swap's answer for another occupant is taken
+            // through `takeOutrun` (#2276).
+            if (seat.wire !== null && seat.wire.header.session_id === reach.epoch) {
               absorbReadOnly();
+            } else if (seat.wire !== null) {
+              takeOutrun(reach.seq);
             }
             serveWanted();
             return;
           }
-          if (moved && seat.wire !== null) {
-            // **The record the frames carried forward IS the record for
-            // everything a frame carries**, so a stale answer of the SAME
-            // occupant is dropped rather than asked for again: one more encode
-            // would be outrun too, and a whole read is 2.4-3.7 MB on a slow
-            // link (#1472, #2563). Its four read-only slices have no frame and
-            // are taken anyway (#2563).
-            //
-            // **A swap's answer is the exception, and taking it is the fix.**
-            // The wipe restarts the count WITHOUT clearing the record, so the
-            // frames have merged onto the PREVIOUS occupant's conversation -
-            // dropping the answer leaves those rows standing, and taking it is
-            // the replace the wipe was waiting for (#2276). What the answer does
-            // not carry is fetched by number rather than by a whole record.
-            if (seat.wire.header.session_id === reach.epoch) {
-              absorbReadOnly();
-              // A read wanted while the answer was in flight is still owed.
-              serveWanted();
-              return;
-            }
-            takeOutrun(reach.seq);
-            return;
-          }
+          // **With no frame since the ask, a lowering answer is a server
+          // restart**: the same occupant counts from 1 again, so it resets
+          // the whole run rather than rewinding a high-water mark.
+          resetRun(reach.epoch, reach.seq);
+          answeredRead();
+          return;
         }
         if (reach.seq !== null) {
-          const previousLastSeq = seat.lastSeq;
           seat.lastSeq = reach.seq - 1;
-          // A plain same-epoch snapshot that lowers the count is the stream
-          // restarted under the client: the old run's held frames and noted
-          // repository events belong to the run it replaced.
-          if (reach.seq - 1 < previousLastSeq) {
-            clearHeld();
-            seat.notedRepoEvents.length = 0;
-          }
           seat.seen = Math.max(seat.seen, seat.lastSeq);
-          if (seat.floor !== null && reach.seq > seat.floor) seat.floor = reach.seq;
           acceptCarry();
         }
-        seat.restartSeen = false;
-        seat.askedAt = seat.seen;
         answeredRead();
         return;
       }
@@ -2381,6 +2144,7 @@ function createSeat(
       // drawing, and a range nobody here asked for lands the same way.
       if (message.kind === 'seat_frames') {
         if (subjectKey({ session: message.slot }) !== key) return;
+        if (typeof message.ask === 'number') seat.rangeAsks.delete(message.ask);
         for (const frame of message.frames) applyFrame(frame);
         return;
       }
@@ -2430,7 +2194,6 @@ function createSeat(
         // is from before it: the answer the reconnect brings is the whole
         // record, so one is wanted.
         seat.asking = false;
-        seat.answerSpansReset = false;
         // **The run is unknown while the socket is down.** A reconnect's
         // seat answer can beat the home answer that names the new run, and a
         // stored proof must not be compared against the run it left.

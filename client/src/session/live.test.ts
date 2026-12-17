@@ -34,8 +34,14 @@ import { list, setMeasured } from '../chat/testing/records';
 import { installResizeObserver, resized } from '../chat/testing/viewport';
 import { homeWire } from '../dev/fixture.data';
 import sessionFixture from '../dev/fixtures/session.json';
-import type { ServerMessage, SessionUpdate, Subject } from '../protocol';
-import { PROTOCOL_VERSION, SUBSCRIBE_TURNS, subjectKey } from '../protocol';
+import type {
+  AskEvent,
+  ServerMessage,
+  SessionUpdate,
+  SnapshotProvenance,
+  Subject,
+} from '../protocol';
+import { PROTOCOL_VERSION, SUBSCRIBE_TURNS, seatOfSubject, subjectKey } from '../protocol';
 import type { Route } from '../routes';
 import Router from '../shell/Router.svelte';
 import { connect, MAX_RETRY_MS, type Connection, type ConnectionStatus } from '../socket';
@@ -43,7 +49,6 @@ import { Stores, type Store, type StoreState, type StoreValue } from '../stores'
 import { DEFAULT_SETTINGS, type SessionSlot } from '../wire/types';
 import { REPLACES } from './apply';
 import { clearReview, releaseSeat, rereadSeat, watchSession, type SessionRead } from './live';
-import { noteRangeAsk, rangeAsks } from './rangeAsk';
 import Session from './Session.svelte';
 import { StreamGate } from './stream';
 import Routes from './testing/Routes.svelte';
@@ -215,6 +220,9 @@ async function stubServer(
             why: `the seat's stream has not settled for ${ORCHESTRATOR.org}/${ORCHESTRATOR.project}/${ORCHESTRATOR.label}; the fold has not applied its replay, whose window an answer would be missing`,
             seat: ORCHESTRATOR,
             dispatch_id: null,
+            ...(typeof (message as unknown as { ask?: unknown }).ask === 'number'
+              ? { ask: (message as unknown as { ask: number }).ask }
+              : {}),
           } satisfies ServerMessage),
         );
         return;
@@ -241,6 +249,10 @@ async function stubServer(
       const snapshot: ServerMessage = {
         kind: 'snapshot',
         subject: message.what as ServerMessage extends { subject: infer S } ? S : never,
+        ask:
+          typeof (message as unknown as { ask?: unknown }).ask === 'number'
+            ? (message as unknown as { ask: number }).ask
+            : 0,
         data: body,
       };
       socket.send(JSON.stringify(snapshot));
@@ -423,6 +435,109 @@ function hidePage(): void {
   Object.defineProperty(document, 'hidden', { configurable: true, value: true });
 }
 
+/**
+ * The real socket, with the ask ledger emulated while the transport slice is
+ * not yet on this branch.
+ *
+ * The integrated transport mints ask ids and reports them through `onAsk`;
+ * until that slice lands the page tests still need a page's subscribe and
+ * range asks tracked, so the wrapper mints ids and stamps the echoed ask on
+ * the inbound answer the way the server does. With a transport that already
+ * declares `onAsk` this is a no-op.
+ */
+function dial(url: string): ReturnType<typeof connect> {
+  const raw = connect(url);
+  if (typeof (raw as { onAsk?: unknown }).onAsk === 'function') return raw;
+  const askListeners = new Set<(event: AskEvent) => void>();
+  const pending: { ask: number; seat: SessionSlot; kind: 'subscribe' | 'range' }[] = [];
+  let nextAsk = 1;
+  const same = (a: SessionSlot, b: SessionSlot): boolean =>
+    a.org === b.org && a.project === b.project && a.label === b.label;
+  const emit = (event: AskEvent): void => {
+    for (const fn of askListeners) fn(event);
+  };
+  const mint = (seat: SessionSlot | null, kind: 'subscribe' | 'range'): void => {
+    if (seat === null) return;
+    const ask = nextAsk;
+    nextAsk += 1;
+    pending.push({ ask, seat, kind });
+    emit({ seat, ask, kind, state: 'sent' });
+  };
+  const stamped = new WeakMap<ServerMessage, ServerMessage>();
+  const wrapped = {
+    ...raw,
+    subscribe: (what: Subject, options?: Parameters<typeof raw.subscribe>[1]) => {
+      const store = raw.subscribe(what, options);
+      mint(seatOfSubject(what), 'subscribe');
+      return store;
+    },
+    refresh: (what: Subject, options?: Parameters<typeof raw.refresh>[1]) => {
+      const ok = raw.refresh(what, options);
+      if (ok) mint(seatOfSubject(what), 'subscribe');
+      return ok;
+    },
+    relist: (what: Subject, options?: Parameters<typeof raw.relist>[1]) => {
+      raw.relist(what, options);
+      mint(seatOfSubject(what), 'subscribe');
+    },
+    seatRange: (slot: SessionSlot, epoch: string | null, from: number, to: number) => {
+      const ok = raw.seatRange(slot, epoch, from, to);
+      if (ok) mint(slot, 'range');
+      return ok;
+    },
+    onAsk: (fn: (event: AskEvent) => void) => {
+      askListeners.add(fn);
+      return () => askListeners.delete(fn);
+    },
+    onMessage: (fn: (message: ServerMessage) => void) =>
+      raw.onMessage((message) => {
+        let out = stamped.get(message);
+        if (out === undefined) {
+          out = message;
+          if (message.kind === 'snapshot') {
+            if (message.provenance !== undefined) {
+              stamped.set(message, out);
+              fn(out);
+              return;
+            }
+            const seat = seatOfSubject(message.subject);
+            const ask =
+              typeof message.ask === 'number' && message.ask > 0 ? message.ask : undefined;
+            if (ask === undefined) {
+              const at = pending.findIndex(
+                (entry) => entry.kind === 'subscribe' && seat !== null && same(entry.seat, seat),
+              );
+              if (at >= 0) {
+                const [entry] = pending.splice(at, 1);
+                if (entry !== undefined) out = { ...message, ask: entry.ask };
+              }
+            } else {
+              const at = pending.findIndex((entry) => entry.ask === ask);
+              if (at >= 0) pending.splice(at, 1);
+            }
+          }
+          if (
+            message.kind === 'error' &&
+            message.what === 'seat_range' &&
+            message.seat != null &&
+            message.ask === undefined
+          ) {
+            const at = pending.findIndex(
+              (entry) => entry.kind === 'range' && same(entry.seat, message.seat as SessionSlot),
+            );
+            if (at >= 0) {
+              const [entry] = pending.splice(at, 1);
+              if (entry !== undefined) out = { ...message, ask: entry.ask };
+            }
+          }
+          stamped.set(message, out);
+        }
+        fn(out);
+      }),
+  };
+  return wrapped;
+}
+
 /** Mount the page against a socket answering with `session`. */
 async function open(
   session: unknown,
@@ -430,7 +545,7 @@ async function open(
   props: Record<string, unknown> = {},
 ): Promise<void> {
   server = await stubServer(session);
-  connection = connect(server.url);
+  connection = dial(server.url);
   app = mount(Session, {
     target: document.body,
     props: { slot: ORCHESTRATOR, connection, wire, ...props },
@@ -587,7 +702,7 @@ describe('the session page over a socket', () => {
    */
   it("draws the server's refusal for the seat, over the conversation it still holds", async () => {
     server = await stubServer(sessionFixture, {}, homeWire, { refuseSeat: true });
-    connection = connect(server.url);
+    connection = dial(server.url);
     app = mount(Router, {
       target: document.body,
       props: { route: { name: 'session', slot: ORCHESTRATOR }, ...routerProps() },
@@ -628,7 +743,7 @@ describe('the session page over a socket', () => {
       homeWire,
       { holdOlder: true },
     );
-    connection = connect(server.url);
+    connection = dial(server.url);
     app = mount(Router, {
       target: document.body,
       props: { ...routerProps(), route: { name: 'session', slot: ORCHESTRATOR } },
@@ -684,7 +799,7 @@ describe('the session page over a socket', () => {
    */
   it('names the tab after the seat the route holds', async () => {
     server = await stubServer(sessionFixture);
-    connection = connect(server.url);
+    connection = dial(server.url);
     const props = {
       settings: DEFAULT_SETTINGS,
       address: server.url,
@@ -808,7 +923,7 @@ describe('the session page over a socket', () => {
         queue: [{ uuid: 'q1', source: 'you', text: 'a queued prompt' }],
       },
     });
-    connection = connect(server.url);
+    connection = dial(server.url);
     app = mount(Router, {
       target: document.body,
       props: {
@@ -843,7 +958,7 @@ describe('the session page over a socket', () => {
    */
   it('subscribes the seat once when the conversation mounts with the page', async () => {
     server = await stubServer(sessionFixture);
-    connection = connect(server.url);
+    connection = dial(server.url);
     app = mount(Router, {
       target: document.body,
       props: { ...routerProps(), route: { name: 'session', slot: ORCHESTRATOR } },
@@ -885,7 +1000,7 @@ describe('the session page over a socket', () => {
   it('asks for a seat on a switch before it names it shown', async () => {
     const W1: SessionSlot = { ...ORCHESTRATOR, label: 'w1' };
     server = await stubServer(sessionFixture);
-    connection = connect(server.url);
+    connection = dial(server.url);
     const route = writable<Route>({ name: 'session', slot: ORCHESTRATOR });
     app = mount(Routes, {
       target: document.body,
@@ -917,7 +1032,7 @@ describe('the session page over a socket', () => {
   it('sends nothing when the route returns to a visit it already made', async () => {
     const W1: SessionSlot = { ...ORCHESTRATOR, label: 'w1' };
     server = await stubServer(sessionFixture);
-    connection = connect(server.url);
+    connection = dial(server.url);
     const route = writable<Route>({ name: 'session', slot: ORCHESTRATOR });
     app = mount(Routes, {
       target: document.body,
@@ -972,7 +1087,7 @@ describe('the session page over a socket', () => {
       ],
       [subjectKey({ session: W1 })]: [{ key: 'w1-t1', messages: [say('the thread said this')] }],
     });
-    connection = connect(server.url);
+    connection = dial(server.url);
     const route = writable<Route>({ name: 'session', slot: ORCHESTRATOR });
     app = mount(Routes, {
       target: document.body,
@@ -1028,7 +1143,7 @@ describe('the session page over a socket', () => {
       ],
       [subjectKey({ session: W1 })]: [{ key: 'w1-t1', messages: [say('the thread said this')] }],
     });
-    connection = connect(server.url);
+    connection = dial(server.url);
     const route = writable<Route>({ name: 'session', slot: ORCHESTRATOR });
     app = mount(Routes, {
       target: document.body,
@@ -1077,7 +1192,7 @@ describe('the session page over a socket', () => {
       ],
       [subjectKey({ session: W1 })]: [{ key: 'w1-t1', messages: [say('the thread said this')] }],
     });
-    connection = connect(server.url);
+    connection = dial(server.url);
     const route = writable<Route>({ name: 'session', slot: ORCHESTRATOR });
     app = mount(Routes, {
       target: document.body,
@@ -1128,7 +1243,7 @@ describe('the session page over a socket', () => {
     server = await stubServer(sessionFixture, {
       [subjectKey({ session: W1 })]: [{ key: 'w1-t1', messages: [say('the thread said this')] }],
     });
-    connection = connect(server.url);
+    connection = dial(server.url);
     const route = writable<Route>({ name: 'session', slot: W1 });
     app = mount(Routes, {
       target: document.body,
@@ -1193,7 +1308,7 @@ describe('the session page over a socket', () => {
       homeWire,
       { holdOlder: true },
     );
-    connection = connect(server.url);
+    connection = dial(server.url);
     const asked: (string | null)[] = [];
     const send = connection.more.bind(connection);
     connection.more = (slot: SessionSlot, before: string | null = null, turns?: number) => {
@@ -1253,7 +1368,7 @@ describe('the session page over a socket', () => {
       homeWire,
       { holdOlder: true },
     );
-    connection = connect(server.url);
+    connection = dial(server.url);
     const asked: { seat: SessionSlot; before: string | null }[] = [];
     const send = connection.more.bind(connection);
     connection.more = (slot: SessionSlot, before: string | null = null, turns?: number) => {
@@ -1433,7 +1548,7 @@ describe('the session page over a socket', () => {
         { key: 'orchestrator-t1', messages: [say('the orchestrator said this')] },
       ],
     });
-    connection = connect(server.url);
+    connection = dial(server.url);
     app = mount(Router, {
       target: document.body,
       props: { ...routerProps(), route: { name: 'session', slot: ORCHESTRATOR } },
@@ -1515,7 +1630,7 @@ describe('the session page over a socket', () => {
       },
       named,
     );
-    connection = connect(server.url);
+    connection = dial(server.url);
     const route = writable<Route>({ name: 'session', slot: ORCHESTRATOR });
     app = mount(Routes, {
       target: document.body,
@@ -1973,6 +2088,14 @@ interface Driveable extends Omit<Connection, 'status'> {
   ranges: { slot: SessionSlot; epoch: string | null; from: number; to: number }[];
   /** Make every range ask from here on fail, as a closed socket does. */
   failRanges(): void;
+  /** The ask lifecycle listener the transports report. */
+  onAsk(listener: (event: AskEvent) => void): () => void;
+  /** Emit an ask event by hand, as a transport does on send or cancellation. */
+  emitAsk(event: AskEvent): void;
+  /** Every ask this connection minted, in order. */
+  asks: { ask: number; seat: SessionSlot; kind: 'subscribe' | 'range' }[];
+  /** Stamp the ask the server would echo on an answer, without delivering it. */
+  echo(message: ServerMessage): ServerMessage;
 }
 
 /** A seat the server holds no session for, worded as it words the refusal. */
@@ -1980,8 +2103,8 @@ const NO_SESSION = 'forge holds no session for this seat';
 
 /**
  * A stream gate wired over a driven connection the way both transports wire
- * it: the gate's ask goes out through the connection's own `seatRange`, which
- * advances the shared range-ask epoch once (as the real transports do), and
+ * it: the gate's ask goes out through the connection's own `seatRange`, the
+ * connection's ask events feed the gate's marks and range-ask entries, and
  * its output lands on the connection's listeners.
  */
 function gated(connection: Driveable): {
@@ -1994,23 +2117,32 @@ function gated(connection: Driveable): {
       for (const message of messages) connection.land(message);
     },
     follows: () => true,
-    rangeAsks: (slot) => rangeAsks(connection, slot),
+  });
+  connection.onAsk((event) => {
+    if (event.state === 'sent') {
+      if (event.kind === 'subscribe') gate.askSent(event.seat, event.ask);
+      else gate.rangeAskSent(event.seat, event.ask);
+    } else if (event.kind === 'subscribe') {
+      gate.askLost(event.seat, event.ask);
+    }
   });
   return {
     gate,
     inbound: (message) => {
-      for (const out of gate.inbound(message)) connection.land(out);
+      const prepared = connection.echo(message);
+      for (const out of gate.inbound(prepared)) connection.land(out);
     },
   };
 }
 
 /** The server's refusal of a range ask, as the core words it. */
-function rangeRefusal(): ServerMessage {
+function rangeRefusal(ask?: number): ServerMessage {
   return {
     kind: 'error',
     what: 'seat_range',
     why: "the seat's occupant has changed since those numbers were minted",
     seat: ORCHESTRATOR,
+    ...(ask === undefined ? {} : { ask }),
   };
 }
 
@@ -2021,6 +2153,7 @@ function drivable(
 ): Driveable {
   const listeners = new Set<(message: ServerMessage) => void>();
   const watchers = new Set<(status: ConnectionStatus) => void>();
+  const askListeners = new Set<(event: AskEvent) => void>();
   const snapshot = new Map<string, unknown>();
   let reads = 0;
   let subscribed = 0;
@@ -2034,6 +2167,35 @@ function drivable(
   const opens: { answering?: boolean; review?: boolean; ask?: string }[] = [];
   const refreshes: { review?: boolean; ask?: string }[] = [];
   const declarations: { review: boolean }[] = [];
+  const asks: { ask: number; seat: SessionSlot; kind: 'subscribe' | 'range' }[] = [];
+  /** The asks sent and not yet answered, in ask order. */
+  const pending: { ask: number; seat: SessionSlot; kind: 'subscribe' | 'range' }[] = [];
+  let nextAsk = 1;
+
+  const sameSlot = (a: SessionSlot, b: SessionSlot): boolean =>
+    a.org === b.org && a.project === b.project && a.label === b.label;
+
+  const emitAsk = (event: AskEvent): void => {
+    for (const fn of askListeners) fn(event);
+  };
+
+  const mintAsk = (seat: SessionSlot | null, kind: 'subscribe' | 'range'): void => {
+    if (seat === null || status === 'closed') return;
+    const ask = nextAsk;
+    nextAsk += 1;
+    const entry = { ask, seat, kind };
+    asks.push(entry);
+    pending.push(entry);
+    emitAsk({ seat, ask, kind, state: 'sent' });
+  };
+
+  const loseAsk = (entry: {
+    ask: number;
+    seat: SessionSlot;
+    kind: 'subscribe' | 'range';
+  }): void => {
+    emitAsk({ seat: entry.seat, ask: entry.ask, kind: entry.kind, state: 'lost' });
+  };
 
   const seatState = (): StoreState =>
     refused ? { kind: 'refused', why: NO_SESSION } : { kind: 'ready' };
@@ -2073,6 +2235,72 @@ function drivable(
     };
   };
 
+  const echoMessage = (message: ServerMessage): ServerMessage => {
+    let out = message;
+    if (message.kind === 'snapshot') {
+      snapshot.set(subjectKey(message.subject), message.data);
+      // A shell-origin snapshot (provenance named) answers no page ask: its
+      // ask is not consumed from the page's pending asks.
+      if (message.provenance !== undefined) return out;
+      const seat = seatOfSubject(message.subject);
+      const ask = typeof message.ask === 'number' && message.ask > 0 ? message.ask : undefined;
+      if (ask === undefined) {
+        // The server echoes the ask it answered: a test that does not name
+        // one gets the oldest pending subscribe ask for the seat, or a fresh
+        // ask minted and answered at once when none is pending (the answer to
+        // a read the test did not drive through `refresh`).
+        const at = pending.findIndex(
+          (entry) => entry.kind === 'subscribe' && seat !== null && sameSlot(entry.seat, seat),
+        );
+        if (at >= 0) {
+          const [entry] = pending.splice(at, 1);
+          if (entry !== undefined) out = { ...message, ask: entry.ask };
+        } else if (seat !== null) {
+          const fresh = nextAsk;
+          nextAsk += 1;
+          asks.push({ ask: fresh, seat, kind: 'subscribe' });
+          emitAsk({ seat, ask: fresh, kind: 'subscribe', state: 'sent' });
+          out = { ...message, ask: fresh };
+        }
+      } else {
+        const at = pending.findIndex((entry) => entry.ask === ask);
+        if (at >= 0) pending.splice(at, 1);
+      }
+    }
+    if (message.kind === 'error') {
+      if (message.what === 'seat_range' && message.seat != null) {
+        const ask = typeof message.ask === 'number' ? message.ask : undefined;
+        if (ask === undefined) {
+          const at = pending.findIndex(
+            (entry) => entry.kind === 'range' && sameSlot(entry.seat, message.seat as SessionSlot),
+          );
+          if (at >= 0) {
+            const [entry] = pending.splice(at, 1);
+            if (entry !== undefined) out = { ...message, ask: entry.ask };
+          }
+        } else {
+          const at = pending.findIndex((entry) => entry.ask === ask);
+          if (at >= 0) pending.splice(at, 1);
+        }
+      } else if (message.what === 'subscribe') {
+        const ask = typeof message.ask === 'number' ? message.ask : undefined;
+        const seat = message.seat ?? null;
+        const at =
+          ask !== undefined
+            ? pending.findIndex((entry) => entry.ask === ask)
+            : pending.findIndex(
+                (entry) =>
+                  entry.kind === 'subscribe' && (seat === null || sameSlot(entry.seat, seat)),
+              );
+        if (at >= 0) {
+          const [entry] = pending.splice(at, 1);
+          if (entry !== undefined) loseAsk(entry);
+        }
+      }
+    }
+    return out;
+  };
+
   const connection: Driveable = {
     subscribe: (what, options) => {
       subscribed += 1;
@@ -2083,15 +2311,17 @@ function drivable(
       // drop that takes a want away without taking its store.
       if (status !== 'closed') wants.add(key);
       snapshot.set(key, null);
+      mintAsk(seatOfSubject(what), 'subscribe');
       return store(what);
     },
     unsubscribe: (what) => {
       unsubscribed += 1;
       wants.delete(subjectKey(what));
     },
-    refresh: (_what, options) => {
+    refresh: (what, options) => {
       refreshes.push(options ?? {});
       reads += 1;
+      mintAsk(seatOfSubject(what), 'subscribe');
       return true;
     },
     showing: () => undefined,
@@ -2101,6 +2331,7 @@ function drivable(
       // door the subscription was asked through.
       subscribed += 1;
       if (status !== 'closed') wants.add(subjectKey(what));
+      mintAsk(seatOfSubject(what), 'subscribe');
     },
     holds: (what) => status !== 'closed' && wants.has(subjectKey(what)),
     loseWants: () => {
@@ -2125,14 +2356,18 @@ function drivable(
     seatRange: (slot, epoch, from, to) => {
       ranges.push({ slot, epoch, from, to });
       if (askFails) return false;
-      // One `seat_range` frame sent advances the shared epoch once, the way
-      // both real transports note it inside their own `seatRange`.
-      noteRangeAsk(connection, slot);
+      mintAsk(slot, 'range');
       return true;
     },
     frame: () => false,
     browserInput: () => false,
     onBrowserFrame: () => () => {},
+    onAsk: (fn) => {
+      askListeners.add(fn);
+      return () => askListeners.delete(fn);
+    },
+    emitAsk,
+    asks,
     onMessage: (fn) => {
       listeners.add(fn);
       return () => listeners.delete(fn);
@@ -2155,11 +2390,10 @@ function drivable(
     status: () => status,
     probe: () => {},
     close: () => {},
+    echo: echoMessage,
     land: (message) => {
-      if (message.kind === 'snapshot') {
-        snapshot.set(subjectKey(message.subject), message.data);
-      }
-      for (const fn of listeners) fn(message);
+      const out = echoMessage(message);
+      for (const fn of listeners) fn(out);
     },
     wentTo: (next) => {
       status = next;
@@ -2241,13 +2475,13 @@ function snapshotOf(
   slot: SessionSlot,
   extra: Record<string, unknown> = {},
   reach: { epoch?: string | null; seq?: number } = {},
-  flags: { reconciled?: boolean; restarted?: boolean } = {},
+  options: { ask?: number; provenance?: SnapshotProvenance } = {},
 ): ServerMessage {
   return {
     kind: 'snapshot',
     subject: { session: slot },
-    ...(flags.reconciled === true ? { reconciled: true } : {}),
-    ...(flags.restarted === true ? { restarted: true } : {}),
+    ask: options.ask ?? 0,
+    ...(options.provenance === undefined ? {} : { provenance: options.provenance }),
     data: {
       slot,
       state: { scan_cwd: '/tmp' },
@@ -2283,8 +2517,9 @@ function frameOf(update: SessionUpdate, seq: number | null, span = 1): ServerMes
 function repairOf(
   seat: SessionSlot,
   frames: { seq: number; update: SessionUpdate }[],
+  ask = 0,
 ): ServerMessage {
-  return { kind: 'seat_frames', slot: seat, epoch: null, frames };
+  return { kind: 'seat_frames', slot: seat, epoch: null, frames, ask };
 }
 
 /** The seat taking a new occupant, which is a read rather than a patch. */
@@ -3024,8 +3259,9 @@ describe('the record a page holds over an update stream', () => {
     paint();
     expect(page.read().wire?.header.turn_in_flight, 'precondition: the turn still runs').toBe(true);
 
-    // **The unadvanced copy is outrun and refused.** This is what the shell
-    // handed over before its fold carried a number, and it loses the repair.
+    // **The unadvanced copy is stale and leaves the run alone.** This is what
+    // the shell hands over when its fold has not advanced, and it loses the
+    // repair.
     page.land(
       snapshotOf(
         ORCHESTRATOR,
@@ -3035,14 +3271,16 @@ describe('the record a page holds over an update stream', () => {
           state: { queue: [{ uuid: 'p1', source: 'you', text: 'returned words' }] },
         },
         { epoch: 'e1', seq: 1 },
+        { provenance: { kind: 'catch_up', fresh: false } },
       ),
     );
     paint();
     expect(page.read().wire?.header.turn_in_flight, 'an outrun answer settled the turn').toBe(true);
     expect(page.read().wire?.queue, 'an outrun answer queued a prompt').toEqual([]);
 
-    // **The fold's number covers what the page missed**: the catch-up's turn
-    // ending and its queued prompt are taken.
+    // **The fold's number covers what the page missed**: a fresh catch-up
+    // resets the run to the record's number and takes the turn ending and
+    // queued prompt.
     page.land(
       snapshotOf(
         ORCHESTRATOR,
@@ -3052,6 +3290,7 @@ describe('the record a page holds over an update stream', () => {
           state: { queue: [{ uuid: 'p1', source: 'you', text: 'returned words' }] },
         },
         { epoch: 'e1', seq: 3 },
+        { provenance: { kind: 'catch_up', fresh: true } },
       ),
     );
     paint();
@@ -3498,6 +3737,7 @@ describe('the record a page holds over an update stream', () => {
     const answer: ServerMessage = {
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: seeded,
     };
 
@@ -4240,6 +4480,8 @@ describe('the read, and the answer a frame has outrun', () => {
         { epoch: 'one', seq: 1 },
       ),
     );
+    // The read goes out before the frame that carries the record forward.
+    rereadSeat(connection, ORCHESTRATOR);
     page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('hello') } }, 1));
     paint();
     expect(page.read().wire?.conversation.turns, 'precondition: the frame landed').toHaveLength(1);
@@ -4360,6 +4602,7 @@ describe('the read, and the answer a frame has outrun', () => {
       kind: 'seat_frames',
       slot: ORCHESTRATOR,
       epoch: 'new',
+      ask: 0,
       frames: [
         {
           seq: 1,
@@ -4394,6 +4637,7 @@ describe('the read, and the answer a frame has outrun', () => {
     );
 
     for (let round = 1; round <= 4; round += 1) {
+      rereadSeat(connection, ORCHESTRATOR);
       page.land(
         frameOf(
           { chat_appended: { key: ORCHESTRATOR, msg: spoke(`line ${round}`, `u${round}`) } },
@@ -4411,7 +4655,7 @@ describe('the read, and the answer a frame has outrun', () => {
     // Publishes are paint-gated: the frames' draws are still queued.
     paint();
 
-    expect(page.reads(), 'an outrun answer bought a whole re-read').toBe(0);
+    expect(page.reads(), 'an outrun answer bought a whole re-read').toBe(4);
     expect(
       page.read().wire?.conversation.turns,
       "a stale answer reached the record, or the frames' rows were lost",
@@ -4662,6 +4906,7 @@ describe('the read, and the answer a frame has outrun', () => {
       kind: 'seat_frames',
       slot: ORCHESTRATOR,
       epoch: 'new',
+      ask: 0,
       frames: [{ seq: 1, update: { turn_complete: { key: ORCHESTRATOR } } }],
     });
     paint();
@@ -5015,6 +5260,7 @@ describe('the seat sequence', () => {
         seq: frame.seq,
         update: { chat_appended: { key: ORCHESTRATOR, msg: spoke(frame.text, `u${frame.seq}`) } },
       })),
+      ask: 0,
     };
   }
 
@@ -5027,7 +5273,7 @@ describe('the seat sequence', () => {
         update: { chat_appended: { key: ORCHESTRATOR, msg: spoke(`row ${at}`, `u${at}`) } },
       });
     }
-    return { kind: 'seat_frames', slot: ORCHESTRATOR, epoch: null, frames };
+    return { kind: 'seat_frames', slot: ORCHESTRATOR, epoch: null, frames, ask: 0 };
   }
 
   it('applies the successor, asks for a hole, and folds the answer into it', () => {
@@ -5445,14 +5691,14 @@ describe('the seat sequence', () => {
     const connection = drivable();
     const page = watch(connection);
     page.land(snapshotOf(ORCHESTRATOR, {}, { seq: 1 }));
+    // A frame above a hole sends a range ask; the refusal answers that ask.
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    expect(connection.ranges, 'precondition: the hole is asked for').toEqual([
+      { slot: ORCHESTRATOR, epoch: null, from: 1, to: 2 },
+    ]);
     const reads = connection.reads();
 
-    page.land({
-      kind: 'error',
-      what: 'seat_range',
-      why: "the seat's occupant has changed since those numbers were minted",
-      seat: ORCHESTRATOR,
-    });
+    page.land(rangeRefusal());
 
     expect(connection.reads(), 'the whole record is asked for again').toBeGreaterThan(reads);
     page.stop();
@@ -5510,6 +5756,8 @@ describe('the seat sequence', () => {
     expect(connection.ranges, 'precondition: one ask went out').toEqual([
       { slot: ORCHESTRATOR, epoch: 'occ', from: 2, to: 2 },
     ]);
+    // The answer was asked for before the anchor; its mark is pre-reset.
+    rereadSeat(connection, ORCHESTRATOR);
     page.land({
       kind: 'seat_anchors',
       seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
@@ -5567,25 +5815,23 @@ describe('the seat sequence', () => {
     const connection = drivable();
     const page = watch(connection);
     page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'A', seq: 1 }));
-    const refusal = (): ServerMessage => ({
-      kind: 'error',
-      what: 'seat_range',
-      why: "the seat's occupant has changed since those numbers were minted",
-      seat: ORCHESTRATOR,
-    });
-    page.land(refusal());
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    page.land(rangeRefusal());
     expect(connection.refreshes, 'precondition: the refusal bought a read').toHaveLength(1);
     page.land({
       kind: 'seat_anchors',
       seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }],
     });
     // The catch-up record lands and a real range ask goes out in the new epoch.
-    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'B', seq: 5 }));
+    page.land(
+      snapshotOf(ORCHESTRATOR, {}, { epoch: 'B', seq: 5 }, { provenance: { kind: 'handoff' } }),
+    );
     page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('seven', 'u7') } }, 7));
     expect(connection.ranges, 'precondition: the new epoch asked for its hole').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'A', from: 1, to: 2 },
       { slot: ORCHESTRATOR, epoch: 'B', from: 5, to: 6 },
     ]);
-    page.land(refusal());
+    page.land(rangeRefusal());
     expect(
       connection.refreshes,
       'the old epoch refusal mark suppressed the new epoch read',
@@ -5609,17 +5855,18 @@ describe('the seat sequence', () => {
         { epoch: 'occ', seq: 1 },
       ),
     );
+    // A range ask goes out before the anchor; the anchor resets the run.
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    expect(connection.ranges, 'precondition: the hole is asked for').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'occ', from: 1, to: 2 },
+    ]);
+    rereadSeat(connection, ORCHESTRATOR);
     page.land({
       kind: 'seat_anchors',
       seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
     });
     const refreshes = connection.refreshes.length;
-    page.land({
-      kind: 'error',
-      what: 'seat_range',
-      why: "the seat's occupant has changed since those numbers were minted",
-      seat: ORCHESTRATOR,
-    });
+    page.land(rangeRefusal());
     expect(connection.refreshes, 'a pre-anchor refusal bought a read').toHaveLength(refreshes);
     page.land(
       snapshotOf(
@@ -5634,7 +5881,9 @@ describe('the seat sequence', () => {
     page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
     paint();
     expect(spoken(page), 'the anchored frame did not apply').toContain('six');
-    expect(connection.ranges, 'the stale refusal or snapshot opened a range ask').toEqual([]);
+    expect(connection.ranges, 'the stale refusal or snapshot opened a range ask').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'occ', from: 1, to: 2 },
+    ]);
     page.stop();
   });
 
@@ -5760,19 +6009,19 @@ describe('the seat sequence', () => {
    * cannot distinguish from one, so this test asserts the delta of one
    * directly.
    */
-  it('one seat-store range ask advances the shared ask epoch by exactly one', () => {
+  it('a seat-store range ask is recorded once by ask id', () => {
     const connection = drivable();
     const page = watch(connection);
     page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 1 }));
     page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
-    const before = rangeAsks(connection, ORCHESTRATOR);
+    const before = connection.asks.filter((entry) => entry.kind === 'range').length;
     page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
     expect(connection.ranges, 'the hole did not open a seat-store range ask').toEqual([
       { slot: ORCHESTRATOR, epoch: 'occ', from: 2, to: 2 },
     ]);
     expect(
-      rangeAsks(connection, ORCHESTRATOR) - before,
-      'one seat-store range ask did not advance the shared epoch by one',
+      connection.asks.filter((entry) => entry.kind === 'range').length - before,
+      'one seat-store range ask minted one ask id',
     ).toBe(1);
     page.stop();
   });
@@ -5789,6 +6038,7 @@ describe('the seat sequence', () => {
       ),
     );
     inbound(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+    rereadSeat(connection, ORCHESTRATOR);
     inbound({
       kind: 'seat_anchors',
       seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
@@ -5882,6 +6132,7 @@ describe('the seat sequence', () => {
     const page = watch(connection);
     page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'A', seq: 1 }));
     page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('old', 'ua') } }, 1));
+    rereadSeat(connection, ORCHESTRATOR);
     page.land({
       kind: 'seat_anchors',
       seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 7 }],
@@ -5909,11 +6160,11 @@ describe('the seat sequence', () => {
     const page = watch(connection);
     page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 1 }));
     page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+    rereadSeat(connection, ORCHESTRATOR);
     page.land({
       kind: 'seat_anchors',
       seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
     });
-    rereadSeat(connection, ORCHESTRATOR);
     page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 3 }));
     page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
     paint();
@@ -5957,31 +6208,22 @@ describe('the seat sequence', () => {
     const page = watch(connection);
     page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 1 }));
     page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+    // Two in-flight range asks, each for its own hole.
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('five', 'u5') } }, 5));
+    expect(connection.ranges, 'precondition: two range asks went out').toHaveLength(2);
 
-    const refusal = (): ServerMessage => ({
-      kind: 'error',
-      what: 'seat_range',
-      why: "the seat's occupant has changed since those numbers were minted",
-      seat: ORCHESTRATOR,
-    });
-    page.land(refusal());
-    page.land(refusal());
+    page.land(rangeRefusal());
+    page.land(rangeRefusal());
     expect(connection.refreshes, 'one refusal burst bought more than one read').toHaveLength(1);
-
-    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'next', seq: 1 }));
-    expect(
-      connection.refreshes,
-      'the snapshot served a latched want as a second read',
-    ).toHaveLength(1);
-    page.land(refusal());
-    expect(connection.refreshes, 'the mark did not clear after the snapshot').toHaveLength(2);
     page.stop();
   });
 
   /**
-   * **An occupant-change frame clears the refusal mark.** The old epoch's
-   * refusal read cannot answer for the new occupant, so the new epoch's own
-   * refusal must buy a read rather than be suppressed by the mark.
+   * **An occupant-change frame starts a new run whose refusal buys its own
+   * read.** The old epoch's active refusal bumped the generation; a numbered
+   * seal and its fresh record reset the run again, so the new epoch's own
+   * range ask is active and its refusal buys a second read.
    */
   it('an occupant-change frame clears the refusal mark for the new epoch', () => {
     const names = ['connected', 'session_replaced'] as const;
@@ -5989,13 +6231,8 @@ describe('the seat sequence', () => {
       const connection = drivable(false, false, true);
       const page = watch(connection);
       page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'A', seq: 1 }));
-      const refusal = (): ServerMessage => ({
-        kind: 'error',
-        what: 'seat_range',
-        why: "the seat's occupant has changed since those numbers were minted",
-        seat: ORCHESTRATOR,
-      });
-      page.land(refusal());
+      page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+      page.land(rangeRefusal());
       expect(connection.refreshes, 'precondition: the first refusal bought a read').toHaveLength(1);
       const changed: SessionUpdate = {
         [name]: {
@@ -6009,10 +6246,23 @@ describe('the seat sequence', () => {
           compaction_count: 0,
         },
       };
-      page.land(updateOf(changed));
-      page.land(refusal());
-      // The read in flight answers, and serves the want the new refusal latched.
-      page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'B', seq: 1 }));
+      page.land(frameOf(changed, 1));
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          {},
+          { epoch: 'B', seq: 1 },
+          { provenance: { kind: 'replacement', fresh: true } },
+        ),
+      );
+      page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+      expect(connection.ranges.at(-1), 'precondition: the new epoch asked for its hole').toEqual({
+        slot: ORCHESTRATOR,
+        epoch: 'B',
+        from: 1,
+        to: 2,
+      });
+      page.land(rangeRefusal());
       expect(
         connection.refreshes,
         `${name} left the old refusal mark suppressing the new epoch's read`,
@@ -6030,20 +6280,22 @@ describe('the seat sequence', () => {
     const connection = drivable();
     const page = watch(connection);
     page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 1 }));
-    const refusal = (): ServerMessage => ({
-      kind: 'error',
-      what: 'seat_range',
-      why: "the seat's occupant has changed since those numbers were minted",
-      seat: ORCHESTRATOR,
-    });
-    page.land(refusal());
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    page.land(rangeRefusal());
     expect(connection.refreshes, 'precondition: the refusal bought a read').toHaveLength(1);
 
     // The same occupant restarts its count from one with a numbered seal.
     page.land(frameOf(occupant('occ'), 6));
-    page.land(refusal());
-    // The read in flight answers, and serves the want the new refusal latched.
-    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 1 }));
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        {},
+        { epoch: 'occ', seq: 1 },
+        { provenance: { kind: 'replacement', fresh: true } },
+      ),
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    page.land(rangeRefusal());
     expect(
       connection.refreshes,
       'the old refusal mark suppressed the restarted run read',
@@ -6129,6 +6381,7 @@ describe('the seat sequence', () => {
         ORCHESTRATOR,
         { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'stale' } },
         { epoch: 'occ', seq: 3 },
+        { ask: 999 },
       ),
     );
     paint();
@@ -6148,8 +6401,7 @@ describe('the seat sequence', () => {
    * lowers the anchored count and lands the record.
    */
   it('a fresh snapshot after an anchor adopts a lowered count', () => {
-    for (const flag of ['reconciled', 'restarted'] as const) {
-      const flags = flag === 'reconciled' ? { reconciled: true } : { restarted: true };
+    for (const kind of ['replacement', 'catch_up'] as const) {
       const connection = drivable();
       const page = watch(connection);
       page.land(
@@ -6172,21 +6424,21 @@ describe('the seat sequence', () => {
       page.land(
         snapshotOf(
           ORCHESTRATOR,
-          { conversation: { turns: [], compaction_count: 0 }, work: { branch: flag } },
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: kind } },
           { epoch: 'occ', seq: 1 },
-          flags,
+          { provenance: { kind, fresh: true } },
         ),
       );
       paint();
-      expect(page.read().wire?.work.branch, `${flag} fresh snapshot was not adopted`).toBe(flag);
+      expect(page.read().wire?.work.branch, `${kind} fresh snapshot was not adopted`).toBe(kind);
       page.land(
         frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('new first', 'n1') } }, 1),
       );
       paint();
-      expect(spoken(page), `${flag} fresh snapshot left the restarted count wrong`).toEqual([
+      expect(spoken(page), `${kind} fresh snapshot left the restarted count wrong`).toEqual([
         'new first',
       ]);
-      expect(connection.ranges, `${flag} fresh snapshot opened a range ask`).toEqual([]);
+      expect(connection.ranges, `${kind} fresh snapshot opened a range ask`).toEqual([]);
       page.stop();
     }
   });
@@ -6210,6 +6462,7 @@ describe('the seat sequence', () => {
     paint();
     expect(spoken(page), 'precondition: the old record drew').toEqual(['old row']);
 
+    rereadSeat(connection, ORCHESTRATOR);
     page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }] });
     page.land(
       snapshotOf(
@@ -6366,8 +6619,7 @@ describe('the seat sequence', () => {
    * from one draw.
    */
   it('a fresh null-epoch snapshot clears the stale record below the anchor floor', () => {
-    for (const flag of ['reconciled', 'restarted'] as const) {
-      const flags = flag === 'reconciled' ? { reconciled: true } : { restarted: true };
+    for (const kind of ['replacement', 'catch_up'] as const) {
       const connection = drivable();
       const page = watch(connection);
       page.land(
@@ -6396,26 +6648,26 @@ describe('the seat sequence', () => {
               turns: [{ key: 'n', messages: [spoke('new row', 'un')] }],
               compaction_count: 0,
             },
-            work: { branch: flag },
+            work: { branch: kind },
           },
           { epoch: null, seq: 1 },
-          flags,
+          { provenance: { kind, fresh: true } },
         ),
       );
       paint();
-      expect(page.read().wire?.work.branch, `${flag} null-epoch snapshot was not adopted`).toBe(
-        flag,
+      expect(page.read().wire?.work.branch, `${kind} null-epoch snapshot was not adopted`).toBe(
+        kind,
       );
       expect(page.read().wire?.header.session_id).toBeNull();
-      expect(spoken(page), `${flag} null-epoch snapshot did not replace the old record`).toEqual([
+      expect(spoken(page), `${kind} null-epoch snapshot did not replace the old record`).toEqual([
         'new row',
       ]);
       page.land(
         frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('new first', 'n1') } }, 1),
       );
       paint();
-      expect(spoken(page), `${flag} left the stale mark set`).toEqual(['new row', 'new first']);
-      expect(connection.ranges, `${flag} opened a range ask`).toEqual([]);
+      expect(spoken(page), `${kind} left the stale mark set`).toEqual(['new row', 'new first']);
+      expect(connection.ranges, `${kind} opened a range ask`).toEqual([]);
       page.stop();
     }
   });
@@ -6565,6 +6817,8 @@ describe('the seat sequence', () => {
       kind: 'seat_anchors',
       seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
     });
+    // The read goes out before the frames that move the record forward.
+    rereadSeat(connection, ORCHESTRATOR);
     page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
     page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('seven', 'u7') } }, 7));
     paint();
@@ -6574,7 +6828,6 @@ describe('the seat sequence', () => {
         ORCHESTRATOR,
         { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'outrun-restart' } },
         { epoch: 'occ', seq: 6 },
-        { restarted: true },
       ),
     );
     paint();
@@ -6619,7 +6872,6 @@ describe('the seat sequence', () => {
         ORCHESTRATOR,
         { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'stale-restart' } },
         { epoch: 'occ', seq: 2 },
-        { restarted: true },
       ),
     );
     paint();
@@ -6655,7 +6907,6 @@ describe('the seat sequence', () => {
         ORCHESTRATOR,
         { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
         { epoch: 'occ', seq: 1 },
-        { restarted: true },
       ),
     );
     expect(page.read().wire, 'the pre-reset answer was adopted as a record').toBeNull();
@@ -6688,7 +6939,6 @@ describe('the seat sequence', () => {
         ORCHESTRATOR,
         { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
         { epoch: 'occ', seq: 10 },
-        { restarted: true },
       ),
     );
     expect(page.read().wire, 'the pre-reset answer was adopted as a record').toBeNull();
@@ -6743,7 +6993,6 @@ describe('the seat sequence', () => {
           resume_sessions: ['a-session'],
         },
         { epoch: 'occ', seq: 10 },
-        { restarted: true },
       ),
     );
     paint();
@@ -6787,7 +7036,6 @@ describe('the seat sequence', () => {
           ORCHESTRATOR,
           { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
           { epoch: 'occ', seq: 10 },
-          { restarted: true },
         ),
       );
       expect(page.read().wire, `${name}: the pre-reset answer was adopted`).toBeNull();
@@ -6826,7 +7074,6 @@ describe('the seat sequence', () => {
           ORCHESTRATOR,
           { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
           { epoch: 'occ', seq: 1 },
-          { restarted: true },
         ),
       );
       paint();
@@ -6866,7 +7113,7 @@ describe('the seat sequence', () => {
         ORCHESTRATOR,
         { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'after' } },
         { epoch: 'B', seq: 3 },
-        { restarted: true },
+        { provenance: { kind: 'replacement', fresh: true, occupant: 'B' } },
       ),
     );
     paint();
@@ -6908,7 +7155,6 @@ describe('the seat sequence', () => {
         ORCHESTRATOR,
         { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
         { epoch: 'occ', seq: 1 },
-        { restarted: true },
       ),
     );
     paint();
@@ -6947,7 +7193,6 @@ describe('the seat sequence', () => {
         ORCHESTRATOR,
         { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
         { epoch: 'occ', seq: 1 },
-        { restarted: true },
       ),
     );
     paint();
@@ -6982,7 +7227,6 @@ describe('the seat sequence', () => {
         ORCHESTRATOR,
         { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
         { epoch: 'occ', seq: 1 },
-        { restarted: true },
       ),
     );
     paint();
@@ -7029,11 +7273,12 @@ describe('the seat sequence', () => {
         ORCHESTRATOR,
         { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
         { epoch: 'occ', seq: 1 },
-        { restarted: true },
       ),
     );
     paint();
     expect(page.read().wire?.work.branch, 'the restarted answer was not adopted').toBe('restarted');
+    // A read goes out before the restarted run's frames move the record.
+    rereadSeat(connection, ORCHESTRATOR);
     for (let at = 1; at <= 5; at += 1) {
       page.land(
         frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke(`new ${at}`, `n${at}`) } }, at),
@@ -7052,7 +7297,6 @@ describe('the seat sequence', () => {
         ORCHESTRATOR,
         { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'stale-restart' } },
         { epoch: 'occ', seq: 3 },
-        { restarted: true },
       ),
     );
     paint();
@@ -7112,11 +7356,12 @@ describe('the seat sequence', () => {
         ORCHESTRATOR,
         { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
         { epoch: 'occ', seq: 1 },
-        { restarted: true },
       ),
     );
     paint();
     expect(page.read().wire?.work.branch, 'the restarted answer was not adopted').toBe('restarted');
+    // A read goes out before the restarted run's frames move the record.
+    rereadSeat(connection, ORCHESTRATOR);
     for (let at = 1; at <= 5; at += 1) {
       page.land(
         frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke(`new ${at}`, `n${at}`) } }, at),
@@ -7135,7 +7380,6 @@ describe('the seat sequence', () => {
         ORCHESTRATOR,
         { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'stale-restart' } },
         { epoch: 'occ', seq: 3 },
-        { restarted: true },
       ),
     );
     paint();
@@ -7164,11 +7408,11 @@ describe('the seat sequence', () => {
   });
 
   /**
-   * **An ordinary snapshot adoption clears the parked seal's restart witness.**
-   * Otherwise a later same-epoch `restarted` snapshot the frames outran reads
-   * as fresh off the stale witness and rewinds the seat.
+   * **An ordinary snapshot adoption does not make a later outrun answer
+   * fresh.** A tracked answer the frames have outrun is stale whatever an
+   * earlier adoption did.
    */
-  it('an ordinary snapshot adoption clears the restart witness', () => {
+  it('an ordinary snapshot adoption does not admit a later outrun answer', () => {
     const connection = drivable(false, false, true);
     const page = watch(connection);
     page.land(
@@ -7178,7 +7422,6 @@ describe('the seat sequence', () => {
         { epoch: 'occ', seq: 1 },
       ),
     );
-    page.land(updateOf(occupant('occ')));
     page.land(
       snapshotOf(
         ORCHESTRATOR,
@@ -7188,6 +7431,7 @@ describe('the seat sequence', () => {
     );
     paint();
     expect(page.read().wire?.work.branch, 'the ordinary snapshot was not adopted').toBe('adopted');
+    rereadSeat(connection, ORCHESTRATOR);
     for (let at = 1; at <= 5; at += 1) {
       page.land(
         frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke(`line ${at}`, `u${at}`) } }, at),
@@ -7199,7 +7443,6 @@ describe('the seat sequence', () => {
         ORCHESTRATOR,
         { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'stale-restart' } },
         { epoch: 'occ', seq: 3 },
-        { restarted: true },
       ),
     );
     paint();
@@ -7208,58 +7451,6 @@ describe('the seat sequence', () => {
       'the lingering restart witness adopted an outrun snapshot',
     ).toBe('adopted');
     expect(connection.ranges, 'the outrun restarted snapshot opened a phantom ask').toEqual([]);
-    page.stop();
-  });
-
-  /**
-   * **A record-clearing refusal clears the parked seal's restart witness.**
-   * The refusal retires the run the witness belonged to, so an outrun
-   * same-epoch `restarted` snapshot after it is not admitted fresh off a
-   * lingering witness: with no record to replace and no floor to trip the
-   * stale-drop arm, it falls to the ordinary adoption tail, which takes its
-   * number without opening a phantom ask.
-   */
-  it('a record-clearing refusal clears the restart witness', () => {
-    const connection = drivable(false, false, true);
-    const page = watch(connection);
-    page.land(
-      snapshotOf(
-        ORCHESTRATOR,
-        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'start' } },
-        { epoch: 'occ', seq: 1 },
-      ),
-    );
-    for (let at = 1; at <= 5; at += 1) {
-      page.land(
-        frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke(`line ${at}`, `u${at}`) } }, at),
-      );
-    }
-    paint();
-    // The shell stripped a parked seal's number: the witness is set.
-    page.land(updateOf(occupant('occ')));
-    // A refusal publishes a record-less seat, retiring the witness.
-    refuseSeat(connection);
-    expect(page.read().refused, 'precondition: the refusal was published').toBe(NO_SESSION);
-    expect(page.read().wire, 'precondition: the refusal cleared the record').toBeNull();
-    // An outrun same-epoch restarted snapshot is admitted fresh only if the
-    // witness survived the refusal; adopting it rewinds the count and opens a
-    // phantom ask when the next frame lands. With the witness gone the
-    // ordinary adoption tail takes the snapshot's number and leaves the
-    // refusal-cleared record alone.
-    page.land(
-      snapshotOf(
-        ORCHESTRATOR,
-        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
-        { epoch: 'occ', seq: 3 },
-        { restarted: true },
-      ),
-    );
-    paint();
-    expect(page.read().wire, 'the refusal-cleared record was replaced').toBeNull();
-    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('five', 'u5') } }, 5));
-    expect(connection.ranges, 'the lingering restart witness adopted the outrun snapshot').toEqual(
-      [],
-    );
     page.stop();
   });
 
@@ -7285,7 +7476,6 @@ describe('the seat sequence', () => {
         ORCHESTRATOR,
         { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'B' } },
         { epoch: 'B', seq: 1 },
-        { restarted: true },
       ),
     );
     paint();
@@ -7298,7 +7488,7 @@ describe('the seat sequence', () => {
     page.stop();
   });
 
-  it('a reconciled snapshot stays fresh after frames were delivered', () => {
+  it('a handoff snapshot stays fresh after frames were delivered', () => {
     const connection = drivable();
     const page = watch(connection);
     page.land(
@@ -7321,51 +7511,47 @@ describe('the seat sequence', () => {
     page.land(
       snapshotOf(
         ORCHESTRATOR,
-        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'reconciled' } },
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'handoff' } },
         { epoch: 'occ', seq: 1 },
-        { reconciled: true },
+        { provenance: { kind: 'handoff' } },
       ),
     );
     paint();
-    expect(page.read().wire?.work.branch, 'the reconciled answer was dropped').toBe('reconciled');
+    expect(page.read().wire?.work.branch, 'the handoff answer was dropped').toBe('handoff');
     page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('new first', 'n1') } }, 1));
     paint();
-    expect(spoken(page), 'the reconciled run dropped its first frame').toEqual(['new first']);
-    expect(connection.ranges, 'the reconciled answer opened a phantom ask').toEqual([]);
+    expect(spoken(page), 'the handoff run dropped its first frame').toEqual(['new first']);
+    expect(connection.ranges, 'the handoff answer opened a phantom ask').toEqual([]);
     page.stop();
   });
 
   /**
-   * **A reconciled catch-up ends the pending wait.** It is the shell's own
-   * record - the one the ask wanted - so the seat is no longer asking and a
-   * later read goes out rather than latching behind an ask that is no longer
-   * coming. The reset the catch-up establishes still marks the ask it
-   * supplanted pre-reset: that old ask's late same-epoch `restarted` answer
-   * is not adopted fresh and does not rewind the seat.
+   * **A handoff snapshot ends the pending wait.** It is the shell's own
+   * folded record, so the seat is no longer asking and a later read goes out
+   * rather than latching behind an ask that is no longer coming. The ask it
+   * supplanted keeps its older-generation mark: its late answer is not
+   * adopted and does not rewind the seat.
    */
-  it('a reconciled catch-up ends the pending wait and marks its late answer pre-reset', () => {
+  it('a handoff snapshot ends the pending wait and marks its late answer pre-reset', () => {
     const connection = drivable();
     const page = watch(connection);
-    // The subscribe ask is in flight when the shell's catch-up lands.
+    // The subscribe ask is in flight when the shell's handoff lands.
     page.land(
       snapshotOf(
         ORCHESTRATOR,
         { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'catch-up' } },
         { epoch: 'occ', seq: 5 },
-        { reconciled: true },
+        { provenance: { kind: 'handoff' } },
       ),
     );
     paint();
-    expect(page.read().wire?.work.branch, 'the reconciled catch-up was not adopted').toBe(
-      'catch-up',
-    );
+    expect(page.read().wire?.work.branch, 'the handoff catch-up was not adopted').toBe('catch-up');
     // The pending ask's real answer carries a restarted run's lower count.
     page.land(
       snapshotOf(
         ORCHESTRATOR,
         { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
         { epoch: 'occ', seq: 1 },
-        { restarted: true },
       ),
     );
     paint();
@@ -7391,7 +7577,7 @@ describe('the seat sequence', () => {
         ORCHESTRATOR,
         { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'catch-up' } },
         { epoch: 'occ', seq: 5 },
-        { reconciled: true },
+        { provenance: { kind: 'handoff' } },
       ),
     );
     paint();
@@ -7399,7 +7585,7 @@ describe('the seat sequence', () => {
     rereadSeat(next, ORCHESTRATOR);
     expect(
       next.refreshes,
-      'the reconciled catch-up left the seat asking so the read latched',
+      'the handoff catch-up left the seat asking so the read latched',
     ).toHaveLength(sent + 1);
     fresh.stop();
   });
@@ -8178,12 +8364,11 @@ describe('the seat sequence', () => {
   });
 
   /**
-   * **A continuing run keeps its noted repository events.** A continuing
-   * anchor, a reconciled snapshot that does not rewind and an ordinary
-   * adoption are not run restarts, so a repository event overlapping one
-   * already noted in the run is still skipped.
+   * **A continuing run keeps its noted repository events.** A non-restart
+   * snapshot - an ordinary adoption or a stale catch-up - does not reset the
+   * run, so a repository event overlapping one already noted is skipped.
    */
-  it('keeps noted repository events across continuing anchors and non-restart snapshots', () => {
+  it('keeps noted repository events across non-restart snapshots', () => {
     const commit: SessionUpdate = {
       chat_appended: {
         key: ORCHESTRATOR,
@@ -8196,7 +8381,7 @@ describe('the seat sequence', () => {
         },
       },
     };
-    for (const step of ['continuing anchor', 'reconciled snapshot', 'ordinary adoption'] as const) {
+    for (const step of ['ordinary adoption', 'stale catch_up'] as const) {
       const connection = drivable();
       git.show(ORCHESTRATOR);
       const page = watch(connection);
@@ -8205,21 +8390,14 @@ describe('the seat sequence', () => {
       // seq 1 with span 3 covers 1..3; the event is noted once.
       page.land(frameOf(commit, 1, 3));
       expect(note, `${step}: precondition: the spanned event noted`).toHaveBeenCalledTimes(1);
-      if (step === 'continuing anchor') {
-        page.land({
-          kind: 'seat_anchors',
-          seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 4 }],
-        });
-      } else {
-        page.land(
-          snapshotOf(
-            ORCHESTRATOR,
-            { conversation: { turns: [], compaction_count: 0 }, work: { branch: step } },
-            { epoch: 'occ', seq: 4 },
-            step === 'reconciled snapshot' ? { reconciled: true } : {},
-          ),
-        );
-      }
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: step } },
+          { epoch: 'occ', seq: 4 },
+          step === 'stale catch_up' ? { provenance: { kind: 'catch_up', fresh: false } } : {},
+        ),
+      );
       paint();
       // A numbered event whose span overlaps 1..3 is a duplicate.
       page.land(frameOf(commit, 3, 2));
@@ -8230,11 +8408,11 @@ describe('the seat sequence', () => {
   });
 
   /**
-   * **A reconciled catch-up that rewinds the count is a run restart.** The
-   * run's noted repository events belong to the run it replaced, so a
-   * repository event in the restarted numbering notes again.
+   * **A handoff catch-up that rewinds the count is a run reset.** The run's
+   * noted repository events belong to the run it replaced, so a repository
+   * event in the restarted numbering notes again.
    */
-  it('resets noted repository events when a reconciled snapshot rewinds the count', () => {
+  it('resets noted repository events when a handoff snapshot rewinds the count', () => {
     const connection = drivable();
     git.show(ORCHESTRATOR);
     const page = watch(connection);
@@ -8255,17 +8433,17 @@ describe('the seat sequence', () => {
     // The first run notes a repository event across 1..7.
     page.land(frameOf(commit, 1, 7));
     expect(note, 'precondition: the first run event did not note').toHaveBeenCalledTimes(1);
-    // The shell's catch-up rewinds the count to the start of a new run.
+    // The shell's handoff rewinds the count to the start of a new run.
     page.land(
       snapshotOf(
         ORCHESTRATOR,
         { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'rewound' } },
         { epoch: 'occ', seq: 1 },
-        { reconciled: true },
+        { provenance: { kind: 'handoff' } },
       ),
     );
     paint();
-    expect(page.read().wire?.work.branch, 'the reconciled rewind was not adopted').toBe('rewound');
+    expect(page.read().wire?.work.branch, 'the handoff rewind was not adopted').toBe('rewound');
     page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
     const push: SessionUpdate = {
       chat_appended: {
@@ -8422,7 +8600,6 @@ describe('the seat sequence', () => {
             ORCHESTRATOR,
             { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'new' } },
             { epoch: 'A', seq: 1 },
-            { restarted: true },
           ),
         );
       }
@@ -8870,14 +9047,14 @@ describe('the seat sequence', () => {
         },
       }),
     );
-    // No frames moved since the anchor, so the same-epoch restarted snapshot
-    // is fresh and clears what was held under the epoch it restarts.
+    // A fresh replacement snapshot is a run reset and clears what was held
+    // under the epoch it replaces.
     page.land(
       snapshotOf(
         ORCHESTRATOR,
         { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
         { epoch: 'B', seq: 5 },
-        { restarted: true },
+        { provenance: { kind: 'replacement', fresh: true, occupant: 'B' } },
       ),
     );
     paint();
@@ -8914,6 +9091,7 @@ describe('the seat sequence', () => {
         ORCHESTRATOR,
         { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'null-stale' } },
         { epoch: null, seq: 2 },
+        { provenance: { kind: 'catch_up', fresh: false } },
       ),
     );
     paint();
@@ -8957,6 +9135,7 @@ describe('the seat sequence', () => {
         ORCHESTRATOR,
         { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'below-floor' } },
         { epoch: null, seq: 2 },
+        { provenance: { kind: 'catch_up', fresh: false } },
       ),
     );
     paint();
@@ -8968,6 +9147,378 @@ describe('the seat sequence', () => {
     paint();
     expect(spoken(page), 'the anchored count did not continue').toEqual(['five']);
     expect(connection.ranges, 'the below-floor snapshot opened a phantom ask').toEqual([]);
+    page.stop();
+  });
+
+  it('the generation bumps on each of the seven run-reset events', () => {
+    const cases: { name: string; run: (connection: Driveable, page: Watching) => void }[] = [
+      {
+        name: 'numbered seal',
+        run: (_connection, page) => {
+          page.land(frameOf(occupant('occ'), 2));
+        },
+      },
+      {
+        name: 'seat_anchors entry',
+        run: (_connection, page) => {
+          page.land({
+            kind: 'seat_anchors',
+            seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 5 }],
+          });
+        },
+      },
+      {
+        name: 'handoff snapshot',
+        run: (_connection, page) => {
+          page.land(
+            snapshotOf(
+              ORCHESTRATOR,
+              { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'event' } },
+              { epoch: 'occ', seq: 5 },
+              { provenance: { kind: 'handoff' } },
+            ),
+          );
+        },
+      },
+      {
+        name: 'fresh replacement snapshot',
+        run: (_connection, page) => {
+          page.land(
+            snapshotOf(
+              ORCHESTRATOR,
+              { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'event' } },
+              { epoch: 'occ', seq: 5 },
+              { provenance: { kind: 'replacement', fresh: true } },
+            ),
+          );
+        },
+      },
+      {
+        name: 'fresh catch_up snapshot',
+        run: (_connection, page) => {
+          page.land(
+            snapshotOf(
+              ORCHESTRATOR,
+              { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'event' } },
+              { epoch: 'occ', seq: 5 },
+              { provenance: { kind: 'catch_up', fresh: true } },
+            ),
+          );
+        },
+      },
+      {
+        name: 'occupant-changing answer',
+        run: (connection, page) => {
+          connection.emitAsk({ seat: ORCHESTRATOR, ask: 901, kind: 'subscribe', state: 'sent' });
+          page.land(
+            snapshotOf(
+              ORCHESTRATOR,
+              { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'event' } },
+              { epoch: 'other', seq: 1 },
+              { ask: 901 },
+            ),
+          );
+        },
+      },
+      {
+        name: 'restarting answer',
+        run: (connection, page) => {
+          connection.emitAsk({ seat: ORCHESTRATOR, ask: 902, kind: 'subscribe', state: 'sent' });
+          page.land(
+            snapshotOf(
+              ORCHESTRATOR,
+              { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'event' } },
+              { epoch: 'occ', seq: 1 },
+              { ask: 902 },
+            ),
+          );
+        },
+      },
+      {
+        name: 'active seat_range refusal',
+        run: (connection, page) => {
+          page.land(
+            frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3),
+          );
+          connection.emitAsk({ seat: ORCHESTRATOR, ask: 903, kind: 'range', state: 'sent' });
+          page.land(rangeRefusal());
+          page.land(rangeRefusal(903));
+        },
+      },
+    ];
+    for (const entry of cases) {
+      const connection = drivable();
+      const page = watch(connection);
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'before' } },
+          { epoch: 'occ', seq: 1 },
+        ),
+      );
+      // The restarting answer needs a drawn count above its lower seq while
+      // no frame moves after the ask.
+      if (entry.name === 'restarting answer') {
+        page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+      }
+      // A mark taken before the event must be pre-reset after it.
+      connection.emitAsk({ seat: ORCHESTRATOR, ask: 900, kind: 'subscribe', state: 'sent' });
+      entry.run(connection, page);
+      paint();
+      const refreshes = connection.refreshes.length;
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'late' } },
+          { epoch: 'occ', seq: 9 },
+          { ask: 900 },
+        ),
+      );
+      paint();
+      expect(page.read().wire?.work.branch, `${entry.name}: the pre-reset mark adopted`).not.toBe(
+        'late',
+      );
+      if (entry.name === 'active seat_range refusal') {
+        expect(refreshes, `${entry.name}: the first refusal bought one read`).toBe(1);
+        expect(
+          connection.refreshes,
+          `${entry.name}: the second in-flight refusal was not spent`,
+        ).toHaveLength(1);
+      }
+      page.stop();
+    }
+  });
+
+  it('a lowering restart resets seen, lastSeq, owed, repairHeld and noted to the baseline', () => {
+    const connection = drivable();
+    git.show(ORCHESTRATOR);
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'start' } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    const note = vi.spyOn(git, 'note');
+    const commit: SessionUpdate = {
+      chat_appended: {
+        key: ORCHESTRATOR,
+        msg: {
+          type: 'system',
+          subtype: 'vcs_state_changed',
+          kind: 'commit',
+          branch: 'main',
+          uuid: 'v1',
+        },
+      },
+    };
+    // The old run notes a span across 1..5, then holds a frame above a hole.
+    page.land(frameOf(commit, 1, 5));
+    expect(note, 'precondition: the old run noted its event').toHaveBeenCalledTimes(1);
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('eight', 'u8') } }, 8));
+    expect(connection.ranges, 'precondition: the hole from 6..7 is owed').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'occ', from: 6, to: 7 },
+    ]);
+    // A read goes out and no frame moves after it: the lowering answer is a
+    // server restart and resets the whole run.
+    rereadSeat(connection, ORCHESTRATOR);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the restarting answer was not adopted').toBe(
+      'restarted',
+    );
+    // The restarted run notes an overlapping span again: noted state reset.
+    page.land(frameOf(commit, 1));
+    expect(note, 'the pre-restart noted span suppressed the new run').toHaveBeenCalledTimes(2);
+    // Seen reset to the baseline, not a high-water mark: a frame at 3 opens
+    // the restarted run's own hole from 2, not none at all.
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    expect(connection.ranges.at(-1), 'seen did not reset to the restart baseline').toEqual({
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      from: 2,
+      to: 2,
+    });
+    paint();
+    expect(spoken(page), 'a pre-restart held frame was drawn').not.toContain('eight');
+    note.mockRestore();
+    page.stop();
+  });
+
+  it('a lowering restart answer clears held takes and moments', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'old' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    page.land({ kind: 'seat_anchors', seats: [{ slot: ORCHESTRATOR, session_id: 'B', seq: 5 }] });
+    page.land(
+      updateOf({
+        mcp_operation_error: {
+          key: ORCHESTRATOR,
+          error: { server_name: 'github', operation: 'mcp_status', message: 'pre-restart' },
+        },
+      }),
+    );
+    page.land(updateOf({ dictate_started: { key: ORCHESTRATOR, floor_db: -50, generation: 1 } }));
+    rereadSeat(connection, ORCHESTRATOR);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
+        { epoch: 'B', seq: 2 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the restarting answer was not adopted').toBe(
+      'restarted',
+    );
+    expect(page.read().wire?.mcp_operation_error, 'a pre-restart moment replayed').toBeNull();
+    expect(page.read().wire?.composer.take, 'a pre-restart take replayed').toBeNull();
+    page.stop();
+  });
+
+  it('a new ask does not clear an older pre-reset mark judgment', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(snapshotOf(ORCHESTRATOR, { work: { branch: 'start' } }, { epoch: 'occ', seq: 1 }));
+    connection.emitAsk({ seat: ORCHESTRATOR, ask: 10, kind: 'subscribe', state: 'sent' });
+    page.land(frameOf(occupant('occ'), 5)); // bumps the generation
+    connection.emitAsk({ seat: ORCHESTRATOR, ask: 11, kind: 'subscribe', state: 'sent' });
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('two', 'u2') } }, 2));
+    // The older mark's answer is pre-reset even though a newer ask is out.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { work: { branch: 'old-ask' } },
+        { epoch: 'occ', seq: 9 },
+        { ask: 10 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the pre-reset answer was adopted').toBe('start');
+    // The newer mark is current generation and adopts.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { work: { branch: 'new-ask' } },
+        { epoch: 'occ', seq: 4 },
+        { ask: 11 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the current answer was not adopted').toBe('new-ask');
+    page.stop();
+  });
+
+  it('a handoff snapshot ends the pending wait and serves a latched want', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(snapshotOf(ORCHESTRATOR, { work: { branch: 'before' } }, { epoch: 'occ', seq: 1 }));
+    rereadSeat(connection, ORCHESTRATOR);
+    expect(connection.refreshes, 'precondition: the read went out').toHaveLength(1);
+    rereadSeat(connection, ORCHESTRATOR, { review: true });
+    expect(connection.refreshes, 'precondition: the want latched behind the read').toHaveLength(1);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'handoff' } },
+        { epoch: 'occ', seq: 5 },
+        { provenance: { kind: 'handoff' } },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the handoff record was not adopted').toBe('handoff');
+    expect(connection.refreshes, 'the handoff did not serve the latched want').toHaveLength(2);
+    expect(connection.refreshes.at(-1), 'the served want lost its scope').toEqual({
+      review: true,
+      ask: 'reread',
+    });
+    page.stop();
+  });
+
+  it('a refusal with a stale echoed epoch is spent', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 1 }));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    const rangeAsk = connection.asks.find((entry) => entry.kind === 'range')?.ask;
+    expect(rangeAsk, 'precondition: a range ask went out').toBeDefined();
+    page.land({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
+    });
+    const refreshes = connection.refreshes.length;
+    const refusal: ServerMessage = {
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed since those numbers were minted",
+      seat: ORCHESTRATOR,
+      ask: rangeAsk ?? 0,
+      epoch: 'occ',
+    };
+    page.land(refusal);
+    expect(connection.refreshes, 'a refusal with a stale ask and epoch bought a read').toHaveLength(
+      refreshes,
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
+    paint();
+    expect(spoken(page), 'the anchor was kept').toContain('six');
+    page.stop();
+  });
+
+  it('a stale replacement snapshot leaves the run and absorbs read-only slices', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'start' } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('two', 'u2') } }, 2));
+    paint();
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        {
+          conversation: { turns: [], compaction_count: 0 },
+          work: { branch: 'stale' },
+          diff: { truncated: true },
+          reviews: { threads: { outcome: 'read', value: [] } },
+          tree_reviews: { threads: { outcome: 'read', value: [] } },
+          resume_sessions: ['a-session'],
+        },
+        { epoch: 'occ', seq: 1 },
+        { provenance: { kind: 'replacement', fresh: false, occupant: 'occ' } },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the stale replacement was adopted').toBe('start');
+    expect(spoken(page), 'the stale replacement replaced the conversation').toEqual(['one', 'two']);
+    expect(page.read().wire?.diff.truncated, 'the read-only slices were not absorbed').toBe(true);
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    paint();
+    expect(spoken(page), 'the successor did not apply after the stale replacement').toEqual([
+      'one',
+      'two',
+      'three',
+    ]);
+    expect(connection.ranges, 'the stale replacement opened a phantom ask').toEqual([]);
     page.stop();
   });
 });
