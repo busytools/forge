@@ -274,4 +274,59 @@ describe('the composer measurement', () => {
     flushSync();
     expect(composerRest.liveOf(key), 'closing the popovers returns to the box alone').toBe(132 + 2);
   });
+
+  it('re-measures when an open popover grows under its own observer', async () => {
+    const slot: SessionSlot = { org: 'Busytools', project: 'forge', label: 'live-pop-grow' };
+    const key = subjectKey({ session: slot });
+    app = mount(Harness, {
+      target: document.body,
+      props: { wire: wire(), initial: { slot }, dictation: false },
+    }) as Record<string, unknown>;
+    flushSync();
+
+    const comp = document.querySelector('.comp');
+    if (comp === null) throw new Error('the composer drew no root box');
+    rectOf(comp, 500, 632);
+
+    // Open the real autocomplete popover by typing its trigger.
+    const field = document.querySelector('textarea');
+    if (!(field instanceof HTMLTextAreaElement)) throw new Error('the composer drew no field');
+    field.value = '/';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    const ac = comp.querySelector('.ac');
+    expect(ac, 'precondition: the autocomplete popover is drawn').not.toBeNull();
+    if (!(ac instanceof HTMLElement)) throw new Error('the autocomplete popover is not an element');
+    rectOf(ac, 420, 520);
+
+    // Let the render land and the effect observe the open popover itself.
+    await Promise.resolve();
+    await Promise.resolve();
+    flushSync();
+
+    const watchersFor = (node: Element): WatchingResizeObserver[] =>
+      WatchingResizeObserver.all.filter((watcher) => watcher.nodes.includes(node));
+    expect(watchersFor(ac).length, 'the open popover is observed itself').toBeGreaterThan(0);
+
+    // Fire the popover's own observer after it grows upward: the composer box
+    // never changed and its observer never reported.
+    rectOf(ac, 380, 520);
+    fire(ac);
+    flushSync();
+    expect(composerRest.liveOf(key), 'the grown popover lifts the live height').toBe(632 - 380 + 2);
+
+    // Closing the popover re-runs the effect and disconnects its observer.
+    field.value = '';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    await Promise.resolve();
+    await Promise.resolve();
+    flushSync();
+    expect(comp.querySelector('.ac'), 'the popover closed').toBeNull();
+    expect(
+      watchersFor(ac).every((watcher) => !watcher.active),
+      'the closed popover observer is disconnected',
+    ).toBe(true);
+  });
 });

@@ -966,18 +966,33 @@
 
   // **An open popover extends the composer's published live box**, so the
   // queue pile clears the `/` list and the dictation panel too. The
-  // ResizeObserver on the box sees neither (both are out of flow), so measure
-  // again once the render that draws or removes them has landed.
+  // ResizeObserver on the box sees neither (both are out of flow), and they
+  // can grow while they stay open, so measure again once the render that
+  // draws or removes them has landed and observe each open popover itself.
   $effect(() => {
     void list;
     void dictate.panel;
     let live = true;
+    const watched: Array<{ node: Element; observer: ResizeObserver }> = [];
+    const observePopovers = (): void => {
+      const el = compBox;
+      if (el === null || typeof ResizeObserver === 'undefined') return;
+      for (const node of el.querySelectorAll('.ac, .pop')) {
+        if (watched.some((held) => held.node === node)) continue;
+        const observer = new ResizeObserver(() => measureLive());
+        observer.observe(node);
+        watched.push({ node, observer });
+      }
+    };
     measureLive();
     void tick().then(() => {
-      if (live) measureLive();
+      if (!live) return;
+      measureLive();
+      observePopovers();
     });
     return () => {
       live = false;
+      for (const held of watched) held.observer.disconnect();
     };
   });
 
