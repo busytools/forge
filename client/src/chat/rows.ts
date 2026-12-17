@@ -163,6 +163,19 @@ export function partDraws(part: Part, turnKey: string, key: string): boolean {
 }
 
 /**
+ * The turn keys `rows` draws whole, as a plain Set.
+ *
+ * **A native Set, not a reactive one.** The split effect reads this set on
+ * the column's per-publish path and nothing observes it reactively, so
+ * `SvelteSet`'s proxy bookkeeping would only spend writes per whole turn.
+ */
+export function wholeTurnKeys<T extends { key: string }>(rows: readonly ChatRow<T>[]): Set<string> {
+  const whole = new Set<string>();
+  for (const row of rows) if (row.part === null) whole.add(row.turn.key);
+  return whole;
+}
+
+/**
  * The item of `rows` that draws the call `callId`, or the turn's first item.
  *
  * **Matched by the call's identity, not by its DOM name.** The fold names a

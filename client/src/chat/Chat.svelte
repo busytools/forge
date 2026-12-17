@@ -1,6 +1,5 @@
 <script lang="ts">
   import { untrack, type Snippet } from 'svelte';
-  import { SvelteSet } from 'svelte/reactivity';
   import { VList, type VListHandle } from 'virtua/svelte';
   import { heldReserve, seedSizes } from './row-sizes';
 
@@ -48,6 +47,7 @@
     rowOfCall,
     rowOfKey,
     SPLIT_AT,
+    wholeTurnKeys,
     type ChatRow,
   } from './rows';
   import Turn from './Turn.svelte';
@@ -457,12 +457,9 @@
   $effect.pre(() => {
     const state = seatSplitsFor(shownSeat);
     const slices: Record<string, ChatRow<HeldTurn>[]> = {};
-    const whole = new SvelteSet<string>();
+    const whole = wholeTurnKeys(rows);
     for (const row of rows) {
-      if (row.part === null) {
-        whole.add(row.turn.key);
-        continue;
-      }
+      if (row.part === null) continue;
       (slices[row.turn.key] ??= []).push(row);
     }
     const turns = Object.keys(slices);
