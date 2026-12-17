@@ -75,8 +75,9 @@ use crate::records::{self, Records};
 use crate::socket::{AskOrigin, Socket, SocketEvent, Status};
 
 /// The bridge's log target, kept at [`crate::DEBUG_LEVEL`]: the bridge's
-/// debug-level parked-page diagnostics ride this target - anchor emission,
-/// the released ask, and a refused catch-up read - so [`crate::DEBUG_TARGETS`]
+/// debug-level diagnostics ride this target - the parked-page ones (anchor
+/// emission, the released ask, a refused catch-up read) and the refresh
+/// outcomes `client_refresh` logs beside it - so [`crate::DEBUG_TARGETS`]
 /// keeps them readable in `forge.log`. The parked ring's overflow warning is
 /// a `warn` at the baseline level, so it stays readable whatever this target
 /// is kept at.
@@ -569,6 +570,30 @@ impl Alerts for PlatformAlerts {
 
     fn raise_wait(&self, notice: &crate::asks::WaitNotice) {
         crate::notify::raise_wait(&self.app, notice);
+    }
+}
+
+/// What came of one refresh ask, so a caller logs the cause a drop happened
+/// for and answers the page's bool: `true` only for [`Self::Sent`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefreshOutcome {
+    /// The ask was minted and written to the live socket.
+    Sent,
+    /// `instance` names a page connection this bridge has replaced, so the
+    /// ask is dropped rather than laid on the live connection.
+    StaleInstance,
+    /// The subject keys nothing (`records::subject_key` is empty), so no ask
+    /// can be keyed or answered.
+    EmptyKey,
+    /// No socket is open to carry the ask.
+    NoSocket,
+}
+
+impl RefreshOutcome {
+    /// Whether the ask went on the wire; the bool `client_refresh` answers
+    /// the page with.
+    pub fn sent(self) -> bool {
+        self == Self::Sent
     }
 }
 
@@ -1656,12 +1681,21 @@ impl Bridge {
     /// **`None` is the ask a page makes before its dial answers** (a bound
     /// retry on a store still loading), which has no instance to name; it is
     /// taken as stated.
-    pub fn refresh_if(&self, instance: Option<u64>, what: &Value, review: Option<bool>) -> bool {
+    ///
+    /// Answers the cause in [`RefreshOutcome`] so the caller can log the drop
+    /// as itself; the page's bool is [`RefreshOutcome::Sent`] alone (see
+    /// [`RefreshOutcome::sent`]).
+    pub fn refresh_if(
+        &self,
+        instance: Option<u64>,
+        what: &Value,
+        review: Option<bool>,
+    ) -> RefreshOutcome {
         let mut state = self.lock();
         if let Some(instance) = instance
             && !Self::live(&state, instance)
         {
-            return false;
+            return RefreshOutcome::StaleInstance;
         }
         Self::refresh_in(&mut state, what, review)
     }
@@ -1671,9 +1705,11 @@ impl Bridge {
     /// held one**: a refresh with flags of its own would escalate a seat
     /// watched without them, and the core parks turns on whatever answered.
     ///
-    /// Answers whether a refresh ask went: false for an unkeyable subject or
-    /// with no socket to carry it.
-    pub fn refresh(&self, what: &Value, review: Option<bool>) -> bool {
+    /// Answers the cause in [`RefreshOutcome`]: [`RefreshOutcome::Sent`] when
+    /// the ask went on the wire, [`RefreshOutcome::EmptyKey`] for an
+    /// unkeyable subject, and [`RefreshOutcome::NoSocket`] with no socket to
+    /// carry it.
+    pub fn refresh(&self, what: &Value, review: Option<bool>) -> RefreshOutcome {
         let mut state = self.lock();
         Self::refresh_in(&mut state, what, review)
     }
@@ -1681,7 +1717,8 @@ impl Bridge {
     /// Ask again for `what` under a state guard the caller already holds,
     /// only while `socket_id` is still the live connection. A patch gap's
     /// repair read must not mint an ask on a fresh connection the frame
-    /// never arrived on.
+    /// never arrived on. Answers whether an ask went: only
+    /// [`RefreshOutcome::Sent`] is true.
     fn refresh_if_socket(
         state: &mut State,
         socket_id: u64,
@@ -1691,22 +1728,19 @@ impl Bridge {
         if state.socket_id != socket_id {
             return false;
         }
-        Self::refresh_in(state, what, review)
+        Self::refresh_in(state, what, review).sent()
     }
 
-    fn refresh_in(state: &mut State, what: &Value, review: Option<bool>) -> bool {
+    fn refresh_in(state: &mut State, what: &Value, review: Option<bool>) -> RefreshOutcome {
         let key = records::subject_key(what);
         // **A malformed subject must not mint a wire ask**: the socket drops
         // its frame, so an ask recorded here would never be answered, and
         // the map would grow for a subscription nothing holds. Answering
-        // false lets the page stop re-arming its read bound on it, and the
-        // WARN names the subject so the caller that sent it is findable.
+        // [`RefreshOutcome::EmptyKey`] lets the caller log the dropped
+        // subject with its instance and stop the page re-arming its read
+        // bound on it.
         if key.is_empty() {
-            tauri_plugin_log::log::warn!(
-                "a refresh for a subject with no key was dropped (event_name \
-                 bridge_refresh_empty_key, subject {what}): no ask can be keyed or answered"
-            );
-            return false;
+            return RefreshOutcome::EmptyKey;
         }
         // **A refresh that states no scope keeps the held one.** The page's
         // own re-ask says which read it wants; a bound's retry for a store
@@ -1721,10 +1755,10 @@ impl Bridge {
             .held
             .get(&key)
             .map_or((false, review.unwrap_or(false)), |watch| (watch.answering, watch.review));
-        let Some(socket) = state.socket.clone() else { return false };
+        let Some(socket) = state.socket.clone() else { return RefreshOutcome::NoSocket };
         let ask = records::refresh(&socket, what, answering, held_review, AskOrigin::Page);
         record_ask(state, ask, &key, AskOrigin::Page);
-        true
+        RefreshOutcome::Sent
     }
 
     /// Probe the link now, on the page's return from the background.
@@ -3742,6 +3776,19 @@ fn frame_target(message: &Value) -> Option<String> {
 /// slash and the seat prefix comes off, so the line names the slot itself.
 fn key_name(key: &str) -> String {
     key.strip_prefix("session:").unwrap_or(key).replace('\u{0}', "/")
+}
+
+/// A refresh subject as a log line spells it, bounded so a malformed value
+/// cannot flood `forge.log`: the records' key with the seat prefix off when
+/// it keys, else the value's own JSON text cut at 200 characters.
+pub(crate) fn subject_summary(what: &Value) -> String {
+    const BOUND: usize = 200;
+    let key = records::subject_key(what);
+    let raw = if key.is_empty() { what.to_string() } else { key_name(&key) };
+    match raw.char_indices().nth(BOUND) {
+        Some((at, _)) => format!("{}...", &raw[..at]),
+        None => raw,
+    }
 }
 
 /// Up to eight names comma-separated, with a count of the rest, so a large
@@ -9748,22 +9795,40 @@ mod tests {
     /// false.** A malformed subject keys empty, and minting an ask for a
     /// frame the socket will drop would leave a ledger entry nothing ever
     /// answers; the false return lets the page stop re-arming its read bound,
-    /// and the WARN names the dropped subject. A keyed refresh still answers
-    /// true and records its ask.
+    /// and the WARN names the bounded subject and the page instance. A keyed
+    /// refresh still answers true and records its ask.
     #[tokio::test]
     async fn an_empty_key_refresh_records_no_ask() {
         let mut server = stub().await;
         let (bridge, _rx) = bridge();
         bridge.connect(server.url.clone());
         connected(&bridge).await;
+        let live = bridge.lock().socket_id;
         let before = {
             let state = bridge.lock();
             (state.asks.len(), state.known.len())
         };
+        let long = json!({ "session": { "org": "o".repeat(500) } });
         let logged: Vec<String> = {
             let _held = crate::log_capture::capture();
-            assert!(!bridge.refresh(&json!(""), None), "an empty-key refresh reported an ask went");
-            assert!(!bridge.refresh(&json!({}), None), "a keyless refresh reported an ask went");
+            assert_eq!(
+                bridge.refresh(&json!(""), None),
+                RefreshOutcome::EmptyKey,
+                "an empty-key refresh reported an ask went",
+            );
+            assert_eq!(
+                bridge.refresh(&json!({}), None),
+                RefreshOutcome::EmptyKey,
+                "a keyless refresh reported an ask went",
+            );
+            assert!(
+                !crate::commands::refresh_and_log(&bridge, &json!(""), None, Some(live)),
+                "an empty-key refresh answered the page true",
+            );
+            assert!(
+                !crate::commands::refresh_and_log(&bridge, &long, None, None),
+                "a long keyless refresh answered the page true",
+            );
             crate::log_capture::lines()
                 .into_iter()
                 .filter(|line| line.contains("event_name bridge_refresh_empty_key"))
@@ -9779,12 +9844,178 @@ mod tests {
             logged.iter().all(|line| line.contains("subject")),
             "the warning names the subject: {logged:?}",
         );
+        assert!(
+            logged.iter().any(|line| line.contains(&format!("instance Some({live})"))),
+            "the warning names the page instance: {logged:?}",
+        );
+        assert!(
+            logged.iter().any(|line| line.contains("instance None")),
+            "the warning names an absent instance: {logged:?}",
+        );
+        assert!(
+            logged.iter().all(|line| line.len() < 400),
+            "the malformed subject is bounded: {logged:?}",
+        );
+        assert!(
+            logged.iter().all(|line| !line.contains(&"o".repeat(201))),
+            "the raw unbounded subject reached the log: {logged:?}",
+        );
+        assert!(
+            logged.iter().any(|line| line.contains("...")),
+            "a bounded subject says it was cut: {logged:?}",
+        );
         let heard = heard_quiet(&mut server).await;
         assert!(heard.is_empty(), "an empty-key refresh crossed the wire: {heard:?}");
-        assert!(bridge.refresh(&seat(), None), "a keyed refresh reported its ask went");
+        assert_eq!(
+            bridge.refresh(&seat(), None),
+            RefreshOutcome::Sent,
+            "a keyed refresh reported its ask went",
+        );
         assert!(
             bridge.lock().asks.values().any(|wire| wire.key == records::subject_key(&seat())),
             "a keyed refresh recorded its ask",
+        );
+    }
+
+    /// **A refresh answers the cause it was dropped for**: `Sent` for the
+    /// live socket, `StaleInstance` for a replaced page instance, `EmptyKey`
+    /// for a subject naming nothing, and `NoSocket` when no connection is
+    /// open. Only `Sent` is the bool the page receives.
+    #[tokio::test]
+    async fn refresh_answers_the_cause_it_dropped_for() {
+        let offline = bridge().0;
+        assert_eq!(
+            offline.refresh_if(None, &json!("home"), None),
+            RefreshOutcome::NoSocket,
+            "a refresh with no socket is named no-socket",
+        );
+        assert_eq!(
+            offline.refresh_if(Some(9), &json!("home"), None),
+            RefreshOutcome::StaleInstance,
+            "a refresh naming an instance with no live socket is stale",
+        );
+        assert_eq!(
+            offline.refresh(&json!(""), None),
+            RefreshOutcome::EmptyKey,
+            "an unkeyable refresh is named empty-key",
+        );
+        assert_eq!(offline.refresh(&json!("home"), None), RefreshOutcome::NoSocket);
+        assert!(!RefreshOutcome::NoSocket.sent(), "only Sent is the page's true");
+        assert!(!RefreshOutcome::StaleInstance.sent());
+        assert!(!RefreshOutcome::EmptyKey.sent());
+        assert!(RefreshOutcome::Sent.sent());
+
+        let server = stub().await;
+        let (bridge, _rx) = bridge();
+        let live = bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        assert_eq!(
+            bridge.refresh_if(Some(live), &json!("home"), None),
+            RefreshOutcome::Sent,
+            "the live instance's refresh is sent",
+        );
+        assert_eq!(
+            bridge.refresh_if(Some(live.wrapping_add(1)), &json!("home"), None),
+            RefreshOutcome::StaleInstance,
+            "a replaced instance's refresh is named stale",
+        );
+        assert_eq!(
+            bridge.refresh(&json!(""), None),
+            RefreshOutcome::EmptyKey,
+            "an unkeyable refresh is named empty-key",
+        );
+        assert_eq!(
+            bridge.refresh(&json!("home"), None),
+            RefreshOutcome::Sent,
+            "a keyed refresh on an open socket is sent",
+        );
+    }
+
+    /// **Each dropped refresh cause logs as itself with its instance**: a
+    /// stale instance and an absent socket at `debug` on the bridge target
+    /// (kept readable in `forge.log`), an unkeyable subject at `warn`; a
+    /// sent refresh logs no drop line and answers the page true.
+    #[tokio::test]
+    async fn refresh_causes_log_distinctly_and_answer_the_page_bool() {
+        let offline = bridge().0;
+        let server = stub().await;
+        let (bridge, _rx) = bridge();
+        let live = bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        let records: Vec<crate::log_capture::Line> = {
+            let _held = crate::log_capture::capture();
+            assert!(
+                crate::commands::refresh_and_log(&bridge, &json!("home"), None, Some(live)),
+                "a sent refresh answered the page false",
+            );
+            assert!(
+                !crate::commands::refresh_and_log(
+                    &bridge,
+                    &json!("home"),
+                    None,
+                    Some(live.wrapping_add(1)),
+                ),
+                "a stale refresh answered the page true",
+            );
+            assert!(
+                !crate::commands::refresh_and_log(&offline, &json!("home"), None, None),
+                "a no-socket refresh answered the page true",
+            );
+            assert!(
+                !crate::commands::refresh_and_log(&offline, &json!(""), None, None),
+                "an empty-key refresh answered the page true",
+            );
+            crate::log_capture::records()
+        };
+        let refresh_lines: Vec<&crate::log_capture::Line> = records
+            .iter()
+            .filter(|line| {
+                line.message.contains("client_refresh_") || line.message.contains("bridge_refresh_")
+            })
+            .collect();
+        assert_eq!(
+            refresh_lines.len(),
+            3,
+            "sent logs nothing and each drop logs one line: {records:?}",
+        );
+        let stale = refresh_lines
+            .iter()
+            .find(|line| line.message.contains("event_name client_refresh_stale"))
+            .unwrap_or_else(|| panic!("the stale cause is missing: {records:?}"));
+        assert_eq!(stale.level, tauri_plugin_log::log::Level::Debug, "a replaced page is debug");
+        assert!(
+            stale.message.contains(&format!("instance Some({})", live.wrapping_add(1))),
+            "the stale line names the page instance: {}",
+            stale.message,
+        );
+        let no_socket = refresh_lines
+            .iter()
+            .find(|line| line.message.contains("event_name client_refresh_no_socket"))
+            .unwrap_or_else(|| panic!("the no-socket cause is missing: {records:?}"));
+        assert_eq!(no_socket.level, tauri_plugin_log::log::Level::Debug);
+        assert!(
+            no_socket.message.contains("instance None"),
+            "the no-socket line names the page instance: {}",
+            no_socket.message,
+        );
+        let empty = refresh_lines
+            .iter()
+            .find(|line| line.message.contains("event_name bridge_refresh_empty_key"))
+            .unwrap_or_else(|| panic!("the empty-key cause is missing: {records:?}"));
+        assert_eq!(
+            empty.level,
+            tauri_plugin_log::log::Level::Warn,
+            "an unkeyable subject is the actionable drop",
+        );
+        assert!(
+            empty.message.contains("instance None"),
+            "the empty-key line names the page instance: {}",
+            empty.message,
+        );
+        assert!(
+            empty.message.contains("subject"),
+            "the empty-key line names the dropped subject: {}",
+            empty.message,
         );
     }
 
@@ -13022,13 +13253,25 @@ mod tests {
             bridge.lock().held.get("home").is_some_and(|watch| watch.review),
             "a pre-dial declare did not land",
         );
-        assert!(!bridge.refresh_if(Some(stale), &json!("home"), None));
+        assert_eq!(
+            bridge.refresh_if(Some(stale), &json!("home"), None),
+            RefreshOutcome::StaleInstance,
+            "a stale instance's refresh is named stale",
+        );
         let heard = heard_quiet(&mut server).await;
         assert!(heard.is_empty(), "a stale declare or refresh crossed the wire: {heard:?}");
-        assert!(bridge.refresh_if(Some(live), &json!("home"), None));
+        assert_eq!(
+            bridge.refresh_if(Some(live), &json!("home"), None),
+            RefreshOutcome::Sent,
+            "the live instance's refresh is sent",
+        );
         let heard = heard_quiet(&mut server).await;
         assert!(!heard.is_empty(), "the live refresh crossed nothing");
-        assert!(bridge.refresh_if(None, &json!("home"), None), "a pre-dial refresh is taken");
+        assert_eq!(
+            bridge.refresh_if(None, &json!("home"), None),
+            RefreshOutcome::Sent,
+            "a pre-dial refresh is taken",
+        );
         let heard = heard_quiet(&mut server).await;
         assert!(!heard.is_empty(), "a pre-dial refresh crossed nothing: {heard:?}");
 
@@ -13102,5 +13345,69 @@ mod tests {
         );
         let heard = heard_quiet(&mut server).await;
         assert_eq!(reads_of(&heard, &json!("home")), 1, "the live ask crossed once: {heard:?}");
+    }
+
+    /// **The refresh command answers the page with the outcome's bool**:
+    /// true only when the ask went on the wire, false for a stale instance
+    /// or an unkeyable subject.
+    #[tokio::test]
+    async fn the_client_refresh_command_answers_the_page_bool() {
+        use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
+
+        let server = stub().await;
+        let (bridge, _rx) = bridge();
+        let live = bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        let app = mock_builder()
+            .manage(Arc::clone(&bridge))
+            .invoke_handler(tauri::generate_handler![crate::commands::client_refresh])
+            .build(mock_context(noop_assets()))
+            .expect("a mock app builds");
+        let webview = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
+            .build()
+            .expect("a mock window builds")
+            .as_ref()
+            .clone();
+
+        let refresh = |what: Value, instance: u64| -> Value {
+            let answered = Arc::new(Mutex::new(None));
+            let captured = Arc::clone(&answered);
+            let responder: Box<tauri::ipc::OwnedInvokeResponder<MockRuntime>> =
+                Box::new(move |_webview, _cmd, response, _callback, _error| {
+                    *captured.lock().unwrap_or_else(PoisonError::into_inner) = Some(response);
+                });
+            webview.clone().on_message(
+                tauri::webview::InvokeRequest {
+                    cmd: "client_refresh".into(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: "tauri://localhost".parse().expect("a local url"),
+                    body: tauri::ipc::InvokeBody::Json(json!({
+                        "what": what,
+                        "review": null,
+                        "instance": instance,
+                    })),
+                    headers: tauri::http::HeaderMap::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.to_string(),
+                },
+                responder,
+            );
+            let response = answered.lock().unwrap_or_else(PoisonError::into_inner).take();
+            match response {
+                Some(tauri::ipc::InvokeResponse::Ok(tauri::ipc::InvokeResponseBody::Json(
+                    payload,
+                ))) => serde_json::from_str(&payload).expect("the command answered json"),
+                other => panic!("expected a json answer, got {other:?}"),
+            }
+        };
+
+        let _held = crate::log_capture::capture();
+        assert_eq!(refresh(json!("home"), live), json!(true), "a sent refresh answers true");
+        assert_eq!(
+            refresh(json!("home"), live.wrapping_add(1)),
+            json!(false),
+            "a stale instance answers false",
+        );
+        assert_eq!(refresh(json!(""), live), json!(false), "an unkeyable subject answers false");
     }
 }

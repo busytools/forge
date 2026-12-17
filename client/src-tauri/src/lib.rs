@@ -75,7 +75,7 @@ mod commands {
     use tauri::Emitter as _;
     use tauri::Manager as _;
 
-    use crate::bridge::{Bridge, ClientEvent, Emitted};
+    use crate::bridge::{Bridge, ClientEvent, Emitted, RefreshOutcome};
 
     /// The `client://framed` payload: the frame facts the page's perf log
     /// reads, with the kind the frame carried (row 193d9eac).
@@ -222,11 +222,59 @@ mod commands {
         }
     }
 
+    /// Run one stamped refresh, log the cause it was dropped for, and answer
+    /// the page's bool: `true` only when the ask went on the wire. The stale
+    /// instance and the absent socket are a session's own connection work
+    /// and log at `debug` on the bridge target, which keeps them readable in
+    /// `forge.log`; an unkeyable subject is a malformed shape to fix and
+    /// logs at `warn` with its bounded description and `instance`.
+    pub(crate) fn refresh_and_log(
+        bridge: &Bridge,
+        what: &Value,
+        review: Option<bool>,
+        instance: Option<u64>,
+    ) -> bool {
+        match bridge.refresh_if(instance, what, review) {
+            RefreshOutcome::Sent => true,
+            RefreshOutcome::StaleInstance => {
+                tauri_plugin_log::log::debug!(
+                    target: crate::bridge::LOG_TARGET,
+                    "client_refresh_stale (event_name client_refresh_stale, instance {instance:?})"
+                );
+                false
+            }
+            RefreshOutcome::EmptyKey => {
+                tauri_plugin_log::log::warn!(
+                    target: crate::bridge::LOG_TARGET,
+                    "a refresh for a subject with no key was dropped (event_name \
+                     bridge_refresh_empty_key, subject {}, instance {instance:?}): no ask can be \
+                     keyed or answered",
+                    crate::bridge::subject_summary(what),
+                );
+                false
+            }
+            RefreshOutcome::NoSocket => {
+                tauri_plugin_log::log::debug!(
+                    target: crate::bridge::LOG_TARGET,
+                    "client_refresh_no_socket (event_name client_refresh_no_socket, instance \
+                     {instance:?})"
+                );
+                false
+            }
+        }
+    }
+
     /// **Stamped like the other asks** (`instance` is `null` for a page
     /// that has not dialled yet): a refresh is not only a whole read - it
     /// re-subscribes on the live socket and leaves a held entry the socket
     /// re-asks on every retry - so a replaced page's late refresh is
     /// dropped rather than laid on the live connection.
+    ///
+    /// Answers whether the refresh ask went on the wire: `true` only when it
+    /// was sent, `false` when the instance is stale, the subject has no key,
+    /// or no socket is open. A `false` stops the page re-arming its read
+    /// bound, and each cause is logged under its own event name with
+    /// `instance`.
     #[tauri::command]
     pub fn client_refresh(
         bridge: tauri::State<'_, Arc<Bridge>>,
@@ -234,13 +282,7 @@ mod commands {
         review: Option<bool>,
         instance: Option<u64>,
     ) -> bool {
-        let refreshed = bridge.refresh_if(instance, &what, review);
-        if !refreshed {
-            tauri_plugin_log::log::debug!(
-                "client_refresh_stale (event_name client_refresh_stale, instance {instance:?})"
-            );
-        }
-        refreshed
+        refresh_and_log(bridge.inner().as_ref(), &what, review, instance)
     }
 
     /// Probe the link now: the page's half of a return from the background,
