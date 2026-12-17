@@ -98,7 +98,7 @@ chain or a base measurement that landed all refresh the diff. **While the
 page is hidden nothing is asked**: a stamp move marks an ask owed instead of
 scheduling one, and a timer armed before the page went hidden that fires
 while it is hidden holds its ask the same way. Returning visible asks once
-when an ask is owed, and asks nothing when no stamp moved while hidden.
+when an ask is owed, and asks nothing when no ask is owed.
 Leaving the page cancels a pending ask and removes the visibility listener.
 Every other read of
 a seat with a session serves what the stores hold and never waits on the base
