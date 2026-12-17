@@ -1995,7 +1995,11 @@ function createSeat(
         if (event.state === 'sent') {
           if (event.kind === 'subscribe') {
             seat.marks.push({ ask: event.ask, generation: seat.generation, seen: seat.seen });
-            if (seat.asking && seat.askingAsk === null) seat.askingAsk = event.ask;
+            // **A renewal ask carries the asking wait.** The read bound
+            // re-asks a loading seat with a replacement subscribe ask while
+            // the first is still out; the wait belongs to the newest ask
+            // sent, so its answer ends the wait and its release leaves it.
+            if (seat.asking) seat.askingAsk = event.ask;
           } else {
             seat.rangeAsks.set(event.ask, seat.generation);
           }
@@ -2005,7 +2009,11 @@ function createSeat(
         const at = seat.marks.findIndex((mark) => mark.ask === event.ask);
         if (at >= 0) seat.marks.splice(at, 1);
         seat.rangeAsks.delete(event.ask);
-        if (event.kind === 'subscribe' && seat.asking && seat.askingAsk === event.ask) {
+        if (
+          event.kind === 'subscribe' &&
+          seat.asking &&
+          (seat.askingAsk === event.ask || !pendingMarks())
+        ) {
           // The ask the asking wait tracked is gone, so no answer is coming
           // for it; a latched want is served rather than staying behind it,
           // with pre-reset marks from an earlier run not counted as pending.
@@ -2212,7 +2220,20 @@ function createSeat(
         // **Only the ask the wait belongs to ends it.** An older ask's answer
         // landing mid-flight is pre-reset for the run but still leaves the
         // newer ask outstanding and any latched want waiting for that one.
+        // A current-generation answer for the tracked ask ends the wait (the
+        // renewal that superseded an earlier ask carries it); an answer for a
+        // superseded ask keeps it, retargeted to the newest current-generation
+        // ask still pending, or ends it when none remains.
         if (seat.asking && seat.askingAsk === mark.ask) clearAsking();
+        if (!preReset && seat.asking) {
+          const pending = seat.marks.filter((entry) => entry.generation === seat.generation);
+          if (pending.length === 0) {
+            clearAsking();
+          } else if (!pending.some((entry) => entry.ask === seat.askingAsk)) {
+            const newest = pending[pending.length - 1];
+            if (newest !== undefined) seat.askingAsk = newest.ask;
+          }
+        }
         if (preReset) {
           // A pre-reset ask cannot judge this run: never adopted, read-only
           // slices absorbed when safe, a latched want served.

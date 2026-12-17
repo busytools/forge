@@ -10162,6 +10162,109 @@ describe('the seat sequence', () => {
   });
 
   /**
+   * **A renewal subscribe ask carries the asking wait.** The read bound
+   * re-asks a loading seat with a replacement subscribe ask; when that ask is
+   * sent the wait moves to it, so its answer ends the wait and serves a
+   * latched want, and a later read goes out rather than latching behind a
+   * stuck asking flag.
+   */
+  it('a renewal subscribe ask ends the asking wait and serves a latched want', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    const openAsk = connection.asks.at(-1)?.ask;
+    expect(openAsk, 'precondition: the open ask went out').toBeDefined();
+
+    // The first answer is lost; the bound re-asks through the connection with
+    // a replacement subscribe ask.
+    connection.refresh({ session: ORCHESTRATOR });
+    const renewal = connection.asks.at(-1)?.ask ?? 0;
+    expect(renewal, 'precondition: the renewal ask went out').not.toBe(openAsk);
+    const refreshes = connection.refreshes.length;
+
+    // A read wanted while the renewal is out latches behind it.
+    rereadSeat(connection, ORCHESTRATOR, { review: true });
+    expect(connection.refreshes, 'precondition: the want latched').toHaveLength(refreshes);
+
+    // The renewal's answer lands and ends the wait, serving the latched want.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'renewed' } },
+        { epoch: 'occ', seq: 1 },
+        { ask: renewal },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the renewal answer was not adopted').toBe('renewed');
+    expect(connection.refreshes, 'the latched want was not served').toHaveLength(refreshes + 1);
+    expect(connection.refreshes.at(-1)).toEqual({ review: true, ask: 'reread' });
+
+    // A later read goes out at once rather than latching behind a stuck asking.
+    const live = connection.asks.at(-1)?.ask ?? 0;
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'again' } },
+        { epoch: 'occ', seq: 2 },
+        { ask: live },
+      ),
+    );
+    paint();
+    const sent = connection.refreshes.length;
+    rereadSeat(connection, ORCHESTRATOR);
+    expect(connection.refreshes, 'asking stayed true after the renewal answer').toHaveLength(
+      sent + 1,
+    );
+    page.stop();
+  });
+
+  /**
+   * **A superseded ask's release does not end the renewal's wait.** The
+   * transport cancels the old subscribe when the bound re-asks; the lost
+   * event for the old ask must not clear an asking wait the renewal now
+   * holds.
+   */
+  it('a superseded subscribe ask lost after a renewal leaves the wait on the renewal', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    const openAsk = connection.asks.at(-1)?.ask;
+    expect(openAsk, 'precondition: the open ask went out').toBeDefined();
+
+    connection.refresh({ session: ORCHESTRATOR });
+    const renewal = connection.asks.at(-1)?.ask ?? 0;
+    expect(renewal, 'precondition: the renewal ask went out').not.toBe(openAsk);
+    const refreshes = connection.refreshes.length;
+
+    // A read wanted behind the renewal latches, and the old ask's release
+    // must leave that wait standing: a read wanted now latches too rather
+    // than launching a second concurrent ask.
+    rereadSeat(connection, ORCHESTRATOR, { review: true });
+    connection.emitAsk({
+      seat: ORCHESTRATOR,
+      ask: openAsk ?? 0,
+      kind: 'subscribe',
+      state: 'lost',
+    });
+    rereadSeat(connection, ORCHESTRATOR, { review: true });
+    expect(connection.refreshes, 'the old ask ended the renewal wait').toHaveLength(refreshes);
+
+    // The renewal's answer lands and serves the latched want.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'renewed' } },
+        { epoch: 'occ', seq: 1 },
+        { ask: renewal },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the renewal answer was not adopted').toBe('renewed');
+    expect(connection.refreshes, 'the latched want was not served').toHaveLength(refreshes + 1);
+    expect(connection.refreshes.at(-1)).toEqual({ review: true, ask: 'reread' });
+    page.stop();
+  });
+
+  /**
    * **A range ask from before the anchor is spent.** The anchor reset the run
    * and cleared its range-ask entries, so the refusal answering the pre-anchor
    * ask is ignored and buys no read. The echoed `epoch` is the anchor's own
