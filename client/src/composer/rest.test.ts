@@ -275,6 +275,118 @@ describe('the composer measurement', () => {
     expect(composerRest.liveOf(key), 'closing the popovers returns to the box alone').toBe(132 + 2);
   });
 
+  it('publishes each seat from its own measurements across a seat switch', () => {
+    const one: SessionSlot = { org: 'Busytools', project: 'forge', label: 'rest-switch-one' };
+    const two: SessionSlot = { org: 'Busytools', project: 'forge', label: 'rest-switch-two' };
+    const blockedSeat: SessionSlot = {
+      org: 'Busytools',
+      project: 'forge',
+      label: 'rest-switch-blocked',
+    };
+    const keyOne = subjectKey({ session: one });
+    const keyTwo = subjectKey({ session: two });
+    const keyBlocked = subjectKey({ session: blockedSeat });
+    app = mount(Harness, {
+      target: document.body,
+      props: { wire: wire(), initial: { slot: one }, dictation: false },
+    }) as Record<string, unknown>;
+    flushSync();
+    const harness = app as unknown as {
+      page: { slot: SessionSlot; record: unknown; reading: boolean };
+    };
+
+    const comp = document.querySelector('.comp');
+    const live = document.querySelector('.live-measure');
+    const line = document.querySelector('.surf .slot > .line');
+    if (comp === null || live === null || line === null) {
+      throw new Error('the composer drew no resting rows');
+    }
+    let liveHeight = 34;
+    let lineHeight = 46;
+    heightOf(live, () => liveHeight);
+    heightOf(line, () => lineHeight);
+    rectOf(comp, 500, 632);
+    fire(live);
+    fire(line);
+    fire(comp);
+    flushSync();
+    expect(composerRest.of(keyOne), 'precondition: seat one measured its resting sum').toBe(
+      34 + 46 + REST_CHROME,
+    );
+    expect(composerRest.liveOf(keyOne), 'precondition: seat one published its live box').toBe(
+      132 + 2,
+    );
+
+    // Switching seats before the arriving seat's rows have measured: the
+    // heights read for seat one are still in hand, and must not be published
+    // under the seat being moved to.
+    liveHeight = 0;
+    lineHeight = 0;
+    harness.page.slot = two;
+    harness.page.record = record({ slot: two });
+    flushSync();
+    // A probe reserve moves the global fallback; the arriving seat reads it
+    // only if nothing was written under its own key.
+    composerRest.set('probe-one', 999);
+    expect(
+      composerRest.of(keyTwo),
+      'nothing measured on seat one was published under seat two',
+    ).toBe(999);
+
+    // Seat two's own rows measuring publish seat two's own sum.
+    liveHeight = 40;
+    lineHeight = 60;
+    fire(live);
+    fire(line);
+    flushSync();
+    expect(composerRest.of(keyTwo), 'seat two publishes its own reserve').toBe(
+      40 + 60 + REST_CHROME,
+    );
+
+    // A seat switching in behind a blocker has no field row to measure; the
+    // previous seat's line height must not stand in for one.
+    harness.page.reading = true;
+    harness.page.slot = blockedSeat;
+    harness.page.record = record({ slot: blockedSeat });
+    flushSync();
+    expect(
+      document.querySelector('.surf .slot > .line'),
+      'precondition: the blocker replaced the field row',
+    ).toBeNull();
+    composerRest.set('probe-two', 777);
+    expect(
+      composerRest.of(keyBlocked),
+      'the blocked seat did not receive the previous seat line height',
+    ).toBe(777);
+
+    // Once the blocker clears, the field row mounts and the seat lands at the
+    // sum of its own rows.
+    lineHeight = 50;
+    harness.page.reading = false;
+    flushSync();
+    const restored = document.querySelector('.surf .slot > .line');
+    if (restored === null) throw new Error('the field row did not remount');
+    heightOf(restored, () => lineHeight);
+    fire(restored);
+    flushSync();
+    expect(composerRest.of(keyBlocked), 'the field row measured once it mounted').toBe(
+      40 + 50 + REST_CHROME,
+    );
+
+    // Returning to seat one keeps its own reserve and live box.
+    liveHeight = 34;
+    lineHeight = 46;
+    harness.page.slot = one;
+    harness.page.record = record({ slot: one });
+    flushSync();
+    fire(live);
+    fire(line);
+    fire(comp);
+    flushSync();
+    expect(composerRest.of(keyOne), 'seat one keeps its own reserve').toBe(34 + 46 + REST_CHROME);
+    expect(composerRest.liveOf(keyOne), 'and its own live box height').toBe(132 + 2);
+  });
+
   it('re-measures when an open popover grows under its own observer', async () => {
     const slot: SessionSlot = { org: 'Busytools', project: 'forge', label: 'live-pop-grow' };
     const key = subjectKey({ session: slot });

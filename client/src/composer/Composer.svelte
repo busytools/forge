@@ -421,15 +421,31 @@
    */
   let liveHeight = $state(0);
   let lineRest = $state(0);
+  /**
+   * The seats the two heights above were measured for. **Both must match the
+   * showing seat before a reserve is published**: this component stays
+   * mounted across a seat switch, so a height left over from the seat being
+   * left must never be summed and written under the arriving seat's key.
+   */
+  let liveFor = $state<string | null>(null);
+  let lineFor = $state<string | null>(null);
   /** The element the live row is wrapped in, measured here. */
   let liveMeasure = $state<HTMLElement | null>(null);
   const restKey = $derived(subjectKey({ session: slot }));
   $effect(() => {
+    const key = restKey;
     const el = liveMeasure;
-    if (el === null) return;
+    if (el === null) {
+      liveHeight = 0;
+      liveFor = null;
+      return;
+    }
     const read = (): void => {
       const height = el.clientHeight;
-      if (height > 0) liveHeight = height;
+      if (height > 0) {
+        liveHeight = height;
+        liveFor = key;
+      }
     };
     read();
     if (typeof ResizeObserver === 'undefined') return;
@@ -438,12 +454,24 @@
     return () => observer.disconnect();
   });
   $effect(() => {
-    if (rowPhase !== null) return;
+    const key = restKey;
+    if (rowPhase !== null) {
+      lineRest = 0;
+      lineFor = null;
+      return;
+    }
     const el = inputBox;
-    if (el === null) return;
+    if (el === null) {
+      lineRest = 0;
+      lineFor = null;
+      return;
+    }
     const read = (): void => {
       const height = el.clientHeight;
-      if (height > 0) lineRest = height;
+      if (height > 0) {
+        lineRest = height;
+        lineFor = key;
+      }
     };
     read();
     if (typeof ResizeObserver === 'undefined') return;
@@ -452,8 +480,10 @@
     return () => observer.disconnect();
   });
   $effect(() => {
+    const key = restKey;
+    if (liveFor !== key || lineFor !== key) return;
     const rest = restingHeight(liveHeight, lineRest);
-    if (rest > 0) composerRest.set(restKey, rest);
+    if (rest > 0) composerRest.set(key, rest);
   });
   /**
    * The composer root's live box height, published per seat so the queue pile
@@ -466,7 +496,7 @@
    */
   const FOOT_PAD_PX = 2;
   let compBox = $state<HTMLElement | null>(null);
-  function measureLive(): void {
+  function measureLive(key: string): void {
     const el = compBox;
     if (el === null) return;
     const box = el.getBoundingClientRect();
@@ -475,12 +505,13 @@
       .filter((rect) => rect.bottom > rect.top)
       .map((rect) => rect.top);
     const height = liveExtent(box.top, box.bottom, popTops, FOOT_PAD_PX);
-    if (height > 0) composerRest.setLive(restKey, height);
+    if (height > 0) composerRest.setLive(key, height);
   }
   $effect(() => {
     const el = compBox;
+    const key = restKey;
     if (el === null) return;
-    const read = (): void => measureLive();
+    const read = (): void => measureLive(key);
     read();
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(read);
@@ -972,6 +1003,7 @@
   $effect(() => {
     void list;
     void dictate.panel;
+    const key = restKey;
     let live = true;
     const watched: Array<{ node: Element; observer: ResizeObserver }> = [];
     const observePopovers = (): void => {
@@ -979,15 +1011,15 @@
       if (el === null || typeof ResizeObserver === 'undefined') return;
       for (const node of el.querySelectorAll('.ac, .pop')) {
         if (watched.some((held) => held.node === node)) continue;
-        const observer = new ResizeObserver(() => measureLive());
+        const observer = new ResizeObserver(() => measureLive(key));
         observer.observe(node);
         watched.push({ node, observer });
       }
     };
-    measureLive();
+    measureLive(key);
     void tick().then(() => {
       if (!live) return;
-      measureLive();
+      measureLive(key);
       observePopovers();
     });
     return () => {
