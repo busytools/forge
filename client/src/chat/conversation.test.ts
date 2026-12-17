@@ -8461,6 +8461,92 @@ describe('the conversation the chat draws', () => {
     }
   });
 
+  it("records each older landing's outcome for the restore and consumes it once", () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    chat.start();
+    server.send(page([turn('t1', 'second')], 'c0'));
+    expect(chat.takeOlderLanding(), 'no older landing yet').toBeNull();
+
+    chat.older();
+    server.send(page([turn('t0', 'first')], 'c0'));
+    expect(
+      chat.takeOlderLanding(),
+      'a non-empty older landing that repeats the cursor is recorded as repeated',
+    ).toEqual({ before: 'c0', result: 'repeated' });
+    expect(chat.takeOlderLanding(), 'the outcome is consumed once').toBeNull();
+
+    chat.older();
+    server.send(page([turn('t-1', 'older')], 'c1'));
+    expect(
+      chat.takeOlderLanding(),
+      'an older landing that moved the cursor is recorded as progress',
+    ).toEqual({ before: 'c0', result: 'progress' });
+
+    chat.older();
+    server.send(page([turn('t-2', 'last')], null));
+    expect(chat.takeOlderLanding(), 'an older landing that ended the history is progress').toEqual({
+      before: 'c1',
+      result: 'progress',
+    });
+
+    expect(chat.refresh(), 'precondition: the newest page is asked').toBe(true);
+    server.send(page([turn('t2', 'newest')], 'c0'));
+    expect(chat.takeOlderLanding(), 'a newest landing records nothing').toBeNull();
+  });
+
+  it('retires an older landing outcome when a new older ask goes out', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    chat.start();
+    server.send(page([turn('t1', 'second')], 'c0'));
+    chat.older();
+    server.send(page([turn('t0', 'first')], 'c0'));
+    // Leave the repeated outcome unconsumed and ask again from the same cursor.
+    chat.older();
+    expect(chat.takeOlderLanding(), 'a new older ask retires the previous outcome').toBeNull();
+  });
+
+  it('records a zero-row null-cursor older landing as a failed read', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    chat.start();
+    server.send(page([turn('t1', 'second')], 'c0'));
+    chat.older();
+    server.send(page([], null));
+    expect(
+      chat.takeOlderLanding(),
+      'a zero-row null-cursor answer is a failed read, not a repeated history',
+    ).toEqual({ before: 'c0', result: 'failed' });
+  });
+
+  it('records nothing for a crossing older answer or a newest landing', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    chat.start();
+    server.send(page([turn('t1', 'first')], 'c0'));
+    chat.older();
+    // A catch-up snapshot supersedes the older ask; its late answer is a
+    // crossing landing and must not be read as the restore's outcome.
+    server.send(catchUp([turn('t1', 'first')], 'c0'));
+    server.send(page([turn('t0', 'old')], 'c0'));
+    expect(chat.takeOlderLanding(), 'a crossing older answer records nothing').toBeNull();
+
+    expect(chat.refresh(), 'precondition: the newest page is asked').toBe(true);
+    server.send(page([turn('t2', 'newest')], 'c0'));
+    expect(chat.takeOlderLanding(), 'a newest landing records nothing').toBeNull();
+  });
+
+  it('owes the evicted return newest-page read before it has gone out', () => {
+    const server = fakeConnection(seededStore(null, 'loading'));
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+    expect(chat.asking(), 'precondition: no ask has gone out yet').toBe(false);
+    expect(server.more(), 'the loading store seeds nothing to ask from').toHaveLength(0);
+    expect(chat.readOwed(), 'the evicted return read is owed before it is in flight').toBe(true);
+    stop();
+  });
+
   it('draws its shell and says so when a seat has no history', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
@@ -12795,7 +12881,7 @@ describe('a seat rebuilt with an eviction journal', () => {
       carry: undefined,
     });
     let atAsk = '';
-    const more = server.connection.more;
+    const more = server.connection.more.bind(server.connection);
     vi.spyOn(server.connection, 'more').mockImplementation((conversation, before, turns) => {
       atAsk = words(chat);
       return more(conversation, before, turns);

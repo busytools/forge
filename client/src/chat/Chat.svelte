@@ -220,13 +220,13 @@
    */
   let anchor: Anchor | null = null;
   /**
-   * A place a give-up kept because the loaded window had not reached its row.
+   * A place the column keeps alive without an anchor to hold it.
    *
-   * The give-up still lands the reader at the latest, and that landing's pin
-   * echoes back through the scroll handler with no anchor - a state that
-   * normally means the reader gave their place up. This is what tells the
-   * two apart, and it goes on the reader's own next move or return to the
-   * foot.
+   * Set by a give-up that kept a place above the row, and by an entry or
+   * reload that skipped a given-up place; in both cases the landing's foot pin
+   * echoes back with no anchor, and this latch keeps `rememberPlace` from
+   * forgetting the place. It goes on the reader's own next gesture or send, or
+   * when a later entry takes the place.
    */
   let placeKept = false;
   /**
@@ -265,11 +265,13 @@
    * The cursor the restore's own older ask went out from, or `null` until one
    * has gone out.
    *
-   * A landing that leaves the held cursor where the restore asked from has
-   * made no progress toward the row: the history repeated itself or ended,
-   * which is the restore's exhaustion signal rather than a budget expiry.
+   * Compared only against the outcome the Chat records for that ask's own
+   * older-page landing, so a reconnect or catch-up page that leaves the cursor
+   * unchanged is not mistaken for a repeated history.
    */
   let restoreCursor: string | null = null;
+  /** The beat timer that re-runs the restore once an empty page may be asked again. */
+  let restoreWakeTimer: ReturnType<typeof setTimeout> | null = null;
   /**
    * The list item the restore last asked for, so a wait is not a re-ask.
    *
@@ -1693,6 +1695,7 @@
       restoring = null;
       restoreTries = 0;
       restoreCursor = null;
+      clearRestoreWake();
       // A glide aimed at the seat that is going is the same debt.
       stopGlide();
       // The place a reader held was a row of the conversation that is going.
@@ -1719,21 +1722,12 @@
       // **A conversation still loading may hold the row in the page on its
       // way**, so only a loaded one that lacks it is a stale place.
       const holdsRow = place !== null && turning.some((turn) => turnHasRow(turn, place.anchor.key));
-      // **A place is kept while a read that may carry its row is in flight,
-      // owed or refused and retried, or while older pages remain loadable; it
-      // is restored once the pages carrying its row land.** A held row always
-      // restores and clears any give-up mark. An evicted seat's seed is the
-      // newest page its record holds, not the window it closed with, so
-      // `evictedReturn` keeps the place for the newest-page read whose answer
-      // may bring the row - even where that seed carries a null cursor. A
-      // non-null cursor keeps it because older pages are still loadable, and
-      // `readOwed()` keeps it while a read is on the wire, owed, missed or
-      // refused with its retry scheduled. The restore effect waits on that
-      // same predicate before deciding. **A place whose restore exhausted
-      // reachable history without its row is not reopened** on a later entry
-      // while it stays absent; it is kept so a held row can still win. It is
-      // forgotten only once a complete landed window with no read owed and
-      // nothing older to load still lacks the row.
+      // **A place is kept while a read that may carry its row is owed or
+      // older pages remain loadable**; it opens once the pages carrying its
+      // row land. A held row restores and clears any give-up mark. A given-up
+      // place is not reopened while absent; it is kept so a held row can still
+      // win, and forgotten once a complete landed window lacks the row. The
+      // book's session page carries the full rule.
       const owed = working?.readOwed() === true;
       const opensAtPlace =
         place !== null &&
@@ -1885,17 +1879,12 @@
       // first window does not draw, so the restore is armed here - without
       // it the column opens at the top of the reloaded page while the stored
       // place says otherwise. A reader at the foot has no place, and the
-      // mount's own foot pin lands them. A place whose restore exhausted
-      // reachable history is not reopened by a reload unless its row is
-      // already held in the arriving conversation, which clears the mark.
+      // mount's own foot pin lands them. A given-up place is not reopened by a
+      // reload; a later entry whose window carries its row restores it and
+      // clears the mark.
       const place = untrack(() => places.of(seat));
       if (place !== undefined) {
-        const arriving = untrack(() => conversations().kept.get(seat));
-        const holdsRow =
-          arriving !== undefined &&
-          arriving.turns.some((turn) => turnHasRow(turn, place.anchor.key));
-        if (holdsRow || !place.givenUp) {
-          if (holdsRow) places.rearm(seat);
+        if (!place.givenUp) {
           restoring = place;
           restoreStarted = 0;
           restoreCursor = null;
@@ -1904,14 +1893,15 @@
           working?.following(false);
         } else {
           // A given-up place is not reopened by the reload; the latch keeps
-          // the reload's foot pin from forgetting it, so a later held row can
-          // still restore it.
+          // the reload's foot pin from forgetting it, so a later entry whose
+          // window carries the row can still restore it.
           placeKept = true;
         }
       }
       return;
     }
     restoring = null;
+    clearRestoreWake();
     anchor = null;
     placeKept = false;
     rememberPlace();
@@ -1973,22 +1963,17 @@
     );
   }
 
-  /**
-   * Take a returning reader back to the row their place names.
-   *
-   * **A fresh list mounts at its start**, so the row may be outside the drawn
-   * window until the list is moved to the item that draws it - the turn
-   * itself for an ordinary one, and the turn's slice holding the row for a
-   * turn taken apart. The ordinary anchor restore then puts the reader
-   * exactly back. A restore that cannot land is given up and the reader goes
-   * to the foot, rather than staying at the turn the scroll reached with the
-   * follow off.
-   */
-  $effect(() => {
-    const place = restoring;
-    const handle = list;
-    const turns = held.turns;
-    if (place === null || handle === null || turns.length === 0 || restoreFrame !== null) return;
+  function clearRestoreWake(): void {
+    if (restoreWakeTimer !== null) {
+      clearTimeout(restoreWakeTimer);
+      restoreWakeTimer = null;
+    }
+  }
+
+  /** Step the restore: place a held row, wait on a read, ask older, or give up. */
+  function stepRestore(place: Place, handle: VListHandle): void {
+    clearRestoreWake();
+    if (held.turns.length === 0 || restoreFrame !== null) return;
     // **A conversation whose occupant has moved on is not this place's.**
     // The place is taken before the id is known on a fresh connection, so the
     // id that arrives is what confirms or drops it; the same check covers a
@@ -2005,20 +1990,28 @@
       // the restore budget.
       if (working?.readOwed() === true) return;
       if (held.cursor !== null && held.loaded) {
+        if (restoreCursor !== null) {
+          const outcome = working?.takeOlderLanding() ?? null;
+          if (
+            outcome !== null &&
+            outcome.before === restoreCursor &&
+            outcome.result === 'repeated'
+          ) {
+            giveUpRestore(true, true);
+            return;
+          }
+          // A failed read, a progress landing, a died ask (socket drop,
+          // refusal, snapshot supersede) or another landing's outcome: clear
+          // the mark and let the flow below retry from the cursor held now.
+          restoreCursor = null;
+        }
         // **Older pages remain loadable**: ask for the page above and wait for
         // the landing that re-runs this effect. **Only a restore ask spends
-        // the budget.** A landing that leaves the cursor where the restore
-        // asked from made no progress toward the row - the history repeated
-        // itself or ended - so the place is marked given up and kept. A
-        // budget spent above the row keeps the place unmarked so a later visit
-        // retries it.
+        // the budget.** A budget spent above the row keeps the place unmarked
+        // so a later visit retries it.
         const spent = restoreStarted !== 0 && Date.now() - restoreStarted >= RESTORE_MS;
         if (spent) {
           giveUpRestore(true);
-          return;
-        }
-        if (restoreCursor !== null && held.cursor === restoreCursor) {
-          giveUpRestore(true, true);
           return;
         }
         const before = held.cursor;
@@ -2028,7 +2021,26 @@
           return;
         }
         if (restoreStarted === 0) restoreStarted = Date.now();
-        if (Date.now() - restoreStarted < RESTORE_MS) return;
+        if (Date.now() - restoreStarted < RESTORE_MS) {
+          // **The empty-page beat paces the retry.** A failed older read
+          // leaves the cursor where it was and stamps when it may be asked
+          // again; a quiet seat publishes nothing to re-run this effect, so
+          // the restore wakes itself at the beat or at the budget's end.
+          if (held.reaskAt !== null) {
+            const until = Math.min(held.reaskAt, restoreStarted + RESTORE_MS);
+            restoreWakeTimer = setTimeout(
+              () => {
+                restoreWakeTimer = null;
+                const next = restoring;
+                const nextHandle = list;
+                if (next === null || nextHandle === null) return;
+                stepRestore(next, nextHandle);
+              },
+              Math.max(0, until - Date.now()) + 1,
+            );
+          }
+          return;
+        }
       }
       // **No read is owed and nothing older is loadable**: the reader goes to
       // the latest. A complete landed window with no row forgets the place; a
@@ -2059,6 +2071,15 @@
       handle.scrollToIndex(at, { align: 'start' });
       restoreFrame = requestAnimationFrame(placeRestored);
     });
+  }
+
+  /** Take a returning reader back to the row their place names. */
+  $effect(() => {
+    const place = restoring;
+    const handle = list;
+    const turns = held.turns;
+    if (place === null || handle === null || turns.length === 0 || restoreFrame !== null) return;
+    stepRestore(place, handle);
   });
 
   /** Put the reader back on the row once its turn is drawn, or give it up. */
@@ -2075,6 +2096,7 @@
       restoreTries = 0;
       restoreStarted = 0;
       restoreCursor = null;
+      clearRestoreWake();
       places.rearm(seat);
       anchor = place.anchor;
       // **The place is taken in the frame its row is drawn.** A switch back
@@ -2121,24 +2143,17 @@
   }
 
   /**
-   * The old entry when a restore cannot land: the reader goes to the foot,
-   * following, rather than staying at the turn's start with the follow off.
+   * Give up a restore that cannot land: the reader goes to the foot, following.
    *
-   * **`keepPlace` is the row the loaded window has not reached.** A place the
-   * conversation still has history under is not one it has outlived: the
-   * reader is carried to the latest, and the stored place stays for the next
-   * return rather than being deleted by a page that merely had not been read
-   * yet. A budget give-up above the row keeps the place unmarked so a later
-   * visit retries it; an exhausted restore (`exhausted`) marks it given up so
-   * a later entry does not reopen the same futile walk, while a held row can
-   * still restore it. A complete landed window with no read owed and nothing
-   * older to load forgets the place instead.
+   * `keepPlace` keeps the stored place above the row for a later visit;
+   * `exhausted` marks it given up so a later entry does not reopen the walk.
    */
   function giveUpRestore(keepPlace = false, exhausted = false): void {
     restoring = null;
     restoreTries = 0;
     restoreStarted = 0;
     restoreCursor = null;
+    clearRestoreWake();
     restoreAsked = null;
     restoreList = null;
     anchor = null;
@@ -2157,6 +2172,7 @@
   $effect(() => () => {
     if (restoreFrame !== null) cancelAnimationFrame(restoreFrame);
     restoreFrame = null;
+    clearRestoreWake();
     if (captureFrame !== null) cancelAnimationFrame(captureFrame);
     captureFrame = null;
   });

@@ -1960,6 +1960,19 @@ export class Chat {
   private walkCutPaid = false;
   /** The cursor the in-flight ask went out with, so a page that repeats it stops the walk. */
   private askedBefore: string | null = null;
+  /**
+   * The outcome of the last older page landing that answered an older ask,
+   * read and cleared once by the restore effect.
+   *
+   * `before` is the cursor the ask went out for. `failed` is a zero-row,
+   * null-cursor answer, which `takePage` keeps the cursor for as a failed
+   * read; `repeated` is a non-empty answer that left the held cursor where
+   * the ask went out from; `progress` is any other answer.
+   */
+  private lastOlderLanding: {
+    before: string | null;
+    result: 'repeated' | 'failed' | 'progress';
+  } | null = null;
   /** The last landing's id, so each page block is named as it arrives. */
   private landing = 0;
   /**
@@ -2476,6 +2489,7 @@ export class Chat {
         // a landing read against it would mark the fill's stop on a page the
         // fill never asked for.
         this.askedBefore = null;
+        this.lastOlderLanding = null;
         // A held return-want dies with the socket: the reconnect answers with
         // an ask of its own, and firing the want after it would be a second
         // ask for the same page.
@@ -2646,6 +2660,18 @@ export class Chat {
    */
   asking(): boolean {
     return this.inFlight !== null;
+  }
+
+  /**
+   * The outcome of the last older page landing, consumed once.
+   *
+   * Answers `null` when no older page has landed since the last read - an ask
+   * that died without an answer leaves none.
+   */
+  takeOlderLanding(): { before: string | null; result: 'repeated' | 'failed' | 'progress' } | null {
+    const outcome = this.lastOlderLanding;
+    this.lastOlderLanding = null;
+    return outcome;
   }
 
   /**
@@ -2977,6 +3003,9 @@ export class Chat {
     if (this.inFlight !== null) return false;
     this.inFlight = before === null ? 'newest' : 'older';
     this.askedBefore = before;
+    // An older landing's outcome belongs to the ask that went out for it; a
+    // new older ask retires the previous outcome before its answer arrives.
+    if (before !== null) this.lastOlderLanding = null;
     // A closed socket answers nothing, so the flag must not stay set waiting
     // on a page that was never asked for - and the caller has to know, because
     // what it does with the answer is hold a reader's place while it arrives.
@@ -4269,6 +4298,17 @@ export class Chat {
         prepends: held.prepends + (direction === 'older' || paysCut ? 1 : 0),
       });
     });
+    // The restore reads its own older ask's landing outcome rather than
+    // comparing cursor values: a reconnect or catch-up page can land with the
+    // cursor unchanged without being the restore's answer.
+    if (!crossing && answer === 'page' && direction === 'older') {
+      const result: 'repeated' | 'failed' | 'progress' = emptied
+        ? 'failed'
+        : askedBefore !== null && this.held.cursor === askedBefore
+          ? 'repeated'
+          : 'progress';
+      this.lastOlderLanding = { before: askedBefore, result };
+    }
     // A reread that waited for this load answers before the walk's own asks:
     // its newest-page read serves the load, and the fills below see the slot
     // held rather than starting a second read.
@@ -4854,6 +4894,7 @@ export class Chat {
     this.walkCutPaid = false;
     this.walkSpent.clear();
     this.askedBefore = null;
+    this.lastOlderLanding = null;
     // A return's want is about a conversation that is gone.
     this.returnWanted = false;
     this.deferredAsk = false;
