@@ -31,7 +31,6 @@ import {
   pinned,
   setElement,
   setMeasured,
-  stallNextSwap,
   stuckEveryMount,
   stuckOnce,
   stuckRangeOnce,
@@ -2885,11 +2884,10 @@ describe('a list that mounted and drew no rows', () => {
   });
 
   /**
-   * **A seat the column kept is checked again when the column returns to it**
-   * (#2830). Two seats that both hold rows share one list - the switch hands
-   * it the other conversation - so no mount happens and the viewport's own
-   * effect never re-runs; the switch is the only thing that can ask, and a
-   * range one seat froze would otherwise follow the next one in.
+   * **Every seat mounts its own list, and a kept seat is checked again when
+   * the column returns to it** (#2830). The key carries the seat, so a switch
+   * mounts a fresh list; a mount that reports nothing gets the open's one
+   * forced re-measure.
    */
   it('re-checks the list when a seat the column kept comes back', async () => {
     const server = stub();
@@ -2901,13 +2899,14 @@ describe('a list that mounted and drew no rows', () => {
     app = column;
     flushSync();
 
-    // Both seats drawn, so the column holds each: the return moves the list's
-    // data rather than mounting a new one.
     server.answer([turn('a1')]);
     await painted();
     expect(document.querySelector('[data-t]')?.getAttribute('data-t'), 'the first seat drew').toBe(
       'a1',
     );
+    expect(gate.mounts, "the first seat's list mounted").toBe(1);
+
+    // Each seat gets its own mount: the switch carries the seat in the key.
     column.flip();
     flushSync();
     server.send({ kind: 'page', conversation: W1, turns: [turn('b1')], cursor: null });
@@ -2915,17 +2914,17 @@ describe('a list that mounted and drew no rows', () => {
     expect(document.querySelector('[data-t]')?.getAttribute('data-t'), 'the other seat drew').toBe(
       'b1',
     );
+    expect(gate.mounts, "the second seat's list mounted its own").toBe(2);
 
-    // Back to the first seat, and this time the list draws nothing of it: the
-    // switch's own check is what has to notice.
-    stallNextSwap();
+    // Back to the first seat: its fresh mount misses its viewport measurement,
+    // and the switch's own check is what forces its one re-measure.
+    stuckOnce();
     column.flip();
     flushSync();
     await painted();
+    await painted();
 
-    // The stall arms from a fresh mount count, so one remount is the whole of
-    // what the returning seat pays.
-    expect(gate.mounts, "the returning seat's list was replaced").toBe(1);
+    expect(gate.mounts, 'the fresh mount missed once and its one re-measure drew').toBe(2);
     expect(
       document.querySelector('[data-t]')?.getAttribute('data-t'),
       'the returning seat drew its kept row',

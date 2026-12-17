@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { heldReserve, sizes } from './row-sizes';
+import { heldReserve, seedSizes, sizes } from './row-sizes';
 
 describe('the column memory of what each row measured', () => {
   it('keeps a height across the send cycle that removes and re-adds the row', () => {
@@ -82,6 +82,27 @@ describe('the middle height a page is sized by', () => {
     for (let at = 0; at < 9; at += 1) rows.remember(`t${at}`, 300);
     rows.remember('giant', 20000);
     expect(rows.median(), 'a median is what a page can be sized by').toBe(300);
+  });
+});
+
+describe('the list cache seed', () => {
+  it('maps each row key to its remembered height in the row order given', () => {
+    const remembered = new Map([
+      ['t2', 180],
+      ['t1', 64],
+    ]);
+    const [heights, fallback] = seedSizes(
+      [{ key: 't1' }, { key: 't3' }, { key: 't2' }],
+      remembered,
+      120,
+    );
+    expect(heights, 'each row lands at its own index').toEqual([64, -1, 180]);
+    expect(fallback, 'the default size rides beside them').toBe(120);
+  });
+
+  it('gives an unmeasured row -1, which the list reads as unknown', () => {
+    const [heights] = seedSizes([{ key: 'never' }], new Map(), 120);
+    expect(heights).toEqual([-1]);
   });
 });
 

@@ -8,10 +8,13 @@
  * answering every update with a read is a full encode on the server - the
  * transcript re-folded into turns, the process tree walked, the working tree
  * scanned - so the page ran further behind the busier the seat was. A read is
- * for a cold load, a reconnect and a seat swap. Four slices have no frame of
- * their own - `diff`, `reviews`, `tree_reviews` and `resume_sessions` - and
- * they do not need one: the server watches what moves them and answers with a
- * seat patch, which this fold applies exactly as it applies a read.
+ * for a cold load, a reconnect and a seat swap. Three slices have no frame of
+ * their own - `reviews`, `tree_reviews` and `resume_sessions` - and they do
+ * not need one: the server watches what moves them and answers with a seat
+ * patch, which this fold applies exactly as it applies a read. The seat's
+ * `diff` is not a patch field: a review-scoped answer supplies it, an
+ * ordinary answer carries `null` and leaves the held value while the review
+ * page holds the seat.
  *
  * The subject is the SEAT, and the connection routes an update to it by the
  * slot the update carries, so a store's contents are this seat's and nothing
@@ -65,6 +68,15 @@ export interface SessionRead {
    * never ran. Only a record a review read answered may draw that line.
    */
   review: boolean;
+  /**
+   * Whether `wire.diff` came from an answer the frames outran: the absorb
+   * kept the frames' newer stamp (branch, default branch, chain, measured
+   * base) and took the answer's diff, so the diff is older than the stamp
+   * beside it. The record's stamp becomes this seat's baseline anyway: the
+   * page asks once for a fresh review read, and the fresh answer carries the
+   * same stamp and asks nothing more.
+   */
+  outran?: boolean;
   /**
    * Patches the socket could not place for this seat, held for the page to
    * say so (rule 25): a frame this client cannot read is drawn as itself
@@ -242,6 +254,8 @@ interface Seat {
   askingReview: boolean;
   /** Whether the record in hand came from a review read. */
   readReview: boolean;
+  /** Whether the record in hand's diff came from an outrun absorb. */
+  outran: boolean;
   /**
    * A read wanted while one was already in flight, with the one-shot scope it
    * asked for (`{}` for the seat's own).
@@ -821,9 +835,21 @@ export function clearReview(connection: Connection, slot: SessionSlot): void {
   const seat = seats(connection).get(subjectKey(subject));
   if (seat === undefined) return;
   seat.review = false;
+  // **The ask in flight was asked for the page that left.** Its answer stands
+  // as an ordinary read: its diff is not installed and it is not marked as a
+  // review read, so the scope goes with the page.
+  seat.askingReview = false;
   // Nothing this page read belongs to a review sitting any more: a later
   // mount draws the held record without a base line until its own read lands.
   seat.readReview = false;
+  seat.outran = false;
+  // **A want latched behind that ask is no longer the review page's.** Left
+  // at review scope, the answer landing would fire a fresh review read for a
+  // page nobody draws.
+  if (seat.wanted?.review === true) seat.wanted = { ...seat.wanted, review: false };
+  // The held diff is the review page's own read: letting the seat go drops it
+  // so a stale diff is not retained for the next ordinary page.
+  if (seat.wire !== null && seat.wire.diff !== null) seat.wire = { ...seat.wire, diff: null };
   seat.paint();
   // **The transports learn it too.** Their held declaration is what a
   // reconnect re-asks with; left saying `review`, every reconnect would pay
@@ -940,6 +966,7 @@ function createSeat(
     review,
     askingReview: false,
     readReview: false,
+    outran: false,
     wanted: null,
     replaceFor: undefined,
     askingGeneration: null,
@@ -1068,6 +1095,7 @@ function createSeat(
       wire: seat.wire,
       refused: seat.refused,
       review: seat.readReview,
+      outran: seat.outran,
       heldPatches: store?.unexpected() ?? [],
       loading: store?.state().kind === 'loading',
       resyncing: store?.state().kind === 'resyncing',
@@ -1307,7 +1335,7 @@ function createSeat(
    * the whole of it too: neither is a frame in a stream, so neither waits for
    * a paint.
    */
-  function publish(next: SessionRecord | null, refused: string | null): void {
+  function publish(next: SessionRecord | null, refused: string | null, outran = false): void {
     let record = next;
     if (record !== null) {
       // Only a fresh record clears the stale mark: a refusal or a patch
@@ -1372,6 +1400,7 @@ function createSeat(
     // A refusal has no record for a read to have produced, so it is no
     // review answer either.
     seat.readReview = record !== null && seat.askingReview;
+    seat.outran = record !== null && outran;
     flush();
   }
 
@@ -1398,21 +1427,28 @@ function createSeat(
     }
     const data = seat.held.snapshot();
     if (data === null) return;
-    publish(withHeldObservations(sessionFrom(data), seat.wire), null);
+    const next = sessionFrom(data);
+    // **A review page's diff belongs to the ask it answered.** An answer
+    // landing after the page let the seat go carries no diff for a later
+    // ordinary page, so only a review ask still in flight installs one.
+    const answered = seat.askingReview ? next : { ...next, diff: null };
+    publish(withHeldObservations(answered, seat.wire), null);
   }
 
   /**
    * Take an outrun answer's read-only slices, keeping the record the frames
    * carry.
    *
-   * **Four slices have no frame of their own**: `diff`, `reviews`,
-   * `tree_reviews` and `resume_sessions` move by the server's seat patch like
-   * everything else, but an ANSWER does not carry them as a delta - it is a
-   * whole record, older than the frames it arrives beside. An answer the
-   * frames outran is stale for what they carry, while its four are the
-   * server's own read of those stores; dropping it whole takes a review
-   * page's base and a review notice's strip with it, so the drop keeps the
-   * frames' record and takes the four (#2563).
+   * **Three slices have no frame of their own**: `reviews`, `tree_reviews`
+   * and `resume_sessions` move by the server's seat patch like everything
+   * else, but an ANSWER does not carry them as a delta - it is a whole
+   * record, older than the frames it arrives beside. An answer the frames
+   * outran is stale for what they carry, while its slices are the server's
+   * own read of those stores; dropping it whole takes a review page's base
+   * and a review notice's strip with it, so the drop keeps the frames'
+   * record and takes the slices (#2563). **`diff` is not a patch field**: a
+   * review-scoped answer supplies it, while an ordinary answer carries
+   * `null` and must leave the review page's held diff standing.
    */
   function absorbReadOnly(): void {
     const data = seat.held?.snapshot();
@@ -1421,12 +1457,15 @@ function createSeat(
     publish(
       {
         ...seat.wire,
-        diff: answer.diff,
+        // **Only a review ask still the page's takes its diff**: a late
+        // outrun review answer after `clearReview` keeps the dropped diff out.
+        diff: seat.askingReview ? (answer.diff ?? seat.wire.diff) : seat.wire.diff,
         reviews: answer.reviews,
         tree_reviews: answer.tree_reviews,
         resume_sessions: answer.resume_sessions,
       },
       null,
+      true,
     );
   }
 
@@ -2285,7 +2324,10 @@ function createSeat(
         // **A seat's patch is a whole-field delta of what the frames cannot
         // carry** - the resolved machine state, the review rows. What moved
         // replaces that field, narrowed exactly as a read narrows it; the
-        // frames keep every field the patch does not name.
+        // frames keep every field the patch does not name. `diff` is not a
+        // patch field: a review-scoped answer supplies it, an ordinary answer
+        // carries `null` and leaves the held value while the review page
+        // holds the seat.
         if (subjectKey(message.subject) !== key) return;
         // **A patch is the shell's fold for the fresh record.** While the
         // record in hand belongs to a previous occupant it is not the stale
@@ -2556,9 +2598,9 @@ function createSeat(
             }
             // **An answer the frames have outrun is not taken.** The record
             // the frames carried forward IS the record for everything a frame
-            // carries; its four read-only slices have no frame and are taken
-            // anyway (#2563). A swap's answer for another occupant is taken
-            // through `takeOutrun` (#2276).
+            // carries; its live-patched slices and, while a review ask is the
+            // page's own, its diff are taken anyway (#2563). A swap's answer
+            // for another occupant is taken through `takeOutrun` (#2276).
             if (seat.wire.header.session_id === reach.epoch) {
               absorbReadOnly();
             } else {
@@ -2710,6 +2752,10 @@ function createSeat(
  * replace must not touch, while a notice is a moment - and only a take is
  * owed back to a reader who was away - so a refusal line landing just before
  * a snapshot is the one thing this can wipe.
+ *
+ * **The diff** is the review page's own read: only a review-scoped answer
+ * carries one, so an ordinary whole answer (`diff: null`) leaves the held
+ * value standing while the review page holds the seat.
  */
 function withHeldObservations(next: SessionRecord, previous: SessionRecord | null): SessionRecord {
   const ended =
@@ -2719,8 +2765,9 @@ function withHeldObservations(next: SessionRecord, previous: SessionRecord | nul
         ? next.queue_ended
         : (previous?.queue_ended ?? null);
   const held = withHeldTake(next, previous);
-  if (held.queue_ended === ended) return held;
-  return { ...held, queue_ended: ended };
+  const withDiff = { ...held, diff: next.diff ?? previous?.diff ?? null };
+  if (withDiff.queue_ended === ended) return withDiff;
+  return { ...withDiff, queue_ended: ended };
 }
 
 /**

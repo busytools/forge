@@ -1972,7 +1972,7 @@ export function reviewSets(record: SessionRecord | null, now: number): ReviewSet
         chips,
         threads: threadsInRound(threads, round.id).map((thread) => {
           const placed = thread.commit === null ? canvasLine(thread, null) : null;
-          const excerpt = codeAround(record, thread, placed);
+          const excerpt = codeAround(thread, placed);
           return {
             id: thread.id,
             state: typeof thread.status === 'string' ? thread.status : thread.status.unknown,
@@ -1988,9 +1988,6 @@ export function reviewSets(record: SessionRecord | null, now: number): ReviewSet
       };
     });
 }
-
-/** Lines kept either side of an anchored one. */
-const CODE_AROUND = 2;
 
 /** Where a thread sits, as the resolution places it; `null` when it cannot
  *  be placed (a commit-scoped thread keeps its own recorded numbering). */
@@ -2012,29 +2009,18 @@ function whereOf(thread: ReviewThreadRecord, placed: Placed): string {
 /**
  * The lines a comment was written against, and which source they are.
  *
- * The spot is the resolution's own line where one landed - where the page's
- * canvas draws the thread - never the recorded number a moved branch has left
- * behind. A commit-scoped thread (whose numbering this diff does not carry)
- * or an unplaced one falls to the captured context.
+ * The server windows the placed anchor's code off the branch diff and sends
+ * it as `excerpt`; the client draws that window as it arrived. A commit-scoped
+ * thread (whose numbering this diff does not carry), an unplaced one, or a
+ * placed one whose row carries no window (`excerpt` null or empty) falls to
+ * the captured context.
  */
 function codeAround(
-  record: SessionRecord,
   thread: ReviewThreadRecord,
   placed: Placed,
 ): { code: string[]; inDiff: boolean } {
-  if (placed !== null && record.diff.branchAhead.state === 'populated') {
-    const file = record.diff.branchAhead.files.find((held) => held.path === thread.anchor.path);
-    const side = thread.anchor.side === 'old' ? 'old' : 'new';
-    for (const hunk of file?.hunks ?? []) {
-      const at = hunk.lines.findIndex((line) =>
-        side === 'old' ? line.oldLine === placed.line : line.newLine === placed.line,
-      );
-      if (at >= 0) {
-        const from = Math.max(0, at - CODE_AROUND);
-        const to = Math.min(hunk.lines.length, at + CODE_AROUND + 1);
-        return { code: hunk.lines.slice(from, to).map((line) => line.text), inDiff: true };
-      }
-    }
+  if (placed !== null && thread.excerpt !== null && thread.excerpt.length > 0) {
+    return { code: thread.excerpt, inDiff: true };
   }
   return { code: thread.anchor.context, inDiff: false };
 }

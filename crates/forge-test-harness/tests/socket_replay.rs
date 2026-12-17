@@ -1516,6 +1516,7 @@ fn frames_record() -> Value {
                         commit: None,
                     },
                     resolution: Some(ThreadResolutionWire::Placed { line: 4, moved_from: Some(3) }),
+                    excerpt: Some(vec!["^ # hi".to_owned()]),
                 },
                 // And one OUTDATED thread, so the reason's own shapes ride too.
                 ReviewedThreadWire {
@@ -1540,6 +1541,7 @@ fn frames_record() -> Value {
                     resolution: Some(ThreadResolutionWire::Outdated {
                         reason: OutdatedReasonWire::Gone,
                     }),
+                    excerpt: None,
                 },
                 // The AMBIGUOUS reason's own `matches`: the client reads it
                 // with a silent `?? 0`, so a rename would draw zero matches
@@ -1566,6 +1568,7 @@ fn frames_record() -> Value {
                     resolution: Some(ThreadResolutionWire::Outdated {
                         reason: OutdatedReasonWire::Ambiguous { matches: 2 },
                     }),
+                    excerpt: None,
                 },
             ],
             reviews: vec![forge_primitives::ReviewSet {

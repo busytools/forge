@@ -469,6 +469,20 @@ through fresh history reads as moving content instead of a black column.
 The correction is the list's, and the column's foot and parked anchor
 absorb it, so the place the reader holds does not move under the reader.
 
+**A seat's measured heights outlast the column.** Row heights are remembered
+per seat in the connection's conversation store, and the list mounts per
+seat seeded with them: a seat the reader switches away from and back finds
+the rows it already measured at their heights, so a following return lands at
+the foot once rather than stepping through fresh estimates, and rows it has
+never measured still measure in and are followed. A parked return places its
+saved row and stays on it while the rows above report their heights. Its
+remembered heights drop when the seat's own lifetime ends - its session
+ending or the connection closing - and never on a switch between seats;
+mid-lifetime they also shed entries as the conversation changes, pruning
+remembered turn sizes against the turns the held conversation carries and row
+heights against the rows it keeps, and dropping a whole turn's remembered row
+height when that turn splits into parts.
+
 **A turn too tall to draw as one item is drawn as several.** The list
 virtualises its items, so a turn of tens of thousands of pixels handed over
 as one item is laid out in full whenever any part of it is on screen, which
@@ -505,7 +519,7 @@ on their row while the seat is one of the eight most recently shown seats,
 whose folded conversations the connection holds; a seat opened again on another
 connection does the same. A seat shown again after its folded conversation was
 released (outside those eight) keeps its subscription live and its record
-current - header, strip, file index and diff - and starts from the newest
+current - header, strip and file index - and starts from the newest
 conversation page the client already holds. It asks one newest-page read to
 catch up what arrived while it was not folding; when that starting page
 carries at most one drawn row (whatever its state) and a cursor for older
@@ -546,8 +560,9 @@ above does not move the words they are reading - while the scrollbar grows
 with what lands below. Coming back within the 48px notch of the bottom on a
 hand or a gesture aiming at the foot follows again; a layout move that
 happens to land inside the notch counts as standing at the foot and re-arms
-nothing. The circle in the corner is the instant jump there, and it is a
-44px target on every client, finger or pointer. **The
+nothing. The circle in the corner, floating above the resting composer
+surface and below the composer's own stacking context, is the instant jump
+there, and it is a 44px target on every client, finger or pointer. **The
 circle counts what was missed**: the turns appended after the one the reader
 parked at ride a small badge that reads `9+` from nine, and following clears
 it. Sending from this client while the column is drawn - the composer, a
@@ -557,15 +572,52 @@ where they are and joins the count, and a nudge from a page that does not
 draw the column, such as filing a review or answering a document, leaves
 their place to reopen.
 
+**The composer overlays the column's foot, and the column reserves only its
+resting row.** The composer and the conversation share one grid cell rather
+than sitting in two rows: the conversation fills the column's height, the
+composer sits anchored at the foot and grows upward over the conversation,
+and the scroller reserves only the composer's resting height - the live row
+and the field line, with the surface's border and foot padding - as bottom
+padding. The composer's wrapper leaves the scrollbar's 8px gutter clear with
+its right padding, so the overlay never covers or intercepts the column's
+scrollbar. The composer is its own stacking context above the conversation
+column's, so the composer's own chrome - a dock ask card, a take's card, a
+notice, pasted images, an open menu - covers both the follow circle and the
+queue pile; the queue pile sits inside the conversation column, and while a
+pile or ending line is drawn the 44px follow circle lifts above the pile's
+extent - the pile's own height plus the 8px gap above the composer's live
+box plus the 14px clearance. Once the box height is measured the lift is
+clamped inside the conversation box: when the pile's top reaches the top
+72px of the box the circle sits 14px under the box top, or 14px above the
+foot for a box under 72px tall. While the lift is unclamped the circle
+keeps its 14px clearance above the pile and the pile never covers it; once
+clamped, a pile whose top reaches the pinned circle's band - including any
+pile deeper than the column - can cover it. The composer stays above
+both. Neither the composer's chrome nor
+the queue pile resizes the viewport: both draw over the column without
+moving the conversation. The queue pile hangs above the composer's whole live box -
+every transient lane included, with the resting height as fallback - and its
+right edge stops at the scrollbar's gutter. The resting height is measured from the resting rows alone, so
+a take's card does not change it; a seat opened straight into a dock ask or a
+blocker keeps its own last resting height when it has one, else the last
+resting height any seat measured this run - the fallback of the composer
+resting-height store shared across seats - until its own field row mounts,
+and a cold start straight onto one reserves nothing until then. The
+dock already covers the foot, and the reserve lands when the field row
+mounts.
+A change to the resting height while following lands the foot at the new
+reserve; while parked it writes no scroll and leaves the reader's row and
+anchor alone.
+
 **A following column glides to the foot.** Every append - a row, a card,
 the reader's own message - lands the measured bottom over a short ease of
 about 160ms, a streamed line and a row that measures taller included, with
 the glide repeated until the content settles. **An end that comes UP under a
-running ease is settled on where it now is**: the composer under the column
-takes room for a prompt and gives it back when the prompt is answered, and a
-row can correct itself shorter, so a tween the browser clamps to the shorter
-column lands on the end that is there - a following reader is never left
-reading as parked on their own last pixel. An end that moves DOWN is the
+running ease is settled on where it now is**: a row can correct itself
+shorter, and the composer's resting height can settle as its rows measure,
+so a tween the browser clamps to the shorter column lands on the end that is
+there - a following reader is never left reading as parked on their own last
+pixel. An end that moves DOWN is the
 next pass's: the tween keeps the target it set out for and the column pins
 again when the growth reports. A first pin, a switch's or a return's, lands
 at once, and so does an entry's settle until the list has measured the rows
@@ -573,9 +625,8 @@ already in the element. The circle's jump lands at once as well.
 `prefers-reduced-motion: reduce` makes every landing instant.
 
 **A layout move is not the reader leaving.** The column's own corrections -
-a row measured shorter, the composer taking room for a prompt and giving it
-back - can carry a reader a few tens of pixels away from the foot with no
-hand behind the move. That is the column moving under them, not them
+a row measured shorter, the composer's resting height settling - can carry a
+reader a few tens of pixels away from the foot with no hand behind the move. That is the column moving under them, not them
 scrolling away, so the follow survives it: a following column lands the foot
 again rather than switch the follow off and draw the way back over an end it
 never left. Only the reader's own hand - a wheel, a touch, a key, a press on
@@ -606,7 +657,7 @@ a prompt turn and a continuation below it. Merging a turn's pieces into one
 row is owed on this page, and until it lands the seam is stated rather than
 hidden. The connection holds the folded conversations of the eight
 most recently shown seats; a seat beyond that keeps its subscription live and
-its record current - header, strip, file index and diff - while its folded
+its record current - header, strip and file index - while its folded
 conversation is released, so a show of it starts from the newest conversation
 page the client already holds, asks one newest-page read (first asking the
 page above when that starting page carries at most one drawn row and has a
@@ -714,9 +765,12 @@ seat cannot read as running the CLI.
 oldest first with the latest at the bottom - the conversation's own
 direction - each a summary line and a tally of its threads' states; under
 it a thread collapses to its file, its line and its toned state, and a
-click opens the commented code (the branch diff around the line the
-server resolved the anchor to, or the lines captured with the comment
-where it has moved on) beside the whole thread, its turns in order.
+click opens the commented code - the `excerpt` the server's thread row
+carries, the branch hunks around the line it placed the anchor at, or the
+lines captured with the comment when it carries none (an outdated or
+commit-scoped thread, one numbered against another base, or one the read
+placed with no window because it placed nothing in a branch hunk) - beside
+the whole thread, its turns in order.
 
 ## The states the page can be in
 

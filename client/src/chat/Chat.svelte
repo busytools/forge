@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack, type Snippet } from 'svelte';
   import { VList, type VListHandle } from 'virtua/svelte';
-  import { heldReserve, sizes } from './row-sizes';
+  import { heldReserve, seedSizes } from './row-sizes';
 
   import Icon from '../components/Icon.svelte';
   import { cannotPaint } from '../paint';
@@ -28,7 +28,17 @@
     type Conversation,
     type Turn as HeldTurn,
   } from './conversation';
-  import { conversationsFor, places, trackShown, type Place } from './conversations';
+  import {
+    conversationsFor,
+    places,
+    rowHeightsFor,
+    splitsFor,
+    trackShown,
+    turnSizesFor,
+    type Place,
+  } from './conversations';
+  import { composerRest } from '../composer/rest.svelte';
+  import { pileExtent } from './pile-extent.svelte';
   import { readCallOutput } from './call-read';
   import { glideTo as glideToward, wantsMotion } from './glide';
   import { outputs } from './outputs.svelte';
@@ -40,6 +50,7 @@
     rowOfCall,
     rowOfKey,
     SPLIT_AT,
+    wholeTurnKeys,
     type ChatRow,
   } from './rows';
   import Turn from './Turn.svelte';
@@ -167,6 +178,13 @@
    */
   let viewport: HTMLElement | null = $state(null);
   /**
+   * The conversation box's height in pixels, as the scroll viewport measures
+   * it. Zero until the viewport attaches or reports; the follow lift stays
+   * unclamped while it is zero, so a column with no layout yet keeps the plain
+   * offset.
+   */
+  let viewHeight = $state(0);
+  /**
    * The viewport's own top padding, read once where it is bound.
    *
    * The list's measured size stops at its content, so this is the whole of
@@ -190,6 +208,21 @@
    * which is what leaving the seat and coming back did by hand.
    */
   let listEpoch = $state(0);
+  /**
+   * The seat the held conversation belongs to, which the list's key and the
+   * row-height stores (`rowSizes`, `rowHeights`) read instead of the `seat`
+   * prop. The composer reserve reads the prop on purpose, matching the page's
+   * `--composer-rest` attribute for the seat being shown.
+   *
+   * **Not the prop itself**: a prop change renders the template before the
+   * seat effect hands the arriving conversation over, so reading the prop
+   * would mount the new seat's list holding the outgoing seat's rows, seed
+   * its cache from those rows, and prune the arriving seat's remembered
+   * heights against the outgoing seat's rows. The seat effect writes this
+   * beside `held`, so the remount sees the arriving rows and the seat's own
+   * memory together.
+   */
+  let heldSeat = $state<string | null>(null);
   /** Whether this open already forced one; a second would be the loop. */
   let remeasured = false;
   /** The frame a measurement check is waiting on, held so one schedule is outstanding. */
@@ -312,6 +345,12 @@
    * string, and a string is written only when it changes.
    */
   const seat = $derived(subjectKey({ session: slot }));
+  /**
+   * The seat the held conversation belongs to: the seat effect's write once
+   * the column has run, and the prop until then (the first render, before the
+   * effect has handed any conversation over).
+   */
+  const shownSeat = $derived(heldSeat ?? seat);
 
   /** The newest turn, which is the one a running row is folded for. */
   const newestTurn = $derived(
@@ -396,8 +435,6 @@
     px: Record<string, number>;
   }
   let splitSeed = $state<SplitSeed | null>(null);
-  /** The turns that were already parts at the last pass. */
-  let splitTurns = new Set<string>();
   /** How many frames a seed holds for before it starts asking whether to let go. */
   const SEED_FRAMES = 2;
   /** The most frames a seed waits for parts that have not reported yet. */
@@ -407,16 +444,62 @@
   /** An empty mount list with an identity of its own, for an idle list. */
   const NO_MOUNTED: readonly number[] = [];
 
-  $effect(() => {
+  // **Before the DOM updates**, so a seat return drops a stale whole-turn
+  // height from the row cache before the remounted list reads its cache seed.
+  //
+  // **Not before the seat effect hands the kept conversation over.** On a mount
+  // or remount the first flush runs with `held` still `NOTHING` and `heldSeat`
+  // null; writing that empty pass would forget the connection's split/whole
+  // tracking before the kept turns land - the same reason the height prune
+  // below waits for the handover. Once `heldSeat` is set the handover has
+  // landed, and an emptied record after it still resets the tracking through
+  // the empty pass below.
+  $effect.pre(() => {
+    if (heldSeat === null) return;
+    // The split/whole tracking is per seat on the connection, beside the
+    // measured heights, so a fresh column restores which turns were whole rows
+    // and which were already parts at the seat's last pass.
+    const state = splitsFor(connection, shownSeat);
     const slices: Record<string, ChatRow<HeldTurn>[]> = {};
+    const whole = wholeTurnKeys(rows);
     for (const row of rows) {
       if (row.part === null) continue;
       (slices[row.turn.key] ??= []).push(row);
     }
     const turns = Object.keys(slices);
-    const fresh = turns.filter((turn) => !splitTurns.has(turn));
-    splitTurns = new Set(turns);
+    const fresh = turns.filter((turn) => !state.split.has(turn));
+    const wasWhole = state.whole;
+    state.split = new Set(turns);
+    state.whole = whole;
     if (fresh.length === 0) return;
+    // **The whole row's item height is not the head part's.** Both share the
+    // turn's key, so an entry left under it when a whole row becomes parts
+    // would seed a remount inside this crossing with the whole turn's height;
+    // drop it for a turn that crossed and let the parts measure their own.
+    //
+    // **A part-turn whose tail parts have remembered heights was already
+    // split and measured**, so it is not a crossing: it keeps every height it
+    // has and arms no seed. **Only a turn that was whole at this seat's last
+    // pass is a crossing.** A turn that was already parts there keeps any
+    // entry under the turn's key - it is the head part's height, the head
+    // keeping the turn's key - untouched, and arms no seed. Where the turn
+    // really was whole, the remembered whole-row height is its total, dropped
+    // here so it cannot seed the head part as if it were the whole; a whole
+    // turn with no remembered entry falls back to the turn's own foot height
+    // in `rowSizes`.
+    const heights = untrack(() => rowHeights);
+    const crossings: Array<[string, number]> = [];
+    for (const turn of fresh) {
+      const slice = slices[turn] ?? [];
+      const measuredTail = slice.some((row) => row.key !== turn && heights.has(row.key));
+      if (measuredTail) continue;
+      if (!wasWhole.has(turn)) continue;
+      const remembered = heights.get(turn);
+      const total = remembered ?? untrack(() => rowSizes).sizeOf(turn);
+      if (remembered !== undefined) heights.delete(turn);
+      if (total !== undefined) crossings.push([turn, total]);
+    }
+    if (crossings.length === 0) return;
     // **Only where the reader is at the foot.** A split anywhere else is an
     // estimate correcting above the reader, which the list's own anchoring
     // already holds - and mounting every part outside a window that is
@@ -424,10 +507,9 @@
     if (!untrack(() => pinning())) return;
     // **One crossing at a time**: only the newest turn grows, so only it can
     // become parts on a pass, and a second seed would replace the first.
-    for (const turn of fresh) {
-      const total = untrack(() => rowSizes.sizeOf(turn));
+    for (const [turn, total] of crossings) {
       const slice = slices[turn] ?? [];
-      if (total === undefined || slice.length === 0) continue;
+      if (slice.length === 0) continue;
       splitSeed = { turn, px: seedOf(total, slice) };
       armSeedExpiry();
       break;
@@ -821,6 +903,28 @@
    * landed while they read.
    */
   const parked = $derived(!held.following || !pinning());
+  /** The queue pile's height for this seat, which the follow circle clears. */
+  const pileHeight = $derived(pileExtent.of(seat));
+  /**
+   * Lifts the follow circle above a queue pile drawn in its band: the pile's
+   * top sits its own height above the composer's live box plus the 8px gap,
+   * and the circle keeps the 14px gap it uses above the composer. No pile
+   * drawn leaves the stylesheet's own `bottom` in charge.
+   *
+   * **Clamped to the conversation box once its height is measured**, so a pile
+   * deeper than the column cannot lift the circle past the box's top edge and
+   * over the session header: the clamp keeps the circle 14px under the box
+   * top, the same gap it keeps above the composer. The `Math.max(14, ...)`
+   * floor engages when the box is under 72px tall (the 44px circle plus the
+   * two 14px gaps), so the bottom offset never drops below the 14px bottom
+   * gap. An unmeasured box keeps the needed offset as before.
+   */
+  const followLift = $derived.by(() => {
+    if (pileHeight <= 0) return undefined;
+    const needed = composerRest.liveOf(seat) + 8 + pileHeight + 14;
+    if (viewHeight <= 0) return `bottom: ${needed}px`;
+    return `bottom: ${Math.max(14, Math.min(needed, viewHeight - 44 - 14))}px`;
+  });
 
   /** Stop the glide in flight, if any, without touching where it reached. */
   function stopGlide(): void {
@@ -949,10 +1053,81 @@
    * this is only the read.
    */
   const shift = $derived(headMoved(held.turns));
-  /** This column's own memory of its rows' heights, kept out of a module global. */
-  const rowSizes = sizes();
+  /** The seat's measured turn heights, held on the connection so they survive switches. */
+  const rowSizes = $derived(turnSizesFor(connection, shownSeat));
+  /** The seat's measured item heights by row key, for the list's cache seed. */
+  const rowHeights = $derived(rowHeightsFor(connection, shownSeat));
+  /** The resting composer height per seat, which the scroller reserves. */
+  const reserve = $derived(composerRest.of(seat));
+  /**
+   * The cache seed for the current list mount, built once per list key.
+   *
+   * **`virtua` reads `cache` once at mount**, so rebuilding the per-row array
+   * and map lookups on every conversation publish is waste. The key is the
+   * list's own (`shownSeat` and `listEpoch`); the rows and heights are read
+   * untracked only when that key changes.
+   */
+  let seedKey: string | null = null;
+  let listSeed: [number[], number] = [[], ROW_ESTIMATE_PX];
+  function cacheSeedFor(key: string): [number[], number] {
+    if (seedKey === key) return listSeed;
+    seedKey = key;
+    listSeed = seedSizes(
+      untrack(() => rows),
+      untrack(() => rowHeights),
+      ROW_ESTIMATE_PX,
+    );
+    return listSeed;
+  }
+  // **A list that leaves the template and comes back is a new mount under the
+  // same key.** A conversation replacement, `/new` or `/resume`, or an empty or
+  // refused round-trip empties the record, so the template draws its state
+  // branch instead of the list; `shownSeat` and `listEpoch` are unchanged when
+  // the list returns. `virtua` reads the cache once at mount, so a remount
+  // handed the previous mount's array would lay its rows out at the old
+  // heights by index until each reports. Clearing the memo while the list is
+  // off screen makes the remount rebuild the seed from the rows it draws now;
+  // a publish inside one live mount leaves the key and the seed alone.
+  $effect(() => {
+    if (held === NOTHING || !held.loaded || rows.length === 0) seedKey = null;
+  });
   // The measured heights belong to the turns this conversation holds.
-  $effect(() => rowSizes.prune(held.turns.map((turn) => turn.key)));
+  // **Not before the arriving seat's conversation is handed over.** On a
+  // mount or remount the first effect flush runs while `held` is still
+  // `NOTHING`; pruning against that empty record would forget the seat's
+  // measurements before the kept conversation lands and defeat the cache seed.
+  // **A cheap signature decides whether to prune at all.** Trim, append, fold
+  // and a seat switch all move the seat, count or an edge key, so a publish
+  // that leaves the turn key list as it was spends no Map scan. The Map is
+  // iterated directly: deleting a key during Map iteration is defined.
+  let prunedTurnsSig: string | null = null;
+  $effect(() => {
+    if (held === NOTHING || !held.loaded) return;
+    const first = held.turns[0]?.key ?? '';
+    const last = held.turns[held.turns.length - 1]?.key ?? '';
+    const sig = `${shownSeat}|${held.turns.length}|${first}|${last}`;
+    if (sig === prunedTurnsSig) return;
+    prunedTurnsSig = sig;
+    rowSizes.prune(held.turns.map((turn) => turn.key));
+  });
+  // The measured item heights belong to the rows this conversation holds.
+  // **A cheap signature decides whether to rebuild the kept set.** Trim,
+  // append, fold/split and a seat switch all move the seat, count or an edge
+  // key, so a publish that leaves the row key list as it was spends no Set
+  // allocation. The Map is iterated directly: deleting a key during Map
+  // iteration is defined.
+  let prunedSig: string | null = null;
+  $effect(() => {
+    if (held === NOTHING || !held.loaded) return;
+    if (rowHeights.size === 0) return;
+    const first = rows[0]?.key ?? '';
+    const last = rows[rows.length - 1]?.key ?? '';
+    const sig = `${shownSeat}|${rows.length}|${first}|${last}`;
+    if (sig === prunedSig) return;
+    prunedSig = sig;
+    const kept = new Set(rows.map((row) => row.key));
+    for (const key of rowHeights.keys()) if (!kept.has(key)) rowHeights.delete(key);
+  });
 
   /**
    * Whether a press on the scrollbar is still held down.
@@ -1016,6 +1191,12 @@
    * Record what a turn's row measures, so a row the send's pull-and-return
    * keeps mounted holds its own space while it draws nothing (#1890).
    *
+   * **The item's key is what `rowHeights` keeps the measured height under**:
+   * `rowKey` is `row.key` - the turn's key for a whole row or its head part,
+   * and `turn#...` for each later part - so every item a split turn draws has
+   * its own entry for the list's cache seed. **`key` is the turn's**, and only
+   * the foot writes it into `rowSizes`.
+   *
    * **`foot` is what a tall turn reports, now that it is not one row.** A turn
    * taken apart draws as several items and only its last one is where the turn
    * ends, so the height kept under the turn's key is that last slice's - and
@@ -1023,11 +1204,14 @@
    * page's median and the follow's height term all still read one number per
    * turn, and the one that moves as a live turn grows is the foot's slice.
    */
-  function measureTurn(node: HTMLElement, key: string, foot: boolean): () => void {
+  function measureTurn(node: HTMLElement, rowKey: string, key: string, foot: boolean): () => void {
+    const heights = rowHeights;
+    const sizes = rowSizes;
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const height = entry.contentRect.height;
-        if (foot) rowSizes.remember(key, height);
+        if (height > 0) heights.set(rowKey, height);
+        if (foot) sizes.remember(key, height);
         // **The open's painted mark is the first row with a box** (#2733,
         // #2752). The drawn mark is the model and lands before this flush's
         // DOM exists, so only this one can say when a reader first had a row
@@ -1056,6 +1240,7 @@
 
   function scrollViewport(node: HTMLElement): () => void {
     viewport = node;
+    viewHeight = node.clientHeight;
     padTop = Number.parseFloat(getComputedStyle(node).paddingTop) || 0;
     // A token armed against a previous viewport must not eat this one's first event.
     pinEcho = null;
@@ -1184,6 +1369,7 @@
     window.addEventListener('blur', onRelease);
     const content = node.firstElementChild;
     const watcher = new ResizeObserver(() => {
+      viewHeight = node.clientHeight;
       // **A returning list has not measured when this first arrives**: the
       // delivery can report an estimate that fits while the drawn rows
       // overflow, and a re-arm here would carry the reader to the foot under
@@ -1296,6 +1482,7 @@
       // A glide aimed at the element that is going must not write into it.
       stopGlide();
       viewport = null;
+      viewHeight = 0;
     };
   }
 
@@ -1829,6 +2016,7 @@
     // read, which is the whole point of holding it.
     const keptValue = untrack(() => kept.get(which)) ?? NOTHING;
     held = keptValue;
+    heldSeat = which;
     if (switched) settledCount = untrack(() => keptValue.settledAsks);
     // **What the conversation already draws has already arrived.** A return
     // into a seat whose newest turn was built by frames would otherwise enter
@@ -2578,7 +2766,7 @@
   const follows = $derived(
     held.turns.length === 0
       ? null
-      : `${seat}:${held.turns.length}:${rowSizes.sizeOf(newest) ?? ''}`,
+      : `${seat}:${held.turns.length}:${rowSizes.sizeOf(newest) ?? ''}:${reserve}`,
   );
 
   /**
@@ -2850,17 +3038,18 @@
    *
    * **The element's own room, not the list's report of it.** What can lag
    * behind the browser is the content the list has measured, and a column
-   * whose room changed - the composer taking space - must pin on that change
-   * at once rather than wait for a measurement nothing moved.
+   * whose room changed - the composer overlay's resting height moving the
+   * reserve - must pin on that change at once rather than wait for a
+   * measurement nothing moved.
    *
-   * `padTop` is exact while the column carries no bottom padding: the
-   * browser's scrollable end counts the pane's top padding and the list's
-   * measured content stops below it. A bottom padding would sit on the
-   * browser's end alone and need a term of its own.
+   * The column carries a bottom padding of the resting composer height, which
+   * the browser's scrollable end counts and the list's measured content does
+   * not: the term is the list's measured content plus that reserve, and
+   * `padTop` is the pane's top padding the same way.
    */
   function modelFoot(): number | null {
     if (list === null || viewport === null) return null;
-    return Math.max(0, list.getScrollSize() - viewport.clientHeight) + padTop;
+    return Math.max(0, list.getScrollSize() + reserve - viewport.clientHeight) + padTop;
   }
 
   /** The ask already answered, so a repeat of the same token is not acted on twice. */
@@ -3693,13 +3882,14 @@
   <!-- A key a forced re-measure moves (#2825): the list has no measure call,
        so a fresh mount is the measurement, and the mount is what re-registers
        the ResizeObserver that failed to report. -->
-  {#key listEpoch}
+  {#key `${shownSeat}:${listEpoch}`}
     <VList
       class="conv"
       style="display:flex;flex-direction:column"
       data={rows}
       keepMounted={mountedForSeed}
       getKey={(row: ChatRow<HeldTurn>) => row.key}
+      cache={cacheSeedFor(`${shownSeat}:${listEpoch}`)}
       itemProps={() => ({
         // **A row the list has not measured is drawn, not hidden.** virtua
         // paints the slot and sets `visibility: hidden` until a row reports its
@@ -3734,7 +3924,7 @@
             ? heldReserve(rowSizes.sizeOf(row.turn.key))
             : seedPx(row)}
           {@attach (node: HTMLElement) =>
-            measureTurn(node, row.turn.key, row.part === null || row.part.last)}
+            measureTurn(node, row.key, row.turn.key, row.part === null || row.part.last)}
         >
           <Turn
             turn={row.turn}
@@ -3770,6 +3960,7 @@
         : `back to the latest, ${badge >= 9 ? '9 or more' : badge} new ${
             badge === 1 ? 'turn' : 'turns'
           }`}
+      style={followLift}
       onclick={() => {
         // The press is a jump, so the finish the column was gliding to is not
         // the reader's: the write below takes the viewport at once.

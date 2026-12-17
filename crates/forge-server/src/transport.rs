@@ -548,6 +548,16 @@ pub mod wire;
 /// draws; the two halves move together. `baselines/socket/54/` is the record
 /// a v54 server emits.
 ///
+/// **v55 makes the seat diff a review-read field.** A seat snapshot's `diff`
+/// is `null` unless the read is the review page's own (`review: true`), and
+/// seat patches no longer carry `diff`; a review thread row carries `excerpt`,
+/// up to five hunk lines around a placed anchor, which is the window the
+/// chat's review segment draws before falling back to the captured context.
+/// A v54 client reading a v55 server's ordinary record with `diff: null` draws
+/// its layers as unknown and its chat excerpt falls back to the captured
+/// context; the review page's own review-scoped read still answers, beside
+/// the skew warning. `baselines/socket/55/` is the record a v55 server emits.
+///
 /// **v56 is explicit ask identity.** `subscribe` and `seat_range` carry a
 /// client-minted `ask` id: unique among the asks the client mints and
 /// strictly increasing. A fresh client and a fresh web connection object
@@ -666,6 +676,9 @@ pub struct TransportState {
     /// The repair-read cache: one seat's last whole transcript read, held so a
     /// catch-up burst of seat-range asks shares one parse.
     pub conversation_reads: Arc<conversation::ConversationReadCache>,
+    /// The branch-layer content scans each seat last took, held so an
+    /// ordinary seat read reuses its scan while the branch identity holds.
+    pub branch_scans: Arc<wire::BranchScanCache>,
     /// The shared-file inbox: an upload's registry and its partial files.
     /// **Every operation on it is blocking I/O**, so a caller runs each on a
     /// blocking thread rather than on the connection's loop. Process-wide
@@ -727,6 +740,7 @@ impl TransportState {
             live: Mutex::new(Live::new()),
             settings,
             browser_host: workspace.browser_host(),
+            branch_scans: Arc::new(wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         // **The inbox's only cleaner.** A dropped upload's partials are

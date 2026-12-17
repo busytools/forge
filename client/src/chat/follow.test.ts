@@ -39,6 +39,8 @@ vi.mock('../perf', async (importOriginal) => {
 });
 
 const {
+  cacheChanges,
+  caches,
   clear,
   element,
   layout,
@@ -52,12 +54,16 @@ const {
   setMeasured,
   setModel,
 } = await import('./testing/records');
-const { conversationsFor, places, releaseConversation } = await import('./conversations');
+const { conversationsFor, places, releaseConversation, rowHeightsFor, splitsFor, turnSizesFor } =
+  await import('./conversations');
 const { echoes } = await import('./echoes.svelte');
 const { noteScrollMove } = await import('../perf');
 const { subjectKey } = await import('../protocol');
+const { composerRest } = await import('../composer/rest.svelte');
+const { pileExtent } = await import('./pile-extent.svelte');
 const { default: Chat } = await import('./Chat.svelte');
 const { default: Seats } = await import('./testing/Seats.svelte');
+const { default: SeatSwitch } = await import('./testing/seat-switch.svelte');
 
 const { clearObservers, installResizeObserver, resized } = await import('./testing/viewport');
 
@@ -87,6 +93,50 @@ const spoken = (key: string): unknown => ({
       uuid: `u-${key}`,
       message: { role: 'user', content: [{ type: 'text', text: `${key} said` }] },
     },
+  ],
+});
+
+/**
+ * A turn the list takes apart, so its rows are several items.
+ *
+ * `calls` answered calls draw one row each in a single run, which is what
+ * crosses the split; the reader's own words stay one row of their own.
+ */
+const splitTurn = (key: string, calls: number): unknown => ({
+  key,
+  messages: [
+    {
+      type: 'user',
+      uuid: `u-${key}`,
+      message: { role: 'user', content: [{ type: 'text', text: `${key} said` }] },
+    },
+    ...Array.from({ length: calls }, (_, at) => [
+      {
+        type: 'assistant',
+        uuid: `a-${key}-${at}`,
+        message: {
+          id: `m-${key}-${at}`,
+          role: 'assistant',
+          model: 'claude-opus-5',
+          content: [
+            {
+              type: 'tool_use',
+              id: `toolu_${key}_${at}`,
+              name: 'Read',
+              input: { file_path: `src/${at}.rs` },
+            },
+          ],
+        },
+      },
+      {
+        type: 'user',
+        uuid: `r-${key}-${at}`,
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: `toolu_${key}_${at}`, content: `${at}` }],
+        },
+      },
+    ]).flat(),
   ],
 });
 
@@ -164,6 +214,13 @@ function layOut(height: number, leader = height): void {
 
 /** How many row boxes the column has read, reset with the suite's records. */
 let rectReads = 0;
+
+/** What each drawn row's wrapper reserves as a min-height, in row order. */
+function reserved(): number[] {
+  return [...document.querySelectorAll<HTMLElement>('.conv [data-t]')].map(
+    (row) => Number.parseFloat(row.style.minHeight) || 0,
+  );
+}
 
 /**
  * A console a thousand pixels tall, so a reader can be anywhere in it.
@@ -2136,11 +2193,11 @@ describe('whether the column follows the newest end', () => {
   });
 
   it('lands a kept seat at its foot after the reader parked on another', async () => {
-    // **The list survives the switch, so the entry's own arm is the only
-    // thing that can put the reader at the foot.** Visited seats are kept,
-    // and the list is not re-created for a seat change - so returning to one
-    // runs no mount reset, and a reader parked on the seat they are leaving
-    // would otherwise open the kept conversation wherever that number falls.
+    // **Each seat mounts its own list, so the entry's own arm is what puts
+    // the reader at the foot.** Visited seats are kept, and a switch back
+    // mounts a fresh list for the returning seat - a reader parked on the
+    // seat they are leaving would otherwise open the kept conversation at the
+    // new element's start.
     const seat = writable(ORCHESTRATOR);
     const server = stub();
     clear();
@@ -2224,8 +2281,8 @@ describe('whether the column follows the newest end', () => {
     // the element while the list measures them a pass later, so the pin after
     // the entry must write the element's foot again rather than hold at the
     // model's short one and walk the reader down as the measurement lands.
-    // The entry tests above see only the first pin, which the switch's own
-    // clear already explains; this is the pass after it.
+    // The entry tests above see only the first pin, which the fresh mount's
+    // own clear already explains; this is the pass after it.
     const seat = writable(ORCHESTRATOR);
     const server = stub();
     clear();
@@ -2428,9 +2485,9 @@ describe('whether the column follows the newest end', () => {
     ).toEqual([]);
 
     // **And a seat left AT its foot still re-pins on the way back.** This leg
-    // is that path's own regression guard: the conversation's follow is
-    // already on, so the re-arm writes the same record, and the arriving
-    // record's publish is what re-runs the pass.
+    // is that path's own regression guard: the returning seat mounts its own
+    // list open following, and the arriving record's publish is what runs the
+    // pass that pins its foot.
     await settle();
     clear();
     readerAt(FOOT);
@@ -2452,12 +2509,12 @@ describe('whether the column follows the newest end', () => {
   });
 
   it('stands the scroll handler aside while a return is placing its reader', async () => {
-    // **A return's own scroll events are not the reader's.** The list reports
-    // its position as the kept conversation is swapped in, before its rows
-    // measure - and a short element reads as the foot. Without the guard the
-    // handler re-arms the follow over the place being restored and deletes it
-    // before the restore's first frame runs, so the reader lands at the foot
-    // instead of the row they left.
+    // **A return's own scroll events are not the reader's.** The returning
+    // seat's fresh list reports its position before its rows measure - and a
+    // short element reads as the foot. Without the guard the handler re-arms
+    // the follow over the place being restored and deletes it before the
+    // restore's first frame runs, so the reader lands at the foot instead of
+    // the row they left.
     const seat = writable(ORCHESTRATOR);
     const server = stub();
     clear();
@@ -4667,50 +4724,6 @@ describe('a return to the seat the reader left', () => {
    * the stub draws every row it holds.)
    */
   /**
-   * A turn the list takes apart, so its rows are several items.
-   *
-   * `calls` answered calls draw one row each in a single run, which is what
-   * crosses the split; the reader's own words stay one row of their own.
-   */
-  const splitTurn = (key: string, calls: number): unknown => ({
-    key,
-    messages: [
-      {
-        type: 'user',
-        uuid: `u-${key}`,
-        message: { role: 'user', content: [{ type: 'text', text: `${key} said` }] },
-      },
-      ...Array.from({ length: calls }, (_, at) => [
-        {
-          type: 'assistant',
-          uuid: `a-${key}-${at}`,
-          message: {
-            id: `m-${key}-${at}`,
-            role: 'assistant',
-            model: 'claude-opus-5',
-            content: [
-              {
-                type: 'tool_use',
-                id: `toolu_${key}_${at}`,
-                name: 'Read',
-                input: { file_path: `src/${at}.rs` },
-              },
-            ],
-          },
-        },
-        {
-          type: 'user',
-          uuid: `r-${key}-${at}`,
-          message: {
-            role: 'user',
-            content: [{ type: 'tool_result', tool_use_id: `toolu_${key}_${at}`, content: `${at}` }],
-          },
-        },
-      ]).flat(),
-    ],
-  });
-
-  /**
    * A place inside a LATER slice of a split turn is restored to that slice.
    *
    * The first item of a taken-apart turn is its head, tens of thousands of
@@ -4954,14 +4967,20 @@ describe('a saved place outliving the connection', () => {
     const other = subjectKey({ session: OTHER });
     held.kept.set(other, get(live.chat.value));
     held.live.set(other, { connection: server.connection, chat: live.chat, stop: () => undefined });
+    const splits = splitsFor(server.connection, key);
+    expect(held.splitTracking.get(key), 'precondition: the seat tracks its turns').toBe(splits);
+    expect(splits.whole.size, 'precondition: the seat recorded its whole turns').toBeGreaterThan(0);
+    const otherSplits = splitsFor(server.connection, other);
 
     releaseConversation(server.connection, key);
 
     expect(held.live.get(key), "the released seat's entry is gone").toBeUndefined();
     expect(held.kept.get(key), 'the conversation went with the seat').toBeUndefined();
+    expect(held.splitTracking.get(key), 'the split tracking went with the seat').toBeUndefined();
     expect(places.of(key), 'the place stays for a reconnect').toBeDefined();
     expect(held.kept.get(other), "another seat's conversation stays").toBeDefined();
     expect(held.live.get(other), 'and its open conversation too').toBeDefined();
+    expect(held.splitTracking.get(other), 'and its split tracking stays').toBe(otherSplits);
 
     // **The listeners stop with it, which is what `stop` is for.** A frame on
     // the seat must not move the released conversation: without the call it
@@ -6317,5 +6336,737 @@ describe('the circle itself', () => {
     const body = /\.follow \{([^}]*)\}/.exec(sheet)?.[1] ?? '';
     expect(body, 'the follow button draws a width').toMatch(/width:\s*44px/);
     expect(body, 'the follow button draws a height').toMatch(/height:\s*44px/);
+  });
+});
+
+/**
+ * **The remembered row heights and the composer reserve** (B1-B5).
+ *
+ * A list mounts per seat, so a return is a fresh mount: what keeps it from
+ * re-estimating every row is the cache seed built from the seat's own
+ * measured heights, and what keeps composer chrome from resizing the column
+ * is the resting height published on the page as `--composer-rest`.
+ */
+describe('the remembered row heights and the composer reserve', () => {
+  it("seeds a returning seat's list with its measured heights and lands once at the foot", async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    const column = mount(SeatSwitch, {
+      target: document.body,
+      props: { connection: server.connection, first: ORCHESTRATOR, second: OTHER },
+    }) as unknown as { flip: () => void };
+    app = column;
+    flushSync();
+    server.page([spoken('a1'), spoken('a2'), spoken('a3')], ORCHESTRATOR);
+    await settle();
+    expect(caches.length, 'the first list mount recorded its cache seed').toBe(1);
+    expect(caches[0]?.sizes, 'nothing measured yet, every row is unknown').toEqual([-1, -1, -1]);
+
+    // Two rows measure at distinct heights; the third stays unmeasured.
+    resized(140, (node) => node.getAttribute('data-t') !== 'a1');
+    resized(260, (node) => node.getAttribute('data-t') !== 'a2');
+    await settle();
+    expect(element.offset, 'precondition: the reader stayed at the foot').toBe(FOOT);
+
+    column.flip();
+    flushSync();
+    server.page([spoken('b1')], OTHER);
+    await settle();
+    clear();
+
+    column.flip();
+    flushSync();
+    await settle();
+
+    expect(caches.length, 'the returning seat mounted its own list').toBe(1);
+    expect(
+      caches[0]?.sizes,
+      "A's measured heights land at their row indices and the unmeasured row stays -1",
+    ).toEqual([140, 260, -1]);
+    expect(
+      caches[0]?.defaultSize,
+      'the returning mount got ROW_ESTIMATE_PX (120) as its defaultSize',
+    ).toBe(120);
+    expect(pinned(), 'with the cache seeded the first placement lands at the foot').toEqual([PIN]);
+    expect(element.offset, 'and the reader is there').toBe(FOOT);
+  });
+
+  it('keeps the remembered heights through a column remount', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    const first = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    app = first;
+    flushSync();
+    server.page([spoken('a1'), spoken('a2'), spoken('a3')], ORCHESTRATOR);
+    await settle();
+    // Two rows measure at distinct heights; the third stays unmeasured.
+    resized(140, (node) => node.getAttribute('data-t') !== 'a1');
+    resized(260, (node) => node.getAttribute('data-t') !== 'a2');
+    await settle();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const sizes = conversationsFor(server.connection).turnSizes.get(key);
+    expect(sizes?.sizeOf('a1'), 'precondition: the turn measured before the leave').toBe(140);
+
+    // Leaving the route unmounts the column and returning mounts a fresh one
+    // against the kept conversation.
+    await unmount(first);
+    app = null;
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
+    await settle();
+
+    expect(caches.length, 'the returning mount seeded its list').toBeGreaterThanOrEqual(1);
+    expect(caches[0]?.sizes, 'the remembered heights survive the remount').toEqual([140, 260, -1]);
+    expect(
+      conversationsFor(server.connection).turnSizes.get(key)?.sizeOf('a1'),
+      'the turn sizes survive the remount as well',
+    ).toBe(140);
+  });
+
+  it('rebuilds the mount cache seed after a replacement remounts the same list key', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    const column = mount(SeatSwitch, {
+      target: document.body,
+      props: { connection: server.connection, first: ORCHESTRATOR, second: OTHER },
+    }) as unknown as { flip: () => void };
+    app = column;
+    flushSync();
+    server.page([spoken('a1'), spoken('a2'), spoken('a3')], ORCHESTRATOR);
+    await settle();
+    resized(140, (node) => node.getAttribute('data-t') !== 'a1');
+    resized(260, (node) => node.getAttribute('data-t') !== 'a2');
+    await settle();
+
+    // Leave and return so the mount seed carries the seat's real heights.
+    column.flip();
+    flushSync();
+    server.page([spoken('b1')], OTHER);
+    await settle();
+    column.flip();
+    flushSync();
+    await settle();
+    expect(caches.at(-1)?.sizes, 'precondition: the returning mount seeded real heights').toEqual([
+      140, 260, -1,
+    ]);
+
+    // The occupant changes under the column: the record empties, the list
+    // leaves the template, and the successor's page mounts it again under the
+    // same seat and epoch key.
+    clear();
+    server.replaced();
+    await settle();
+    clear();
+    server.page([spoken('n1'), spoken('n2')], ORCHESTRATOR);
+    await settle();
+
+    expect(caches.length, 'the successor mounted a fresh list').toBeGreaterThanOrEqual(1);
+    expect(
+      caches[0]?.sizes,
+      'the remount seeds from the rows it draws now, not the previous mount',
+    ).toEqual([-1, -1]);
+  });
+
+  it('drops the whole-turn height from the row cache when the turn splits', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    const first = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    app = first;
+    flushSync();
+    // Under the fold threshold: the turn draws as one whole item.
+    server.page([splitTurn('t-big', 50)], ORCHESTRATOR);
+    await settle();
+    resized(480, (node) => node.getAttribute('data-t') !== 't-big');
+    await settle();
+    const heights = conversationsFor(server.connection).rowHeights.get(
+      subjectKey({ session: ORCHESTRATOR }),
+    );
+    expect(heights?.get('t-big'), 'precondition: the whole turn measured').toBe(480);
+
+    // The turn grows past the split, becoming parts whose head shares the
+    // whole row's key; no part has reported yet.
+    server.page([splitTurn('t-big', 130)], ORCHESTRATOR);
+    await settle();
+    expect(
+      document.querySelectorAll('.conv [data-t]').length,
+      'precondition: the turn is taken apart',
+    ).toBe(6);
+    expect(heights?.get('t-big'), 'the stale whole-row height is dropped').toBeUndefined();
+
+    // A remount inside that window seeds the head part unmeasured rather
+    // than at the whole turn's height.
+    await unmount(first);
+    app = null;
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
+    await settle();
+    expect(caches.length, 'the remount recorded its seed').toBeGreaterThanOrEqual(1);
+    expect(
+      caches[0]?.sizes?.[0],
+      'the head part is seeded unmeasured, not at the whole height',
+    ).toBe(-1);
+  });
+
+  it('builds the list cache seed once per mount, not on every publish', async () => {
+    const server = stub();
+    await draw(server);
+
+    server.page([spoken('t1'), spoken('t2'), spoken('t3')], ORCHESTRATOR);
+    await settle();
+    expect(document.querySelectorAll('.conv [data-t]').length, 'rows changed').toBe(3);
+    expect(cacheChanges.length, 'a publish rebuilt the mount cache seed').toBe(0);
+  });
+
+  it('prunes the shown seat item heights to the kept rows, leaving a neighbour alone', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
+    server.page([spoken('a1'), spoken('a2'), spoken('a3')], ORCHESTRATOR);
+    await settle();
+    resized(140, (node) => node.getAttribute('data-t') !== 'a1');
+    resized(160, (node) => node.getAttribute('data-t') !== 'a2');
+    resized(180, (node) => node.getAttribute('data-t') !== 'a3');
+    await settle();
+    const seat = subjectKey({ session: ORCHESTRATOR });
+    const heights = rowHeightsFor(server.connection, seat);
+    expect([...heights.keys()].sort(), 'precondition: the shown rows measured').toEqual([
+      'a1',
+      'a2',
+      'a3',
+    ]);
+    const neighbour = rowHeightsFor(server.connection, subjectKey({ session: OTHER }));
+    neighbour.set('b1', 320);
+
+    // A replacement empties the seat, then a smaller page loads: the rows
+    // shrink to the one kept turn.
+    server.replaced();
+    flushSync();
+    server.page([spoken('a1')], ORCHESTRATOR);
+    await settle();
+
+    expect([...heights.keys()], 'only the kept row remains').toEqual(['a1']);
+    expect([...neighbour.entries()], 'the neighbour seat is untouched').toEqual([['b1', 320]]);
+  });
+
+  it('skips the turn-size prune when the held turn keys are unchanged', async () => {
+    const server = stub();
+    await draw(server);
+    const seat = subjectKey({ session: ORCHESTRATOR });
+    const sizes = turnSizesFor(server.connection, seat);
+    const prune = vi.spyOn(sizes, 'prune');
+    prune.mockClear();
+
+    // A publish that leaves the seat, count and edge keys as they were spends
+    // no prune scan.
+    server.page([spoken('t1'), spoken('t2')], ORCHESTRATOR);
+    await settle();
+    expect(prune, 'an unchanged turn list skips the prune').not.toHaveBeenCalled();
+
+    // A page that moves the turn list prunes against it.
+    server.page([spoken('t1'), spoken('t2'), spoken('t3')], ORCHESTRATOR);
+    await settle();
+    expect(prune, 'a moved turn list prunes').toHaveBeenCalled();
+  });
+
+  it("seeds each part of a returning split turn at its own row's height", async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    const column = mount(SeatSwitch, {
+      target: document.body,
+      props: { connection: server.connection, first: ORCHESTRATOR, second: OTHER },
+    }) as unknown as { flip: () => void };
+    app = column;
+    flushSync();
+    server.page([splitTurn('t-big', 130)], ORCHESTRATOR);
+    await settle();
+    const parts = [...document.querySelectorAll('.conv [data-t="t-big"]')];
+    expect(parts.length, 'precondition: the turn is taken apart').toBe(6);
+    const heights = [211, 223, 235, 247, 259, 271];
+    for (const [at, node] of parts.entries()) {
+      resized(heights[at] ?? 0, (other) => other !== node);
+    }
+    await settle();
+    const seat = subjectKey({ session: ORCHESTRATOR });
+    const remembered = rowHeightsFor(server.connection, seat);
+    const keys = [...remembered.keys()];
+    expect(keys.length, 'each part recorded its own row key').toBe(6);
+    expect(keys[0], 'the head part keeps the turn key').toBe('t-big');
+    expect(
+      keys.slice(1).every((key) => key.startsWith('t-big#')),
+      'tail parts carry their own keys',
+    ).toBe(true);
+
+    column.flip();
+    flushSync();
+    server.page([spoken('b1')], OTHER);
+    await settle();
+    clear();
+
+    column.flip();
+    flushSync();
+    await settle();
+
+    expect(caches.length, 'the returning seat mounted its own list').toBe(1);
+    expect(caches[0]?.sizes, 'each part lands at its own height in row order').toEqual(heights);
+  });
+
+  it('returns to a split turn with its part heights and arms no crossing seed', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    const column = mount(SeatSwitch, {
+      target: document.body,
+      props: { connection: server.connection, first: ORCHESTRATOR, second: OTHER },
+    }) as unknown as { flip: () => void };
+    app = column;
+    flushSync();
+    server.page([splitTurn('t-big', 130)], ORCHESTRATOR);
+    await settle();
+    const parts = [...document.querySelectorAll('.conv [data-t="t-big"]')];
+    expect(parts.length, 'precondition: the turn is taken apart').toBe(6);
+    const heights = [211, 223, 235, 247, 259, 271];
+    for (const [at, node] of parts.entries()) {
+      resized(heights[at] ?? 0, (other) => other !== node);
+    }
+    await settle();
+    const seat = subjectKey({ session: ORCHESTRATOR });
+    const remembered = rowHeightsFor(server.connection, seat);
+    expect([...remembered.values()], 'precondition: each part measured').toEqual(heights);
+
+    column.flip();
+    flushSync();
+    server.page([spoken('b1')], OTHER);
+    await settle();
+    clear();
+
+    column.flip();
+    flushSync();
+    await settle();
+    await settle();
+
+    expect(reserved(), 'no crossing seed stretches the returned parts').toEqual([0, 0, 0, 0, 0, 0]);
+    expect([...remembered.values()], 'the remembered part heights are kept untouched').toEqual(
+      heights,
+    );
+  });
+
+  it('seeds a turn that split on another seat from its whole height and drops the stale entry', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    const column = mount(SeatSwitch, {
+      target: document.body,
+      props: { connection: server.connection, first: ORCHESTRATOR, second: OTHER },
+    }) as unknown as { flip: () => void };
+    app = column;
+    flushSync();
+    server.page([splitTurn('t-big', 50)], ORCHESTRATOR);
+    await settle();
+    resized(480, (node) => node.getAttribute('data-t') !== 't-big');
+    await settle();
+    const seat = subjectKey({ session: ORCHESTRATOR });
+    const remembered = rowHeightsFor(server.connection, seat);
+    expect(remembered.get('t-big'), 'precondition: the whole turn measured').toBe(480);
+
+    column.flip();
+    flushSync();
+    server.page([spoken('b1')], OTHER);
+    await settle();
+    // The turn grows past the split while the reader is on the other seat.
+    server.page([splitTurn('t-big', 130)], ORCHESTRATOR);
+    await settle();
+    clear();
+
+    column.flip();
+    flushSync();
+    await settle();
+    await settle();
+
+    expect(caches.length, 'the returning seat mounted its own list').toBeGreaterThanOrEqual(1);
+    expect(caches[0]?.sizes, 'the head part is not seeded with the stale whole height').toEqual([
+      -1, -1, -1, -1, -1, -1,
+    ]);
+    expect(remembered.get('t-big'), 'the stale entry was deleted').toBeUndefined();
+    const seeded = reserved();
+    const sum = seeded.reduce((total, at) => total + at, 0);
+    expect(
+      seeded.some((at) => at > 0),
+      'the crossing seeded the parts',
+    ).toBe(true);
+    expect(Math.abs(sum - 480), 'the parts reserve the whole height it had').toBeLessThanOrEqual(
+      seeded.length,
+    );
+  });
+
+  it('seeds a turn that split while the column was unmounted from its whole height and drops the stale entry', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    const first = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    app = first;
+    flushSync();
+    server.page([splitTurn('t-big', 50)], ORCHESTRATOR);
+    await settle();
+    resized(480, (node) => node.getAttribute('data-t') !== 't-big');
+    await settle();
+    const seat = subjectKey({ session: ORCHESTRATOR });
+    const remembered = rowHeightsFor(server.connection, seat);
+    expect(remembered.get('t-big'), 'precondition: the whole turn measured').toBe(480);
+
+    // Leaving the route unmounts the column; the seat keeps folding while the
+    // reader is away, and the turn grows past the split into parts.
+    await unmount(first);
+    app = null;
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    server.page([splitTurn('t-big', 130)], ORCHESTRATOR);
+    await settle();
+
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
+    await settle();
+    await settle();
+
+    expect(caches.length, 'the returning column mounted its own list').toBeGreaterThanOrEqual(1);
+    expect(caches[0]?.sizes, 'the head part is not seeded with the stale whole height').toEqual([
+      -1, -1, -1, -1, -1, -1,
+    ]);
+    expect(remembered.get('t-big'), 'the stale entry was deleted').toBeUndefined();
+    const seeded = reserved();
+    const sum = seeded.reduce((total, at) => total + at, 0);
+    expect(
+      seeded.some((at) => at > 0),
+      'the crossing seeded the parts',
+    ).toBe(true);
+    expect(Math.abs(sum - 480), 'the parts reserve the whole height it had').toBeLessThanOrEqual(
+      seeded.length,
+    );
+  });
+
+  it('keeps a measured head part height and arms no seed after a reset over a split turn', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    const first = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    app = first;
+    flushSync();
+    server.page([splitTurn('t-big', 130)], ORCHESTRATOR);
+    await settle();
+    const parts = [...document.querySelectorAll('.conv [data-t="t-big"]')];
+    expect(parts.length, 'precondition: the turn is taken apart').toBe(6);
+    const head = parts[0];
+    // Only the head part reports; the tail parts never measured.
+    resized(211, (node) => node.getAttribute('data-t') !== 't-big' || node !== head);
+    await settle();
+    const seat = subjectKey({ session: ORCHESTRATOR });
+    const remembered = rowHeightsFor(server.connection, seat);
+    expect(remembered.get('t-big'), 'precondition: the head part measured under the turn key').toBe(
+      211,
+    );
+    expect([...remembered.keys()], 'precondition: no tail part measured').toEqual(['t-big']);
+
+    // Leaving and returning mounts a fresh column, whose seat tracking starts
+    // empty while the seat's remembered heights survive: the turn is fresh to
+    // the new column as parts, not a whole row crossing.
+    await unmount(first);
+    app = null;
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
+    await settle();
+    await settle();
+
+    expect(
+      remembered.get('t-big'),
+      'the head height is kept, not deleted as a whole turn total',
+    ).toBe(211);
+    expect(reserved(), 'no crossing seed stretches the parts').toEqual([0, 0, 0, 0, 0, 0]);
+    expect(caches.length, 'the remount recorded its seed').toBeGreaterThanOrEqual(1);
+    expect(
+      caches[0]?.sizes,
+      'the head seeds from its own height and the tails stay unmeasured',
+    ).toEqual([211, -1, -1, -1, -1, -1]);
+
+    // A replacement empties the record on the same seat - resetting the
+    // column's split history without clearing the remembered heights - and the
+    // same split turn lands again: still no crossing, still the head's own
+    // height alone.
+    server.replaced();
+    await settle();
+    expect(
+      document.querySelectorAll('.conv [data-t]').length,
+      'precondition: the replacement emptied the list',
+    ).toBe(0);
+    clear();
+    server.page([splitTurn('t-big', 130)], ORCHESTRATOR);
+    await settle();
+    await settle();
+
+    expect(remembered.get('t-big'), 'the head height is kept through the empty reload too').toBe(
+      211,
+    );
+    expect(reserved(), 'no crossing seed stretches the reloaded parts').toEqual([0, 0, 0, 0, 0, 0]);
+    expect(caches[0]?.sizes, 'the reloaded head seeds from its own height alone').toEqual([
+      211, -1, -1, -1, -1, -1,
+    ]);
+  });
+
+  it('keeps a parked reader on their place through a switch and back', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    const column = mount(SeatSwitch, {
+      target: document.body,
+      props: { connection: server.connection, first: ORCHESTRATOR, second: OTHER },
+    }) as unknown as { flip: () => void };
+    app = column;
+    flushSync();
+    server.page([spoken('a1'), spoken('a2'), spoken('a3')], ORCHESTRATOR);
+    await settle();
+    layOut(40);
+    readerAt(50);
+    await settle();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const before = places.of(key)?.anchor;
+    expect(before, 'precondition: the reader parked on a row').toBeDefined();
+
+    column.flip();
+    flushSync();
+    server.page([spoken('b1'), spoken('b2')], OTHER);
+    await settle();
+    clear();
+
+    column.flip();
+    flushSync();
+    layOut(40);
+    await settle();
+    await settle();
+
+    expect(element.offset, 'the returning seat restored the row the reader left').toBe(50);
+    expect(places.of(key)?.anchor, 'and the place is the same row').toEqual(before);
+    // The restore's own write to the parked offset is the only scroll move;
+    // a foot pin or any other write landing here would fail this list.
+    expect(pinned(), 'only the restore to the parked place writes the scroll').toEqual([
+      { asked: 50, landed: 50 },
+    ]);
+
+    // **The returned place holds like any parked one.** Grow the row above
+    // the anchor: the reader's row carries them down with it, the place stays
+    // the same, and no foot pin is written over it.
+    clear();
+    layOut(40, 240);
+    resized();
+    await settle();
+
+    expect(element.offset, 'the reader follows the row when the layout above grows').toBe(250);
+    expect(places.of(key)?.anchor, 'and the place stays the same row').toEqual(before);
+    expect(pinned(), 'only the anchored restore writes the scroll, never the foot').toEqual([
+      { asked: 250, landed: 250 },
+    ]);
+  });
+
+  it('follows the foot the composer reserve lifts, and leaves a parked reader alone', async () => {
+    const server = stub();
+    await draw(server);
+    readerAt(FOOT);
+    await settle();
+    clear();
+
+    const larger = 96;
+    const grown = Math.floor(TOTAL + larger);
+    setModel(TOTAL);
+    setElement(TOTAL + larger, VIEWPORT);
+    composerRest.set(subjectKey({ session: ORCHESTRATOR }), larger);
+    resized();
+    await settle();
+
+    expect(pinned().at(-1), 'the reserve moves the foot the follower lands on').toEqual({
+      asked: grown,
+      landed: grown - VIEWPORT,
+    });
+    expect(element.offset, 'and the reader is at the new foot').toBe(grown - VIEWPORT);
+  });
+
+  it('leaves a parked reader on their place when the composer reserve moves', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
+    server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
+    await settle();
+    layOut(40);
+    readerAt(50);
+    await settle();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const before = places.of(key)?.anchor;
+    expect(before, 'precondition: the reader parked on a row').toBeDefined();
+    clear();
+
+    const larger = 132;
+    setModel(TOTAL);
+    setElement(TOTAL + larger, VIEWPORT);
+    composerRest.set(key, larger);
+    resized();
+    await settle();
+
+    expect(pinned(), 'a parked reader is not moved by the composer reserve').toEqual([]);
+    expect(element.offset, 'the reader stays where they were').toBe(50);
+    expect(places.of(key)?.anchor, 'and their place is the same row').toEqual(before);
+  });
+
+  it('lifts the follow circle above a drawn queue pile and leaves the stylesheet offset otherwise', async () => {
+    const server = stub();
+    await draw(server);
+    readerAt(0);
+    await settle();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const button = document.querySelector<HTMLButtonElement>('button.follow');
+    if (button === null) throw new Error('the parked reader drew no follow circle');
+    try {
+      expect(
+        button.getAttribute('style') ?? '',
+        'no pile leaves the stylesheet offset in charge',
+      ).toBe('');
+
+      composerRest.set(key, 92);
+      composerRest.setLive(key, 148);
+      pileExtent.set(key, 60);
+      flushSync();
+      expect(button.style.bottom, 'a drawn pile lifts the circle above its top').toBe(
+        `${148 + 8 + 60 + 14}px`,
+      );
+
+      // The ending-only pile occupies the same band and lifts the circle too.
+      pileExtent.set(key, 25);
+      flushSync();
+      expect(button.style.bottom, 'the ending-only pile lifts the circle too').toBe(
+        `${148 + 8 + 25 + 14}px`,
+      );
+
+      // No pile drawn returns to the stylesheet rule with no inline offset.
+      pileExtent.clear(key);
+      flushSync();
+      expect(
+        button.getAttribute('style') ?? '',
+        'no pile drawn leaves the stylesheet offset in charge again',
+      ).toBe('');
+    } finally {
+      pileExtent.clear(key);
+      composerRest.reset();
+    }
+  });
+
+  it('clamps the follow circle inside the conversation box when a tall pile lifts it', async () => {
+    const server = stub();
+    await draw(server);
+    readerAt(0);
+    resized();
+    await settle();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const button = document.querySelector<HTMLButtonElement>('button.follow');
+    if (button === null) throw new Error('the parked reader drew no follow circle');
+    try {
+      expect(
+        document.querySelector<HTMLElement>('.conv')?.clientHeight,
+        'precondition: the box reported its height',
+      ).toBe(VIEWPORT);
+      composerRest.set(key, 92);
+      composerRest.setLive(key, 148);
+
+      // A pile that still clears the box keeps the whole needed offset.
+      pileExtent.set(key, 60);
+      flushSync();
+      expect(button.style.bottom, 'a pile inside the box keeps the whole offset').toBe(
+        `${148 + 8 + 60 + 14}px`,
+      );
+
+      // A pile deeper than the column would push the circle past the box top
+      // and over the header; the lift stops 14px under the top edge instead.
+      pileExtent.set(key, 200);
+      flushSync();
+      expect(button.style.bottom, 'a tall pile clamps the circle inside the box').toBe(
+        `${VIEWPORT - 44 - 14}px`,
+      );
+
+      // An unmeasured viewport (reported as zero) keeps the needed offset.
+      setMeasured(TOTAL, 0);
+      resized();
+      await settle();
+      pileExtent.set(key, 200);
+      flushSync();
+      expect(button.style.bottom, 'an unmeasured viewport keeps the plain offset').toBe(
+        `${148 + 8 + 200 + 14}px`,
+      );
+
+      // No pile drawn returns to the stylesheet rule with no inline offset.
+      pileExtent.clear(key);
+      flushSync();
+      expect(
+        button.getAttribute('style') ?? '',
+        'no pile drawn leaves the stylesheet offset in charge again',
+      ).toBe('');
+    } finally {
+      pileExtent.clear(key);
+      composerRest.reset();
+    }
   });
 });

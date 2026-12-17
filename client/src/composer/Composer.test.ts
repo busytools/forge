@@ -5989,12 +5989,15 @@ describe('the strip lane', () => {
     open({});
 
     const row = document.querySelector('.live-row');
+    const measure = document.querySelector('.live-measure');
     const surf = document.querySelector('.surf');
     expect(row, 'the live row did not draw').not.toBeNull();
+    expect(measure, 'the live row measuring wrapper did not draw').not.toBeNull();
     expect(surf, 'the surface did not draw').not.toBeNull();
-    if (row === null || surf === null) return;
+    if (row === null || measure === null || surf === null) return;
+    expect(measure.contains(row), 'the live row sits inside its measuring wrapper').toBe(true);
     expect(
-      row.nextElementSibling?.classList.contains('slot'),
+      measure.nextElementSibling?.classList.contains('slot'),
       'the live row is not above the body slot',
     ).toBe(true);
     expect(row.textContent, 'the row the pin published').toContain('700');
@@ -8319,15 +8322,15 @@ describe('the dock', () => {
    * resting under the mock depends on.
    */
   it('measures the line and lets the tags and the chip yield in order', () => {
-    const callbacks: (() => void)[] = [];
+    const callbacks: Array<{ node: Element; run: () => void }> = [];
     const original: unknown = Reflect.get(globalThis, 'ResizeObserver');
     class Watching {
       run: () => void;
       constructor(run: () => void) {
         this.run = run;
       }
-      observe(): void {
-        callbacks.push(this.run);
+      observe(node: Element): void {
+        callbacks.push({ node, run: this.run });
       }
       disconnect(): void {}
     }
@@ -8365,7 +8368,7 @@ describe('the dock', () => {
       widths(dest.querySelector('.tgs'), 90);
       widths(dest.querySelector('.tgs .lbl'), 40);
       for (const name of dest.querySelectorAll('.tgs .nm')) widths(name, 25);
-      const measured = callbacks.at(-1);
+      const measured = callbacks.filter((entry) => entry.node === dest).at(-1)?.run;
       expect(measured, 'the line is measured when the dock arrives').toBeDefined();
 
       widths(dest, 1000);
@@ -13365,7 +13368,7 @@ describe('the dictation panel', () => {
    * measurement, and the body carries its numbers.
    */
   it('watches the input row, so a box that grows under the panel re-measures it', () => {
-    const observed: Element[] = [];
+    const observed: Array<{ node: Element; run: () => void }> = [];
     const original: unknown = Reflect.get(globalThis, 'ResizeObserver');
     class Watching {
       run: () => void;
@@ -13373,7 +13376,7 @@ describe('the dictation panel', () => {
         this.run = run;
       }
       observe(el: Element): void {
-        observed.push(el);
+        observed.push({ node: el, run: this.run });
         this.run();
       }
       disconnect(): void {}
@@ -13382,16 +13385,27 @@ describe('the dictation panel', () => {
     try {
       opened();
 
+      const comp = document.querySelector('.comp');
+      const box = document.querySelector('.comp .line');
+      const pop = document.querySelector('.pop');
+      if (!(comp instanceof Element)) throw new Error('the composer drew no surface');
+      if (!(box instanceof Element)) throw new Error('the composer drew no input row');
+      if (!(pop instanceof HTMLElement)) throw new Error('the panel drew nothing to cap');
+
+      const watching = observed.filter((entry) => entry.node === box);
       expect(
-        observed.length,
+        watching.length,
         'nothing watches the input row, so a box growing under the panel re-clips it',
       ).toBeGreaterThan(0);
-      // Any order: the live row's own width observer is another watcher, so
-      // the input row is found rather than indexed.
-      expect(
-        observed.some((el) => el.classList.contains('line')),
-        'the input row is what is watched',
-      ).toBe(true);
+
+      // The composer also watches the field row for its own resting height:
+      // what this pins is that one of the row's observers re-measures the
+      // panel from the row's new top.
+      rectAt(comp, 0, 500);
+      rectAt(box, 380, 425);
+      for (const entry of watching) entry.run();
+      flushSync();
+      expect(pop.style.maxHeight, 'the input row is what the panel measures from').toBe('368px');
     } finally {
       Reflect.set(globalThis, 'ResizeObserver', original);
     }
@@ -13408,15 +13422,15 @@ describe('the dictation panel', () => {
    * hand.
    */
   it('caps the panel from the input row it hangs off', () => {
-    const callbacks: (() => void)[] = [];
+    const callbacks: Array<{ node: Element; run: () => void }> = [];
     const original: unknown = Reflect.get(globalThis, 'ResizeObserver');
     class Watching {
       run: () => void;
       constructor(run: () => void) {
         this.run = run;
       }
-      observe(): void {
-        callbacks.push(this.run);
+      observe(node: Element): void {
+        callbacks.push({ node, run: this.run });
       }
       disconnect(): void {}
     }
@@ -13433,9 +13447,9 @@ describe('the dictation panel', () => {
 
       rectAt(comp, 0, 500);
       rectAt(box, 380, 425);
-      const fire = callbacks.at(-1);
-      if (fire === undefined) throw new Error('nothing watched the input row');
-      fire();
+      const watching = callbacks.filter((entry) => entry.node === box);
+      if (watching.length === 0) throw new Error('nothing watched the input row');
+      for (const entry of watching) entry.run();
       flushSync();
 
       expect(pop.style.maxHeight, "the cap reads the row's top").toBe('368px');
@@ -13506,15 +13520,15 @@ describe('the dictation panel', () => {
    * upward moves the input row not at all, and the panel with it.
    */
   it("keeps its place while a turn's strip grows above the input row", () => {
-    const callbacks: (() => void)[] = [];
+    const callbacks: Array<{ node: Element; run: () => void }> = [];
     const original: unknown = Reflect.get(globalThis, 'ResizeObserver');
     class Watching {
       run: () => void;
       constructor(run: () => void) {
         this.run = run;
       }
-      observe(): void {
-        callbacks.push(this.run);
+      observe(node: Element): void {
+        callbacks.push({ node, run: this.run });
       }
       disconnect(): void {}
     }
@@ -13529,12 +13543,17 @@ describe('the dictation panel', () => {
       if (!(comp instanceof Element)) throw new Error('the composer drew no surface');
       if (!(box instanceof Element)) throw new Error('the composer drew no input row');
 
+      const fire = (): void => {
+        for (const entry of callbacks) if (entry.node === box) entry.run();
+      };
+
       // At rest on the page: the strip lane 74px deep, the input row 45px, the
       // page's foot at 608.
       rectAt(comp, 488, 608);
       rectAt(box, 562, 607);
-      const fire = callbacks.at(-1);
-      if (fire === undefined) throw new Error('nothing watched the panel');
+      if (!callbacks.some((entry) => entry.node === box)) {
+        throw new Error('nothing watched the panel');
+      }
       fire();
       flushSync();
 
@@ -13566,7 +13585,7 @@ describe('the dictation panel', () => {
    * last stands; the box that replaces the dock re-measures.
    */
   it('keeps its place when a dock takes the box', () => {
-    const callbacks: (() => void)[] = [];
+    const callbacks: Array<{ node: Element; run: () => void }> = [];
     const original: unknown = Reflect.get(globalThis, 'ResizeObserver');
     class Watching {
       run: () => void;
@@ -13574,9 +13593,12 @@ describe('the dictation panel', () => {
       constructor(run: () => void) {
         this.run = run;
       }
-      observe(): void {
-        callbacks.push(() => {
-          if (!this.dead) this.run();
+      observe(node: Element): void {
+        callbacks.push({
+          node,
+          run: () => {
+            if (!this.dead) this.run();
+          },
         });
       }
       disconnect(): void {
@@ -13593,6 +13615,10 @@ describe('the dictation panel', () => {
       if (!(pop instanceof HTMLElement)) throw new Error('the panel drew nothing to place');
       if (!(comp instanceof Element)) throw new Error('the composer drew no surface');
       if (!(box instanceof Element)) throw new Error('the composer drew no input row');
+
+      const fireOn = (node: Element): void => {
+        for (const entry of callbacks) if (entry.node === node) entry.run();
+      };
 
       rectAt(comp, 488, 608);
       // A row that is detached measures 0x0, which is what the browser does.
@@ -13623,9 +13649,10 @@ describe('the dictation panel', () => {
                 toJSON: () => ({}),
               },
       });
-      const fire = callbacks.at(-1);
-      if (fire === undefined) throw new Error('nothing watched the panel');
-      fire();
+      if (!callbacks.some((entry) => entry.node === box)) {
+        throw new Error('nothing watched the panel');
+      }
+      fireOn(box);
       flushSync();
       expect(pop.style.bottom, 'the panel hangs 6px above the input row').toBe('52px');
       expect(pop.style.maxHeight, 'capped by the room above the input row').toBe('550px');
@@ -13637,7 +13664,7 @@ describe('the dictation panel', () => {
       expect(box.isConnected, 'the row is still attached').toBe(false);
 
       // The detached row's observer fires once more, as the browser does.
-      for (const callback of callbacks) callback();
+      for (const callback of callbacks) callback.run();
       flushSync();
 
       expect(document.querySelector('.pop'), 'the panel closed under the dock').not.toBeNull();
@@ -13651,9 +13678,10 @@ describe('the dictation panel', () => {
       const again = document.querySelector('.comp .line');
       if (!(again instanceof Element)) throw new Error('the box did not come back');
       rectAt(again, 550, 607);
-      const rebind = callbacks.at(-1);
-      if (rebind === undefined) throw new Error('nothing watched the row that returned');
-      rebind();
+      if (!callbacks.some((entry) => entry.node === again)) {
+        throw new Error('nothing watched the row that returned');
+      }
+      fireOn(again);
       flushSync();
       expect(pop.style.bottom, 'the row that returned did not re-measure the panel').toBe('64px');
       expect(pop.style.maxHeight, 'the room was never taken from the new row').toBe('538px');

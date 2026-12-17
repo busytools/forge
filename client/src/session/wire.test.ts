@@ -3,11 +3,24 @@ import { describe, expect, it } from 'vitest';
 import {
   backgroundTaskFrom,
   diffFrom,
+  type DiffRecord,
   gitFrom,
+  patchRecord,
   reviewThreadFrom,
   reviewsFrom,
   sessionFrom,
 } from './wire';
+
+/**
+ * `diffFrom` over a fixture the diff cases expect to parse. The null path has
+ * its own pin: an absent or null diff must stay null rather than becoming an
+ * empty diff a page would draw as a clean tree.
+ */
+function diffOrThrow(value: unknown): DiffRecord {
+  const held = diffFrom(value);
+  if (held === null) throw new Error('the fixture parses to a diff record');
+  return held;
+}
 
 describe('the background-task registry parse', () => {
   it('drops a row missing its id, its kind or its words rather than drawing it blank', () => {
@@ -212,11 +225,44 @@ describe('the reviews parse', () => {
       'and a shape this build cannot name is kept rather than guessed',
     ).toEqual({ state: 'unknown', raw: 'vibing' });
   });
+
+  it('reads the server window as the thread excerpt, absent as none', () => {
+    // A review thread anchored against the diff's default branch and placed in
+    // a branch hunk carries the lines around its anchor as the server read
+    // them; an unplaced or commit-scoped one, or one placed outside the hunks
+    // by the whole-file read, has no window and must read as none rather than
+    // as an invented one.
+    const base = {
+      id: 't1',
+      anchor: {
+        path: 'a.rs',
+        side: 'New',
+        line: 1,
+        content_hash: '1',
+        context: ['captured'],
+        base_ref: 'main',
+      },
+      comments: [],
+      status: 'Open',
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+      commit: null,
+    };
+    expect(
+      reviewThreadFrom({ ...base, excerpt: ['one', 'two', 7] }).excerpt,
+      'string lines cross, and a non-string entry is not a line',
+    ).toEqual(['one', 'two']);
+    expect(reviewThreadFrom(base).excerpt, 'an absent excerpt is none').toBeNull();
+    expect(
+      reviewThreadFrom({ ...base, excerpt: null }).excerpt,
+      'and an explicit null is none too',
+    ).toBeNull();
+  });
 });
 
 describe('the diff parse', () => {
   it('reads the layers, the hunks and the lines, keeping every state named', () => {
-    const diff = diffFrom({
+    const diff = diffOrThrow({
       worktree: {
         populated: [
           {
@@ -260,18 +306,50 @@ describe('the diff parse', () => {
     expect(file?.hunks[0]?.lines[2]?.oldLine, 'a removed line has no new one').toBe(2);
   });
 
+  it('reads a null or absent diff as no diff at all', () => {
+    // An ordinary seat read carries no diff: the review page asks for its own
+    // read, and a null must stay null rather than becoming an empty diff the
+    // page would draw as a clean tree.
+    expect(diffFrom(null), 'an explicit null').toBeNull();
+    expect(diffFrom(undefined), 'an absent key').toBeNull();
+  });
+
+  it('reads a record with a null diff as holding none', () => {
+    expect(sessionFrom({ diff: null }).diff).toBeNull();
+  });
+
+  it('keeps the held diff when a seat patch lands', () => {
+    // `diff` is not a patch field: a review-scoped read answers it, and a
+    // patch carrying one must not overwrite the diff the page drew.
+    const held = sessionFrom({
+      diff: { worktree: 'clean', branch_ahead: { populated: [] }, base: 'local' },
+    });
+    expect(held.diff, 'precondition: the read carries a diff').not.toBeNull();
+    const reviews = {
+      threads: { outcome: 'read', value: [] },
+      reviews: { outcome: 'read', value: [] },
+    };
+    expect(patchRecord(held, { reviews })?.diff, 'a reviews patch keeps the held diff').toEqual(
+      held.diff,
+    );
+    expect(
+      patchRecord(held, { diff: { branch_ahead: 'clean' }, reviews })?.diff,
+      'and a patch carrying diff cannot replace it',
+    ).toEqual(held.diff);
+  });
+
   it('names a state it cannot read rather than drawing an empty tree', () => {
     // The plausible regression is folding an unnamed layer state into
     // `clean`: an empty changes list and an unread scan draw the same
     // "nothing here" and mean opposite things.
-    expect(diffFrom({ worktree: 'scan_failed', branch_ahead: 'sulking' }).worktree).toEqual({
+    expect(diffOrThrow({ worktree: 'scan_failed', branch_ahead: 'sulking' }).worktree).toEqual({
       state: 'scan_failed',
     });
     expect(
-      diffFrom({ worktree: 'sulking', branch_ahead: 'clean' }).worktree,
+      diffOrThrow({ worktree: 'sulking', branch_ahead: 'clean' }).worktree,
       'and a state this build cannot name is kept as itself',
     ).toEqual({ state: 'unknown', raw: 'sulking' });
-    expect(diffFrom({}).worktree, 'an absent layer is named, not invented clean').toEqual({
+    expect(diffOrThrow({}).worktree, 'an absent layer is named, not invented clean').toEqual({
       state: 'unknown',
       raw: 'absent',
     });
@@ -284,12 +362,12 @@ describe('the diff parse', () => {
     // `{"behind": {"behind": 3}}`. A flat read answered unknown, which drew
     // no caveat at all - exactly the silence the reviewer reported.
     const drawn = (base: unknown): unknown =>
-      diffFrom({ branch_ahead: { populated: [] }, base }).base;
+      diffOrThrow({ branch_ahead: { populated: [] }, base }).base;
     expect(drawn('current')).toEqual({ state: 'current' });
     expect(drawn('local')).toEqual({ state: 'local' });
     expect(drawn('unverified')).toEqual({ state: 'unverified' });
     expect(drawn({ behind: { behind: 3 } })).toEqual({ state: 'behind', behind: 3 });
-    expect(diffFrom({}).base, 'an absent base claims nothing').toBeNull();
+    expect(diffOrThrow({}).base, 'an absent base claims nothing').toBeNull();
     expect(drawn('lagging'), 'and an unnamed state is kept as itself').toEqual({
       state: 'unknown',
       raw: 'lagging',
@@ -302,7 +380,7 @@ describe('the diff parse', () => {
    * state it left and is never invented for a layer with nothing to describe.
    */
   it("reads the base fetch's failure words, absent as none", () => {
-    const drawn = (record: unknown): unknown => diffFrom(record).baseError;
+    const drawn = (record: unknown): unknown => diffOrThrow(record).baseError;
     expect(
       drawn({ branch_ahead: { populated: [] }, base: 'unverified', base_error: 'fatal: nope' }),
       "git's words cross as they were",
@@ -339,10 +417,10 @@ describe('the diff parse', () => {
    * which is the one claim nobody checked.
    */
   it('reads an absent base over a drawn branch layer as unknown', () => {
-    const skew = diffFrom({ branch_ahead: { populated: [] } });
+    const skew = diffOrThrow({ branch_ahead: { populated: [] } });
     expect(skew.base?.state, 'the older server never checked, so the page says so').toBe('unknown');
     expect(
-      diffFrom({ branch_ahead: 'clean' }).base,
+      diffOrThrow({ branch_ahead: 'clean' }).base,
       'a layer with nothing to describe carries no base claim',
     ).toBeNull();
   });

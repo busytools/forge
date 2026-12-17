@@ -46,6 +46,7 @@ async fn serve_in(root: &Path) -> String {
         live: Mutex::new(Live::new()),
         settings: forge_server::transport::settings_channel(),
         browser_host: None,
+        branch_scans: Arc::new(forge_server::transport::wire::BranchScanCache::new()),
         heartbeat: Heartbeat::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");

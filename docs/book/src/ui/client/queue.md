@@ -44,8 +44,21 @@ smudge, and every queued prompt keeps a strip of its own.
 
 **The arithmetic has no cap.** A pile deeper than the room draws deeper
 than the room, on purpose: a cap would hide waiting prompts, which is the
-opposite of what the pile is for. The chat column above shrinks by exactly
-the pile's height, so nothing paints over it.
+opposite of what the pile is for. The pile overlays the bottom of the
+conversation column above the composer's whole live box - every transient
+lane included, with the resting height as fallback - and its right edge
+stops at the scrollbar's 8px gutter so the column's scrollbar stays clear;
+it never resizes the list, and the conversation sits under it. Its head and
+its ending line each sit on their own content-hugging opaque pill ground,
+so the conversation rows behind the overlay never show through their words,
+and the follow circle lifts above the pile's extent while a pile or ending
+line is drawn. Once the conversation box height is measured the lift is
+clamped inside the box: when the pile's top reaches the top 72px of the
+box the circle sits 14px under the box top, or 14px above the foot for a
+box under 72px tall. While the lift is unclamped the circle keeps its 14px
+clearance above the pile and the pile never covers it; once clamped, a
+pile whose top reaches the pinned circle's band - including any pile
+deeper than the column - can cover it.
 
 **The source chip names where a prompt came from**, in its own colour:
 you, `cron`, `gotify`, `slack`, `board` for the task board's chase, and

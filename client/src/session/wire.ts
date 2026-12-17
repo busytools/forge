@@ -320,16 +320,23 @@ interface ReviewTurnRecord {
 type ReviewOutdatedReasonRecord = 'gone' | { ambiguous: { matches: number } };
 
 /**
- * Where a thread's anchor sits in the content the record ships: the server
+ * Where a thread's anchor sits in the content this read scanned: the server
  * resolved it because this side has no working tree to re-scan.
  *
- * A thread written inside a commit is resolved too - against the branch's
- * content, by content and neighbours rather than by its commit-numbered
- * line - which is what lets the all-changes canvas draw it beside the same
- * code. `null` means this read carries no landing at all: the branch layer
- * the scan could not read, or an anchor numbered against another base. A
- * placed landing never carries `moved_from` for such a thread: that number
- * counts in another scope's numbering.
+ * The review read ships that content as `diff`, while an ordinary read scans
+ * the branch layer to place review threads anchored against the diff's default
+ * branch over a populated branch layer and sends the placements and excerpts
+ * without the hunks; it skips the scan (sending none) with no such thread or
+ * over a clean or scan_failed branch layer. A thread written inside a commit
+ * is resolved too - against the branch's content, by content and neighbours
+ * rather than by its commit-numbered line - which is what lets the
+ * all-changes canvas draw it beside the same code. `null` means this read has
+ * no landing to report: a thread numbered against another base or with no
+ * resolved default branch, a branch layer the scan did not populate, a
+ * document whose bytes are not text, a whole-file read cut before the anchored
+ * line, or a tree-review file that could not be read or whose seat has no
+ * cwd. A placed landing never carries `moved_from` for a commit-scoped thread:
+ * that number counts in another scope's numbering.
  */
 export type ReviewResolutionRecord =
   | { state: 'placed'; line: number; moved_from: number | null }
@@ -347,6 +354,12 @@ export interface ReviewThreadRecord {
   updated_at: string;
   commit: string | null;
   resolution: ReviewResolutionRecord | null;
+  /** The lines around the placed anchor, read off the branch diff by the
+   *  server: `null` when the anchor landed nowhere the server could window
+   *  (unplaced, commit-scoped, another base, or placed outside the branch
+   *  diff's hunks by the whole-file read: `excerpt_around` searches hunk
+   *  lines only). */
+  excerpt: string[] | null;
 }
 
 /** One submitted round, as the reviewer sealed it. */
@@ -440,8 +453,9 @@ export interface SessionRecord {
    *  branch. */
   tree_reviews: ReviewsRecord;
   /** The working tree's bounded content, which the review page's canvas
-   *  draws and its threads' landings were resolved against. */
-  diff: DiffRecord;
+   *  draws and its threads' landings were resolved against. `null` on an
+   *  ordinary read: the review page asks its own review-scoped read. */
+  diff: DiffRecord | null;
 }
 
 /** How git classified one file's change, as the wire spells it. */
@@ -766,7 +780,6 @@ export function patchRecord(held: SessionRecord, patch: unknown): SessionRecord 
   if (take('git')) next.git = gitFrom(raw['git']);
   if (take('pr')) next.pr = prFrom(raw['pr']);
   if (take('closes')) next.closes = issuesFrom(raw['closes']);
-  if (take('diff')) next.diff = diffFrom(raw['diff']);
   return touched ? next : null;
 }
 
@@ -886,6 +899,10 @@ export function reviewThreadFrom(entry: unknown): ReviewThreadRecord {
     updated_at: text(held['updated_at']) ?? '',
     commit: text(held['commit']),
     resolution: reviewResolutionFrom(held['resolution']),
+    excerpt:
+      held['excerpt'] === null || held['excerpt'] === undefined
+        ? null
+        : list(held['excerpt']).flatMap((line) => text(line) ?? []),
   };
 }
 
@@ -1376,7 +1393,8 @@ function baseStateFrom(value: unknown): BaseStateRecord | null {
   return { state: 'unknown', raw: value };
 }
 
-export function diffFrom(value: unknown): DiffRecord {
+export function diffFrom(value: unknown): DiffRecord | null {
+  if (value === null || value === undefined) return null;
   const held = record(value);
   const branchAhead = diffLayerFrom(held['branch_ahead']);
   const drawn = branchAhead.state === 'populated';

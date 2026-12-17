@@ -1,9 +1,11 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte';
+  import { onMount, type Snippet } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
 
   import {
     boxes,
+    cacheChanges,
+    caches,
     element,
     gate,
     keptMounted,
@@ -31,6 +33,7 @@
     itemSize,
     getKey,
     itemProps,
+    cache,
     onscroll,
     children,
     ...rest
@@ -41,6 +44,13 @@
     keepMounted?: readonly number[];
     /** The seed the column gives unmeasured rows, landed where a test can read it. */
     itemSize?: number;
+    /**
+     * The cache snapshot the column hands a fresh mount: the real list reads
+     * it once at mount through virtua's `createListLayout`, so the stub
+     * records its sizes array where a test can read what the mount laid out
+     * with.
+     */
+    cache?: [number[], number?];
     /**
      * How the real list identifies a row, which THIS STUB HAS TO HONOUR.
      *
@@ -77,21 +87,29 @@
   if (unmeasured && Number.isFinite(gate.misses)) gate.misses -= 1;
   if (rangeStuck && Number.isFinite(gate.rangeMisses)) gate.rangeMisses -= 1;
 
-  /**
-   * A mount that drew its rows and froze later, when a seat's kept
-   * conversation was swapped onto it (`stallNextSwap`). The first row's key is
-   * what tells one conversation from another: a switch can hand the list the
-   * other seat's turns without the count changing at all.
-   */
-  let stalled = $state(false);
-  let handed: string | null = null;
+  // The real list reads its cache once at mount (virtua's `createListLayout`),
+  // so this records exactly the seed this mount laid out with.
+  onMount(() => {
+    caches.push({
+      sizes: cache?.[0] ?? null,
+      defaultSize: cache?.[1] ?? null,
+    });
+  });
+
+  // A replacement seed a parent hands after mount. Reading `cache` in an
+  // effect tracks the prop, so a column that rebuilds the seed on a publish
+  // lands a fresh array here.
+  let seedSeen = false;
+  let seedShown: unknown = null;
   $effect(() => {
-    const first = data.length > 0 ? keyOf(data[0], 0) : null;
-    if (first === handed) return;
-    handed = first;
-    if (gate.stalls <= 0) return;
-    gate.stalls -= 1;
-    stalled = true;
+    if (!seedSeen) {
+      seedSeen = true;
+      seedShown = cache;
+      return;
+    }
+    if (cache === seedShown) return;
+    seedShown = cache;
+    cacheChanges.push(cache);
   });
 
   /** What a row is keyed by: the list's own keyer, or its position without one. */
@@ -352,7 +370,7 @@
 </script>
 
 <div class="conv" data-item-size={itemSize} {@attach container} {...rest}>
-  {#each unmeasured || rangeStuck || stalled ? [] : data as row, at (keyOf(row, at))}
+  {#each unmeasured || rangeStuck ? [] : data as row, at (keyOf(row, at))}
     {@const itemKey = keyOf(row, at)}
     {@const attrs = itemProps?.({ item: row, index: at }) ?? {}}
     <!-- The base class is the stub's own and every test's selector, so an

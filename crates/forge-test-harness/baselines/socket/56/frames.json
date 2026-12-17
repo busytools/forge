@@ -769,6 +769,7 @@
         "comments",
         "commit",
         "created_at",
+        "excerpt",
         "id",
         "resolution",
         "status",
