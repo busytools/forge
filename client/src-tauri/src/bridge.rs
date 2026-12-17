@@ -704,6 +704,10 @@ pub struct Bridge {
     /// the token each failure path passes to the viewer's own check.
     #[cfg(test)]
     lowers: Mutex<Vec<ViewerLower>>,
+    /// The attach tokens this bridge stamped into the viewer, in order, so a
+    /// test can pin that each attach path claims its token before its push.
+    #[cfg(test)]
+    claims: Mutex<Vec<u64>>,
     /// How many of those lowers ran with the bridge guard free: a lower waits
     /// on the viewer's state lock and the overlay, so it must never hold the
     /// bridge guard.
@@ -812,6 +816,8 @@ impl Bridge {
             locks: AtomicU64::new(0),
             #[cfg(test)]
             lowers: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            claims: Mutex::new(Vec::new()),
             #[cfg(test)]
             lowers_unlocked: AtomicU64::new(0),
             #[cfg(test)]
@@ -1012,6 +1018,8 @@ impl Bridge {
     /// guard that claimed it, so a stale lower pinned to an older token
     /// already sees the newer owner before the attach's push lands.
     fn attach_claimed(&self, token: u64) {
+        #[cfg(test)]
+        self.claims.lock().unwrap_or_else(PoisonError::into_inner).push(token);
         if let Some(app) = &self.app {
             crate::browser::attach_claimed(app, token);
         }
@@ -12121,6 +12129,95 @@ mod tests {
         let again = server.heard_until(|v| v["kind"] == "browser_view").await;
         assert_eq!(again["seat"], seat(), "the same seat is asked for");
         assert_eq!(again["tab"], json!(4), "and the same tab");
+    }
+
+    /// **Every attach path stamps its claimed token into the viewer before
+    /// its push goes out.** The viewer's own token is what refuses a stale
+    /// lower while the attach is in flight, so a path that skipped the claim
+    /// would leave the old viewer's token standing until the push lands.
+    #[tokio::test]
+    async fn browser_view_stamps_its_claimed_token_before_the_push() {
+        let (bridge, _rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        let opening = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(4)).await }
+        });
+        let sent = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let generation = bridge.lock().attach_generation;
+        assert_eq!(
+            *bridge.claims.lock().unwrap_or_else(PoisonError::into_inner),
+            vec![generation],
+            "browser_view did not stamp its claimed token before the push",
+        );
+        let id = sent["reply_to"].as_u64().expect("the asker minted a reply id");
+        let tab = sent["tab"].as_u64().unwrap_or(1);
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": id,
+                "body": { "ok": true, "profile": "Busytools/work", "tab": tab },
+            }))
+            .expect("broadcast");
+        opening.await.expect("the task joins").expect("the attach landed");
+    }
+
+    #[tokio::test]
+    async fn browser_view_page_stamps_its_claimed_token_before_the_push() {
+        let (bridge, _rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        let opening = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view_page(seat(), "https://example.test".to_owned()).await }
+        });
+        let sent = server.heard_until(|v| v["kind"] == "browser_view_page").await;
+        let generation = bridge.lock().attach_generation;
+        assert_eq!(
+            *bridge.claims.lock().unwrap_or_else(PoisonError::into_inner),
+            vec![generation],
+            "browser_view_page did not stamp its claimed token before the push",
+        );
+        let id = sent["reply_to"].as_u64().expect("the asker minted a reply id");
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": id,
+                "body": { "ok": true, "profile": "Busytools/work", "tab": 1 },
+            }))
+            .expect("broadcast");
+        opening.await.expect("the task joins").expect("the attach landed");
+    }
+
+    #[tokio::test]
+    async fn a_reconnect_reattach_stamps_its_claimed_token_before_the_push() {
+        let (bridge, _rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        let opening = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(4)).await }
+        });
+        answer_attach(&mut server).await;
+        opening.await.expect("the task joins").expect("the attach landed");
+        let before = bridge.claims.lock().unwrap_or_else(PoisonError::into_inner).len();
+
+        server.kill.send(()).expect("the stub drops its connections");
+        let again = server.heard_until(|v| v["kind"] == "browser_view").await;
+        assert_eq!(again["tab"], json!(4), "the re-attach asks for the landed tab");
+        let generation = bridge.lock().attach_generation;
+        let claims = bridge.claims.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert_eq!(claims.len(), before + 1, "the re-attach did not stamp a claimed token");
+        assert_eq!(
+            claims[before], generation,
+            "the re-attach did not stamp its claimed token before the push",
+        );
     }
 
     /// **A re-attach the server refuses fails the surface**, rather than
