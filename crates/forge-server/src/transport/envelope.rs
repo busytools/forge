@@ -1433,6 +1433,43 @@ mod tests {
         assert_eq!(ask, 5, "and the ask id the client minted");
     }
 
+    /// **The wire ask is required on both ask-bearing frames.** A subscribe
+    /// or `seat_range` without an `ask` is a v50 frame and must fail decode
+    /// rather than defaulting to a shared id. The same shapes with the ask
+    /// decode, so each failure below is the missing field alone.
+    #[test]
+    fn subscribe_and_seat_range_require_an_ask() {
+        let subscribe: ClientMessage =
+            serde_json::from_str(r#"{"kind":"subscribe","what":"home","ask":1}"#)
+                .expect("a subscribe with an ask decodes");
+        assert!(
+            matches!(subscribe, ClientMessage::Subscribe { ask: 1, .. }),
+            "the subscribe kept its ask",
+        );
+
+        let slot = r#"{"org":"TestOrg","project":"proj","label":"orchestrator"}"#;
+        let with_ask = format!(
+            r#"{{"kind":"seat_range","slot":{slot},"epoch":null,"from":1,"to":2,"ask":3}}"#
+        );
+        let range: ClientMessage =
+            serde_json::from_str(&with_ask).expect("a seat_range with an ask decodes");
+        assert!(
+            matches!(range, ClientMessage::SeatRange { ask: 3, .. }),
+            "the seat_range kept its ask",
+        );
+
+        assert!(
+            serde_json::from_str::<ClientMessage>(r#"{"kind":"subscribe","what":"home"}"#).is_err(),
+            "a v50 subscribe carries no ask and must not decode",
+        );
+        let without_ask =
+            format!(r#"{{"kind":"seat_range","slot":{slot},"epoch":null,"from":1,"to":2}}"#);
+        assert!(
+            serde_json::from_str::<ClientMessage>(&without_ask).is_err(),
+            "a v50 seat_range carries no ask and must not decode",
+        );
+    }
+
     /// **The exact frames Dock.svelte writes for a vault answer decode.** The
     /// fixture is the same file the client test asserts the dock writes, so
     /// neither side can drift into a different nesting on its own.
