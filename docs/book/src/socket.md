@@ -396,7 +396,13 @@ this read: unique per connection and monotonic from 1. The `snapshot`
 answering it carries the same `ask`, and every error answering it (a
 refusal, a bound refusal and a `RELEASED_BEFORE_ANSWER` alike) echoes it in
 the error's `ask`, so a client matches each answer to the ask it sent by id
-rather than by position. **That is the subscription's only
+rather than by position. An `error` naming `client_message` for a frame the
+server could not decode is the exception: it echoes the raw frame's `ask`
+when that frame named one and otherwise carries no `ask`, and a client
+attributes an ask-less `client_message` refusal to its oldest outstanding
+subscribe. A `client_message` error can also be a decode-failure refusal
+naming the protocol skew or a restart, and the server's `why` says so.
+**That is the subscription's only
 whole read**: from there it hears `patch` frames carrying only the fields
 that moved, each the next version. **A patch that lands before the
 subscription's first answer is not a gap**: it is held with the store and
