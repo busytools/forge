@@ -5061,6 +5061,69 @@ mod tests {
         );
     }
 
+    /// **A same-epoch lowering with no folds since the ask is a server
+    /// restart and fresh.** The record falls from seq 5 to seq 1 under the
+    /// same occupant while no frame moved the fold; the answer is adopted
+    /// whole and bumps the run, rather than being kept as stale.
+    #[tokio::test]
+    async fn a_same_epoch_lowering_with_no_folds_is_fresh() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.heartbeat(Some(true));
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 5, "context": { "percent": 0.1 } },
+                "conversation": { "turns": ["before"] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+        let key = records::subject_key(&seat());
+
+        // A page ask after the seed, with no frames folded since.
+        bridge.subscribe(seat(), true, false);
+        let ask = wait_for_ask(&bridge, &key).await;
+        {
+            let state = bridge.lock();
+            let wire = state.asks.get(&ask).expect("the ask is recorded at issue");
+            assert_eq!(wire.run, state.runs.get(&key).copied().unwrap_or(0), "same run");
+            assert_eq!(wire.folds, state.records.moved(&key), "no folds since the ask");
+        }
+        // A same-epoch answer that lowered the count is a server restart: fresh.
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1 },
+                "conversation": { "turns": ["restarted"] },
+            })),
+        )
+        .await;
+        let ClientEvent::Inbound(fresh) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound")
+        };
+        assert_eq!(fresh["ask"], json!(ask));
+        assert_eq!(fresh["provenance"]["kind"], json!("page"));
+        assert_eq!(
+            fresh["provenance"]["fresh"],
+            json!(true),
+            "a same-epoch lowering with no folds since the ask is a restart, not stale: {fresh}",
+        );
+        let state = bridge.lock();
+        let record = state.records.read(&key).expect("held").expect("record");
+        assert_eq!(record["header"]["seq"], json!(1), "the restarted record was adopted: {record}");
+        assert_eq!(record["conversation"]["turns"], json!(["restarted"]), "whole: {record}");
+        assert_eq!(
+            state.runs.get(&key).copied().unwrap_or(0),
+            1,
+            "the restarted run moved the generation",
+        );
+    }
+
     /// **The forward half runs under a state guard the caller holds.** The
     /// update arm folds the record and forwards the frame under one lock, so
     /// no visible beat can emit anchors between them; this pins the helper
