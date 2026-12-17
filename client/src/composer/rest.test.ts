@@ -446,6 +446,89 @@ describe('the composer measurement', () => {
     ).toBe(true);
   });
 
+  it('observes a popover remounted through the dock-ask gate with the same list', async () => {
+    const slot: SessionSlot = { org: 'Busytools', project: 'forge', label: 'live-pop-remount' };
+    const key = subjectKey({ session: slot });
+    app = mount(Harness, {
+      target: document.body,
+      props: { wire: wire(), initial: { slot }, dictation: false },
+    }) as Record<string, unknown>;
+    flushSync();
+    const harness = app as unknown as { page: { record: unknown } };
+
+    const comp = document.querySelector('.comp');
+    if (comp === null) throw new Error('the composer drew no root box');
+    rectOf(comp, 500, 632);
+
+    // Type the '/' trigger, then let an ask take the body: the draft survives
+    // and the popover hides behind the dock-ask gate.
+    const field = document.querySelector('textarea');
+    if (!(field instanceof HTMLTextAreaElement)) throw new Error('the composer drew no field');
+    field.value = '/';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    expect(comp.querySelector('.ac'), 'precondition: the popover is drawn').not.toBeNull();
+
+    harness.page.record = record({ slot, pending_asks: [permissionAsk()] });
+    flushSync();
+    await Promise.resolve();
+    await Promise.resolve();
+    flushSync();
+    expect(comp.querySelector('.ac'), 'precondition: the ask gate hid the popover').toBeNull();
+
+    const watchersFor = (node: Element): WatchingResizeObserver[] =>
+      WatchingResizeObserver.all.filter((watcher) => watcher.nodes.includes(node));
+    const chip = (selector: string): HTMLElement => {
+      const found = document.querySelector<HTMLElement>(selector);
+      if (found === null) throw new Error(`the row drew no ${selector} chip`);
+      return found;
+    };
+
+    // Swap the reader's draft into the body: the popover mounts under the
+    // unchanged list, dictation panel and seat.
+    chip('[data-draft]').click();
+    flushSync();
+    const first = comp.querySelector('.ac');
+    if (!(first instanceof HTMLElement)) throw new Error('the draft body drew no popover');
+    rectOf(first, 420, 520);
+    await Promise.resolve();
+    await Promise.resolve();
+    flushSync();
+    expect(
+      watchersFor(first).some((watcher) => watcher.active),
+      'the mounted popover is observed itself',
+    ).toBe(true);
+    expect(composerRest.liveOf(key), 'precondition: the open popover lifts the live height').toBe(
+      632 - 420 + 2,
+    );
+
+    // Back to the ask and into the draft again: the popover is a new node under
+    // the same list, and the observer has to move to the node that mounted.
+    chip('[data-ask]').click();
+    flushSync();
+    expect(comp.querySelector('.ac'), 'the ask gate hid the popover again').toBeNull();
+    chip('[data-draft]').click();
+    flushSync();
+    const second = comp.querySelector('.ac');
+    if (!(second instanceof HTMLElement)) throw new Error('the popover did not remount');
+    expect(second, 'the popover is a new node').not.toBe(first);
+    rectOf(second, 420, 520);
+    await Promise.resolve();
+    await Promise.resolve();
+    flushSync();
+    rectOf(second, 380, 520);
+    expect(
+      watchersFor(second).some((watcher) => watcher.active),
+      'the remounted popover is observed itself',
+    ).toBe(true);
+
+    // Fire the remounted popover's own observer after it grows upward: the
+    // composer box never changed and its observer never reported.
+    fire(second);
+    flushSync();
+    expect(composerRest.liveOf(key), 'the grown popover lifts the live height').toBe(632 - 380 + 2);
+  });
+
   it('keeps a notice and paste chips out of the resting reserve', async () => {
     const slot: SessionSlot = { org: 'Busytools', project: 'forge', label: 'rest-transient' };
     const key = subjectKey({ session: slot });

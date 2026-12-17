@@ -1003,9 +1003,18 @@
   // they can grow while they stay open, so measure again once the render
   // that draws or removes them has landed and observe each open popover
   // itself.
+  //
+  // **Read the gate that mounts `.ac` as well as the list it draws.** The list
+  // identity can stay the same across an unmount and remount - a blocker that
+  // appears and clears, or the dock ask's draft swapping the field back in -
+  // so the effect has to rerun on those conditions to disconnect the observer
+  // still holding the detached node and observe the node that mounted.
   $effect(() => {
     void list;
     void dictate.panel;
+    void blocker;
+    void dockAsk;
+    void box.draftOpen;
     const key = restKey;
     let live = true;
     const watched: Array<{ node: Element; observer: ResizeObserver }> = [];
