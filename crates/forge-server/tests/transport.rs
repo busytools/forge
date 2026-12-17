@@ -9795,7 +9795,7 @@ async fn a_branch_move_patches_branch_review_placement_and_excerpt_without_a_who
     };
     assert!(
         fleet.workspace().upsert_review_thread("proj", "feature", thread),
-        "the branch thread stores",
+        "the review thread anchored against the diff's default branch stores",
     );
     let (url, _state) = serve_fleet(&fleet, Heartbeat::default()).await;
 
@@ -9880,7 +9880,7 @@ async fn a_branch_move_patches_branch_review_placement_and_excerpt_without_a_who
     let placed = threads
         .iter()
         .find(|held| held["id"] == "t-place")
-        .expect("the patch carries the branch thread");
+        .expect("the patch carries the review thread anchored against the diff's default branch");
     assert_eq!(
         placed["resolution"],
         serde_json::json!({"state": "placed", "line": 5, "moved_from": 4}),

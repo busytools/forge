@@ -899,10 +899,11 @@ fn excerpt_around(anchor: &ReviewAnchor, files: &[FileContent], line: u32) -> Op
 
 /// Every thread with its landing against the scanned branch-layer `files` -
 /// the review read ships that content as `diff`, while an ordinary read scans
-/// only the branch layer to place branch threads and build their excerpts,
-/// and drops the hunks from `diff` - and the hunk excerpt around a placed
-/// line. `branch_files` is `None` on a read that skipped the scan or found no
-/// populated branch layer, which leaves every thread unplaced and excerptless.
+/// only the branch layer to place review threads anchored against the diff's
+/// default branch and build their excerpts, and drops the hunks from `diff` -
+/// and the hunk excerpt around a placed line. `branch_files` is `None` on a
+/// read that skipped the scan or found no populated branch layer, which
+/// leaves every thread unplaced and excerptless.
 ///
 /// **Only a thread numbered against this diff's own base is placed.** A
 /// whole-diff anchor records the base it was written against, and a
@@ -3899,12 +3900,12 @@ fn stated_base<'a>(
 }
 
 // Counts the content scans this thread ran, so a test can prove that an
-// ordinary read without a branch thread skips the scan a review read or a
-// branch thread needs. **Thread-local, not process-global**: plain `cargo
-// test` runs the lib's tests as parallel threads in one process, so a shared
-// counter would race another test's scans; every test drives the encode on
-// its own current-thread runtime, so the poll that notes a scan is the test
-// thread's own.
+// ordinary read with no review thread anchored against the diff's default
+// branch skips the scan a review read or such a thread needs. **Thread-local,
+// not process-global**: plain `cargo test` runs the lib's tests as parallel
+// threads in one process, so a shared counter would race another test's
+// scans; every test drives the encode on its own current-thread runtime, so
+// the poll that notes a scan is the test thread's own.
 #[cfg(any(test, feature = "testing"))]
 thread_local! {
     static CONTENT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -9554,8 +9555,9 @@ provider = "anthropic"
         assert_eq!(reviewed["diff"]["truncated"], false, "nothing was withheld");
     }
 
-    /// **An ordinary read with no branch thread skips the content scan.** The
-    /// review page's own read still scans once and carries the hunks.
+    /// **An ordinary read with no review thread anchored against the diff's
+    /// default branch skips the content scan.** The review page's own read
+    /// still scans once and carries the hunks.
     #[tokio::test]
     async fn an_ordinary_read_skips_the_content_scan_without_branch_threads() {
         let root = tempfile::tempdir().expect("a temp dir");
@@ -9569,7 +9571,8 @@ provider = "anthropic"
         assert_eq!(
             content_scans(),
             0,
-            "an ordinary read with no branch thread scanned the content",
+            "an ordinary read with no review thread anchored against the diff's default branch \
+             scanned the content",
         );
 
         reset_content_scans();
@@ -9586,9 +9589,10 @@ provider = "anthropic"
         );
     }
 
-    /// **An ordinary read still places a branch thread and carries its
-    /// excerpt**, with the same answer the review page's own read gives: the
-    /// content scan is gated per read, not per seat.
+    /// **An ordinary read still places a review thread anchored against the
+    /// diff's default branch and carries its excerpt**, with the same answer
+    /// the review page's own read gives: the content scan is gated per read,
+    /// not per seat.
     #[tokio::test]
     async fn an_ordinary_read_places_branch_threads_as_a_review_read_does() {
         let root = tempfile::tempdir().expect("a temp dir");
@@ -9618,7 +9622,7 @@ provider = "anthropic"
             };
             assert!(
                 fleet.workspace().upsert_review_thread("proj", "worktree-pr", thread),
-                "the branch thread stores",
+                "the review thread anchored against the diff's default branch stores",
             );
         })
         .await;
@@ -9627,7 +9631,12 @@ provider = "anthropic"
         let ordinary = encode_subject(&state, &Subject::Session(fixture_seat()))
             .await
             .expect("the seat encodes");
-        assert_eq!(content_scans(), 1, "the ordinary read with a branch thread scanned once");
+        assert_eq!(
+            content_scans(),
+            1,
+            "the ordinary read with a review thread anchored against the diff's default branch \
+             scanned once",
+        );
         assert!(ordinary["diff"].is_null(), "and carries no diff: {ordinary}");
 
         reset_content_scans();
@@ -9661,11 +9670,11 @@ provider = "anthropic"
         );
     }
 
-    /// **An ordinary read with a branch thread over a branch layer that is
-    /// not populated skips the content scan.** `Clean` and `ScanFailed` both
-    /// leave the thread unplaced and excerptless, so scanning would only burn
-    /// git subprocesses; the review page's own read still scans for its
-    /// worktree layer.
+    /// **An ordinary read with a review thread anchored against the diff's
+    /// default branch over a branch layer that is not populated skips the
+    /// content scan.** `Clean` and `ScanFailed` both leave the thread unplaced
+    /// and excerptless, so scanning would only burn git subprocesses; the
+    /// review page's own read still scans for its worktree layer.
     #[tokio::test]
     async fn an_ordinary_read_skips_the_scan_when_the_branch_layer_is_not_populated() {
         let fleet =
@@ -9695,7 +9704,7 @@ provider = "anthropic"
         };
         assert!(
             fleet.workspace().upsert_review_thread("proj", "worktree-pr", thread),
-            "the branch thread stores",
+            "the review thread anchored against the diff's default branch stores",
         );
         let state = TransportState {
             surface,
@@ -9831,7 +9840,7 @@ provider = "anthropic"
         assert_eq!(
             placed,
             serde_json::json!({"state": "placed", "line": 1, "moved_from": null}),
-            "the branch thread is placed: {first}",
+            "the review thread anchored against the diff's default branch is placed: {first}",
         );
 
         // A worktree-only move: the branch commits hold.
