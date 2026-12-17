@@ -2741,10 +2741,10 @@ describe('frames from the bridge', () => {
 
   /**
    * **A refresh the shell did not issue stops the retry.** `client_refresh`
-   * answers `false` when no ask went out (an unkeyable subject or a stale
-   * instance); nothing is coming for that read, so the bound must not re-arm
-   * on a beat for the connection's life. An older shell answering no boolean
-   * keeps today's behaviour, and one answering `true` keeps asking.
+   * answers `false` when no ask went out (a stale instance, an unkeyable
+   * subject or no socket); nothing is coming for that read, so the bound must
+   * not re-arm on a beat for the connection's life. An older shell answering
+   * no boolean keeps today's behaviour, and one answering `true` keeps asking.
    */
   it('stops the read bound when the shell reports a refresh was not issued', async () => {
     vi.useFakeTimers();
@@ -2757,21 +2757,30 @@ describe('frames from the bridge', () => {
     const connection = connectRust('ws://127.0.0.1:7777/socket', 1_000);
     await vi.waitFor(() => expect(connection.status()).toBe('open'));
     const store = connection.subscribe(subject);
-    const refreshes = (): number =>
-      invoke.mock.calls.filter(
-        ([command, args]) =>
-          command === 'client_refresh' &&
-          (args as { what?: unknown } | undefined)?.what === subject,
-      ).length;
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const refreshes = (): number =>
+        invoke.mock.calls.filter(
+          ([command, args]) =>
+            command === 'client_refresh' &&
+            (args as { what?: unknown } | undefined)?.what === subject,
+        ).length;
 
-    vi.advanceTimersByTime(1_000);
-    expect(refreshes(), 'the bound did not ask again').toBe(1);
-    // Let the shell's `false` resolve and clear the bound.
-    await Promise.resolve();
-    await Promise.resolve();
-    vi.advanceTimersByTime(60_000);
-    expect(refreshes(), 'a refresh the shell did not issue kept retrying').toBe(1);
-    expect(store.state(), 'nothing has answered it').toEqual({ kind: 'loading' });
+      vi.advanceTimersByTime(1_000);
+      expect(refreshes(), 'the bound did not ask again').toBe(1);
+      // Let the shell's `false` resolve and clear the bound.
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(warned, 'the declined refresh is reported neutrally').toHaveBeenCalledWith(
+        'forge client: the shell declined the refresh (stale instance, unkeyable subject, or no socket)',
+        subject,
+      );
+      vi.advanceTimersByTime(60_000);
+      expect(refreshes(), 'a refresh the shell did not issue kept retrying').toBe(1);
+      expect(store.state(), 'nothing has answered it').toEqual({ kind: 'loading' });
+    } finally {
+      warned.mockRestore();
+    }
     connection.close();
   });
 
@@ -2807,7 +2816,7 @@ describe('frames from the bridge', () => {
   /**
    * **An explicit refresh is bounded the same way.** A refresh the shell
    * answers `false` for issued no ask, so its bound is cleared like the
-   * bound's own retry.
+   * bound's own retry, and the decline is reported with all three causes.
    */
   it('clears the bound when an explicit refresh is answered false', async () => {
     vi.useFakeTimers();
@@ -2820,18 +2829,27 @@ describe('frames from the bridge', () => {
     const connection = connectRust('ws://127.0.0.1:7777/socket', 1_000);
     await vi.waitFor(() => expect(connection.status()).toBe('open'));
     connection.subscribe(subject);
-    expect(connection.refresh(subject)).toBe(true);
-    const refreshes = (): number =>
-      invoke.mock.calls.filter(
-        ([command, args]) =>
-          command === 'client_refresh' &&
-          (args as { what?: unknown } | undefined)?.what === subject,
-      ).length;
-    expect(refreshes()).toBe(1);
-    await Promise.resolve();
-    await Promise.resolve();
-    vi.advanceTimersByTime(60_000);
-    expect(refreshes(), 'a manual refresh the shell dropped kept its bound retrying').toBe(1);
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(connection.refresh(subject)).toBe(true);
+      const refreshes = (): number =>
+        invoke.mock.calls.filter(
+          ([command, args]) =>
+            command === 'client_refresh' &&
+            (args as { what?: unknown } | undefined)?.what === subject,
+        ).length;
+      expect(refreshes()).toBe(1);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(warned, 'the declined refresh is reported neutrally').toHaveBeenCalledWith(
+        'forge client: the shell declined the refresh (stale instance, unkeyable subject, or no socket)',
+        subject,
+      );
+      vi.advanceTimersByTime(60_000);
+      expect(refreshes(), 'a manual refresh the shell dropped kept its bound retrying').toBe(1);
+    } finally {
+      warned.mockRestore();
+    }
     connection.close();
   });
 

@@ -472,13 +472,16 @@ class RustConnection implements Connection {
     void invoke('client_refresh', { what, instance: this.socket }).then(
       (issued: unknown) => {
         if (issued === false) {
-          // **A refresh the shell did not issue is no read at all** (an
-          // unkeyable subject or a stale instance): nothing is coming, so
-          // the retry stops here rather than re-arming on a beat for the
-          // connection's life. An older shell answers no boolean, which
-          // keeps today's behaviour.
+          // **A refresh the shell did not issue is no read at all** - it
+          // declines one for a stale instance, an unkeyable subject or a
+          // connection with no socket: nothing is coming, so the retry stops
+          // here rather than re-arming on a beat for the connection's life.
+          // An older shell answers no boolean, which keeps today's behaviour.
           this.bounds.clearKey(key);
-          report('the shell dropped a refresh it could not key', what);
+          report(
+            'the shell declined the refresh (stale instance, unkeyable subject, or no socket)',
+            what,
+          );
         }
       },
       (why: unknown) => {
@@ -1507,11 +1510,15 @@ class RustConnection implements Connection {
     void invoke('client_refresh', payload).then(
       (issued: unknown) => {
         if (issued === false) {
-          // A refresh the shell did not issue leaves no answer owed; stop
-          // the bound from re-arming for it. An older shell answers no
-          // boolean, which keeps today's behaviour.
+          // **A refresh the shell declines leaves no answer owed** - a stale
+          // instance, an unkeyable subject or no socket - so stop the bound
+          // from re-arming for it. An older shell answers no boolean, which
+          // keeps today's behaviour.
           this.bounds.clearKey(key);
-          report('the shell dropped a refresh it could not key', what);
+          report(
+            'the shell declined the refresh (stale instance, unkeyable subject, or no socket)',
+            what,
+          );
         }
       },
       (why: unknown) => {
