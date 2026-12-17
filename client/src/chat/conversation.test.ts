@@ -5,7 +5,8 @@ import { get } from 'svelte/store';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { MORE_TURNS, subjectKey } from '../protocol';
-import { dropAsks, forgetAsk, forgetAsks, noteAsk, pendingAsksFor } from '../ask-ledger';
+import { dropAsks, forgetAsk, forgetAsks, noteAsk } from '../ask-ledger';
+import { pendingAsksFor } from '../ask-ledger.testing';
 import { startPerfProbe, type PerfRecord } from '../perf';
 import type { ClientMessage, ServerMessage, SessionUpdate, Subject } from '../protocol';
 import type { Connection, ConnectionStatus } from '../socket';
@@ -1598,10 +1599,12 @@ describe('the conversation the chat draws', () => {
       ),
     );
     expect(chat.older(), 'precondition: an older ask goes out for c0').toBe(true);
+    chat.markColumnAsk();
     // A catch-up sharing no frame moves the held cursor to c20 and supersedes it.
     server.send(catchUp([rowAt('n1', 'first catchup', '2026-12-06T14:00:00.000Z')], 'c20'));
     expect(get(chat.value).cursor, 'the catch-up moved the held cursor').toBe('c20');
     expect(chat.older(), 'precondition: a second older ask goes out for c20').toBe(true);
+    chat.markColumnAsk();
     // A second catch-up moves the cursor back to c0 and supersedes that ask too.
     server.send(catchUp([rowAt('m1', 'second catchup', '2026-12-06T15:00:00.000Z')], 'c0'));
     expect(get(chat.value).cursor, 'the second catch-up moved the held cursor').toBe('c0');
@@ -1666,7 +1669,10 @@ describe('the conversation the chat draws', () => {
     ).toEqual(['t-old', 'n1', 'n2', 'n3']);
     expect(get(chat.value).cursor, 'an older newest crossing kept the held cursor').toBe('c20');
     expect(get(chat.value).prepends, 'an older newest crossing counted no prepend').toBe(0);
-    expect(get(chat.value).settledAsks, 'the newest crossing settled its ask').toBe(1);
+    expect(
+      get(chat.value).settledAsks,
+      'an internal newest crossing settles no column-issued ask',
+    ).toBe(0);
     stop();
   });
 
@@ -1698,16 +1704,94 @@ describe('the conversation the chat draws', () => {
 
     // Unstamped rows z then a: no stamp can be checked against the held
     // window, so the page folds into position instead of assuming the far
-    // side, and the two unstamped rows order by key rather than page order.
+    // side, and the two unstamped rows keep the page's own order.
     server.send(page([turn('z', 'z words'), turn('a', 'a words')], 'cx'));
 
     expect(
       get(chat.value).turns.map((row) => row.key),
-      'the unstamped crossing folded into position, its unplaced turns key-ordered',
-    ).toEqual(['h1', 'h2', 'a', 'z']);
+      'the unstamped crossing folded into position, its page rows kept in page order',
+    ).toEqual(['h1', 'h2', 'z', 'a']);
     expect(get(chat.value).cursor, 'the unvalidated newest crossing kept the held cursor').toBe(
       'c1',
     );
+    stop();
+  });
+
+  it('keeps a standing row before a drawn row that carries the same stamp', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    chat.leaving();
+    server.send(
+      record(
+        [
+          rowAt('h1', 'held one', '2026-12-06T10:00:00.000Z'),
+          rowAt('h2', 'held two', '2026-12-06T11:00:00.000Z'),
+        ],
+        'c1',
+      ),
+    );
+    expect(chat.refresh(), 'precondition: a newest ask goes out').toBe(true);
+    server.send(
+      catchUp(
+        [
+          rowAt('h1', 'held one', '2026-12-06T10:00:00.000Z'),
+          rowAt('h2', 'held two', '2026-12-06T11:00:00.000Z'),
+        ],
+        'c2',
+      ),
+    );
+    // The crossing page is older than the held window, so it folds into
+    // position; its drawn row shares h1's timestamp and lands after it.
+    server.send(page([rowAt('p1', 'shared stamp', '2026-12-06T10:00:00.000Z')], 'cx'));
+
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the equal-stamp held row stays before the drawn row',
+    ).toEqual(['h1', 'p1', 'h2']);
+    stop();
+  });
+
+  it('keeps drawn crossing rows in page order when their stamps disagree', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    chat.leaving();
+    server.send(
+      record(
+        [
+          rowAt('h1', 'held one', '2026-12-06T10:00:00.000Z'),
+          rowAt('h2', 'held two', '2026-12-06T11:00:00.000Z'),
+        ],
+        'c1',
+      ),
+    );
+    expect(chat.refresh(), 'precondition: a newest ask goes out').toBe(true);
+    server.send(
+      catchUp(
+        [
+          rowAt('h1', 'held one', '2026-12-06T10:00:00.000Z'),
+          rowAt('h2', 'held two', '2026-12-06T11:00:00.000Z'),
+        ],
+        'c2',
+      ),
+    );
+    // The crossing page is older than the held window; its two drawn rows
+    // carry stamps in the reverse of their page order and keep the page order.
+    server.send(
+      page(
+        [
+          rowAt('z', 'z words', '2026-12-06T09:00:00.000Z'),
+          rowAt('a', 'a words', '2026-12-06T08:00:00.000Z'),
+        ],
+        'cx',
+      ),
+    );
+
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the drawn crossing rows kept the server page order',
+    ).toEqual(['z', 'a', 'h1', 'h2']);
     stop();
   });
 
@@ -4051,15 +4135,32 @@ describe('the conversation the chat draws', () => {
     expect(get(chat.value).turns.map((row) => row.key)).toEqual(['t1']);
     expect(get(chat.value).cursor, 'the untracked page took its handle').toBe('c1');
     expect(get(chat.value).pages, 'the untracked page counted as a landing').toBe(1);
+    expect(get(chat.value).settledAsks, 'the untracked page settled no ask').toBe(0);
 
-    // With an ask in flight whose ledger token is gone, the null-token page is
-    // still taken as that ask's answer so the slot cannot stay stuck.
-    expect(chat.refresh(), 'precondition: a newest ask goes out').toBe(true);
+    // An internal ask whose ledger token is gone is still answered by the
+    // null-token page so the slot cannot stay stuck, and the internal ask's
+    // answer settles no column ask.
+    expect(chat.refresh(), 'precondition: an internal newest ask goes out').toBe(true);
     dropAsks(server.connection);
-    server.send(page([turn('t2', 'untracked answer')], 'c2'));
+    server.send(page([turn('t2', 'internal untracked answer')], 'c2'));
     expect(get(chat.value).turns.map((row) => row.key)).toEqual(['t1', 't2']);
-    expect(chat.readOwed(), 'the untracked answer cleared the ask slot').toBe(false);
+    expect(chat.readOwed(), 'the untracked answer cleared the internal ask slot').toBe(false);
     expect(get(chat.value).cursor, 'the untracked answer took its handle').toBe('c2');
+    expect(get(chat.value).settledAsks, 'the internal untracked answer settled no column ask').toBe(
+      0,
+    );
+
+    // With a column-issued ask in flight whose ledger token is gone, the
+    // null-token page is still taken as that ask's answer, and its settlement
+    // counts once.
+    expect(chat.older(), 'precondition: a column older ask goes out').toBe(true);
+    chat.markColumnAsk();
+    dropAsks(server.connection);
+    server.send(page([turn('t3', 'column untracked answer')], 'c3'));
+    expect(get(chat.value).turns.map((row) => row.key)).toEqual(['t3', 't1', 't2']);
+    expect(chat.readOwed(), 'the untracked answer cleared the column ask slot').toBe(false);
+    expect(get(chat.value).cursor, 'the untracked answer took its handle').toBe('c3');
+    expect(get(chat.value).settledAsks, 'the untracked answer settled the column ask').toBe(1);
     stop();
   });
 
@@ -5672,22 +5773,154 @@ describe('the conversation the chat draws', () => {
     server.send(page([turn('t2', 'two'), turn('t3', 'three')], 'c2'));
     expect(get(chat.value).settledAsks, 'the seed landing answered no ask').toBe(0);
     expect(chat.older(), 'precondition: an older ask goes out').toBe(true);
+    chat.markColumnAsk();
     server.send(page([turn('t1', 'one')], 'c1'));
     expect(get(chat.value).settledAsks, 'the normal older answer settled once').toBe(1);
 
     expect(chat.older(), 'precondition: another older ask goes out').toBe(true);
+    chat.markColumnAsk();
     server.refuse('more', 'the read failed', ORCHESTRATOR);
     expect(get(chat.value).settledAsks, 'the refusal settled the ask once').toBe(2);
 
     expect(chat.older(), 'precondition: a third older ask goes out').toBe(true);
+    chat.markColumnAsk();
     chat.leaving();
     server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
     expect(get(chat.value).settledAsks, 'the swap settled the ask it forgot').toBe(3);
 
     server.send(record([turn('n1', 'new'), turn('n2', 'new two')], 'n2'));
-    expect(chat.refresh(), 'precondition: a newest ask goes out').toBe(true);
+    expect(chat.older(), 'precondition: a fourth column ask goes out').toBe(true);
+    chat.markColumnAsk();
     server.reach('closed');
     expect(get(chat.value).settledAsks, 'the dropped socket settled the ask it forgot').toBe(4);
+    stop();
+  });
+
+  it('settles a column ask a catch-up superseded when the socket closes', () => {
+    const server = fakeConnection();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    expect(chat.older(), 'precondition: a column older ask goes out').toBe(true);
+    chat.markColumnAsk();
+    server.send(catchUp([turn('t1', 'one'), turn('t2', 'two')], 'c2'));
+    expect(get(chat.value).settledAsks, 'the catch-up settled no ask').toBe(0);
+    expect(pendingAsksFor(server.connection, key), 'the superseded token is still owed').toBe(1);
+    expect(chat.readOwed(), 'precondition: no ask is in flight').toBe(false);
+
+    server.reach('closed');
+
+    expect(get(chat.value).dropped, 'the dropped socket forgot the owed token').toBe(1);
+    expect(get(chat.value).settledAsks, 'and settled the column ask once').toBe(1);
+    stop();
+  });
+
+  it('settles a column ask a catch-up superseded when the occupant swaps', () => {
+    const server = fakeConnection();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    expect(chat.older(), 'precondition: a column older ask goes out').toBe(true);
+    chat.markColumnAsk();
+    server.send(catchUp([turn('t1', 'one'), turn('t2', 'two')], 'c2'));
+    expect(get(chat.value).settledAsks, 'the catch-up settled no ask').toBe(0);
+    expect(pendingAsksFor(server.connection, key), 'the superseded token is still owed').toBe(1);
+    chat.leaving();
+
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
+
+    expect(get(chat.value).dropped, 'the swap forgot the owed token').toBe(1);
+    expect(get(chat.value).settledAsks, 'and settled the column ask once').toBe(1);
+    stop();
+  });
+
+  it('settles a column ask whose superseded tombstone is later refused', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    expect(chat.older(), 'precondition: a column older ask goes out').toBe(true);
+    chat.markColumnAsk();
+    server.send(catchUp([turn('t1', 'one'), turn('t2', 'two')], 'c2'));
+    expect(get(chat.value).settledAsks, 'the catch-up settled no ask').toBe(0);
+
+    server.refuse('more', 'the read failed', ORCHESTRATOR);
+
+    expect(get(chat.value).settledAsks, 'the crossing refusal settled the column ask').toBe(1);
+    stop();
+  });
+
+  it('does not settle a predecessor tombstone on a crossing refusal', () => {
+    const server = fakeConnection();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const token = noteAsk(server.connection, key);
+    forgetAsk(server.connection, key, token, { direction: 'older', before: 'c0' });
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+
+    server.refuse('more', 'the read failed', ORCHESTRATOR);
+
+    expect(get(chat.value).settledAsks, 'the predecessor refusal settles no column ask').toBe(0);
+    stop();
+  });
+
+  it('does not settle an internal superseded ask on a crossing refusal', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    expect(chat.refresh(), 'precondition: an internal newest ask goes out').toBe(true);
+    server.send(catchUp([turn('t1', 'one'), turn('t2', 'two')], 'c2'));
+    expect(get(chat.value).settledAsks, 'the catch-up settled no ask').toBe(0);
+
+    server.refuse('more', 'the read failed', ORCHESTRATOR);
+
+    expect(get(chat.value).settledAsks, 'the internal refusal settles no column ask').toBe(0);
+    stop();
+  });
+
+  it('settles the column count for column-issued asks only, not an internal superseded ask', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    chat.leaving();
+    server.send(
+      record(
+        [
+          rowAt('h1', 'held one', '2026-12-06T12:00:00.000Z'),
+          rowAt('h2', 'held two', '2026-12-06T13:00:00.000Z'),
+        ],
+        'c1',
+      ),
+    );
+    // An internal ask goes out; a catch-up supersedes it into a tombstone.
+    expect(chat.refresh(), 'precondition: an internal newest ask goes out').toBe(true);
+    server.send(
+      catchUp(
+        [
+          rowAt('h1', 'held one', '2026-12-06T12:00:00.000Z'),
+          rowAt('h2', 'held two', '2026-12-06T13:00:00.000Z'),
+        ],
+        'c2',
+      ),
+    );
+    expect(get(chat.value).settledAsks, 'the catch-up settles no ask').toBe(0);
+    expect(chat.older(), 'precondition: a column older ask goes out').toBe(true);
+    chat.markColumnAsk();
+
+    // The superseded internal ask answers first: its crossing landing settles
+    // nothing the column is holding.
+    server.send(page([turn('t0', 'late internal')], 'c0'));
+    expect(get(chat.value).settledAsks, 'the internal crossing settles no column ask').toBe(0);
+    expect(chat.readOwed(), 'precondition: the column ask is still in flight').toBe(true);
+
+    // The column ask's own answer settles its debt once.
+    server.send(page([turn('t1', 'column answer')], 'c1'));
+    expect(get(chat.value).settledAsks, 'the column answer settled the column ask').toBe(1);
+    expect(chat.readOwed(), 'the column ask cleared the slot').toBe(false);
     stop();
   });
 

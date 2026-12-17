@@ -377,18 +377,22 @@ export interface Conversation {
    */
   prepends: number;
   /**
-   * How many `more` ask results this conversation settled - a page answer, a
-   * superseded crossing answer, a refusal, or a forgotten ask.
+   * How many `more` asks the COLUMN issued that this conversation settled - a
+   * page answer, a superseded crossing answer, a refusal, or a forgotten ask.
    *
    * **The column keeps a count of the asks it is holding, and this is what
    * drains it one at a time.** A page answer drains one even when its landing
    * folds into position and leaves `prepends` untouched, which is the case a
-   * count tied to the head movement missed for the life of the seat.
+   * count tied to the head movement missed for the life of the seat. Asks the
+   * conversation issues on its own - a return's refresh, a walk or fill step -
+   * stay off this count, so their settlements cannot drain an ask the column
+   * is still holding.
    */
   settledAsks: number;
   /**
-   * How many asks this conversation was told to forget - a dropped socket or a
-   * refusal - and no page will ever answer.
+   * How many asks this conversation was told to forget - a dropped socket, a
+   * refusal, or an occupant swap (`replaced` calls `forgot` when an ask is in
+   * flight or a token is still owed) - and no page will ever answer.
    *
    * **The column keeps a count of the asks it is holding, and this is what
    * clears the rest of it.** A forgotten ask settles the debt whole, because
@@ -523,12 +527,13 @@ function newestStampMs(messages: readonly unknown[]): number | null {
  * has already folded every matched frame onto the held turn's own key).
  *
  * The ordering rule, first match wins:
+ * - when both turns came from the crossing page, keep the page's own order;
  * - a drawn turn that matches a held turn takes that held turn's place by
  *   origin order;
  * - otherwise two turns that both carry a stamp order by stamp, and equal
  *   stamps keep the row already standing first;
- * - otherwise two unstamped turns that neither side maps to a held turn
- *   order by turn key;
+ * - otherwise a drawn unstamped turn and an unowned unstamped held turn order
+ *   by turn key;
  * - otherwise the pair is not comparable - one side has a stamp or a held
  *   origin the other lacks - so the standing order is kept and the drawn
  *   turn goes after the row it cannot be placed against.
@@ -543,25 +548,38 @@ function placeCrossing(
     if (!heldAt.has(turn.key)) heldAt.set(turn.key, index);
   });
   const originOf = (turn: Turn): number | null => heldAt.get(turn.key) ?? null;
-  const placed: Array<{ turn: Turn; stamp: number | null; origin: number | null }> = heldOrder.map(
-    (turn) => ({
-      turn,
-      stamp: newestStampMs(turn.messages),
-      origin: originOf(turn),
-    }),
-  );
+  const placed: Array<{
+    turn: Turn;
+    stamp: number | null;
+    origin: number | null;
+    drawn: boolean;
+  }> = heldOrder.map((turn) => ({
+    turn,
+    stamp: newestStampMs(turn.messages),
+    origin: originOf(turn),
+    drawn: false,
+  }));
   for (const row of drawn) {
-    const entry = { turn: row, stamp: newestStampMs(row.messages), origin: originOf(row) };
+    const entry = {
+      turn: row,
+      stamp: newestStampMs(row.messages),
+      origin: originOf(row),
+      drawn: true,
+    };
     let at = placed.length;
     for (let index = 0; index < placed.length; index += 1) {
       const other = placed[index];
       if (other === undefined) continue;
       let before: boolean;
-      if (entry.origin !== null && other.origin !== null && entry.origin !== other.origin) {
+      if (other.drawn) {
+        // Two rows of the crossing page keep the server's own order.
+        before = false;
+      } else if (entry.origin !== null && other.origin !== null && entry.origin !== other.origin) {
         before = entry.origin < other.origin;
       } else if (entry.stamp !== null && other.stamp !== null && entry.stamp !== other.stamp) {
         before = entry.stamp < other.stamp;
       } else if (
+        !other.drawn &&
         entry.stamp === null &&
         other.stamp === null &&
         entry.origin === null &&
@@ -1790,6 +1808,16 @@ export class Chat {
    * refusal retires it; a forgotten ask's debt is cleared whole.
    */
   private readonly owed = new Set<number>();
+  /**
+   * The ledger tokens of asks the column issued and has not yet settled.
+   *
+   * The column keeps its own count of asks in flight (`Chat.svelte`'s
+   * outstanding), and only these settlements drain it: a return's refresh, a
+   * walk or fill step, and the other asks the conversation sends on its own
+   * stay off the count so their answers cannot drain an ask the column is
+   * still holding.
+   */
+  private readonly columnAsks = new Set<number>();
 
   /**
    * Whether the seat's page was last announced as on screen.
@@ -1898,17 +1926,21 @@ export class Chat {
    * draw where they were placed.
    */
   private ridden = new Set<unknown>();
-  /** Record that an ask which was in flight is now answered by nothing. */
+  /**
+   * Record that every pending ask this conversation sent - in flight or owed,
+   * superseded tombstones included - is answered by nothing.
+   */
   private forgot(): void {
     // Every pending ask this conversation sent is settled by the forget, so no
     // late answer of its own may drain a later ask's debt.
     this.owed.clear();
+    const column = this.takeColumnAsks();
     // The cursor it went out for is answered by nothing, so the fill may ask
     // it again: the reconnect's own newest page can spell it unchanged.
     this.fold((held) => ({
       ...held,
       dropped: held.dropped + 1,
-      settledAsks: held.settledAsks + 1,
+      settledAsks: held.settledAsks + (column ? 1 : 0),
       askedFor: null,
     }));
   }
@@ -2710,6 +2742,19 @@ export class Chat {
   }
 
   /**
+   * Record that the ask the column just launched is column-issued, so its
+   * settlement is the one that drains the column's own outstanding count.
+   *
+   * The column calls this right after `older()` or `retryCut()` returns true;
+   * asks the conversation issues on its own are never marked.
+   */
+  markColumnAsk(): void {
+    if (this.inFlightToken !== null && this.owed.has(this.inFlightToken)) {
+      this.columnAsks.add(this.inFlightToken);
+    }
+  }
+
+  /**
    * Ask for the turns above the oldest held one, answering whether it asked.
    *
    * **The count is the caller's, but for a cut's re-fetch**: the reader's own
@@ -3147,6 +3192,25 @@ export class Chat {
     return this.owed.delete(token);
   }
 
+  /**
+   * Settle one token's column attribution, answering whether the column issued
+   * it. A token is claimed once: settlement removes it from the set.
+   */
+  private settleColumn(token: number | null): boolean {
+    if (token === null) return false;
+    return this.columnAsks.delete(token);
+  }
+
+  /**
+   * Clear the column-issued asks on a whole-debt forget, answering whether any
+   * was still held.
+   */
+  private takeColumnAsks(): boolean {
+    const column = this.columnAsks.size > 0;
+    this.columnAsks.clear();
+    return column;
+  }
+
   private ask(before: string | null, turns: number = MORE_TURNS): boolean {
     if (this.inFlight !== null) return false;
     // Any new ask retires the previous older landing's outcome, newest asks
@@ -3233,8 +3297,10 @@ export class Chat {
           // newest page recomputed the walk target and re-armed the walk a
           // settle had just ended. A page with no ledger token while an ask is
           // in flight is an untracked answer, and is treated as that ask's
-          // answer so the slot cannot stay stuck.
+          // answer so the slot cannot stay stuck; it settles the column's
+          // count only when that ask was one the column issued.
           const asked = this.inFlight !== null;
+          const settles = asked && this.settleColumn(this.inFlightToken);
           if (asked) this.claimAsk(this.inFlightToken);
           this.takePage(
             message.turns,
@@ -3245,12 +3311,13 @@ export class Chat {
             true,
             false,
             null,
-            asked,
+            settles,
           );
           return;
         }
         if (retired.state === 'live') {
-          const settles = this.claimAsk(retired.token);
+          const settles = this.settleColumn(retired.token);
+          this.claimAsk(retired.token);
           // A live token other than this conversation's in-flight ask is an
           // answer to another ask for the seat - a predecessor's, a stopped
           // one's - and is dropped rather than allowed to clear or steer this
@@ -3266,7 +3333,7 @@ export class Chat {
             true,
             false,
             null,
-            settles || asked,
+            settles,
           );
           return;
         }
@@ -3274,10 +3341,11 @@ export class Chat {
           // A superseded tombstone's late answer folds as a superseded
           // crossing landing by its recorded direction and cursor; no
           // metadata drops it (`ask-ledger.ts`). It settles the column's
-          // count only when the tombstone is one this conversation sent, not
-          // a predecessor's.
+          // count only when the tombstone is one this conversation sent, and
+          // only when the column issued that ask, not an internal one.
           const meta = retired.meta;
-          const settles = this.claimAsk(retired.token);
+          const settles = this.settleColumn(retired.token);
+          this.claimAsk(retired.token);
           if (meta === null) return;
           this.takePage(
             message.turns,
@@ -3294,6 +3362,7 @@ export class Chat {
         }
         // A forgotten ask's answer is dropped.
         this.claimAsk(retired.token);
+        this.settleColumn(retired.token);
         return;
       }
       case 'settled_turns': {
@@ -3394,8 +3463,10 @@ export class Chat {
           (retired.state !== 'live' || retired.token !== this.inFlightToken)
         ) {
           // A crossing refusal for one of this conversation's own superseded
-          // asks still settles it, though it steers no current ask.
-          if (this.claimAsk(retired.token)) {
+          // asks still settles it, though it steers no current ask - and only
+          // when that ask was column-issued.
+          const column = this.settleColumn(retired.token);
+          if (this.claimAsk(retired.token) && column) {
             this.fold((held) => ({ ...held, settledAsks: held.settledAsks + 1 }));
           }
           return;
@@ -3424,7 +3495,7 @@ export class Chat {
           refused: message.why,
           loaded: true,
           dropped: held.dropped + 1,
-          settledAsks: held.settledAsks + 1,
+          settledAsks: held.settledAsks + (this.takeColumnAsks() ? 1 : 0),
           askedFor: null,
         }));
         // **The refusal is a load too.** A refusal sets `loaded` without a
@@ -3691,11 +3762,11 @@ export class Chat {
    * `asked` says whether this landing may steer the walk. The answer to an
    * ask this conversation made may, and so may the seat's own record - a
    * subscribe's snapshot, the desktop's catch-up, the store's seed - whose
-   * page is the seat's answer even with no ask in flight. A page with no ask
-   * is an untracked page (see `case 'page'`) and may not: its direction is a
-   * guess, and the walk is the one thing that guess must not steer. Every
-   * caller passes this explicitly, so a new landing kind has to say which it
-   * is.
+   * page is the seat's answer even with no ask in flight. A `more` answer
+   * with no ask in flight and no ledger token is an untracked page (see
+   * `case 'page'`) and may not: its direction is a guess, and the walk is the
+   * one thing that guess must not steer. Every caller passes this explicitly,
+   * so a new landing kind has to say which it is.
    *
    * `answer` says what kind of landing this is. `'page'` is a `more` answer;
    * `'snapshot'` is a subscribe, catch-up or newer-record page; `'seed'` is
@@ -3733,10 +3804,9 @@ export class Chat {
    * placed into position by origin, stamp and key and leaves the held cursor
    * and prepend count alone.
    *
-   * `settles` marks a landing that settles a `more` ask this conversation sent
-   * - a live answer or its own superseded tombstone's crossing - so the
-   * settlement count advances once even when the landing leaves `prepends`
-   * where it was.
+   * `settles` marks a landing that settles a `more` ask the COLUMN issued - a
+   * live answer or its own superseded tombstone's crossing - so the settlement
+   * count advances once even when the landing leaves `prepends` where it was.
    */
   private takePage(
     rows: unknown,
@@ -5197,12 +5267,15 @@ export class Chat {
     // maps and turns are not held until the next delta rebuilds it.
     this.settleLookup = null;
     this.flush();
-    // **The swap forgot an ask too, and it has to say so.** The reset above
-    // zeroes the count the column drains against, so a column that was holding
-    // an ask keeps holding it - the drain never fires, `compensating` stays on
-    // for the life of the seat, and the observer's restore never runs for a
-    // parked reader (measured: the offset left at 50 where the row above them
-    // had moved it to 290).
+    // **The swap forgets every ask the outgoing occupant still owed.** The
+    // settled and dropped counts stay monotonic above, so the column does not
+    // read the reset as none; what a column holding an ask still needs is the
+    // whole-debt clear - `forgot` empties the owed set and bumps `dropped`, so
+    // the column's count drains and `compensating` stands down. Without it the
+    // column kept holding the ask, `compensating` stayed on for the life of
+    // the seat, and the observer's restore never ran for a parked reader
+    // (measured: the offset left at 50 where the row above them had moved it
+    // to 290).
     if (held) this.forgot();
     this.clearRetry();
     // **And the empty-page beat goes with it.** The backoff belonged to the

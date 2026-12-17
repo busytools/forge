@@ -10,7 +10,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
 
 import { clearAsks, noteSnapshot, noteSubscribe, peekAsk } from './perf';
-import { noteAsk, pendingAsksFor } from './ask-ledger';
+import { noteAsk } from './ask-ledger';
+import { pendingAsksFor } from './ask-ledger.testing';
 import { ownSettingsFrame, settingsFrame } from './shell/settings-frame';
 import {
   connect,

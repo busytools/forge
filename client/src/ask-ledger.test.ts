@@ -1,14 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import {
-  abandonAsks,
-  dropAsks,
-  forgetAsk,
-  forgetAsks,
-  noteAsk,
-  pendingAsksFor,
-  retireFor,
-} from './ask-ledger';
+import { abandonAsks, dropAsks, forgetAsk, forgetAsks, noteAsk, retireFor } from './ask-ledger';
+import { pendingAsksFor } from './ask-ledger.testing';
 import { subjectKey, type ServerMessage } from './protocol';
 import type { SessionSlot } from './wire/types';
 

@@ -3247,13 +3247,161 @@ describe('whether the column follows the newest end', () => {
   });
 
   /**
+   * **An internal ask settling ahead of the column ask does not drain the
+   * column's count.** A superseded refresh answer folds as a crossing landing
+   * while the column's own older ask is still in flight; the loading line
+   * stays until the column ask itself is answered.
+   */
+  it('keeps the loading line while an internal ask settles ahead of the column ask', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
+    server.page([spoken('t1'), spoken('t2'), spoken('t3')], ORCHESTRATOR, 'c1');
+    await settle();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const chat = conversationsFor(server.connection).live.get(key)?.chat;
+    expect(chat, 'precondition: the seat has a live Chat').toBeDefined();
+    if (chat === undefined) throw new Error('the seat opened no Chat');
+
+    // An internal ask goes out and a catch-up supersedes it into a tombstone.
+    expect(chat.refresh(), 'precondition: an internal newest ask goes out').toBe(true);
+    server.catchUp([spoken('t2'), spoken('t3')], 'c2');
+    await settle();
+
+    // The column asks for the turns above; the loading line is out.
+    layOut(40);
+    readerAt(50);
+    await settle();
+    expect(document.querySelector('.older-loading'), 'the column ask is out').not.toBeNull();
+
+    // The superseded internal ask answers first: the column ask is still in
+    // flight and the line stays.
+    server.page([spoken('late-internal')], ORCHESTRATOR, 'c0');
+    await settle();
+    expect(get(chat.value).settledAsks, 'the internal answer settled no column ask').toBe(0);
+    expect(chat.readOwed(), 'precondition: the column ask is still in flight').toBe(true);
+    expect(
+      document.querySelector('.older-loading'),
+      'the loading line stays for the column ask',
+    ).not.toBeNull();
+
+    // A catch-up moves the cursor and supersedes the column ask so its late
+    // answer folds as a crossing landing without moving the list head.
+    server.catchUp([spoken('n1'), spoken('n2')], 'c9');
+    await settle();
+    expect(
+      document.querySelector('.older-loading'),
+      'the column ask is still owed after the catch-up',
+    ).not.toBeNull();
+    server.page([spoken('late-column')], ORCHESTRATOR, 'c0');
+    await settle();
+    expect(get(chat.value).settledAsks, 'the column crossing answer settled the column ask').toBe(
+      1,
+    );
+    expect(
+      document.querySelector('.older-loading'),
+      'the column answer cleared the line',
+    ).toBeNull();
+  });
+
+  /**
+   * **A catch-up superseded ask left owing clears on a socket drop.** The
+   * catch-up moved the ask out of flight with its token still owed; the drop
+   * forgets the owed token, bumps `dropped`, and the whole debt - the loading
+   * line included - clears.
+   */
+  it('clears a catch-up superseded column ask when the socket drops', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
+    server.page([spoken('t1'), spoken('t2'), spoken('t3')], ORCHESTRATOR, 'c1');
+    await settle();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const chat = conversationsFor(server.connection).live.get(key)?.chat;
+    expect(chat, 'precondition: the seat has a live Chat').toBeDefined();
+    if (chat === undefined) throw new Error('the seat opened no Chat');
+
+    layOut(40);
+    readerAt(50);
+    await settle();
+    expect(document.querySelector('.older-loading'), 'the column ask is out').not.toBeNull();
+
+    // A catch-up landing that reaches the held rows supersedes the older ask
+    // without arming a walk; no ask is in flight and the token is still owed.
+    server.catchUp([spoken('t2'), spoken('t3')], 'c2');
+    await settle();
+    expect(chat.readOwed(), 'precondition: no ask is in flight').toBe(false);
+    expect(
+      document.querySelector('.older-loading'),
+      'the superseded ask still waits on its answer',
+    ).not.toBeNull();
+
+    server.drop();
+    await settle();
+    expect(get(chat.value).dropped, 'the drop forgot the owed token').toBe(1);
+    expect(get(chat.value).settledAsks, 'and settled the column ask once').toBe(1);
+    expect(document.querySelector('.older-loading'), 'the drop cleared the line').toBeNull();
+  });
+
+  it('clears a catch-up superseded column ask when the occupant swaps', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
+    server.page([spoken('t1'), spoken('t2'), spoken('t3')], ORCHESTRATOR, 'c1');
+    await settle();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const chat = conversationsFor(server.connection).live.get(key)?.chat;
+    expect(chat, 'precondition: the seat has a live Chat').toBeDefined();
+    if (chat === undefined) throw new Error('the seat opened no Chat');
+
+    layOut(40);
+    readerAt(50);
+    await settle();
+    expect(document.querySelector('.older-loading'), 'the column ask is out').not.toBeNull();
+
+    // A catch-up landing that reaches the held rows supersedes the older ask
+    // without arming a walk; no ask is in flight and the token is still owed.
+    server.catchUp([spoken('t2'), spoken('t3')], 'c2');
+    await settle();
+    expect(chat.readOwed(), 'precondition: no ask is in flight').toBe(false);
+    expect(
+      document.querySelector('.older-loading'),
+      'the superseded ask still waits on its answer',
+    ).not.toBeNull();
+
+    server.replaced();
+    await settle();
+    expect(get(chat.value).dropped, 'the swap forgot the owed token').toBe(1);
+    expect(get(chat.value).settledAsks, 'and settled the column ask once').toBe(1);
+    expect(document.querySelector('.older-loading'), 'the swap cleared the line').toBeNull();
+  });
+
+  /**
    * **An occupant swap forgets an ask too, and has to say so.** The swap resets
-   * the conversation (a page for it can name no occupant), and that reset
-   * zeroes the count the column drains against - so without the swap reporting
-   * its forgotten ask, the column keeps holding one, `compensating` stays on
-   * for the life of the seat, and the observer's restore never runs for a
-   * parked reader (measured: the offset left at 50 where the row above them
-   * had moved it to 290).
+   * the conversation (a page for it can name no occupant), and its whole-debt
+   * clear is what drains the column's count - without the swap reporting its
+   * forgotten ask, the column keeps holding one, `compensating` stays on for
+   * the life of the seat, and the observer's restore never runs for a parked
+   * reader (measured: the offset left at 50 where the row above them had moved
+   * it to 290).
    */
   it('reports the ask an occupant swap forgot, so the drain fires', async () => {
     const server = stub();

@@ -2,7 +2,7 @@
 import { createRawSnippet, flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { pendingAsksFor } from '../ask-ledger';
+import { pendingAsksFor } from '../ask-ledger.testing';
 import { Chat as HandedChat, HISTORY_WINDOW_BYTES, type Conversation } from './conversation';
 import { conversationsFor, places } from './conversations';
 import parityEvents from './testing/parity-events.json';

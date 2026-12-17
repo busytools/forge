@@ -1,4 +1,15 @@
 import { subjectKey, type ServerMessage } from './protocol';
+import {
+  mintToken,
+  PENDING,
+  RETIRED,
+  type AskMeta,
+  type AskState,
+  type PendingAsk,
+  type RetiredAsk,
+} from './ask-ledger-state';
+
+export type { AskMeta, AskState, RetiredAsk };
 
 /**
  * The `more` asks one connection has on the wire, per seat, oldest first.
@@ -30,28 +41,9 @@ import { subjectKey, type ServerMessage } from './protocol';
  * remembered per message object because the transport and every Chat listener
  * read the same message, and only the first read may retire a token.
  */
-export type AskState = 'live' | 'superseded' | 'forgotten';
-
-/** Where an ask went out, kept with its superseded tombstone. */
-export type AskMeta = { direction: 'newest' | 'older'; before: string | null };
-
-/** A retired ask token with the disposition it held when its answer landed. */
-export type RetiredAsk = { token: number; state: AskState; meta: AskMeta | null };
-
-interface PendingAsk {
-  token: number;
-  state: AskState;
-  meta: AskMeta | null;
-}
-
-const PENDING = new WeakMap<object, Map<string, PendingAsk[]>>();
-const RETIRED = new WeakMap<object, RetiredAsk | null>();
-let nextToken = 1;
-
 /** Record a pending `more` ask for the seat and return its ownership token. */
 export function noteAsk(connection: object, seatKey: string): number {
-  const token = nextToken;
-  nextToken += 1;
+  const token = mintToken();
   let seats = PENDING.get(connection);
   if (seats === undefined) {
     seats = new Map();
@@ -113,9 +105,11 @@ export function dropAsks(connection: object): void {
 }
 
 /**
- * Stop waiting for every live ask a seat has outstanding, as a handled
- * refusal or the catch-up snapshot that leaves a newer ask in flight does.
+ * Stop waiting for every live ask a seat has outstanding.
  *
+ * Runs for a handled refusal and for the catch-up snapshot after that
+ * snapshot supersedes this conversation's in-flight ask, forgetting the
+ * seat's other live asks while the tombstoned supersede keeps its metadata.
  * Seat release and occupant swap call `abandonAsks` instead, which also
  * clears metadata from asks already tombstoned. Each live ask here keeps its
  * queue position as a forgotten tombstone, so a later ask queues behind it
@@ -173,12 +167,4 @@ export function abandonAsks(connection: object, seatKey: string): void {
     entry.state = 'forgotten';
     entry.meta = null;
   }
-}
-
-/**
- * How many asks still await an answer on the wire for a seat, tombstones
- * included, for tests to read.
- */
-export function pendingAsksFor(connection: object, seatKey: string): number {
-  return PENDING.get(connection)?.get(seatKey)?.length ?? 0;
 }

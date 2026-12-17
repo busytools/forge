@@ -734,13 +734,15 @@
    */
   const conversations = () => conversationsFor(connection);
   /**
-   * Pages of older turns asked for and not yet answered.
+   * Pages of older turns the column asked for and has not yet settled.
    *
    * **It says a page is coming, never what the change will be** - which is why
    * the list is told the change itself (see `shift` below) rather than this
    * count. Counted rather than flagged because the asks are edges: an ask the
    * socket refused arms nothing, and a second ask still in flight must not be
-   * disarmed by the first page landing.
+   * disarmed by the first page landing. Only the asks the column itself
+   * launches (`loadOlder`, and the cut's retry) increment it; the
+   * conversation's own refresh, walk and fill asks settle without draining it.
    */
   let outstanding = $state(0);
   /**
@@ -2383,9 +2385,11 @@
     }, 0);
   });
 
-  // **A settled ask drains one from the column's count**, whatever the
+  // **A settled column ask drains one from the column's count**, whatever the
   // landing did to the list head: a crossing landing folds into position and
-  // leaves `prepends` where it was, and still settles the ask it answers.
+  // leaves `prepends` where it was, and still settles the ask it answers. The
+  // conversation counts only column-issued asks, so an internal ask settling
+  // beside the column's cannot drain this count early.
   $effect(() => {
     const now = held.settledAsks;
     if (now === settledCount) return;
@@ -3148,7 +3152,12 @@
           // act on an overflowing column, and a cut leaves exactly that; the
           // cut's rows are owed regardless, and the beat just waited out is
           // the pacing.
-          if (working?.retryCut() === true) return;
+          const chat = working;
+          if (chat !== null && chat.retryCut()) {
+            chat.markColumnAsk();
+            outstanding += 1;
+            return;
+          }
           fillFittingRoom();
         }, delay);
         return () => clearTimeout(timer);
@@ -3615,7 +3624,11 @@
    * that never went arms nothing, because no change follows it.
    */
   function loadOlder(turns: number): boolean {
-    if (working?.older(turns) !== true) return false;
+    const chat = working;
+    if (chat === null || chat.older(turns) !== true) return false;
+    // **The ask is the column's own**, marked before any answer can land so
+    // its settlement is the one that drains `outstanding`.
+    chat.markColumnAsk();
     outstanding += 1;
     return true;
   }

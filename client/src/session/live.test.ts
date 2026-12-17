@@ -28,9 +28,11 @@ const { WebSocketServer, WebSocket: ClientSocket } = createRequire(import.meta.u
 
 import { get, writable, type Writable } from 'svelte/store';
 
-import { forgetAsk, noteAsk, pendingAsksFor, retireFor } from '../ask-ledger';
+import { forgetAsk, noteAsk, retireFor } from '../ask-ledger';
+import { pendingAsksFor } from '../ask-ledger.testing';
 import { git } from '../chat/git.svelte';
 import { outputs } from '../chat/outputs.svelte';
+import { Chat } from '../chat/conversation';
 import { conversationsFor, places } from '../chat/conversations';
 import { list, setMeasured } from '../chat/testing/records';
 import { installResizeObserver, resized } from '../chat/testing/viewport';
@@ -5645,12 +5647,19 @@ describe('an occupant change settles a saved place with no live Chat', () => {
     turns: [],
     cursor: null,
   });
-  const liveChat = (connection: Driveable): void => {
+  const liveChat = (connection: Driveable): (() => void) => {
+    // A real Chat, left unstarted: a started Chat would hear the frame and run
+    // the abandon itself, while these cases observe that the live-stream path
+    // leaves the abandon to the live Chat.
+    const chat = new Chat(connection, ORCHESTRATOR);
     conversationsFor(connection).live.set(key, {
       connection,
-      chat: {} as never,
+      chat,
       stop: () => undefined,
     });
+    return () => {
+      conversationsFor(connection).live.delete(key);
+    };
   };
 
   afterEach(() => {
@@ -5793,7 +5802,7 @@ describe('an occupant change settles a saved place with no live Chat', () => {
     const seat = watch(connection);
     const token = noteAsk(connection, key);
     forgetAsk(connection, key, token, { direction: 'older', before: 'c0' });
-    liveChat(connection);
+    const stopChat = liveChat(connection);
 
     try {
       connection.land(updateOf({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } }));
@@ -5803,7 +5812,7 @@ describe('an occupant change settles a saved place with no live Chat', () => {
         meta: { direction: 'older', before: 'c0' },
       });
     } finally {
-      conversationsFor(connection).live.delete(key);
+      stopChat();
       seat.stop();
     }
   });
@@ -5814,7 +5823,7 @@ describe('an occupant change settles a saved place with no live Chat', () => {
     connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'first', seq: 1 }));
     const token = noteAsk(connection, key);
     forgetAsk(connection, key, token, { direction: 'newest', before: null });
-    liveChat(connection);
+    const stopChat = liveChat(connection);
 
     try {
       connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'second', seq: 1 }));
@@ -5824,7 +5833,7 @@ describe('an occupant change settles a saved place with no live Chat', () => {
         meta: { direction: 'newest', before: null },
       });
     } finally {
-      conversationsFor(connection).live.delete(key);
+      stopChat();
       seat.stop();
     }
   });

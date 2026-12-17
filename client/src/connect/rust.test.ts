@@ -44,7 +44,8 @@ vi.mock('../perf', async (importOriginal) => {
 });
 
 import { clearAsks, noteSnapshot, noteSubscribeWritten, peekAsk } from '../perf';
-import { noteAsk, pendingAsksFor } from '../ask-ledger';
+import { noteAsk } from '../ask-ledger';
+import { pendingAsksFor } from '../ask-ledger.testing';
 import { subjectKey, type Command, type ServerMessage, type Subject } from '../protocol';
 import { onRefusal, NOT_SENT, type Refusal } from '../refusals';
 import { openJournal, takeJournal } from '../eviction-journal';
