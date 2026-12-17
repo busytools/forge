@@ -3581,10 +3581,11 @@ pub(crate) mod tests {
         assert_eq!(heard["reviewable"], true);
     }
 
-    /// The declaration rides every subscribe, and a refusal goes to the
-    /// ask its error echoes.
+    /// **The declaration rides every subscribe, and a refusal is attributed
+    /// to the ask its error echoes.** The refusal names the ask the request
+    /// carried, not one chosen by position.
     #[tokio::test]
-    async fn declares_the_flags_it_was_given_and_attributes_a_refusal_to_the_oldest() {
+    async fn declares_the_flags_it_was_given_and_attributes_a_refusal_to_the_echoed_ask() {
         let mut stub = stub().await;
         let (socket, mut rx) = connected(&stub).await;
         socket.subscribe(json!("home"), true, false);
