@@ -1477,6 +1477,42 @@ mod tests {
         );
     }
 
+    /// **A `seat_range` error omits `epoch` when the ask named none.** The
+    /// key is skipped rather than written as null, and an ask that named an
+    /// epoch carries it, so a reader tells "no epoch" from a value on the
+    /// wire's own shape.
+    #[test]
+    fn a_seat_range_error_omits_an_absent_epoch() {
+        let none_epoch = ServerMessage::Error {
+            what: "seat_range".to_string(),
+            why: "no such seat".to_string(),
+            seat: None,
+            dispatch_id: None,
+            ask: Some(1),
+            epoch: None,
+        };
+        let value = serde_json::to_value(&none_epoch).expect("the error encodes");
+        let object = value.as_object().expect("the error is a json object");
+        assert_eq!(object.get("what"), Some(&serde_json::json!("seat_range")));
+        assert_eq!(object.get("ask"), Some(&serde_json::json!(1)));
+        assert!(!object.contains_key("epoch"), "an absent epoch is omitted, not null: {value}");
+
+        let with_epoch = ServerMessage::Error {
+            what: "seat_range".to_string(),
+            why: "stale epoch".to_string(),
+            seat: None,
+            dispatch_id: None,
+            ask: Some(1),
+            epoch: Some(forge_primitives::SessionId::from("occ")),
+        };
+        let value = serde_json::to_value(&with_epoch).expect("the error encodes");
+        assert_eq!(
+            value.get("epoch"),
+            Some(&serde_json::json!("occ")),
+            "a named epoch crosses: {value}"
+        );
+    }
+
     /// **The exact frames Dock.svelte writes for a vault answer decode.** The
     /// fixture is the same file the client test asserts the dock writes, so
     /// neither side can drift into a different nesting on its own.
