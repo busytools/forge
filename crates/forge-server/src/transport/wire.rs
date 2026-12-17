@@ -1072,21 +1072,20 @@ async fn whole_files_for(
                             entry.whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                         cache.merge_bases.get(base).cloned()
                     });
-                    old_rev = Some(match cached {
-                        Some(found) => found,
-                        None => {
-                            note_whole_file_work();
-                            let found = merge_base(cwd, base).await;
-                            if let Some(entry) = entry {
-                                entry
-                                    .whole
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                    .merge_bases
-                                    .insert(base.to_owned(), found.clone());
-                            }
-                            found
+                    old_rev = Some(if let Some(found) = cached {
+                        found
+                    } else {
+                        note_whole_file_work();
+                        let found = merge_base(cwd, base).await;
+                        if let Some(entry) = entry {
+                            entry
+                                .whole
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .merge_bases
+                                .insert(base.to_owned(), found.clone());
                         }
+                        found
                     });
                 }
                 let Some(found) = old_rev.as_ref().and_then(|held| held.as_deref()) else {
@@ -1105,24 +1104,23 @@ async fn whole_files_for(
                 .filter(|held| held.ceiling == ceiling)
                 .map(|held| held.file.clone())
         });
-        let read = match cached {
-            Some(file) => file,
-            None => {
-                note_whole_file_work();
-                let file = read_file_lines(cwd, &rev, &path, ceiling)
-                    .await
-                    .ok()
-                    .map(|read| WholeFile { lines: read.lines, truncated: read.truncated });
-                if let Some(entry) = entry {
-                    entry
-                        .whole
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .reads
-                        .insert((rev, path), WholeFileRead { ceiling, file: file.clone() });
-                }
-                file
+        let read = if let Some(file) = cached {
+            file
+        } else {
+            note_whole_file_work();
+            let file = read_file_lines(cwd, &rev, &path, ceiling)
+                .await
+                .ok()
+                .map(|read| WholeFile { lines: read.lines, truncated: read.truncated });
+            if let Some(entry) = entry {
+                entry
+                    .whole
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .reads
+                    .insert((rev, path), WholeFileRead { ceiling, file: file.clone() });
             }
+            file
         };
         if let Some(file) = read {
             whole.insert(key, file);
@@ -4225,9 +4223,7 @@ impl BranchScanCache {
         }
         let tick = inner.tick.saturating_add(1);
         inner.tick = tick;
-        let Some(held) = inner.entries.get_mut(slot) else {
-            return None;
-        };
+        let held = inner.entries.get_mut(slot)?;
         held.last_used = tick;
         Some(Arc::clone(&held.entry))
     }
@@ -10304,7 +10300,7 @@ provider = "anthropic"
         let key = scan_key(Path::new("/tmp/scan-key-repo"), populated_layer(1, &[("tip", 10)], 1));
         let failed: Arc<LayerState<Vec<FileContent>>> = Arc::new(LayerState::ScanFailed);
         let _ = cache.store(&slot, key.clone(), failed);
-        assert!(cache.cached(&slot, &key).is_none(), "a failed scan is not served from the cache",);
+        assert!(cache.cached(&slot, &key).is_none(), "a failed scan is not served from the cache");
         assert!(cache.inner().entries.is_empty(), "a failed scan is not stored");
 
         let clean: Arc<LayerState<Vec<FileContent>>> = Arc::new(LayerState::Clean);
@@ -10826,7 +10822,7 @@ provider = "anthropic"
             .await
             .expect("the seat encodes after the commit");
         assert_eq!(content_scans(), 2, "a new branch commit re-scans the branch layer");
-        assert_eq!(whole_file_work(), 6, "and whole-file resolution reads the branch tip afresh",);
+        assert_eq!(whole_file_work(), 6, "and whole-file resolution reads the branch tip afresh");
         assert_eq!(
             landing(&third, "revealed-new"),
             placed,
