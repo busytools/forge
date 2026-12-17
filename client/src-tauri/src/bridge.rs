@@ -736,6 +736,15 @@ impl Bridge {
         self.lock().socket.clone()
     }
 
+    /// The socket `socket_id` names, if it is still the live connection.
+    fn socket_named(&self, socket_id: u64) -> Option<Socket> {
+        let state = self.lock();
+        if state.socket_id != socket_id {
+            return None;
+        }
+        state.socket.clone()
+    }
+
     /// Attach this connection to a seat's browser tab as a viewer, answering
     /// the profile and tab the server attached: a refused attach is the
     /// surface's sentence. **The answer is the pair the surface's Done
@@ -2495,7 +2504,7 @@ impl Bridge {
             }
         {
             let bridge = Arc::clone(self);
-            tokio::spawn(async move { bridge.reattach(attach, generation).await });
+            tokio::spawn(async move { bridge.reattach(socket_id, attach, generation).await });
         }
     }
 
@@ -2504,9 +2513,12 @@ impl Bridge {
     /// **A viewer dies with the socket it attached on.** Without this the
     /// surface stays live over the page's last frame while every gesture goes
     /// nowhere - a picture that reads as alive over an input path that is not.
-    /// A re-attach the server refuses fails the surface instead.
-    async fn reattach(self: Arc<Self>, attach: Attach, generation: u64) {
-        let Some(socket) = self.socket() else { return };
+    /// A re-attach the server refuses fails the surface instead. **The
+    /// re-attach is pinned to the socket it started on**: a connect that
+    /// replaced that socket while the attach was in flight owns the attachment
+    /// now, so the old connection's answer reaches nothing.
+    async fn reattach(self: Arc<Self>, socket_id: u64, attach: Attach, generation: u64) {
+        let Some(socket) = self.socket_named(socket_id) else { return };
         // **A hand-off's open asks by page.** The tab number it landed on can
         // name a different tab after a host replacement.
         let attached = match &attach.page {
@@ -2516,9 +2528,13 @@ impl Bridge {
         match attached {
             Ok(_) => {
                 // A lower (or a second attach) landed while this was in
-                // flight: nobody is showing the viewer this ask created, so
-                // it is given back rather than left holding the profile warm.
-                let stale = self.lock().attach_generation != generation;
+                // flight, or the socket was replaced: nobody is showing the
+                // viewer this ask created, so it is given back rather than
+                // left holding the profile warm.
+                let stale = {
+                    let state = self.lock();
+                    state.attach_generation != generation || state.socket_id != socket_id
+                };
                 if stale {
                     socket.browser_detach();
                 }
@@ -2526,7 +2542,8 @@ impl Bridge {
             Err(why) => {
                 let current = {
                     let mut state = self.lock();
-                    let current = state.attach_generation == generation;
+                    let current =
+                        state.attach_generation == generation && state.socket_id == socket_id;
                     if current {
                         state.attach = None;
                         state.attach_generation = state.attach_generation.wrapping_add(1);
@@ -2534,7 +2551,6 @@ impl Bridge {
                     current
                 };
                 if current {
-                    let socket_id = self.lock().socket_id;
                     self.message(
                         socket_id,
                         json!({ "kind": "browser_surface_failed", "reason": why }),
@@ -10335,6 +10351,63 @@ mod tests {
             bridge.lock().attach.is_none(),
             "a failed attach is not asked for again on the next reconnect"
         );
+    }
+
+    /// **A re-attach pinned to a replaced socket touches nothing on the live
+    /// connection.** A connect that swapped the socket while an attach was in
+    /// flight owns the attachment: the old connection's re-attach neither
+    /// asks the new socket nor clears or fails the fresh attachment.
+    #[tokio::test]
+    async fn a_reattach_on_a_superseded_socket_leaves_the_live_connection_alone() {
+        let first = stub().await;
+        let mut second = stub().await;
+        let (bridge, mut rx) = bridge();
+        let old = bridge.connect(first.url.clone());
+        connected(&bridge).await;
+        let live = bridge.connect(second.url.clone());
+        connected(&bridge).await;
+        assert_ne!(old, live, "precondition: the connect replaced the socket");
+        let attach = Attach { seat: seat(), tab: Some(4), page: None };
+        bridge.lock().attach = Some(attach.clone());
+        let generation = bridge.lock().attach_generation;
+        drain(&mut rx);
+
+        Arc::clone(&bridge).reattach(old, attach.clone(), generation).await;
+        let heard = heard_quiet(&mut second).await;
+        assert!(
+            heard.iter().all(|frame| frame["kind"] != json!("browser_view")),
+            "the superseded re-attach asked the live socket: {heard:?}",
+        );
+        assert!(inbound_frames(&mut rx).is_empty(), "the superseded re-attach reached the page");
+        {
+            let state = bridge.lock();
+            assert!(state.attach.is_some(), "the superseded re-attach cleared the live attach");
+            assert_eq!(state.attach_generation, generation, "and moved the generation");
+        }
+
+        // The live socket's own re-attach still fails the surface when refused.
+        let refused = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.reattach(live, attach, generation).await }
+        });
+        let asked = second.heard_until(|v| v["kind"] == "browser_view").await;
+        let id = asked["reply_to"].as_u64().expect("the asker minted a reply id");
+        second
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": id,
+                "body": { "ok": false, "why": "the browser could not be attached" },
+            }))
+            .expect("broadcast");
+        refused.await.expect("the task joins");
+        let ClientEvent::Inbound(frame) =
+            event(&mut rx, is_inbound_kind("browser_surface_failed")).await
+        else {
+            unreachable!("filtered to inbound")
+        };
+        assert_eq!(frame["reason"], json!("the browser could not be attached"));
+        assert!(bridge.lock().attach.is_none(), "the refused live attach was kept");
     }
 
     /// **A refused Open is the surface's failure, not the last tab's
