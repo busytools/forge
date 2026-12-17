@@ -1039,8 +1039,10 @@ function createSeat(
 
   /**
    * Whether an active refusal on a hidden page deferred its whole read to the
-   * return. The desktop shell's anchors and catch-up cover the seat on return,
-   * so only the web path asks; a fresh answer or reset clears it earlier.
+   * return. The return asks it on either transport: the shell's anchors and
+   * catch-up may cover the seat, but a hide the shell's heartbeat never
+   * observed gets no reconcile, so the page serves the deferred want itself.
+   * A handoff, fresh answer or reset clears it earlier.
    */
   let deferredReread = false;
 
@@ -1066,8 +1068,14 @@ function createSeat(
       retrySeat();
     }
     if (deferredReread && !cannotPaint()) {
+      // **The deferred read is the page's, on both transports.** A hidden
+      // active refusal deferred its whole read to the return; the shell's
+      // anchors and catch-up may cover the seat, but a hide too brief for
+      // the shell's heartbeat to observe gets no reconcile, so the return
+      // serves the deferred want itself. A handoff, fresh replacement or
+      // answer that landed first cleared `deferredReread` already.
       deferredReread = false;
-      if (connection.answersReplacements !== true) reread();
+      reread();
     }
     if (queued !== null) flush();
   }
@@ -2113,9 +2121,8 @@ function createSeat(
           resetRun(seat.epoch, null, false);
           if (cannotPaint()) {
             // **A hidden page has no paint to wait for and no reader to
-            // redraw.** Keep the reset and defer the read; the return's
-            // anchors and catch-up cover the desktop shell, while the web
-            // path serves its own deferred read from `wake`.
+            // redraw.** Keep the reset and defer the read to the page's
+            // return, where `wake` serves it on either transport.
             deferredReread = true;
             return;
           }

@@ -6686,11 +6686,13 @@ describe('the seat sequence', () => {
   });
 
   /**
-   * **The desktop shell's return covers the refused seat.** Its anchors and
-   * catch-up already answer the seat, so a deferred refusal read is not sent
-   * as an extra page read on return.
+   * **A hidden refusal still issues its deferred read on the desktop shell's
+   * return.** The shell's anchors and catch-up may cover the seat, but the
+   * page cannot rely on the shell reconciling when it missed the hide; the
+   * return serves the deferred want once, and a handoff or fresh answer that
+   * landed first clears it.
    */
-  it('a hidden active refusal on the desktop shell sends no extra read on return', () => {
+  it('a hidden active refusal on the desktop shell issues one deferred read on return', () => {
     const connection = drivable(false, false, true);
     const page = watch(connection);
     page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 1 }));
@@ -6703,7 +6705,39 @@ describe('the seat sequence', () => {
     document.dispatchEvent(new Event('visibilitychange'));
     expect(
       connection.refreshes,
-      'the desktop return sent an extra page read over its anchors and catch-up',
+      'the desktop return did not issue the deferred refusal read',
+    ).toHaveLength(before + 1);
+    expect(connection.refreshes.at(-1)).toEqual({ review: false, ask: 'reread' });
+    page.stop();
+  });
+
+  /**
+   * **A handoff that lands before the return clears the deferred refusal
+   * read.** The shell folded the seat and handed its record over while the
+   * page was hidden, so the return asks nothing extra.
+   */
+  it('a handoff before the return clears the deferred refusal read', () => {
+    const connection = drivable(false, false, true);
+    const page = watch(connection);
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 1 }));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    const before = connection.refreshes.length;
+    hidePage();
+    page.land(rangeRefusal());
+    expect(connection.refreshes, 'a hidden page reread on an active refusal').toHaveLength(before);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'handoff' } },
+        { epoch: 'occ', seq: 6 },
+        { provenance: { kind: 'handoff' } },
+      ),
+    );
+    delete (document as { hidden?: boolean }).hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(
+      connection.refreshes,
+      'the handoff did not clear the deferred refusal read',
     ).toHaveLength(before);
     page.stop();
   });
