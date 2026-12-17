@@ -1614,6 +1614,7 @@ describe('the conversation the chat draws', () => {
     ).toEqual(['t1', 'h1', 'h2', 'n1', 'm1']);
     expect(get(chat.value).cursor, 'the first late older answer took its handle').toBe('c1');
     expect(get(chat.value).prepends, 'the first late older answer counted a prepend').toBe(1);
+    expect(get(chat.value).settledAsks, 'the first late answer settled one ask').toBe(1);
 
     // The second superseded answer's cursor no longer names the place above
     // held; it folds into position by stamp instead of prepending above t1.
@@ -1624,6 +1625,7 @@ describe('the conversation the chat draws', () => {
     ).toEqual(['t1', 't2', 'h1', 'h2', 'n1', 'm1']);
     expect(get(chat.value).cursor, 'an off-cursor crossing kept the held cursor').toBe('c1');
     expect(get(chat.value).prepends, 'an off-cursor crossing counted no prepend').toBe(1);
+    expect(get(chat.value).settledAsks, 'the mismatched crossing still settled its ask').toBe(2);
     stop();
   });
 
@@ -1664,6 +1666,7 @@ describe('the conversation the chat draws', () => {
     ).toEqual(['t-old', 'n1', 'n2', 'n3']);
     expect(get(chat.value).cursor, 'an older newest crossing kept the held cursor').toBe('c20');
     expect(get(chat.value).prepends, 'an older newest crossing counted no prepend').toBe(0);
+    expect(get(chat.value).settledAsks, 'the newest crossing settled its ask').toBe(1);
     stop();
   });
 
@@ -5408,6 +5411,49 @@ describe('the conversation the chat draws', () => {
     expect(get(chat.value).askedFor, 'the newer ask kept its askedBefore').toBe('c2');
     expect(chat.readOwed(), 'the newer answer cleared the ask slot').toBe(false);
     expect(pendingAsksFor(server.connection, key), 'no ask is left pending').toBe(0);
+    stop();
+  });
+
+  it('settles the column ask count on a normal answer, a refusal, and a forgotten ask', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([turn('t2', 'two'), turn('t3', 'three')], 'c2'));
+    expect(get(chat.value).settledAsks, 'the seed landing answered no ask').toBe(0);
+    expect(chat.older(), 'precondition: an older ask goes out').toBe(true);
+    server.send(page([turn('t1', 'one')], 'c1'));
+    expect(get(chat.value).settledAsks, 'the normal older answer settled once').toBe(1);
+
+    expect(chat.older(), 'precondition: another older ask goes out').toBe(true);
+    server.refuse('more', 'the read failed', ORCHESTRATOR);
+    expect(get(chat.value).settledAsks, 'the refusal settled the ask once').toBe(2);
+
+    expect(chat.older(), 'precondition: a third older ask goes out').toBe(true);
+    chat.leaving();
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } });
+    expect(get(chat.value).settledAsks, 'the swap settled the ask it forgot').toBe(3);
+
+    server.send(record([turn('n1', 'new'), turn('n2', 'new two')], 'n2'));
+    expect(chat.refresh(), 'precondition: a newest ask goes out').toBe(true);
+    server.reach('closed');
+    expect(get(chat.value).settledAsks, 'the dropped socket settled the ask it forgot').toBe(4);
+    stop();
+  });
+
+  it('does not settle a predecessor tombstone into this conversation count', () => {
+    const server = fakeConnection();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const token = noteAsk(server.connection, key);
+    forgetAsk(server.connection, key, token, { direction: 'older', before: 'c0' });
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    server.send(page([turn('t-old', 'predecessor answer')], 'c0'));
+
+    expect(words(chat), 'the predecessor answer still folds in its recorded direction').toContain(
+      'predecessor answer',
+    );
+    expect(get(chat.value).settledAsks, 'but it settles no ask this conversation sent').toBe(0);
     stop();
   });
 

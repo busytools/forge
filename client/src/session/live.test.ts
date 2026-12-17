@@ -31,7 +31,7 @@ import { get, writable, type Writable } from 'svelte/store';
 import { forgetAsk, liveAsksFor, noteAsk, pendingAsksFor, retireFor } from '../ask-ledger';
 import { git } from '../chat/git.svelte';
 import { outputs } from '../chat/outputs.svelte';
-import { places } from '../chat/conversations';
+import { conversationsFor, places } from '../chat/conversations';
 import { list, setMeasured } from '../chat/testing/records';
 import { installResizeObserver, resized } from '../chat/testing/viewport';
 import { homeWire } from '../dev/fixture.data';
@@ -5642,6 +5642,19 @@ describe('the review read', () => {
 describe('an occupant change settles a saved place with no live Chat', () => {
   const key = subjectKey({ session: ORCHESTRATOR });
   const anchor = { key: 'turn-1', into: 4 };
+  const pageOf = (): ServerMessage => ({
+    kind: 'page',
+    conversation: ORCHESTRATOR,
+    turns: [],
+    cursor: null,
+  });
+  const liveChat = (connection: Driveable): void => {
+    conversationsFor(connection).live.set(key, {
+      connection,
+      chat: {} as never,
+      stop: () => undefined,
+    });
+  };
 
   afterEach(() => {
     places.forget(key);
@@ -5710,6 +5723,115 @@ describe('an occupant change settles a saved place with no live Chat', () => {
 
     expect(places.of(key), 'a snapshot with no id cannot settle the place').toBeDefined();
     seat.stop();
+  });
+
+  it('abandons an evicted seat asks when session_replaced announces a new occupant', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    const superseded = noteAsk(connection, key);
+    forgetAsk(connection, key, superseded, { direction: 'older', before: 'c0' });
+    const live = noteAsk(connection, key);
+
+    connection.land(updateOf({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } }));
+
+    expect(conversationsFor(connection).live.has(key), 'precondition: no live Chat').toBe(false);
+    expect(liveAsksFor(connection, key), 'no old ask stays live').toBe(0);
+    expect(retireFor(connection, pageOf()), 'the superseded tombstone is forgotten').toEqual({
+      token: superseded,
+      state: 'forgotten',
+      meta: null,
+    });
+    expect(retireFor(connection, pageOf()), 'the live ask is forgotten too').toEqual({
+      token: live,
+      state: 'forgotten',
+      meta: null,
+    });
+    seat.stop();
+  });
+
+  it('abandons an evicted seat asks when a snapshot moves the epoch', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'first', seq: 1 }));
+    const superseded = noteAsk(connection, key);
+    forgetAsk(connection, key, superseded, { direction: 'older', before: 'c0' });
+    const live = noteAsk(connection, key);
+
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'second', seq: 1 }));
+
+    expect(liveAsksFor(connection, key), 'no old ask stays live').toBe(0);
+    expect(retireFor(connection, pageOf()), 'the superseded tombstone is forgotten').toEqual({
+      token: superseded,
+      state: 'forgotten',
+      meta: null,
+    });
+    expect(retireFor(connection, pageOf()), 'the live ask is forgotten too').toEqual({
+      token: live,
+      state: 'forgotten',
+      meta: null,
+    });
+    seat.stop();
+  });
+
+  it('keeps an evicted seat asks when the first snapshot names the epoch', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: null, seq: 1 }));
+    const superseded = noteAsk(connection, key);
+    forgetAsk(connection, key, superseded, { direction: 'older', before: 'c0' });
+
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'first', seq: 1 }));
+
+    expect(
+      retireFor(connection, pageOf()),
+      'the first identification is no occupant change',
+    ).toEqual({
+      token: superseded,
+      state: 'superseded',
+      meta: { direction: 'older', before: 'c0' },
+    });
+    seat.stop();
+  });
+
+  it('leaves the abandon to a live Chat on session_replaced', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    const token = noteAsk(connection, key);
+    forgetAsk(connection, key, token, { direction: 'older', before: 'c0' });
+    liveChat(connection);
+
+    try {
+      connection.land(updateOf({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } }));
+      expect(retireFor(connection, pageOf()), 'the live Chat owns the abandon').toEqual({
+        token,
+        state: 'superseded',
+        meta: { direction: 'older', before: 'c0' },
+      });
+    } finally {
+      conversationsFor(connection).live.delete(key);
+      seat.stop();
+    }
+  });
+
+  it('leaves the abandon to a live Chat when a snapshot moves the epoch', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'first', seq: 1 }));
+    const token = noteAsk(connection, key);
+    forgetAsk(connection, key, token, { direction: 'newest', before: null });
+    liveChat(connection);
+
+    try {
+      connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'second', seq: 1 }));
+      expect(retireFor(connection, pageOf()), 'the live Chat owns the abandon').toEqual({
+        token,
+        state: 'superseded',
+        meta: { direction: 'newest', before: null },
+      });
+    } finally {
+      conversationsFor(connection).live.delete(key);
+      seat.stop();
+    }
   });
 });
 

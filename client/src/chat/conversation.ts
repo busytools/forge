@@ -366,24 +366,36 @@ export interface Conversation {
    * one the column is holding.
    *
    * A count rather than a flag because one landing has to be told from the
-   * next, and a flag that goes back to `false` reads the same twice. It is what
-   * settles one of the column's asks - **not** what the list is told: the
-   * compensation is written for rows arriving ABOVE the reader, and applying
-   * it to a turn appended below them moves them by that row's height, which is
-   * the one thing this page must not do. The list reads the change itself (see
+   * next, and a flag that goes back to `false` reads the same twice. It is the
+   * list's head-movement signal, **not** what settles the column's asks: a
+   * crossing landing can settle an ask while leaving the head where it was
+   * (`settledAsks`). Nor is it what the list is told: the compensation is
+   * written for rows arriving ABOVE the reader, and applying it to a turn
+   * appended below them moves them by that row's height, which is the one
+   * thing this page must not do. The list reads the change itself (see
    * `HEAD_MOVED`).
    */
   prepends: number;
+  /**
+   * How many `more` ask results this conversation settled - a page answer, a
+   * superseded crossing answer, a refusal, or a forgotten ask.
+   *
+   * **The column keeps a count of the asks it is holding, and this is what
+   * drains it one at a time.** A page answer drains one even when its landing
+   * folds into position and leaves `prepends` untouched, which is the case a
+   * count tied to the head movement missed for the life of the seat.
+   */
+  settledAsks: number;
   /**
    * How many asks this conversation was told to forget - a dropped socket or a
    * refusal - and no page will ever answer.
    *
    * **The column keeps a count of the asks it is holding, and this is what
-   * drains it.** A page landing drains one; a forgotten ask drains nothing,
-   * because the page that would have is never coming - so without this the
-   * column's own count outlives the ask, and everything gated on it (the
-   * prepend compensation, and the anchor's restore standing out of its way)
-   * stays on for the life of the seat.
+   * clears the rest of it.** A forgotten ask settles the debt whole, because
+   * everyone waiting on it has no page coming - so without this the column's
+   * own count outlives the ask, and everything gated on it (the prepend
+   * compensation, and the anchor's restore standing out of its way) stays on
+   * for the life of the seat.
    */
   dropped: number;
 }
@@ -402,6 +414,7 @@ export const NOTHING: Conversation = {
   sessionId: null,
   send_armed: false,
   prepends: 0,
+  settledAsks: 0,
   dropped: 0,
 };
 
@@ -1757,6 +1770,12 @@ export class Chat {
    * taken as that ask's answer, so the slot cannot stay stuck.
    */
   private inFlightToken: number | null = null;
+  /**
+   * The ledger tokens of `more` asks this conversation sent and has not yet
+   * settled. A superseded ask keeps its token until its crossing answer or
+   * refusal retires it; a forgotten ask's debt is cleared whole.
+   */
+  private readonly owed = new Set<number>();
 
   /**
    * Whether the seat's page was last announced as on screen.
@@ -1867,9 +1886,17 @@ export class Chat {
   private ridden = new Set<unknown>();
   /** Record that an ask which was in flight is now answered by nothing. */
   private forgot(): void {
+    // Every pending ask this conversation sent is settled by the forget, so no
+    // late answer of its own may drain a later ask's debt.
+    this.owed.clear();
     // The cursor it went out for is answered by nothing, so the fill may ask
     // it again: the reconnect's own newest page can spell it unchanged.
-    this.fold((held) => ({ ...held, dropped: held.dropped + 1, askedFor: null }));
+    this.fold((held) => ({
+      ...held,
+      dropped: held.dropped + 1,
+      settledAsks: held.settledAsks + 1,
+      askedFor: null,
+    }));
   }
   /** What `start` has to undo, and `null` while the chat is stopped. */
   private running: (() => void) | null = null;
@@ -2559,7 +2586,7 @@ export class Chat {
         // reads this rather than trusting every snapshot's listing.
         this.missed = true;
         this.evictedReturn = false;
-        const held = this.inFlight !== null;
+        const held = this.inFlight !== null || this.owed.size > 0;
         // **The walk's ask died with the socket.** Its step line would
         // otherwise have no closing line: the walk is closed here, before the
         // ask it was waiting on is forgotten.
@@ -3094,6 +3121,12 @@ export class Chat {
     return this.held;
   }
 
+  /** Claim the outcome of one ask this conversation sent, if `token` is one. */
+  private claimAsk(token: number | null): boolean {
+    if (token === null) return false;
+    return this.owed.delete(token);
+  }
+
   private ask(before: string | null, turns: number = MORE_TURNS): boolean {
     if (this.inFlight !== null) return false;
     // Any new ask retires the previous older landing's outcome, newest asks
@@ -3109,6 +3142,7 @@ export class Chat {
     const page = Math.max(1, Math.min(MORE_TURNS, Math.round(turns)));
     if (this.connection.more(this.slot, before, page)) {
       this.inFlightToken = noteAsk(this.connection, this.key);
+      this.owed.add(this.inFlightToken);
       this.lastOlderAsk = before;
       // A committed newest-page ask is the evicted return's newest-page read.
       if (before === null) this.evictedReturn = false;
@@ -3175,24 +3209,48 @@ export class Chat {
           // while an ask is in flight is an untracked answer, and is treated
           // as that ask's answer so the slot cannot stay stuck.
           const asked = this.inFlight !== null;
-          this.takePage(message.turns, message.cursor, this.inFlight ?? 'newest', asked, 'page');
+          if (asked) this.claimAsk(this.inFlightToken);
+          this.takePage(
+            message.turns,
+            message.cursor,
+            this.inFlight ?? 'newest',
+            asked,
+            'page',
+            true,
+            false,
+            null,
+            asked,
+          );
           return;
         }
         if (retired.state === 'live') {
+          const settles = this.claimAsk(retired.token);
           // A live token other than this conversation's in-flight ask is an
           // answer to another ask for the seat - a predecessor's, a stopped
           // one's - and is dropped rather than allowed to clear or steer this
           // conversation's read.
           if (retired.token !== this.inFlightToken) return;
           const asked = this.inFlight !== null;
-          this.takePage(message.turns, message.cursor, this.inFlight ?? 'newest', asked, 'page');
+          this.takePage(
+            message.turns,
+            message.cursor,
+            this.inFlight ?? 'newest',
+            asked,
+            'page',
+            true,
+            false,
+            null,
+            settles || asked,
+          );
           return;
         }
         if (retired.state === 'superseded') {
           // A superseded tombstone's late answer folds as an unasked crossing
           // landing by its recorded direction and cursor; no metadata drops it
-          // (`ask-ledger.ts`).
+          // (`ask-ledger.ts`). It settles the column's count only when the
+          // tombstone is one this conversation sent, not a predecessor's.
           const meta = retired.meta;
+          const settles = this.claimAsk(retired.token);
           if (meta === null) return;
           this.takePage(
             message.turns,
@@ -3203,10 +3261,12 @@ export class Chat {
             true,
             true,
             meta.before,
+            settles,
           );
           return;
         }
         // A forgotten ask's answer is dropped.
+        this.claimAsk(retired.token);
         return;
       }
       case 'settled_turns': {
@@ -3306,6 +3366,11 @@ export class Chat {
           retired !== null &&
           (retired.state !== 'live' || retired.token !== this.inFlightToken)
         ) {
+          // A crossing refusal for one of this conversation's own superseded
+          // asks still settles it, though it steers no current ask.
+          if (this.claimAsk(retired.token)) {
+            this.fold((held) => ({ ...held, settledAsks: held.settledAsks + 1 }));
+          }
           return;
         }
         // **A refused ask leaves the walk with nothing to wait for.** Closing
@@ -3318,6 +3383,10 @@ export class Chat {
         this.inFlight = null;
         this.inFlightToken = null;
         forgetAsks(this.connection, this.key);
+        // A refusal settles every ask this conversation was holding; the
+        // column clears the whole debt, and late answers cannot drain a new
+        // ask's count.
+        this.owed.clear();
         // A refusal is a settled ask like any other, and what a return wanted
         // is what the retry below asks for - the want goes with it rather
         // than riding a second ask at the same refused core.
@@ -3328,6 +3397,7 @@ export class Chat {
           refused: message.why,
           loaded: true,
           dropped: held.dropped + 1,
+          settledAsks: held.settledAsks + 1,
           askedFor: null,
         }));
         // **The refusal is a load too.** A refusal sets `loaded` without a
@@ -3621,6 +3691,11 @@ export class Chat {
    * takes the cursor and prepend count only when `crossingBefore` names the
    * place just above the held window; a page whose cursor or stamps disagree
    * with what is held is folded into position instead.
+   *
+   * `settles` marks a landing that settles a `more` ask this conversation sent
+   * - a live answer or its own superseded tombstone's crossing - so the
+   * settlement count advances once even when the landing leaves `prepends`
+   * where it was.
    */
   private takePage(
     rows: unknown,
@@ -3631,6 +3706,7 @@ export class Chat {
     named = true,
     crossing = false,
     crossingBefore: string | null = null,
+    settles = false,
   ): boolean {
     if (answer === 'settled') return this.settlePage(rows);
     if (!crossing) {
@@ -4442,6 +4518,7 @@ export class Chat {
             ? held.prepends
             : held.prepends + (direction === 'older' ? 1 : 0)
           : held.prepends + (direction === 'older' || paysCut ? 1 : 0),
+        settledAsks: held.settledAsks + (settles ? 1 : 0),
       });
     });
     this.pruneClientRows(this.held.turns);
@@ -5008,7 +5085,7 @@ export class Chat {
     // apart. (The column's entry and its restore compare the ids too, for a
     // place taken before the record named one.)
     places.settle(this.key, typeof next === 'string' && next !== '' ? next : null);
-    const held = this.inFlight !== null;
+    const held = this.inFlight !== null || this.owed.size > 0;
     this.inFlight = null;
     this.inFlightToken = null;
     // The old occupant's outstanding asks are abandoned, tombstones included,
@@ -5065,8 +5142,12 @@ export class Chat {
     this.pageCut = null;
     this.seedFloor = null;
     // **A swap opens a new chat.** The successor's transcript is its own, so
-    // nothing the previous occupant drew is carried across.
-    this.held = NOTHING;
+    // nothing the previous occupant drew is carried across. The running
+    // settlement and forgotten-ask counts stay monotonic, so a column watching
+    // them sees the swap's settlement instead of a reset that reads as none.
+    const settledAsks = this.held.settledAsks;
+    const dropped = this.held.dropped;
+    this.held = { ...NOTHING, settledAsks, dropped };
     // The lookup indexed the turns that just left; drop it with them so its
     // maps and turns are not held until the next delta rebuilds it.
     this.settleLookup = null;

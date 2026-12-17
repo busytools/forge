@@ -3191,6 +3191,62 @@ describe('whether the column follows the newest end', () => {
   });
 
   /**
+   * **A crossing landing settles its ask without moving the list head.** A
+   * catch-up snapshot supersedes the older ask and moves the held cursor; the
+   * late answer then folds into position instead of prepending, so `prepends`
+   * stays put while the settlement count still drains the column's ask and
+   * lets the restore run again.
+   */
+  it('drains a superseded ask whose late answer folds in place', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
+    server.page([spoken('t1'), spoken('t2'), spoken('t3')], ORCHESTRATOR, 'c1');
+    await settle();
+
+    layOut(40);
+    readerAt(50);
+    await settle();
+    expect(document.querySelector('.older-loading'), 'the older ask is out').not.toBeNull();
+    clear();
+
+    // The catch-up supersedes the ask and moves the held cursor past the one
+    // the ask carried.
+    server.catchUp([spoken('n1')], 'c2');
+    await settle();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const chat = conversationsFor(server.connection).live.get(key)?.chat;
+    expect(chat, 'precondition: the seat has a live Chat').toBeDefined();
+    if (chat === undefined) throw new Error('the seat opened no Chat');
+    const held = get(chat.value);
+    expect(held.cursor, 'the catch-up moved the held cursor').toBe('c2');
+    const prepends = held.prepends;
+    expect(
+      document.querySelector('.older-loading'),
+      'the superseded ask still waits on its answer',
+    ).not.toBeNull();
+
+    // The late answer's cursor disagrees with the held cursor: it folds into
+    // position by key instead of prepending, leaving `prepends` untouched.
+    server.page([spoken('z0')], ORCHESTRATOR, 'c0');
+    await settle();
+    expect(get(chat.value).prepends, 'the mismatched crossing moved no head').toBe(prepends);
+    expect(document.querySelector('.older-loading'), 'the late answer settled the ask').toBeNull();
+
+    // The compensation is gone: the parked reader's row holds them again.
+    layOut(40, 280);
+    resized();
+    await settle();
+    expect(element.offset, 'the restored row carried them down').toBe(290);
+  });
+
+  /**
    * **An occupant swap forgets an ask too, and has to say so.** The swap resets
    * the conversation (a page for it can name no occupant), and that reset
    * zeroes the count the column drains against - so without the swap reporting

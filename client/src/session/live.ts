@@ -30,7 +30,7 @@
 
 import { writable, type Readable, type Writable } from 'svelte/store';
 
-import { places, releaseConversation } from '../chat/conversations';
+import { conversationsFor, places, releaseConversation } from '../chat/conversations';
 import { abandonAsks } from '../ask-ledger';
 import { changeLine } from '../chat/change';
 import { outputs } from '../chat/outputs.svelte';
@@ -1336,6 +1336,10 @@ function createSeat(
             ? payload['session_id']
             : null,
         );
+        // An evicted seat has no Chat to run `replaced`'s `abandonAsks`: its
+        // old occupant's tombstones settle here. A live Chat owns the call so
+        // it runs before the successor's ask goes out.
+        if (!conversationsFor(connection).live.has(key)) abandonAsks(connection, key);
       }
       if (occupant !== null && occupant !== seat.epoch) {
         seat.epoch = occupant;
@@ -1557,8 +1561,10 @@ function createSeat(
           // later real replacement to settle.
           if (previous !== null && next !== null && next !== previous) {
             // An epoch move is an occupant change for an evicted seat too - no
-            // Chat is drawing it to run `Places.settle` itself.
+            // Chat is drawing it to run `Places.settle` itself, and no Chat
+            // owns the old occupant's asks.
             places.settle(key, next);
+            if (!conversationsFor(connection).live.has(key)) abandonAsks(connection, key);
           }
           seat.epoch = reach.epoch;
           seat.lastSeq = reach.seq === null ? 0 : reach.seq - 1;

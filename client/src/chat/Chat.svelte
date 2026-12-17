@@ -761,6 +761,8 @@
   let accounted = 0;
   /** The dropped-ask count this component has already drained against. */
   let drained = 0;
+  /** The ask-settlement count this component has already drained against. */
+  let settledCount = 0;
   /**
    * The sizes the layout was last left in, which tell a reader moving from a
    * layout moving.
@@ -1824,6 +1826,7 @@
     // read, which is the whole point of holding it.
     const keptValue = untrack(() => kept.get(which)) ?? NOTHING;
     held = keptValue;
+    if (switched) settledCount = untrack(() => keptValue.settledAsks);
     // **What the conversation already draws has already arrived.** A return
     // into a seat whose newest turn was built by frames would otherwise enter
     // every row of it at once, and the list renders its first items after the
@@ -2360,14 +2363,13 @@
   // the follow below like any other. A reader who scrolls away from the end
   // turns the follow off and the column stays where they left it.
 
-  // A page landing settles one ask, and the last one leaves the compensation on
-  // for one more tick: the landing's own layout pass is the one the column's
-  // restore must stand out of the way of.
+  // A page landing moves the list head, and the last one leaves the
+  // compensation on for one more tick: the landing's own layout pass is the
+  // one the column's restore must stand out of the way of.
   $effect(() => {
     const now = held.prepends;
     if (now === accounted) return;
     accounted = now;
-    outstanding = Math.max(0, outstanding - 1);
     settling = true;
 
     // Held in a variable rather than returned as this effect's cleanup: the
@@ -2381,15 +2383,28 @@
     }, 0);
   });
 
-  // **A forgotten ask drains the same count**, and no page is coming to do it:
-  // a dropped socket takes the page in flight with it and a refusal answers
-  // with none. Without this the count outlives the ask it was armed for.
+  // **A settled ask drains one from the column's count**, whatever the
+  // landing did to the list head: a crossing landing folds into position and
+  // leaves `prepends` where it was, and still settles the ask it answers.
+  $effect(() => {
+    const now = held.settledAsks;
+    if (now === settledCount) return;
+    const delta = now - settledCount;
+    settledCount = now;
+    if (delta > 0) outstanding = Math.max(0, outstanding - delta);
+  });
+
+  // **A forgotten ask drains the rest**, and no page is coming for it: a
+  // dropped socket takes the page in flight with it, a refusal answers with
+  // none, and a swap settles the debt whole. Without this the count outlives
+  // the ask it was armed for.
   $effect(() => {
     const now = held.dropped;
     if (now === drained) return;
     drained = now;
     outstanding = 0;
     accounted = held.prepends;
+    settledCount = held.settledAsks;
     settling = false;
     if (timer !== null) {
       clearTimeout(timer);
