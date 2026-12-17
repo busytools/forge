@@ -4729,6 +4729,55 @@ describe('the read, and the answer a frame has outrun', () => {
   });
 
   /**
+   * **An outrun answer is adopted when no record has landed yet.** A numbered
+   * seal before the open's answer resets the run to the new occupant; the
+   * open answer is pre-reset and buys the replacement read, which frames 1-2
+   * outrun while the seat still holds no record. There is no record for those
+   * frames to have carried forward, so the answer is adopted and the next
+   * frame draws on it rather than the seat staying blank.
+   */
+  it('adopts an outrun answer when no record has landed yet', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    // A numbered connected arrives before the open's answer.
+    page.land(frameOf(occupant('B'), 2));
+    // The open's answer is pre-reset; the replacement read for B goes out.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'pre' } },
+        { epoch: 'old', seq: 1 },
+      ),
+    );
+    expect(connection.refreshes, 'precondition: the replacement read went out').toHaveLength(1);
+    // Frames 1 and 2 arrive before any record exists.
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('two', 'u2') } }, 2));
+    expect(page.read().wire, 'precondition: no record had landed').toBeNull();
+
+    // The replacement answer is outrun by those frames.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'B' } },
+        { epoch: 'B', seq: 1 },
+      ),
+    );
+    paint();
+    expect(
+      page.read().wire?.header.session_id,
+      'the outrun answer was dropped and no record landed',
+    ).toBe('B');
+    expect(page.read().wire?.work.branch).toBe('B');
+
+    // A subsequent frame draws on the adopted occupant record.
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    paint();
+    expect(spoken(page), 'the frame after adoption drew nothing').toContain('three');
+    page.stop();
+  });
+
+  /**
    * **A read wanted while an outrun answer was in flight is still served.**
    * The drop spends the ask, but a want latched behind it would be unserved
    * with no ask outstanding - the two-sources answer a review page's own read

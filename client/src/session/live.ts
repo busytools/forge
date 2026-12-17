@@ -2124,14 +2124,22 @@ function createSeat(
         if (reach.seq !== null && reach.seq - 1 < seat.lastSeq) {
           const moved = seat.seen !== mark.seen;
           if (moved) {
+            // **With no record yet, there is nothing the frames carried
+            // forward.** The answer is the first record the seat can draw, so
+            // it is adopted rather than judged an outrun of a record that
+            // does not exist.
+            if (seat.wire === null) {
+              answeredRead();
+              return;
+            }
             // **An answer the frames have outrun is not taken.** The record
             // the frames carried forward IS the record for everything a frame
             // carries; its four read-only slices have no frame and are taken
             // anyway (#2563). A swap's answer for another occupant is taken
             // through `takeOutrun` (#2276).
-            if (seat.wire !== null && seat.wire.header.session_id === reach.epoch) {
+            if (seat.wire.header.session_id === reach.epoch) {
               absorbReadOnly();
-            } else if (seat.wire !== null) {
+            } else {
               takeOutrun(reach.seq);
             }
             serveWanted();
