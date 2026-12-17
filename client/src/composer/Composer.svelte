@@ -455,6 +455,26 @@
     const rest = restingHeight(liveHeight, lineRest);
     if (rest > 0) composerRest.set(restKey, rest);
   });
+  /**
+   * The composer root's live box height, published per seat so the queue pile
+   * clears every transient lane the composer draws, not only the resting
+   * surface. The `.composer` wrapper's 2px foot padding is part of that box.
+   */
+  const FOOT_PAD_PX = 2;
+  let compBox = $state<HTMLElement | null>(null);
+  $effect(() => {
+    const el = compBox;
+    if (el === null) return;
+    const read = (): void => {
+      const height = el.clientHeight;
+      if (height > 0) composerRest.setLive(restKey, height + FOOT_PAD_PX);
+    };
+    read();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(read);
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
 
   /** Whether the dock has its own box open, which is what makes it a destination. */
   let dockOpen = $state(false);
@@ -2374,7 +2394,7 @@
   }
 </script>
 
-<div class="comp">
+<div class="comp" bind:this={compBox}>
   {#if takeoverUp}
     <TakeoverBar
       title={takeoverTitle}

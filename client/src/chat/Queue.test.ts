@@ -293,9 +293,10 @@ describe('the queue pile', () => {
     const css = `${SHEET}\n${QUEUE_STYLE}`;
     const rule = /\.pile\s*\{[^}]*\}/.exec(css)?.[0] ?? '';
     expect(rule, 'the pile rule is in one of the sheets').toContain('position: absolute');
-    expect(rule, 'it hangs above the resting composer reserve').toContain(
-      'bottom: calc(var(--composer-rest, 0px) + 8px)',
+    expect(rule, 'it hangs above the composer live box, resting height as fallback').toContain(
+      'bottom: calc(var(--composer-live, var(--composer-rest, 0px)) + 8px)',
     );
+    expect(rule, 'it leaves the scrollbar gutter clear on the right').toContain('right: 8px');
     expect(rule, 'it sits over the conversation column').toContain('z-index: 2');
     expect(rule, 'no seam above the pile').toContain('margin-top: 0');
     expect(rule, 'no margin below it either').toContain('margin-bottom: 0');

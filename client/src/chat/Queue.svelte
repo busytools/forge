@@ -463,20 +463,22 @@
 
 <style>
   /* The pile overlays the conversation's foot: its face plus one step per
-     row above it hangs absolutely over the column, above the resting composer
-     surface, so its appearing or leaving never resizes the list. */
+     row above it hangs absolutely over the column, above the composer's whole
+     live box, so its appearing or leaving never resizes the list. */
   .qlist {
     outline: none;
   }
-  /* **The pile hangs above the resting composer surface.** It is out of flow
-     and anchored to the column foot, lifted by the composer's resting reserve
-     plus the 8px gap above the box; no flow margin is spent above or below.
-     The conv-body is its containing block. */
+  /* **The pile hangs above the composer's live box.** It is out of flow and
+     anchored to the column foot, lifted by the composer's live height (every
+     transient lane included, resting height as fallback) plus the 8px gap
+     above the box; no flow margin is spent above or below. Its right edge
+     stops at the scrollbar gutter so the column's scrollbar stays clear. The
+     conv-body is its containing block. */
   .pile {
     position: absolute;
     left: 0;
-    right: 0;
-    bottom: calc(var(--composer-rest, 0px) + 8px);
+    right: 8px;
+    bottom: calc(var(--composer-live, var(--composer-rest, 0px)) + 8px);
     z-index: 2;
     margin-top: 0;
     margin-bottom: 0;

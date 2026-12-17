@@ -43,6 +43,30 @@ describe('the resting composer height store', () => {
   });
 });
 
+describe('the live composer height store', () => {
+  it('keeps a live height per seat', () => {
+    composerRest.setLive('live-a', 120);
+    composerRest.setLive('live-b', 140);
+    expect(composerRest.liveOf('live-a'), 'the seat keeps its own live box height').toBe(120);
+    expect(composerRest.liveOf('live-b'), 'a neighbour does not overwrite it').toBe(140);
+  });
+
+  it('falls back to the resting height for a seat with no live measurement', () => {
+    composerRest.set('live-rest', 80);
+    expect(composerRest.liveOf('live-rest'), 'unset live reads the resting reserve').toBe(80);
+    composerRest.setLive('live-rest', 130);
+    expect(composerRest.liveOf('live-rest'), 'a live measurement wins once published').toBe(130);
+    expect(composerRest.of('live-rest'), 'and the resting reserve stays unchanged').toBe(80);
+  });
+
+  it('ignores a non-positive live height', () => {
+    composerRest.setLive('live-c', 150);
+    composerRest.setLive('live-c', 0);
+    composerRest.setLive('live-c', -4);
+    expect(composerRest.liveOf('live-c'), 'only a positive live height is a box').toBe(150);
+  });
+});
+
 describe('the resting composer height', () => {
   it('is 0 until both resting rows have measured', () => {
     expect(restingHeight(0, 0), 'neither row measured').toBe(0);
@@ -152,5 +176,30 @@ describe('the composer measurement', () => {
     expect(composerRest.of(key), 'the field row is read again once it mounts').toBe(
       34 + 50 + REST_CHROME,
     );
+  });
+
+  it('publishes the composer live box height, transient lanes included', () => {
+    const slot: SessionSlot = { org: 'Busytools', project: 'forge', label: 'live-box' };
+    const key = subjectKey({ session: slot });
+    app = mount(Harness, {
+      target: document.body,
+      props: { wire: wire(), initial: { slot }, dictation: false },
+    }) as Record<string, unknown>;
+    flushSync();
+
+    const comp = document.querySelector('.comp');
+    if (comp === null) throw new Error('the composer drew no root box');
+    let box = 132;
+    heightOf(comp, () => box);
+    fire(comp);
+    flushSync();
+    expect(composerRest.liveOf(key), 'the live box includes the wrapper foot padding').toBe(
+      132 + 2,
+    );
+
+    box = 210;
+    fire(comp);
+    flushSync();
+    expect(composerRest.liveOf(key), 'a taller transient lane moves the live height').toBe(210 + 2);
   });
 });

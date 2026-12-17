@@ -673,6 +673,7 @@
   class:rail-open={overlaid && !columned}
   class:rail-peek={peekOnly}
   style:--composer-rest={`${composerRest.of(subjectKey({ session: slot }))}px`}
+  style:--composer-live={`${composerRest.liveOf(subjectKey({ session: slot }))}px`}
 >
   <!-- The scrim a summoned rail closes on. It is a click-catcher rather than
        a control: Escape is its keyboard door and the rail's own close chip

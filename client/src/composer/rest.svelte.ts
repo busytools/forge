@@ -1,9 +1,12 @@
 import { SvelteMap } from 'svelte/reactivity';
 
-/** The resting composer height per seat: live row + field line + surface
- * border and foot padding, which the conversation scroller reserves. */
+/** The composer heights per seat: the resting height the conversation scroller
+ * reserves, and the live box height above the column foot (the whole composer
+ * including transient lanes such as a notice, dock ask, take card or paste
+ * row). */
 class ComposerRest {
   #held = new SvelteMap<string, number>();
+  #live = new SvelteMap<string, number>();
   #last = $state(0);
 
   of(key: string): number {
@@ -13,6 +16,15 @@ class ComposerRest {
     if (px <= 0) return;
     this.#held.set(key, px);
     this.#last = px;
+  }
+  /** The composer's live box height above the column foot for `key`: the
+   * resting height until a live measurement is published. */
+  liveOf(key: string): number {
+    return this.#live.get(key) ?? this.of(key);
+  }
+  setLive(key: string, px: number): void {
+    if (px <= 0) return;
+    this.#live.set(key, px);
   }
 }
 
