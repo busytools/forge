@@ -19395,8 +19395,8 @@ mod tests {
 
     /// **A seat's record is dirtied only by what its frames do not carry.**
     /// A `WorkChanged` that moves the branch layer, the uncommitted tree or
-    /// a base measurement leaves the `diff` and review slices stale; one
-    /// that moves only the PR row crosses as the frame it is.
+    /// a base measurement leaves the `reviews` and `tree_reviews` slices
+    /// stale; one that moves only the PR row crosses as the frame it is.
     #[test]
     fn only_the_unframed_notices_dirty_a_seat() {
         let slot = orchestrator();
