@@ -4,6 +4,7 @@ import {
   backgroundTaskFrom,
   diffFrom,
   gitFrom,
+  patchRecord,
   reviewThreadFrom,
   reviewsFrom,
   sessionFrom,
@@ -212,6 +213,37 @@ describe('the reviews parse', () => {
       'and a shape this build cannot name is kept rather than guessed',
     ).toEqual({ state: 'unknown', raw: 'vibing' });
   });
+
+  it('reads the server window as the thread excerpt, absent as none', () => {
+    // A placed branch thread carries the lines around its anchor as the
+    // server read them; an unplaced or commit-scoped one has no window and
+    // must read as none rather than as an invented one.
+    const base = {
+      id: 't1',
+      anchor: {
+        path: 'a.rs',
+        side: 'New',
+        line: 1,
+        content_hash: '1',
+        context: ['captured'],
+        base_ref: 'main',
+      },
+      comments: [],
+      status: 'Open',
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z',
+      commit: null,
+    };
+    expect(
+      reviewThreadFrom({ ...base, excerpt: ['one', 'two', 7] }).excerpt,
+      'string lines cross, and a non-string entry is not a line',
+    ).toEqual(['one', 'two']);
+    expect(reviewThreadFrom(base).excerpt, 'an absent excerpt is none').toBeNull();
+    expect(
+      reviewThreadFrom({ ...base, excerpt: null }).excerpt,
+      'and an explicit null is none too',
+    ).toBeNull();
+  });
 });
 
 describe('the diff parse', () => {
@@ -258,6 +290,38 @@ describe('the diff parse', () => {
       newLine: 2,
     });
     expect(file?.hunks[0]?.lines[2]?.oldLine, 'a removed line has no new one').toBe(2);
+  });
+
+  it('reads a null or absent diff as no diff at all', () => {
+    // An ordinary seat read carries no diff: the review page asks for its own
+    // read, and a null must stay null rather than becoming an empty diff the
+    // page would draw as a clean tree.
+    expect(diffFrom(null), 'an explicit null').toBeNull();
+    expect(diffFrom(undefined), 'an absent key').toBeNull();
+  });
+
+  it('reads a record with a null diff as holding none', () => {
+    expect(sessionFrom({ diff: null }).diff).toBeNull();
+  });
+
+  it('keeps the held diff when a seat patch lands', () => {
+    // `diff` is not a patch field: a review-scoped read answers it, and a
+    // patch carrying one must not overwrite the diff the page drew.
+    const held = sessionFrom({
+      diff: { worktree: 'clean', branch_ahead: { populated: [] }, base: 'local' },
+    });
+    expect(held.diff, 'precondition: the read carries a diff').not.toBeNull();
+    const reviews = {
+      threads: { outcome: 'read', value: [] },
+      reviews: { outcome: 'read', value: [] },
+    };
+    expect(patchRecord(held, { reviews })?.diff, 'a reviews patch keeps the held diff').toEqual(
+      held.diff,
+    );
+    expect(
+      patchRecord(held, { diff: { branch_ahead: 'clean' }, reviews })?.diff,
+      'and a patch carrying diff cannot replace it',
+    ).toEqual(held.diff);
   });
 
   it('names a state it cannot read rather than drawing an empty tree', () => {

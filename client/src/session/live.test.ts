@@ -3179,37 +3179,141 @@ describe('the record a page holds over an update stream', () => {
   });
 
   /**
-   * **A diff arrives as a patch, base and all.** The base is the checked
-   * state a review page drew, and the server carries it into the patch rather
-   * than restating an unchecked one.
+   * **A diff is not a seat patch field.** The review page's own read answers
+   * it, base and all; a patch that lands beside it keeps the held diff
+   * rather than replacing or dropping it, and asks no read.
    */
-  it('draws the diff a patch carries, and asks no read', () => {
-    const connection = drivable();
-    const page = watch(connection);
-    page.land(snapshotOf(ORCHESTRATOR));
-    const asked = page.reads();
+  const reviewDiff = {
+    worktree: 'clean',
+    branch_ahead: { populated: [] },
+    base: 'local',
+    base_error: null,
+    truncated: false,
+  };
 
-    page.land(
+  it('keeps the held diff across a reviews patch, and asks no read', () => {
+    const connection = drivable();
+    const view = watchSession(connection, ORCHESTRATOR, true, { review: true });
+    const stop = view.subscribe(() => {});
+    connection.land(snapshotOf(ORCHESTRATOR, { diff: reviewDiff }));
+    expect(get(view).wire?.diff?.base, 'precondition: the review read landed the diff').toEqual({
+      state: 'local',
+    });
+    const asked = connection.reads();
+
+    connection.land(
       patchOf(ORCHESTRATOR, {
-        diff: {
-          worktree: 'clean',
-          branch_ahead: { populated: [] },
-          base: 'local',
-          base_error: null,
-          truncated: false,
+        reviews: {
+          threads: { outcome: 'read', value: [] },
+          reviews: { outcome: 'read', value: [] },
         },
       }),
     );
     paint();
 
-    expect(page.reads(), 'a diff patch asked for a read').toBe(asked);
-    expect(page.read().wire?.diff.branchAhead.state, 'the patch did not land on the record').toBe(
+    expect(connection.reads(), 'a reviews patch asked for a read').toBe(asked);
+    expect(get(view).wire?.reviews.threads.outcome, 'the patch did not land').toBe('read');
+    expect(get(view).wire?.diff?.branchAhead.state, 'the patch dropped the held diff').toBe(
       'populated',
     );
-    expect(page.read().wire?.diff.base, 'the patch lost the checked base').toEqual({
+    expect(get(view).wire?.diff?.base, 'and lost the checked base').toEqual({ state: 'local' });
+    stop();
+  });
+
+  it('lands the diff a review-scoped snapshot carries', () => {
+    const connection = drivable();
+    const view = watchSession(connection, ORCHESTRATOR, true, { review: true });
+    const stop = view.subscribe(() => {});
+
+    connection.land(snapshotOf(ORCHESTRATOR, { diff: reviewDiff }));
+
+    expect(get(view).wire?.diff?.branchAhead.state, 'the diff did not land').toBe('populated');
+    expect(get(view).wire?.diff?.base, 'the read lost its checked base').toEqual({
       state: 'local',
     });
-    page.stop();
+    stop();
+  });
+
+  it('keeps the held diff when an outrun ordinary answer carries none', () => {
+    const connection = drivable();
+    const view = watchSession(connection, ORCHESTRATOR, true, { review: true });
+    const stop = view.subscribe(() => {});
+    connection.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, diff: reviewDiff },
+        { epoch: 'one', seq: 1 },
+      ),
+    );
+    expect(get(view).wire?.diff?.base, 'precondition: the diff is held').toEqual({
+      state: 'local',
+    });
+    connection.land(
+      frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('hello') } }, 1),
+    );
+    paint();
+
+    // An ordinary read goes out, and a frame carries the record past its
+    // encode point: the answer lands as an outrun one, carrying no diff.
+    rereadSeat(connection, ORCHESTRATOR, { review: false });
+    connection.land(
+      frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('more', 'u2') } }, 2),
+    );
+    paint();
+    connection.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, diff: null },
+        { epoch: 'one', seq: 1 },
+      ),
+    );
+    paint();
+
+    expect(get(view).wire?.diff?.base, 'an outrun answer wiped the held diff').toEqual({
+      state: 'local',
+    });
+    expect(get(view).wire?.diff?.branchAhead.state, 'and kept its layer').toBe('populated');
+    stop();
+  });
+
+  it('keeps the held diff when an ordinary whole answer carries none', () => {
+    const connection = drivable();
+    const view = watchSession(connection, ORCHESTRATOR, true, { review: true });
+    const stop = view.subscribe(() => {});
+    connection.land(
+      snapshotOf(ORCHESTRATOR, { diff: reviewDiff }, { epoch: 'e1', seq: 1 }),
+    );
+    expect(get(view).wire?.diff?.base, 'precondition: the diff is held').toEqual({
+      state: 'local',
+    });
+
+    // An ordinary read answers the whole record while the page still holds
+    // the seat: its diff is null and must leave the held one standing.
+    rereadSeat(connection, ORCHESTRATOR, { review: false });
+    connection.land(snapshotOf(ORCHESTRATOR, { diff: null }, { epoch: 'e1', seq: 2 }));
+
+    expect(get(view).wire?.diff?.base, 'an ordinary whole answer wiped the held diff').toEqual({
+      state: 'local',
+    });
+    expect(get(view).wire?.diff?.branchAhead.state, 'and kept its layer').toBe('populated');
+    stop();
+  });
+
+  it('drops the held diff when the review page lets the seat go', () => {
+    const connection = drivable();
+    const view = watchSession(connection, ORCHESTRATOR, true, { review: true });
+    const stop = view.subscribe(() => {});
+    connection.land(
+      snapshotOf(ORCHESTRATOR, { diff: reviewDiff }, { epoch: 'e1', seq: 1 }),
+    );
+    expect(get(view).wire?.diff?.base, 'precondition: the diff is held').toEqual({
+      state: 'local',
+    });
+
+    clearReview(connection, ORCHESTRATOR);
+
+    expect(get(view).wire?.diff, 'a stale diff outlived the review page').toBeNull();
+    stop();
   });
 
   /**
@@ -4189,15 +4293,16 @@ describe('the read, and the answer a frame has outrun', () => {
   });
 
   /**
-   * **An outrun answer still hands over the slices no frame carries.** The
-   * server patches `diff`, `reviews`, `tree_reviews` and `resume_sessions`
-   * as their movers land, but an ANSWER does not arrive as a delta - it is a
-   * whole record, older than the frames it arrives beside. A drop that took
-   * nothing would lose a review page's base and a review notice's strip
-   * while the seat streamed, so the answer's four slices are taken and the
-   * record the frames carried stays.
+   * **An outrun answer still hands over the slices no frame carries, and the
+   * diff its review read took.** The server patches the three live-patched
+   * slices - `reviews`, `tree_reviews` and `resume_sessions` - as their
+   * movers land, but an ANSWER does not arrive as a delta - it is a whole
+   * record, older than the frames it arrives beside. A drop that took nothing
+   * would lose a review page's base and a review notice's strip while the
+   * seat streamed, so the answer's three live-patched slices plus the
+   * review-read diff are taken and the record the frames carried stays.
    */
-  it('keeps the read-only slices of an answer the frames outran', () => {
+  it('keeps the live-patched slices and the review diff of an answer the frames outran', () => {
     const connection = drivable();
     const page = watch(connection);
     page.land(
@@ -4235,7 +4340,7 @@ describe('the read, and the answer a frame has outrun', () => {
     expect(page.reads(), 'the outrun answer bought a whole re-read').toBe(asked);
     expect(spoken(page), "the frames' rows were lost to the answer").toEqual(['hello', 'more']);
     const held = page.read().wire;
-    expect(held?.diff.truncated, 'the diff slice was not taken').toBe(true);
+    expect(held?.diff?.truncated, 'the diff slice was not taken').toBe(true);
     expect(held?.reviews.threads.outcome, 'the reviews slice was not taken').toBe('read');
     expect(held?.tree_reviews.threads.outcome, 'the tree reviews slice was not taken').toBe('read');
     expect(held?.resume_sessions, 'the resume list was not taken').toEqual(['a-session']);

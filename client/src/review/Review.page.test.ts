@@ -2068,6 +2068,230 @@ describe('the steppers', () => {
   });
 });
 
+/**
+ * **The review page draws and refreshes its own diff.** An ordinary seat
+ * record carries no diff; the page asks its own review-scoped read and draws
+ * the canvas only once an answer carrying one lands. A stamp of the branch
+ * name, the default branch, the branch-ahead chain and the seat's measured
+ * base decides when the drawn diff has gone old under a live record, and the
+ * page holds its asks while hidden.
+ */
+describe('the diff the review read answers', () => {
+  it('names the wait while the held record carries no diff, then draws its own answer', async () => {
+    app = mount(Review, {
+      target: document.body,
+      props: { connection: connection(), slot: SLOT, dictation: true },
+    });
+    flushSync();
+    push({ wire: { ...record(IDLE), diff: null }, refused: null, review: false });
+    flushSync();
+
+    const pending = document.querySelector('.pending');
+    expect(
+      pending?.textContent,
+      'an ordinary record holds no diff, so the pending line stands',
+    ).toContain('Reading the base for the diff');
+    expect(pending?.querySelector('.ring'), 'with the work spinner beside it').not.toBeNull();
+    expect(
+      document.querySelector('.rv-body'),
+      'no canvas draws a diff that is not held',
+    ).toBeNull();
+
+    push({ wire: record(IDLE), refused: null, review: true });
+    flushSync();
+    await settle(() => document.querySelector('.rv-body') !== null);
+    expect(document.querySelector('.pending'), 'the review answer landed the canvas').toBeNull();
+    expect(document.querySelector('.rv-body'), 'and the canvas drew').not.toBeNull();
+  });
+
+  it('asks its own read when the branch, default branch, chain or measured base moves', async () => {
+    const first = { sha: 'aaaaaaa', subject: 'one' };
+    await draw([], [], true, DIFF, [first], 1, { state: 'current' }, 'main', true, {
+      state: 'current',
+    });
+    vi.useFakeTimers();
+
+    const moved = (wire: unknown): void => {
+      const before = seat.rereads.length;
+      push({ wire, refused: null, review: true });
+      flushSync();
+      expect(seat.rereads, 'the debounce runs first').toHaveLength(before);
+      // Past the floor the last ask started.
+      vi.advanceTimersByTime(10_001);
+      flushSync();
+      expect(seat.rereads, 'the moved stamp asked a read').toHaveLength(before + 1);
+      expect(seat.rereads.at(-1)).toEqual({ review: true });
+    };
+
+    moved({
+      ...record(IDLE, [], [], DIFF, [first], 1, { state: 'current' }, 'main', {
+        state: 'current',
+      }),
+      work: { branch: 'other', dirt: 'clean' },
+    });
+    moved(
+      record(IDLE, [], [], DIFF, [first], 1, { state: 'current' }, 'develop', {
+        state: 'current',
+      }),
+    );
+    moved(
+      record(
+        IDLE,
+        [],
+        [],
+        DIFF,
+        [first, { sha: 'bbbbbbb', subject: 'two' }],
+        2,
+        { state: 'current' },
+        'main',
+        { state: 'current' },
+      ),
+    );
+    moved(
+      record(IDLE, [], [], DIFF, [first], 1, { state: 'current' }, 'main', {
+        state: 'behind',
+        behind: 1,
+      }),
+    );
+  });
+
+  it('asks nothing while the page is hidden, and holds an owed ask for the return', async () => {
+    await draw([], [], true, DIFF, [{ sha: 'aaaaaaa', subject: 'one' }], 1, { state: 'current' });
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+
+    // A move while hidden schedules nothing and marks an ask owed.
+    push({
+      wire: record(
+        IDLE,
+        [],
+        [],
+        DIFF,
+        [{ sha: 'aaaaaaa', subject: 'one' }, { sha: 'bbbbbbb', subject: 'two' }],
+        2,
+        { state: 'current' },
+      ),
+      refused: null,
+      review: true,
+    });
+    flushSync();
+    vi.advanceTimersByTime(10_001);
+    flushSync();
+    expect(seat.rereads, 'a hidden page read while nobody was looking').toEqual([]);
+
+    // The page comes back: the owed ask runs once.
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    flushSync();
+    vi.advanceTimersByTime(2_001);
+    flushSync();
+    expect(seat.rereads, 'the return asks the read it owed').toEqual([{ review: true }]);
+
+    // A second visibility event with nothing owed asks nothing more.
+    document.dispatchEvent(new Event('visibilitychange'));
+    flushSync();
+    vi.advanceTimersByTime(10_001);
+    flushSync();
+    expect(seat.rereads, 'a stale owed flag asked twice').toEqual([{ review: true }]);
+  });
+
+  it('holds an ask armed while visible when the page goes hidden before it fires', async () => {
+    await draw([], [], true, DIFF, [{ sha: 'aaaaaaa', subject: 'one' }], 1, { state: 'current' });
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+
+    push({
+      wire: record(
+        IDLE,
+        [],
+        [],
+        DIFF,
+        [{ sha: 'aaaaaaa', subject: 'one' }, { sha: 'bbbbbbb', subject: 'two' }],
+        2,
+        { state: 'current' },
+      ),
+      refused: null,
+      review: true,
+    });
+    flushSync();
+    // The debounce is armed; the page goes hidden before it fires.
+    hidden.mockReturnValue(true);
+    vi.advanceTimersByTime(2_001);
+    flushSync();
+    expect(seat.rereads, 'an armed ask read while the page was hidden').toEqual([]);
+
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    flushSync();
+    vi.advanceTimersByTime(2_001);
+    flushSync();
+    expect(seat.rereads, 'the return asks the held read once').toEqual([{ review: true }]);
+  });
+
+  it('asks nothing on a visibility return when no stamp moved while hidden', async () => {
+    await draw([], [], true, DIFF, [{ sha: 'aaaaaaa', subject: 'one' }], 1, { state: 'current' });
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+
+    push({
+      wire: record(IDLE, [], [], DIFF, [{ sha: 'aaaaaaa', subject: 'one' }], 1, {
+        state: 'current',
+      }),
+      refused: null,
+      review: true,
+    });
+    flushSync();
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    flushSync();
+    vi.advanceTimersByTime(10_001);
+    flushSync();
+    expect(seat.rereads, 'a return with nothing owed asked a read').toEqual([]);
+  });
+
+  it('clears a pending ask and removes the visibility listener on unmount', async () => {
+    const added = vi.spyOn(document, 'addEventListener');
+    const removed = vi.spyOn(document, 'removeEventListener');
+    await draw([], [], true, DIFF, [{ sha: 'aaaaaaa', subject: 'one' }], 1, { state: 'current' });
+    const listened = added.mock.calls
+      .filter(([name]) => name === 'visibilitychange')
+      .map(([, fn]) => fn);
+    expect(listened.length, 'precondition: the page listens for the return').toBeGreaterThan(0);
+    vi.useFakeTimers();
+
+    push({
+      wire: record(
+        IDLE,
+        [],
+        [],
+        DIFF,
+        [{ sha: 'aaaaaaa', subject: 'one' }, { sha: 'bbbbbbb', subject: 'two' }],
+        2,
+        { state: 'current' },
+      ),
+      refused: null,
+      review: true,
+    });
+    flushSync();
+    expect(seat.rereads, 'precondition: the moved stamp armed the debounce').toEqual([]);
+
+    if (app !== null) await unmount(app);
+    app = null;
+    flushSync();
+    vi.advanceTimersByTime(10_001);
+    flushSync();
+
+    expect(seat.rereads, 'a pending ask ran after the page left').toEqual([]);
+    const taken = removed.mock.calls
+      .filter(([name]) => name === 'visibilitychange')
+      .map(([, fn]) => fn);
+    expect(
+      listened.every((fn) => taken.includes(fn)),
+      'the visibility listener was left on the document',
+    ).toBe(true);
+  });
+});
+
 describe('the files half finishes the round too', () => {
   /** File one comment on the diff, so the round has a draft to seal. */
   async function draft(): Promise<void> {

@@ -82,6 +82,7 @@ const thread: ReviewThreadRecord = {
   updated_at: '2026-10-13T11:30:00Z',
   commit: null,
   resolution: { state: 'placed', line: 1, moved_from: null },
+  excerpt: null,
 };
 
 /** A thread the resolver placed at line 4, written at 7: the shape the

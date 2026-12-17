@@ -133,13 +133,26 @@
   /** One pending re-ask, debounced, with [`REASK_FLOOR_MS`] between reads. */
   let askTimer: ReturnType<typeof setTimeout> | null = null;
   let lastAskAt = 0;
+  /** An ask that came due while the page was hidden, held for its return. */
+  let owedWhileHidden = false;
 
   function askAgainSoon(): void {
+    if (typeof document !== 'undefined' && document.hidden) {
+      owedWhileHidden = true;
+      return;
+    }
+    owedWhileHidden = false;
     if (askTimer !== null) clearTimeout(askTimer);
     const floorLeft = Math.max(0, lastAskAt + REASK_FLOOR_MS - Date.now());
     askTimer = setTimeout(
       () => {
         askTimer = null;
+        // The page can go hidden while the debounce runs: hold the ask to
+        // the return instead of reading while nobody is looking.
+        if (typeof document !== 'undefined' && document.hidden) {
+          owedWhileHidden = true;
+          return;
+        }
         lastAskAt = Date.now();
         rereadSeat(connection, slot, { review: true });
       },
@@ -148,10 +161,20 @@
   }
 
   function cancelAsk(): void {
+    owedWhileHidden = false;
     if (askTimer === null) return;
     clearTimeout(askTimer);
     askTimer = null;
   }
+
+  $effect(() => {
+    if (typeof document === 'undefined') return;
+    const onVisible = (): void => {
+      if (!document.hidden && owedWhileHidden) askAgainSoon();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  });
 
   /**
    * **The page's read is its own, for as long as it holds the seat.** The
@@ -205,7 +228,7 @@
    *  order the scopes are numbered in. */
   const commits = $derived(record?.git.ahead?.commits.toReversed() ?? []);
   const scopeCommit = $derived(scopeIdx === 0 ? null : (commits[scopeIdx - 1]?.sha ?? null));
-  const diffLayer = $derived(record?.diff.branchAhead ?? { state: 'clean' as const });
+  const diffLayer = $derived(record?.diff?.branchAhead ?? { state: 'clean' as const });
 
   /**
    * What the page says about the base the All changes diff was taken against,
@@ -220,13 +243,13 @@
     // ran - the false caveat every open used to flash while its own read was
     // in flight.
     if (!read.review) return null;
-    const base = record?.diff.base ?? null;
+    const base = record?.diff?.base ?? null;
     // The wire names the remote-tracking ref; the reader knows it as `main`.
     const name = (record?.git.defaultBranch ?? 'the base').replace(/^origin\//, '');
     // **Why the fetch did not run, in git's own words.** The state says the
     // check did not happen; this says what got in its way, which is the part
     // a reader can act on.
-    const why = record?.diff.baseError ? ` (${record.diff.baseError})` : '';
+    const why = record?.diff?.baseError ? ` (${record.diff?.baseError})` : '';
     if (base?.state === 'behind') {
       const n = base.behind;
       return `${name} is ${n} commit${n === 1 ? '' : 's'} behind upstream, so this diff may include work already on ${name}.${why}`;
@@ -247,74 +270,51 @@
   });
 
   /**
-   * **The page's interest in the base belongs to the page being mounted, not
-   * to the last answer's scope.** A record that answered from another scope -
-   * a notice-driven read after a comment, say - is still drawn by a page that
-   * holds this seat as its review, so tracking must not switch off with it;
-   * only the base LINE is provenance (`read.review`), and a later read of
-   * this page's own restores it.
-   *
    * **A diff read once goes old under a live record.** `work_changed` moves
-   * the count and the chain while the diff - and the base beside it - stay
-   * where the last read left them, so a page left open would draw a fresh
-   * "N commits" beside the file list of an older base, labelled current: the
-   * mixed answer the base line exists to prevent. When the chain behind the
-   * drawn diff moves, this page asks its own read again, debounced so a burst
-   * of commits is one read.
+   * the count and the chain, the seat's own watch refresh moves `git.base`,
+   * and a branch switch moves the branch the diff belongs to, while the diff
+   * - and the base beside it - stay where the last review read left them. One
+   * stamp of those values decides what changed; a stamp that moves after the
+   * first answer asks this page's own read again, debounced so a burst of
+   * commits is one read.
    *
-   * **A null chain is a value, not an absence.** A seat with no ahead layer
-   * (a fresh worktree branch, a detached or default checkout) and a branch
-   * that merges back to its base both draw a chain of nothing, so the value
-   * appearing or going is a move. Only a record that has not arrived is out
-   * of the comparison, because there is nothing this page drew yet.
+   * **Only a record that carries `diff` sets the stamp.** An ordinary record
+   * is not what the diff was drawn from: the pending line stands until the
+   * review read lands. A null chain is a value, not an absence - a seat with
+   * no ahead layer and a branch that merges back both draw a chain of
+   * nothing - and the first review answer also runs the heal: one that
+   * answered `unverified` while the seat's row measured something else asks
+   * again.
    */
-  let drawnAt: string | null = null;
-  let drawnChain: string | null = null;
+  function stampOf(held: SessionRecord): string {
+    return [
+      held.work.branch ?? '',
+      held.git.defaultBranch ?? '',
+      chainOf(held) ?? '',
+      baseOf(held.git.base, held.git.baseError) ?? '',
+    ].join('|');
+  }
+  let drawnStamp: string | null = null;
+  let stampSeat: string | null = null;
   $effect(() => {
     const at = subjectKey({ session: slot });
-    if (record === null) return;
-    const chain = chainOf(record);
-    const first = drawnAt !== at;
-    if (!first && chain === drawnChain) return;
-    drawnAt = at;
-    drawnChain = chain;
-    // The answer that opened this page is what set the chain it drew; only a
-    // chain that moved afterwards is worth a read of its own.
-    if (first) return;
-    askAgainSoon();
-  });
-
-  /**
-   * **A base can move without the chain moving**, and only the seat's own
-   * watch refresh knows it: `record.git.base` is what that refresh measured,
-   * `record.diff.base` is what this page's read did. A change in the former
-   * that this page's read does not already state asks the read again. As with
-   * the chain, a null measurement is a value: the first one to arrive after
-   * this page's read is news, not the baseline.
-   */
-  let baseSeenAt: string | null = null;
-  let seenBase: string | null = null;
-  $effect(() => {
-    const at = subjectKey({ session: slot });
-    if (record === null) return;
-    const measured = baseOf(record.git.base, record.git.baseError);
-    const drawn = baseOf(record.diff.base, record.diff.baseError);
-    const first = baseSeenAt !== at;
-    if (!first && measured === seenBase) return;
-    baseSeenAt = at;
-    seenBase = measured;
+    // An ordinary record carries no diff and is not what the diff was drawn
+    // from: the pending line stands until the review read lands.
+    if (record === null || record.diff === null) return;
+    const stamp = stampOf(record);
+    const first = stampSeat !== at;
+    if (!first && stamp === drawnStamp) return;
+    stampSeat = at;
+    drawnStamp = stamp;
     if (first) {
-      // **A read that answered nothing still heals.** A refresh cut short or
-      // one whose leader was cancelled leaves this page's diff unchecked
-      // while the seat's row already states the store's check; that
-      // disagreement is the page's own read owing a check, and waiting for
-      // the watch's next pass would leave the wrong line up.
+      const measured = baseOf(record.git.base, record.git.baseError);
+      const drawn = baseOf(record.diff.base, record.diff.baseError);
       if (read.review && drawn === 'unverified' && measured !== null && measured !== drawn) {
         askAgainSoon();
       }
       return;
     }
-    if (measured !== drawn) askAgainSoon();
+    askAgainSoon();
   });
 
   // A page that goes away asks nothing: the intent is given back with the
@@ -1213,7 +1213,7 @@
 
   {#if read.refused !== null}
     <p class="pending">This forge would not answer for the seat: {read.refused}</p>
-  {:else if reviews === null}
+  {:else if reviews === null || record?.diff == null}
     <p class="pending">
       <span class="ring" aria-hidden="true"></span>
       Reading the base for the diff...

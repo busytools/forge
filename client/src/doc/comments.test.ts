@@ -36,6 +36,7 @@ function thread(
     updated_at: 'x',
     commit: null,
     resolution,
+    excerpt: null,
   };
 }
 

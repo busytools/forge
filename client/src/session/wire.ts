@@ -347,6 +347,10 @@ export interface ReviewThreadRecord {
   updated_at: string;
   commit: string | null;
   resolution: ReviewResolutionRecord | null;
+  /** The lines around the placed anchor, read off the branch diff by the
+   *  server: `null` when the anchor landed nowhere the server could window
+   *  (unplaced, commit-scoped, another base). */
+  excerpt: string[] | null;
 }
 
 /** One submitted round, as the reviewer sealed it. */
@@ -440,8 +444,9 @@ export interface SessionRecord {
    *  branch. */
   tree_reviews: ReviewsRecord;
   /** The working tree's bounded content, which the review page's canvas
-   *  draws and its threads' landings were resolved against. */
-  diff: DiffRecord;
+   *  draws and its threads' landings were resolved against. `null` on an
+   *  ordinary read: the review page asks its own review-scoped read. */
+  diff: DiffRecord | null;
 }
 
 /** How git classified one file's change, as the wire spells it. */
@@ -766,7 +771,6 @@ export function patchRecord(held: SessionRecord, patch: unknown): SessionRecord 
   if (take('git')) next.git = gitFrom(raw['git']);
   if (take('pr')) next.pr = prFrom(raw['pr']);
   if (take('closes')) next.closes = issuesFrom(raw['closes']);
-  if (take('diff')) next.diff = diffFrom(raw['diff']);
   return touched ? next : null;
 }
 
@@ -886,6 +890,10 @@ export function reviewThreadFrom(entry: unknown): ReviewThreadRecord {
     updated_at: text(held['updated_at']) ?? '',
     commit: text(held['commit']),
     resolution: reviewResolutionFrom(held['resolution']),
+    excerpt:
+      held['excerpt'] === null || held['excerpt'] === undefined
+        ? null
+        : list(held['excerpt']).flatMap((line) => text(line) ?? []),
   };
 }
 
@@ -1376,7 +1384,8 @@ function baseStateFrom(value: unknown): BaseStateRecord | null {
   return { state: 'unknown', raw: value };
 }
 
-export function diffFrom(value: unknown): DiffRecord {
+export function diffFrom(value: unknown): DiffRecord | null {
+  if (value === null || value === undefined) return null;
   const held = record(value);
   const branchAhead = diffLayerFrom(held['branch_ahead']);
   const drawn = branchAhead.state === 'populated';
