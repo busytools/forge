@@ -54,7 +54,8 @@ const {
   setMeasured,
   setModel,
 } = await import('./testing/records');
-const { conversationsFor, places, releaseConversation } = await import('./conversations');
+const { conversationsFor, places, releaseConversation, rowHeightsFor } =
+  await import('./conversations');
 const { echoes } = await import('./echoes.svelte');
 const { noteScrollMove } = await import('../perf');
 const { subjectKey } = await import('../protocol');
@@ -6158,6 +6159,43 @@ describe('the remembered row heights and the composer reserve', () => {
     await settle();
     expect(document.querySelectorAll('.conv [data-t]').length, 'rows changed').toBe(3);
     expect(cacheChanges.length, 'a publish rebuilt the mount cache seed').toBe(0);
+  });
+
+  it('prunes the shown seat item heights to the kept rows, leaving a neighbour alone', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
+    server.page([spoken('a1'), spoken('a2'), spoken('a3')], ORCHESTRATOR);
+    await settle();
+    resized(140, (node) => node.getAttribute('data-t') !== 'a1');
+    resized(160, (node) => node.getAttribute('data-t') !== 'a2');
+    resized(180, (node) => node.getAttribute('data-t') !== 'a3');
+    await settle();
+    const seat = subjectKey({ session: ORCHESTRATOR });
+    const heights = rowHeightsFor(server.connection, seat);
+    expect([...heights.keys()].sort(), 'precondition: the shown rows measured').toEqual([
+      'a1',
+      'a2',
+      'a3',
+    ]);
+    const neighbour = rowHeightsFor(server.connection, subjectKey({ session: OTHER }));
+    neighbour.set('b1', 320);
+
+    // A replacement empties the seat, then a smaller page loads: the rows
+    // shrink to the one kept turn.
+    server.replaced();
+    flushSync();
+    server.page([spoken('a1')], ORCHESTRATOR);
+    await settle();
+
+    expect([...heights.keys()], 'only the kept row remains').toEqual(['a1']);
+    expect([...neighbour.entries()], 'the neighbour seat is untouched').toEqual([['b1', 320]]);
   });
 
   it('keeps a parked reader on their place through a switch and back', async () => {
