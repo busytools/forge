@@ -9245,11 +9245,7 @@ provider = "anthropic"
         let files = excerpt_files(vec![excerpt_hunk(short)]);
         assert_eq!(
             excerpt_around(&excerpt_anchor(ReviewSide::New, 5), &files, 5),
-            Some(vec![
-                "short 3".to_owned(),
-                "short 4".to_owned(),
-                "short 5".to_owned(),
-            ]),
+            Some(vec!["short 3".to_owned(), "short 4".to_owned(), "short 5".to_owned(),]),
             "an anchor at the hunk's end clamps its window",
         );
     }
@@ -9265,11 +9261,7 @@ provider = "anthropic"
         let files = excerpt_files(vec![excerpt_hunk(first), excerpt_hunk(second)]);
         assert_eq!(
             excerpt_around(&excerpt_anchor(ReviewSide::New, 5), &files, 5),
-            Some(vec![
-                "first 4".to_owned(),
-                "first 5".to_owned(),
-                "first 6".to_owned(),
-            ]),
+            Some(vec!["first 4".to_owned(), "first 5".to_owned(), "first 6".to_owned(),]),
             "the first hunk containing the number answers",
         );
     }
@@ -9559,10 +9551,7 @@ provider = "anthropic"
                 threads[0]["resolution"].is_null(),
                 "a thread with no branch layer to place against is unplaced: {ordinary}",
             );
-            assert!(
-                threads[0].get("excerpt").is_none(),
-                "and carries no excerpt: {ordinary}",
-            );
+            assert!(threads[0].get("excerpt").is_none(), "and carries no excerpt: {ordinary}",);
 
             reset_content_scans();
             let _ = encode_subject_timed(&state, &Subject::Session(seat.clone()), true)

@@ -401,11 +401,8 @@ async fn await_work_changed(socket: &mut Client, seat: &SessionSlot) {
 /// Subscribe the home on this connection and wait for its snapshot, so the
 /// seat patch fence below diffs against a base it holds.
 async fn subscribe_home(socket: &mut Client) {
-    send(
-        socket,
-        ClientMessage::Subscribe { what: Subject::Home, answering: false, review: false },
-    )
-    .await;
+    send(socket, ClientMessage::Subscribe { what: Subject::Home, answering: false, review: false })
+        .await;
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -451,9 +448,7 @@ async fn settle_without_diff_patch(
             balance: Some(balance),
         },
     );
-    fleet.emit(SessionUpdate::AccountsChanged {
-        accounts: fleet.workspace().account_pool_view(),
-    });
+    fleet.emit(SessionUpdate::AccountsChanged { accounts: fleet.workspace().account_pool_view() });
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut patches = 0usize;
@@ -9740,11 +9735,7 @@ async fn a_branch_move_patches_branch_review_placement_and_excerpt_without_a_who
     git_at(&repo, &["add", "-A"]);
     git_at(&repo, &["commit", "-qm", "base"]);
     git_at(&repo, &["checkout", "-q", "-b", "feature"]);
-    std::fs::write(
-        repo.join("branch.txt"),
-        "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n",
-    )
-    .expect("write");
+    std::fs::write(repo.join("branch.txt"), "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n").expect("write");
     git_at(&repo, &["add", "-A"]);
     git_at(&repo, &["commit", "-qm", "branch"]);
 
@@ -9828,11 +9819,8 @@ async fn a_branch_move_patches_branch_review_placement_and_excerpt_without_a_who
     assert!(plain["diff"].is_null(), "precondition: an ordinary read carries no diff: {plain}");
 
     // A line above the anchor on the branch moves the placement and window.
-    std::fs::write(
-        repo.join("branch.txt"),
-        "l1\nl2\nl3\ninserted\nl4\nl5\nl6\nl7\nl8\n",
-    )
-    .expect("write");
+    std::fs::write(repo.join("branch.txt"), "l1\nl2\nl3\ninserted\nl4\nl5\nl6\nl7\nl8\n")
+        .expect("write");
     git_at(&repo, &["add", "-A"]);
     git_at(&repo, &["commit", "-qm", "move"]);
     let mut moved = forge_workspace::env::git_diff::scan_serving_cached_pr(
@@ -9879,9 +9867,8 @@ async fn a_branch_move_patches_branch_review_placement_and_excerpt_without_a_who
         .await
         .expect("the branch move never crossed as a patch");
     assert!(patch.get("diff").is_none(), "a branch move patched a diff: {patch}");
-    let threads = patch["reviews"]["threads"]["value"]
-        .as_array()
-        .expect("the patch carries the review rows");
+    let threads =
+        patch["reviews"]["threads"]["value"].as_array().expect("the patch carries the review rows");
     let placed = threads
         .iter()
         .find(|held| held["id"] == "t-place")
