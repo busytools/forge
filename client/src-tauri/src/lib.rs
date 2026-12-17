@@ -99,8 +99,13 @@ mod commands {
 
     /// One queued event's fate at the pump: dropped when a newer connection
     /// has moved the fence since the event was emitted, delivered otherwise.
+    /// **A parked ring hand-over carries no epoch and is always delivered**:
+    /// the ring outlives the connection and its frames are not rebuildable.
     pub(crate) fn deliverable(tagged: Emitted, fence: &AtomicU64) -> Option<ClientEvent> {
-        (tagged.epoch == fence.load(Ordering::Acquire)).then_some(tagged.event)
+        match tagged.epoch {
+            None => Some(tagged.event),
+            Some(epoch) => (epoch == fence.load(Ordering::Acquire)).then_some(tagged.event),
+        }
     }
 
     /// Push the bridge's events to the page under their own names.
@@ -1449,7 +1454,8 @@ mod tests {
 
     /// **An event a replaced connection queued never reaches the page.** A
     /// tag older than the live epoch is dropped at the pump; the live
-    /// connection's own events still cross.
+    /// connection's own events still cross; and a parked ring hand-over, which
+    /// carries no epoch, crosses even after the fence has moved.
     #[test]
     fn a_queued_event_from_a_superseded_connection_is_dropped() {
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -1459,17 +1465,26 @@ mod tests {
 
         let fence = AtomicU64::new(7);
         let stale = Emitted {
-            epoch: 6,
+            epoch: Some(6),
             event: ClientEvent::Inbound(serde_json::json!({ "kind": "snapshot" })),
         };
         assert!(
             deliverable(stale, &fence).is_none(),
             "an event from a replaced connection was delivered",
         );
-        let live = Emitted { epoch: fence.load(Ordering::Acquire), event: ClientEvent::Alive };
+        let live =
+            Emitted { epoch: Some(fence.load(Ordering::Acquire)), event: ClientEvent::Alive };
         assert!(
             matches!(deliverable(live, &fence), Some(ClientEvent::Alive)),
             "the live connection's event was dropped",
+        );
+        let parked = Emitted {
+            epoch: None,
+            event: ClientEvent::Inbound(serde_json::json!({ "kind": "update" })),
+        };
+        assert!(
+            matches!(deliverable(parked, &fence), Some(ClientEvent::Inbound(_))),
+            "a parked ring hand-over was dropped after the fence moved",
         );
     }
 

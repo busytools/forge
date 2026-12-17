@@ -227,9 +227,17 @@ pub enum ClientEvent {
 /// fence at the start of every `connect`, so an event emitted under an older
 /// epoch that is still waiting in the channel is superseded and never
 /// delivered to the fresh page.
+///
+/// **The parked ring's hand-over is exempt (`epoch: None`).** Frames the park
+/// kept back are not rebuildable, and the ring outlives the connection it was
+/// kept across: a second connect that advances the fence before the pump
+/// drains the queue must not drop them, so they carry no epoch and are
+/// delivered whatever the live fence is when the pump reads them.
 #[derive(Debug)]
 pub struct Emitted {
-    pub epoch: u64,
+    /// The connection epoch the event was emitted under, or `None` for a
+    /// parked ring frame that crosses the fence.
+    pub epoch: Option<u64>,
     pub event: ClientEvent,
 }
 
@@ -775,7 +783,25 @@ impl Bridge {
             }
             EventSink::Fenced(tx) => {
                 let epoch = self.epoch.load(Ordering::Acquire);
-                let _ = tx.send(Emitted { epoch, event });
+                let _ = tx.send(Emitted { epoch: Some(epoch), event });
+            }
+        }
+    }
+
+    /// Hand one parked frame to the page, **outside the connection fence**.
+    ///
+    /// The ring outlives the connection it was held across and its frames are
+    /// not rebuildable: a connect that advances the fence before the pump
+    /// drains the queued hand-over must not drop them, so they carry no epoch
+    /// (`Emitted::epoch: None`).
+    fn emit_parked(&self, message: Value) {
+        let event = ClientEvent::Inbound(message);
+        match &self.events {
+            EventSink::Plain(tx) => {
+                let _ = tx.send(event);
+            }
+            EventSink::Fenced(tx) => {
+                let _ = tx.send(Emitted { epoch: None, event });
             }
         }
     }
@@ -1332,9 +1358,11 @@ impl Bridge {
             // page away when the socket drops is still away, so the held
             // frames are handed over before the ring is emptied rather than
             // discarded for a fresh start. Emitting into a parked page's
-            // queue is bounded by the ring's own cap.
+            // queue is bounded by the ring's own cap. The hand-over is
+            // emitted unfenced (`emit_parked`), so a later connect that moves
+            // the fence cannot drop frames already queued here.
             while let Some(message) = state.parked.pop_front() {
-                self.emit(ClientEvent::Inbound(message));
+                self.emit_parked(message);
             }
             // **The old socket ends with the swap**, and its id goes with it:
             // a watcher left retrying behind the new connection is a second
@@ -2096,9 +2124,11 @@ impl Bridge {
                 // **The parked ring drains in the same critical section that
                 // makes the page fresh.** Dropping the guard between the two
                 // would let a socket-task frame be forwarded live ahead of the
-                // older parked frames the reconcile below flushes.
+                // older parked frames the reconcile below flushes. The frames
+                // are emitted unfenced (`emit_parked`): the ring outlives the
+                // connection, so a later connect's fence cannot drop them.
                 while let Some(message) = state.parked.pop_front() {
-                    self.emit(ClientEvent::Inbound(message));
+                    self.emit_parked(message);
                 }
             }
             // **A stream gap forces the reconcile too**: a hidden reconnect
@@ -2230,6 +2260,8 @@ impl Bridge {
     /// **The drain and its emits share one guard**, so a live frame cannot
     /// slip between them and be overtaken by the held ones behind it. `emit`
     /// is a non-blocking send, so holding the lock across it costs nothing.
+    /// Each frame crosses unfenced (`emit_parked`): the ring outlives the
+    /// connection, so a connect that advances the fence cannot drop it.
     ///
     /// **A hidden page is owed this much and nothing else.** The ring holds
     /// what the park kept back, while a seat's chat frames, a held seat's
@@ -2248,7 +2280,7 @@ impl Bridge {
     fn flush_parked(&self) {
         let mut state = self.lock();
         while let Some(message) = state.parked.pop_front() {
-            self.emit(ClientEvent::Inbound(message));
+            self.emit_parked(message);
         }
     }
 
@@ -2655,9 +2687,11 @@ impl Bridge {
                 // is there (it just asked to connect), and the first
                 // heartbeat carries the proof rather than the promise. The
                 // held frames go first - a parked page is still parked
-                // across a reconnect, and they are its own.
+                // across a reconnect, and they are its own. They cross
+                // unfenced (`emit_parked`) so a later connect's fence cannot
+                // drop them while they wait in the pump's queue.
                 while let Some(message) = state.parked.pop_front() {
-                    self.emit(ClientEvent::Inbound(message));
+                    self.emit_parked(message);
                 }
                 state.last_beat = Some(Instant::now());
                 state.suppressed = 0;
@@ -10618,7 +10652,7 @@ mod tests {
         let first = bridge.lock().socket_id;
         bridge.mic_frame(vec![1]);
         let queued = rx.try_recv().expect("the event is queued");
-        assert_eq!(queued.epoch, first, "the event carries the current epoch");
+        assert_eq!(queued.epoch, Some(first), "the event carries the current epoch");
         assert!(matches!(queued.event, ClientEvent::Mic(_)));
 
         let server = stub().await;
@@ -10631,18 +10665,107 @@ mod tests {
         );
         assert_ne!(
             queued.epoch,
-            fence.load(Ordering::Acquire),
+            Some(fence.load(Ordering::Acquire)),
             "the queued event is superseded by the connect",
         );
         bridge.mic_frame(vec![2]);
         let mut fresh = None;
         while let Ok(tagged) = rx.try_recv() {
-            assert_eq!(tagged.epoch, second, "every post-connect event carries the new epoch");
+            assert_eq!(
+                tagged.epoch,
+                Some(second),
+                "every post-connect event carries the new epoch",
+            );
             if matches!(tagged.event, ClientEvent::Mic(_)) {
-                fresh = Some(tagged.epoch);
+                fresh = tagged.epoch;
             }
         }
         assert_eq!(fresh, Some(second), "the new connection's event crossed under the new epoch");
+    }
+
+    /// **A parked ring frame survives a double connect.** The ring's hand-over
+    /// is emitted unfenced, so a second connect that moves the epoch fence
+    /// before the pump drains the queue cannot drop the non-rebuildable parked
+    /// frames, while the first connection's own live events still drop.
+    #[tokio::test]
+    async fn a_double_connect_does_not_drop_the_parked_ring_handover() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        park(&bridge);
+        let releasing = json!({
+            "kind": "update",
+            "update": { "releasing": { "key": seat()["session"] } },
+        });
+        deliver(&bridge, releasing.clone());
+        assert_eq!(bridge.lock().parked.len(), 1, "precondition: the release is parked");
+        drain(&mut rx);
+
+        let first = stub().await;
+        let second = stub().await;
+        let first_id = bridge.connect(first.url.clone());
+        bridge.mic_frame(vec![1]);
+        let second_id = bridge.connect(second.url.clone());
+        assert_ne!(first_id, second_id, "precondition: the second connect moved the socket");
+        let fence = bridge.epoch_fence();
+        assert_eq!(fence.load(Ordering::Acquire), second_id);
+
+        let queued: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        let handed_over = queued.iter().any(|tagged| {
+            matches!(&tagged.event, ClientEvent::Inbound(message) if *message == releasing)
+        });
+        assert!(handed_over, "the first connect handed the parked frame over: {queued:?}");
+        let delivered: Vec<_> = queued
+            .into_iter()
+            .filter_map(|tagged| crate::commands::deliverable(tagged, &fence))
+            .collect();
+        assert!(
+            delivered.iter().any(|event| matches!(
+                event,
+                ClientEvent::Inbound(message) if *message == releasing
+            )),
+            "the parked frame was dropped after the second connect moved the fence",
+        );
+        assert!(
+            !delivered.iter().any(|event| matches!(event, ClientEvent::Mic(_))),
+            "an old connection's live event crossed the moved fence: {delivered:?}",
+        );
+    }
+
+    /// **An open socket's parked hand-over also crosses a later fence.** The
+    /// `Status::Open` drain emits the ring unfenced, so a connect that moves
+    /// the fence before the pump reads the frame does not drop it.
+    #[tokio::test]
+    async fn an_open_sockets_parked_handover_crosses_a_later_fence() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        drain(&mut rx);
+        park(&bridge);
+        let releasing = json!({
+            "kind": "update",
+            "update": { "releasing": { "key": seat()["session"] } },
+        });
+        deliver(&bridge, releasing.clone());
+        let id = bridge.lock().socket_id;
+        bridge.socket_event(id, SocketEvent::Status(Status::Open));
+        let queued: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+
+        let other = stub().await;
+        let live = bridge.connect(other.url.clone());
+        let fence = bridge.epoch_fence();
+        assert_eq!(fence.load(Ordering::Acquire), live);
+        let delivered: Vec<_> = queued
+            .into_iter()
+            .filter_map(|tagged| crate::commands::deliverable(tagged, &fence))
+            .collect();
+        assert!(
+            delivered.iter().any(|event| matches!(
+                event,
+                ClientEvent::Inbound(message) if *message == releasing
+            )),
+            "an open socket's parked frame was dropped after the fence moved: {delivered:?}",
+        );
     }
 
     /// **A replaced socket's late snapshot, refusal or status cannot touch the
@@ -10884,7 +11007,8 @@ mod tests {
         assert_eq!(bridge.locks.load(Ordering::Relaxed) - before, 1, "the arm takes its one guard");
         let shell = rx.try_recv().expect("the shell event crossed the sink");
         let fence = bridge.epoch_fence();
-        assert_eq!(shell.epoch, fence.load(Ordering::Acquire), "the shell event carries the epoch");
+        let epoch = shell.epoch.expect("the shell event is fenced");
+        assert_eq!(epoch, fence.load(Ordering::Acquire), "the shell event carries the epoch");
         match &shell.event {
             ClientEvent::Shell { event, payload } => {
                 assert_eq!(*event, "terminal_view", "the page's shell event name");
@@ -10897,7 +11021,7 @@ mod tests {
             matches!(frame.event, ClientEvent::Inbound(_)),
             "the frame follows the shell event"
         );
-        fence.store(shell.epoch.wrapping_add(1), Ordering::Release);
+        fence.store(epoch.wrapping_add(1), Ordering::Release);
         assert!(
             crate::commands::deliverable(shell, &fence).is_none(),
             "a shell event from a replaced connection was not dropped at the fence",
