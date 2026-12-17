@@ -473,13 +473,15 @@
      transient lane included, resting height as fallback) plus the 8px gap
      above the box; no flow margin is spent above or below. Its right edge
      stops at the scrollbar gutter so the column's scrollbar stays clear. The
-     conv-body is its containing block. */
+     conv-body is its containing block. It paints above the follow circle
+     (z-index 6) so the parked reader's button never covers the pile; the
+     composer's own stacking context (z-index 7) is above both. */
   .pile {
     position: absolute;
     left: 0;
     right: 8px;
     bottom: calc(var(--composer-live, var(--composer-rest, 0px)) + 8px);
-    z-index: 2;
+    z-index: 7;
     margin-top: 0;
     margin-bottom: 0;
   }

@@ -297,7 +297,12 @@ describe('the queue pile', () => {
       'bottom: calc(var(--composer-live, var(--composer-rest, 0px)) + 8px)',
     );
     expect(rule, 'it leaves the scrollbar gutter clear on the right').toContain('right: 8px');
-    expect(rule, 'it sits over the conversation column').toContain('z-index: 2');
+    expect(rule, 'it sits over the conversation column and the follow circle').toContain(
+      'z-index: 7',
+    );
+    const followZ = Number(/\.follow \{([^}]*)\}/.exec(css)?.[1]?.match(/z-index:\s*(\d+)/)?.[1]);
+    const pileZ = Number(rule.match(/z-index:\s*(\d+)/)?.[1]);
+    expect(pileZ, 'the pile paints above the parked reader follow circle').toBeGreaterThan(followZ);
     expect(rule, 'no seam above the pile').toContain('margin-top: 0');
     expect(rule, 'no margin below it either').toContain('margin-bottom: 0');
     const dom = new JSDOM(
