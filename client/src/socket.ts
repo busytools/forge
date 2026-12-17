@@ -10,8 +10,11 @@
  * refilling on every blip.
  */
 
+import { dropAsks, retireFor } from './ask-ledger';
+import { journalRefusal, journalUpdate } from './eviction-journal';
 import { READ_BOUND_MS, ReadBounds, SLOW_RETRY_MS } from './read-bound';
-import { refused } from './refusals';
+import { report } from './report';
+import { refused, NOT_SENT } from './refusals';
 import { StreamGate } from './session/stream';
 import {
   MORE_TURNS,
@@ -741,17 +744,7 @@ function browserFrame(bytes: Uint8Array): BrowserFrame | null {
   };
 }
 
-/**
- * One line about something the client could not do.
- *
- * Deliberately not a logging framework: this layer's failures are otherwise
- * silent - a refused subscribe, a socket that dropped, a reply nobody asked
- * for, a store that will not keep an address - and each is a fact a reader of
- * the console can act on.
- */
-export function report(what: string, why: unknown): void {
-  console.warn(`forge client: ${what}`, why);
-}
+export { report } from './report';
 
 export function connect(
   url: string,
@@ -897,6 +890,12 @@ export function connect(
    * the connection actually closes.
    */
   let currentDrop: (() => void) | null = null;
+  /**
+   * The connection object this factory hands out, so `deliver` can name it as
+   * the ledger's owner before the object is built. Assigned before `open()`
+   * and before any frame can arrive.
+   */
+  let connection: Connection | null = null;
 
   /** The one place openness is decided, so no two callers can disagree. */
   function isOpen(): boolean {
@@ -906,6 +905,9 @@ export function connect(
   function move(next: ConnectionStatus): void {
     if (status === next) return;
     status = next;
+    // A dropped socket takes every ask answer with it, so the ledger's
+    // pending asks go with the link they were sent on.
+    if (next !== 'open' && connection !== null) dropAsks(connection);
     for (const fn of statuses) fn(next);
   }
 
@@ -1014,6 +1016,7 @@ export function connect(
    * are worth a read.
    */
   function route(update: SessionUpdate): void {
+    if (connection !== null) journalUpdate(connection, update);
     const slot = slotOf(update);
     if (slot !== null) stores.get({ session: slot })?.push(update);
     if (coversHome(update)) stores.get('home')?.push(update);
@@ -1331,6 +1334,9 @@ export function connect(
     // held for all of them at once - the connection's own handling and the
     // pages' listeners alike (`session/stream`).
     const deliver = (message: ServerMessage): void => {
+      // Retire the ask this answers before any listener reads the token, so
+      // every Chat sees the same ownership answer for the message.
+      if (connection !== null) retireFor(connection, message);
       try {
         handle(message);
       } catch (why) {
@@ -1815,7 +1821,12 @@ export function connect(
       // seat is the caller's to state - a command's own payload names its
       // TARGET, which is another seat for a rail's close - and a dispatch the
       // caller gives no seat for (a command no column sent) notes nothing.
-      if (at !== undefined) refused(at);
+      if (at !== undefined) {
+        refused(at);
+        if (connection !== null) {
+          journalRefusal(connection, subjectKey({ session: at }), NOT_SENT);
+        }
+      }
       throw new Error('the socket is not open');
     }
 
@@ -1846,17 +1857,7 @@ export function connect(
     return answer;
   }
 
-  // **The dictate subscription is taken at open, not at the first press.**
-  // The server emits `dictate_started` the moment a take begins, so a
-  // subscription racing that press would miss the frame and the take's row
-  // would never draw. One subscription per connection is free, its answer is
-  // an empty snapshot that clears the read bound at once, and `onopen`
-  // re-asks every held subject - so a reconnect takes it again.
-  subscribe('dictate');
-
-  open();
-
-  return {
+  const made: Connection & BrowserWire & TerminalWire = {
     subscribe,
     unsubscribe,
     holds,
@@ -2040,4 +2041,16 @@ export function connect(
       current?.close();
     },
   };
+  connection = made;
+  // **The dictate subscription is taken at open, not at the first press.**
+  // The server emits `dictate_started` the moment a take begins, so a
+  // subscription racing that press would miss the frame and the take's row
+  // would never draw. One subscription per connection is free, its answer is
+  // an empty snapshot that clears the read bound at once, and `onopen`
+  // re-asks every held subject - so a reconnect takes it again.
+  subscribe('dictate');
+
+  open();
+
+  return made;
 }

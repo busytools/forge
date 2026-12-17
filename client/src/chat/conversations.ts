@@ -1,12 +1,12 @@
 /**
- * The conversations one connection is holding, kept for its life, and the
- * places its readers parked at, kept for the app run.
+ * The conversations one connection holds for its working set of shown seats,
+ * and the places its readers parked at, kept for the app run.
  *
  * **Module state, not the column's.** The Chat column unmounts when the
- * reader leaves the session page, and the folded conversation must not go
- * with it: a return is owed what the frames kept current, with no read of
- * the seat. Keyed by the connection because a held conversation belongs to
- * the socket whose frames fold into it - a new connection starts its own.
+ * reader leaves the session page, and a held conversation must not go with
+ * it: a return to a held seat is owed what the frames kept current, with no
+ * read of the seat. Keyed by the connection because a held conversation belongs
+ * to the socket whose frames fold into it - a new connection starts its own.
  *
  * **A saved place outlives the connection as well as the column.** A place is
  * a fact about a conversation rather than about a socket: a reconnect builds a
@@ -20,9 +20,17 @@
  * the column's listeners stop, so a same-slot successor's frames are not
  * folded into a conversation nothing draws. Its place stays: the successor may
  * be the same occupant reconnecting.
+ *
+ * **The held conversations are a working set, not the whole fleet.** Eight
+ * most recently shown seats keep theirs; a seat beyond that keeps its
+ * subscription and record current - header, strip, file index and diff -
+ * while its folded conversation is released by eviction. A later show of it
+ * returns through a fresh Chat that seeds from the store's newest page and
+ * asks one newest-page read to catch up.
  */
 import { SvelteMap } from 'svelte/reactivity';
 
+import { clearJournal, openJournal } from '../eviction-journal';
 import type { Connection } from '../socket';
 import type { Anchor } from './anchor';
 import type { Chat, Conversation } from './conversation';
@@ -34,12 +42,29 @@ export interface HeldChat {
   stop: () => void;
 }
 
+/**
+ * How many shown seats' folded conversations the connection keeps.
+ *
+ * **The folded conversation is the expensive half of a visited seat.** One
+ * conversation holds up to HISTORY_WINDOW_BYTES of message JSON (more where
+ * its newest turn is larger), while the seat's subscription and small record
+ * keep it current for free. Eight covers the seats a reader moves
+ * between in one working session, with warm returns; the ninth evicts the
+ * least recently shown conversation only, not its subscription or record (the
+ * 2026-10-25 rule stands).
+ */
+export const HELD_CONVERSATIONS = 8;
+
 /** What one connection holds for its seats. */
 export interface Conversations {
-  /** Each seat's last drawn conversation, so a return paints it at once. */
+  /** Each held seat's last drawn conversation, so a return paints it at once. */
   kept: SvelteMap<string, Conversation>;
-  /** Each seat's open conversation, which keeps folding after the page leaves. */
+  /** Each held seat's open conversation, which keeps folding after the page leaves. */
   live: SvelteMap<string, HeldChat>;
+  /** The shown seats whose conversations are held, oldest first. */
+  recent: string[];
+  /** Seats whose conversation an eviction released, owed a newest-page read on return. */
+  evicted: Set<string>;
 }
 
 /**
@@ -56,6 +81,18 @@ export interface Conversations {
 export interface Place {
   session: string | null;
   anchor: Anchor;
+  /**
+   * Whether the restore gave this place up after its own older-page landing
+   * returned non-empty history at the cursor it asked from, so a later entry
+   * does not reopen the walk.
+   *
+   * Reaching the end of history (a null cursor) is not a give-up: it lands the
+   * reader at the latest and forgets the place. A place marked given up stays
+   * recorded so a later entry whose held window carries the row can restore it
+   * and clear the mark; a same-id reload does not reopen it. Recording a new
+   * place clears the mark too.
+   */
+  givenUp: boolean;
 }
 
 /**
@@ -76,7 +113,24 @@ export class Places {
 
   /** Record where the reader of `seat` stopped, in the session it is running. */
   keep(seat: string, session: string | null, anchor: Anchor): void {
-    this.#held.set(seat, { session, anchor });
+    this.#held.set(seat, { session, anchor, givenUp: false });
+  }
+
+  /**
+   * Record that a restore's own older landing repeated the cursor it asked
+   * from, so a later entry does not re-arm the same walk.
+   */
+  markGivenUp(seat: string): void {
+    const held = this.#held.get(seat);
+    if (held === undefined) return;
+    this.#held.set(seat, { ...held, givenUp: true });
+  }
+
+  /** Clear a give-up mark when a held window carries the row it was waiting for. */
+  rearm(seat: string): void {
+    const held = this.#held.get(seat);
+    if (held === undefined || !held.givenUp) return;
+    this.#held.set(seat, { ...held, givenUp: false });
   }
 
   /**
@@ -101,10 +155,13 @@ export class Places {
    * with the replacement, because the successor's transcript is then the only
    * word either way.
    *
-   * **A seat the reader is not drawing has no column to drop it**, which is
-   * why this lives on the store rather than only in the column's occupant
-   * effect: a background conversation still folds its own replacement, and
-   * this is that seat's only word on the place.
+   * **A held conversation the reader is not drawing has no column to drop
+   * the place**, which is why this lives on the store rather than only in
+   * the column's occupant effect: a held background conversation still folds
+   * its own replacement, and this is that seat's only word on the place. An
+   * evicted seat has no Chat to fold it, so the seat stream
+   * (`session/live.ts`) settles its place on `session_replaced` updates and
+   * on a snapshot epoch move between two non-null different epochs.
    */
   settle(seat: string, session: string | null): void {
     if (session === null) return;
@@ -126,24 +183,76 @@ export function conversationsFor(connection: Connection): Conversations {
   const fresh: Conversations = {
     kept: new SvelteMap(),
     live: new SvelteMap(),
+    recent: [],
+    evicted: new Set(),
   };
   HELD.set(connection, fresh);
   return fresh;
 }
 
 /**
- * Release one seat's conversation: its column's listeners stop with it, and
+ * Record that the seat at `key` is on screen, move it to most recently shown,
+ * and release the least recently shown conversations beyond the held set.
+ *
+ * **Eviction is conversation-only.** The seat's subscription and record stay
+ * (the 2026-10-25 rule: a visited seat stays subscribed for the life of the
+ * connection), so frames keep its record current; only the folded
+ * conversation goes through `releaseConversation`, and the live-only state it
+ * held is carried into the seat's journal first. Answers whether `key` itself
+ * is an evicted return, which a fresh Chat owes one newest-page read to catch
+ * up what arrived in between.
+ */
+export function trackShown(connection: Connection, key: string): boolean {
+  const held = conversationsFor(connection);
+  const at = held.recent.indexOf(key);
+  if (at >= 0) held.recent.splice(at, 1);
+  held.recent.push(key);
+  const evictedReturn = held.evicted.delete(key);
+  while (held.recent.length > HELD_CONVERSATIONS) {
+    const victim = held.recent.shift();
+    if (victim === undefined) break;
+    const live = held.live.get(victim);
+    if (live === undefined && !held.kept.has(victim)) continue;
+    // Capture the live-only state before the Chat stops: queue holds and
+    // client-only rows are not in the store, so a fresh return has no other
+    // copy of them. Frames still waiting from a drained journal ride along.
+    const carry = live?.chat.evictCarry();
+    const frames = live?.chat.evictPendingFrames() ?? [];
+    releaseConversation(connection, victim);
+    held.evicted.add(victim);
+    openJournal(connection, victim, carry, frames);
+  }
+  return evictedReturn;
+}
+
+/**
+ * Release one seat's conversation: its live Chat's listeners stop with it, and
  * nothing is left to fold a successor's frames into.
  *
- * **Only that seat's entry goes.** The connection's others are the rest of
- * the fleet the reader has visited, and they stay current. The saved place
+ * It stops the Chat, deletes the `live` and `kept` entries, removes the seat
+ * from `recent` and `evicted`, and clears its eviction journal
+ * (`clearJournal`). **Eviction through `trackShown` calls it to stop the
+ * Chat**, then re-marks the seat evicted and opens a fresh journal carrying
+ * the live-only state it captured; the seat stays subscribed and its record
+ * current. **A seat's lifetime ending** (its session ending or the connection
+ * closing - `releaseSeat` and `release` in `session/live.ts`) leaves it
+ * released with no journal. A server refusal is not a lifetime end: it
+ * releases only the connection's hold and store and keeps the seat, so the
+ * conversation stays held.
+ *
+ * **Only that seat's entry goes.** The connection's other held conversations
+ * are the rest of the working set, and they stay current. The saved place
  * stays too: a reconnect is a new connection over the same conversation, and
  * the reader is owed the row they left.
  */
 export function releaseConversation(connection: Connection, key: string): void {
+  clearJournal(connection, key);
   const held = HELD.get(connection);
   if (held === undefined) return;
   held.live.get(key)?.stop();
   held.live.delete(key);
   held.kept.delete(key);
+  const at = held.recent.indexOf(key);
+  if (at >= 0) held.recent.splice(at, 1);
+  held.evicted.delete(key);
 }
