@@ -7140,6 +7140,47 @@ mod tests {
         assert!(!state.known.contains(&refused), "the refused ask stayed in known");
     }
 
+    /// **A page's own ask is announced to the page; a shell read's is not.**
+    /// The page's ordering layers mark its subscribe and range asks, while a
+    /// replacement or catch-up read answers by provenance and carries no page
+    /// mark.
+    #[tokio::test]
+    async fn only_page_origin_asks_are_announced() {
+        let (bridge, mut rx) = bridge();
+        let key = records::subject_key(&seat());
+        let id = bridge.lock().socket_id;
+        for (ask, origin, kind) in
+            [(1, AskOrigin::Page, "subscribe"), (2, AskOrigin::Range, "range")]
+        {
+            bridge.socket_event(id, SocketEvent::Ask { key: key.clone(), ask, origin });
+            let ClientEvent::Ask { seat: asked_seat, ask: asked, kind: asked_kind } =
+                event(&mut rx, |event| matches!(event, ClientEvent::Ask { .. })).await
+            else {
+                unreachable!("filtered to ask");
+            };
+            assert_eq!(asked_seat, slot(), "the ask names the seat slot");
+            assert_eq!(asked, ask);
+            assert_eq!(asked_kind, kind);
+        }
+        drain(&mut rx);
+        for (ask, origin) in [
+            (3, AskOrigin::Replacement { occupant: Some("occ".to_owned()) }),
+            (4, AskOrigin::CatchUp),
+        ] {
+            bridge.socket_event(id, SocketEvent::Ask { key: key.clone(), ask, origin });
+        }
+        let mut announced = Vec::new();
+        while let Ok(tagged) = rx.try_recv() {
+            if let ClientEvent::Ask { ask, .. } = tagged.event {
+                announced.push(ask);
+            }
+        }
+        assert!(
+            announced.is_empty(),
+            "a shell read's ask was announced as a page mark: {announced:?}",
+        );
+    }
+
     /// **A stale heartbeat reconciles the DRAWN seat even with NOTHING
     /// counted.** A spell whose frames the webview swallowed leaves no count
     /// here, and the record the page is drawing still has to come back - the
