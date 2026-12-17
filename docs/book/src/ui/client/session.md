@@ -499,20 +499,42 @@ the row back the moment the pin lets go, and it draws there again.
 **A conversation with a saved place opens at it; everything else opens at
 the latest.** A place is the row the reader held and how far into it they
 were, kept per conversation - the seat plus the claude session id it runs as
-- in memory for the app run. Any page that unmounts the session, such as a
-document, the review, the files or the home, leaves the
-connection keeping the conversation, so the mount that comes back puts the
-reader on their row; switching away to another seat and back does the same,
-and so does a seat reopened on a new connection. A new connection's first
-page holds the newest turns, so it can start below the reader's row; the
-restore asks for the pages above it until the list reaches the row, and a
-page that never carries it inside the restore's budget of about a second
-leaves the reader at the latest with the place kept for the next visit. A
-place the conversation no longer holds - its row taken by a compaction or a
-trim, with nothing left to load - goes to the latest rather than clamping to
-whatever row is left. A replacement that names the SAME claude session id is
-that conversation reloading, so the place survives it - unless the place was
-recorded before any id was known, which goes with the first id announced. A
+- in memory for the app run. An unmount return (a document, the review, the
+files or the home) or a switch away to another seat and back puts the reader
+on their row while the seat is one of the eight most recently shown seats,
+whose folded conversations the connection holds; a seat opened again on another
+connection does the same. A seat shown again after its folded conversation was
+released (outside those eight) keeps its subscription live and its record
+current - header, strip, file index and diff - and starts from the newest
+conversation page the client already holds. It asks one newest-page read to
+catch up what arrived while it was not folding; when that starting page
+carries at most one drawn row (whatever its state) and a cursor for older
+history, the column first asks for the page above it. A return to such a seat
+may show rows a moment later than a held seat, and scrolling pages the history
+above. Its saved place is kept while a read that may carry its row is in
+flight, owed, or refused and retried, or while older pages remain loadable,
+and restored once the pages carrying its row land; a later entry whose
+window carries the row restores the place and clears any give-up mark. It is
+forgotten once a complete landed window
+with nothing older to load and no read owed still lacks the row. A new
+connection's first page holds the newest turns, so it can start below the
+reader's row; the restore asks for the pages above it until the list reaches
+the row, and a restore whose budget of about a second runs out above the row
+lands the reader at the latest and keeps the place unmarked for the next
+visit. A restore that exhausts reachable history without the row - the
+restore's own older-page landing returning non-empty history with the cursor
+it asked from - marks the place given up and keeps it, so a later entry does
+not reopen the walk unless its window carries the row. An older page that
+comes back empty with no cursor is a failed read rather than an exhausted
+history: it does not mark the place given up, and the empty-page beat - a
+pacing delay after an empty page that doubles while empty answers repeat -
+paces the retry. A place the conversation no longer holds - its row taken by a
+compaction or a trim, with nothing left to load - goes to the latest rather
+than clamping to whatever row is left. A replacement that names the SAME
+claude session id is that conversation reloading, so the place survives it -
+unless the place was recorded before any id was known, which goes with the
+first id announced; a given-up place is not reopened by the reload, and a
+later entry whose window carries its row restores it and clears the mark. A
 place the reader gave up, by a send from this client while the column is
 drawn or by scrolling back to the latest, is not restored; a `/new` or a
 `/resume` to a different claude session id is a different conversation and
@@ -582,16 +604,23 @@ turns today**: the page above holds a turn's head and the newest page its
 tail, and the list names each piece as its own turn, so one exchange reads as
 a prompt turn and a continuation below it. Merging a turn's pieces into one
 row is owed on this page, and until it lands the seam is stated rather than
-hidden. A long walk
-can still hold more than 8 MiB, and when the reader comes back to the latest,
-the oldest pages are dropped until the held set fits 8 MiB; a seat the reader
-has left settles on each page that lands while it is away. Dropping is by whole
+hidden. The connection holds the folded conversations of the eight
+most recently shown seats; a seat beyond that keeps its subscription live and
+its record current - header, strip, file index and diff - while its folded
+conversation is released, so a show of it starts from the newest conversation
+page the client already holds, asks one newest-page read (first asking the
+page above when that starting page carries at most one drawn row and has a
+cursor, whatever the row's state), and scrolling pages the history above. A long walk can still hold more than 8 MiB, and when the
+reader comes back to the latest, the oldest pages are dropped until the held
+set fits 8 MiB; a seat the reader has left whose conversation is still held
+settles on each page that lands while it is away. Dropping is by whole
 page - except the newest page, which may be cut inside down to the live turn -
 and never under the row at the column's top edge: a page's rows share the
 cursor that re-fetches it, so a row cut from inside one would be skipped.
-The subscribe seed stays whole even when it alone is over the window - its
-rows name the place above itself, and no `more` can name it again. The newest
-page may be cut inside, down to the live turn, which is never dropped: `more`
+The page a subscription answers with stays whole even when it alone is over
+the window - its rows name the place above itself, and no `more` can name it
+again. The newest page may be cut inside, down to the live turn, which is
+never dropped: `more`
 with no cursor returns the newest page again (bounded by `more_page_cap_kb`
 like any page), so the dropped turns come back in place, and the cursor walk
 above the page reaches the rest. The first page left carries the cursor that
