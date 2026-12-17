@@ -393,13 +393,13 @@ is.
 **`subscribe {what, answering, review, ask}`** - answered with a `snapshot` of the
 whole subject and the `version` it is at. `ask` is the client's own id for
 this read: unique among the asks the client mints and strictly increasing. A
-fresh client starts at 1; the web socket restarts at 1 on each new connection
-while the desktop shell keeps one counter across its reconnects, so a
-replacement socket's ids continue above the previous connection's. The `snapshot`
-answering it carries the same `ask`, and every error answering it (a
-refusal, a bound refusal and a `RELEASED_BEFORE_ANSWER` alike) echoes it in
-the error's `ask`, so a client matches each answer to the ask it sent by id
-rather than by position. An `error` naming `client_message` for a frame the
+fresh client and a fresh web connection object start at 1; the web connection
+keeps one counter across its automatic redials, and the desktop shell keeps one
+bridge-wide counter across its reconnects. The server treats the id opaquely
+and echoes it. The `snapshot` answering it carries the same `ask`, and every
+error answering it (a refusal, a bound refusal and a `RELEASED_BEFORE_ANSWER`
+alike) echoes it in the error's `ask`, so a client matches each answer to the
+ask it sent by id rather than by position. An `error` naming `client_message` for a frame the
 server could not decode is the exception: it echoes the raw frame's `ask`
 when that frame named one and otherwise carries no `ask`, and a client
 attributes an ask-less `client_message` refusal to its oldest outstanding
@@ -700,13 +700,14 @@ schedule registered without one. The same field rides the session snapshot's
 **`seat_range {slot, epoch, from, to, ask}`** - the frames a seat's stream emitted
 between two numbers, for a client that read a gap in them. `ask` is the
 client's id for this read, from the same counter as `subscribe`'s - unique
-among the asks the client mints and strictly increasing, starting at 1 on a
-fresh client, restarting at 1 on each new web connection while the desktop
-shell keeps one counter across its reconnects: the `seat_frames` answer echoes
-it, and so does a `seat_range` error. Every numbered
-frame the workspace emits for a seat is numbered on that seat's own counter
-(the unsequenced seat-bearing frames the workspace fanout emits are the
-`voice_audio` clip and the five take frames - `dictate_started`,
+among the asks the client mints and strictly increasing. A fresh client and a
+fresh web connection object start at 1; the web connection keeps one counter
+across its automatic redials, and the desktop shell keeps one bridge-wide
+counter across its reconnects. The server treats the id opaquely and echoes
+it: the `seat_frames` answer echoes it, and so does a `seat_range` error.
+Every numbered frame the workspace emits for a seat is numbered on that
+seat's own counter (the unsequenced seat-bearing frames the workspace fanout
+emits are the `voice_audio` clip and the five take frames - `dictate_started`,
 `dictate_level`, `dictate_transcribing`, `dictate_progress` and
 `dictate_ended`, the take family below; the forged delivery turn and the
 out-of-band `read_call_output` answer built on the connection carry no seat
