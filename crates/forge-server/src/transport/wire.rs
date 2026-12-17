@@ -9774,7 +9774,7 @@ provider = "anthropic"
     /// default branch skips the content scan.** The review page's own read
     /// still scans once and carries the hunks.
     #[tokio::test]
-    async fn an_ordinary_read_skips_the_content_scan_without_branch_threads() {
+    async fn an_ordinary_read_skips_the_content_scan_without_a_default_branch_anchored_thread() {
         let root = tempfile::tempdir().expect("a temp dir");
         let state = fixture_state(root.path()).await;
 
@@ -9809,7 +9809,7 @@ provider = "anthropic"
     /// the review page's own read gives: the content scan is gated per read,
     /// not per seat.
     #[tokio::test]
-    async fn an_ordinary_read_places_branch_threads_as_a_review_read_does() {
+    async fn an_ordinary_read_places_default_branch_anchored_threads_as_a_review_read_does() {
         let root = tempfile::tempdir().expect("a temp dir");
         let state = fixture_state_seeded(root.path(), |fleet| {
             let thread = forge_primitives::review::ReviewThread {
@@ -9893,7 +9893,11 @@ provider = "anthropic"
         let root = fixture_dir();
         let state = fixture_state_seeded(root.path(), |fleet| {
             assert!(
-                fleet.workspace().upsert_review_thread("proj", "worktree-pr", branch_thread()),
+                fleet.workspace().upsert_review_thread(
+                    "proj",
+                    "worktree-pr",
+                    default_branch_anchored_thread()
+                ),
                 "the review thread anchored against the diff's default branch stores",
             );
         })
@@ -10030,7 +10034,7 @@ provider = "anthropic"
     }
 
     /// One review thread on `branch.txt`'s first line, anchored against `main`.
-    fn branch_thread() -> forge_primitives::review::ReviewThread {
+    fn default_branch_anchored_thread() -> forge_primitives::review::ReviewThread {
         forge_primitives::review::ReviewThread {
             id: "placed".to_owned(),
             anchor: forge_primitives::review::ReviewAnchor {
@@ -10084,7 +10088,11 @@ provider = "anthropic"
         let root = fixture_dir();
         let state = fixture_state_seeded(root.path(), |fleet| {
             assert!(
-                fleet.workspace().upsert_review_thread("proj", "worktree-pr", branch_thread()),
+                fleet.workspace().upsert_review_thread(
+                    "proj",
+                    "worktree-pr",
+                    default_branch_anchored_thread()
+                ),
                 "the thread stores",
             );
         })
@@ -10134,7 +10142,11 @@ provider = "anthropic"
         let root = fixture_dir();
         let state = fixture_state_seeded(root.path(), |fleet| {
             assert!(
-                fleet.workspace().upsert_review_thread("proj", "worktree-pr", branch_thread()),
+                fleet.workspace().upsert_review_thread(
+                    "proj",
+                    "worktree-pr",
+                    default_branch_anchored_thread()
+                ),
                 "the thread stores",
             );
         })
