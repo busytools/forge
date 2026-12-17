@@ -1001,6 +1001,18 @@
     );
     return listSeed;
   }
+  // **A list that leaves the template and comes back is a new mount under the
+  // same key.** A conversation replacement, `/new` or `/resume`, or an empty or
+  // refused round-trip empties the record, so the template draws its state
+  // branch instead of the list; `shownSeat` and `listEpoch` are unchanged when
+  // the list returns. `virtua` reads the cache once at mount, so a remount
+  // handed the previous mount's array would lay its rows out at the old
+  // heights by index until each reports. Clearing the memo while the list is
+  // off screen makes the remount rebuild the seed from the rows it draws now;
+  // a publish inside one live mount leaves the key and the seed alone.
+  $effect(() => {
+    if (held === NOTHING || !held.loaded || rows.length === 0) seedKey = null;
+  });
   // The measured heights belong to the turns this conversation holds.
   // **Not before the arriving seat's conversation is handed over.** On a
   // mount or remount the first effect flush runs while `held` is still

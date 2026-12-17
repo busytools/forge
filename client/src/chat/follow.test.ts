@@ -6107,6 +6107,52 @@ describe('the remembered row heights and the composer reserve', () => {
     ).toBe(140);
   });
 
+  it('rebuilds the mount cache seed after a replacement remounts the same list key', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    const column = mount(SeatSwitch, {
+      target: document.body,
+      props: { connection: server.connection, first: ORCHESTRATOR, second: OTHER },
+    }) as unknown as { flip: () => void };
+    app = column;
+    flushSync();
+    server.page([spoken('a1'), spoken('a2'), spoken('a3')], ORCHESTRATOR);
+    await settle();
+    resized(140, (node) => node.getAttribute('data-t') !== 'a1');
+    resized(260, (node) => node.getAttribute('data-t') !== 'a2');
+    await settle();
+
+    // Leave and return so the mount seed carries the seat's real heights.
+    column.flip();
+    flushSync();
+    server.page([spoken('b1')], OTHER);
+    await settle();
+    column.flip();
+    flushSync();
+    await settle();
+    expect(caches.at(-1)?.sizes, 'precondition: the returning mount seeded real heights').toEqual([
+      140, 260, -1,
+    ]);
+
+    // The occupant changes under the column: the record empties, the list
+    // leaves the template, and the successor's page mounts it again under the
+    // same seat and epoch key.
+    clear();
+    server.replaced();
+    await settle();
+    clear();
+    server.page([spoken('n1'), spoken('n2')], ORCHESTRATOR);
+    await settle();
+
+    expect(caches.length, 'the successor mounted a fresh list').toBeGreaterThanOrEqual(1);
+    expect(
+      caches[0]?.sizes,
+      'the remount seeds from the rows it draws now, not the previous mount',
+    ).toEqual([-1, -1]);
+  });
+
   it('drops the whole-turn height from the row cache when the turn splits', async () => {
     const server = stub();
     clear();
