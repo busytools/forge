@@ -29,7 +29,9 @@ use forge_workspace::bench::{
 };
 use forge_workspace::board::FleetRow;
 use forge_workspace::catalogue::{CatalogueCheck, CatalogueRow, InUseModel, ModelUpdate};
-use forge_workspace::env::git_diff::content::{DiffContent, FileContent, scan as scan_content};
+use forge_workspace::env::git_diff::content::{
+    DiffContent, FileContent, MAX_TOTAL_BYTES, scan as scan_content, scan_branch,
+};
 use forge_workspace::env::git_diff::file::{merge_base, read_file_lines};
 use forge_workspace::env::git_diff::resolver::{
     AnchorPlacement, OutdatedReason, place_anchor_in_content, place_anchor_in_lines_with,
@@ -606,17 +608,18 @@ pub struct SessionWire {
     /// without the `PR #N -> closes #M` row a view leads it with.
     pub pr: Option<forge_primitives::git::GitPrInfo>,
     pub closes: Vec<forge_primitives::git::GitIssueRef>,
-    /// The changed files with their raw hunks, bounded and flagged: what a
-    /// review surface draws a branch from, as data and never as a
-    /// rendering.
+    /// The changed files with their raw hunks, bounded and flagged; `null` on
+    /// every read that is not the review page's own (`review: true`).
     ///
-    /// Read beside `work` rather than pushed with it: the row above moves
-    /// with the tree, while this is taken once per read that encodes a
-    /// record - a cold load, a reconnect, a seat swap - the way a view's
-    /// `/diff` scans once on open. Its caps and flags live in
-    /// `forge-env`'s `git_diff::content`, which is where the read's shape
-    /// is decided.
-    pub diff: DiffContent,
+    /// The review page's own read is the only read that ships the hunks: an
+    /// ordinary record read, an ordinary reconnect or an ordinary seat swap
+    /// leaves `diff` `null` rather than handing out hunks no seat page draws.
+    /// An ordinary read still scans the content when a review thread anchored
+    /// against the diff's default branch needs placement or an excerpt and the
+    /// branch layer is populated, then drops the hunks from `diff`. Its caps
+    /// and flags live in `forge-env`'s `git_diff::content`, which is where the
+    /// read's shape is decided.
+    pub diff: Option<DiffContent>,
 }
 
 /// One session a seat can resume, as `/resume`'s list draws it: the id a pick
@@ -819,10 +822,13 @@ pub enum FileContentWire {
 }
 
 /// One review thread as a record carries it: the stored thread, and where
-/// its anchor sits in the content the record ships beside it.
+/// its anchor sits in the content this read scanned - the review read ships
+/// that content as `diff`, while an ordinary read scans the branch layer and
+/// drops the hunks.
 ///
 /// **The landing is resolved here because only the server can resolve
-/// it.** A client draws the bounded content it is sent and has no working
+/// it.** A client draws what this record sends - the bounded content on a
+/// review read, placements and excerpts on any read - and has no working
 /// tree to re-scan; the server's own resolver is the one answer to
 /// whether an anchor still lands, so the record carries that answer
 /// rather than a second implementation deriving one a language away.
@@ -834,18 +840,25 @@ pub enum FileContentWire {
 /// content and neighbours, never by the commit-numbered line, which
 /// addresses unrelated code here.
 ///
-/// `resolution` is `None` when this read has no landing to report: a
-/// thread whose branch layer the scan could not read, or one
-/// numbered against another base.
+/// `resolution` is `None` when this read has no landing to report: a thread
+/// numbered against another base or with no resolved default branch, a
+/// branch layer the scan did not populate, a document whose bytes are not
+/// text, a whole-file read cut before the anchored line, or a tree-review
+/// file that could not be read or whose seat has no cwd.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct ReviewedThreadWire {
     #[serde(flatten)]
     pub thread: ReviewThread,
-    /// Where the anchor sits in the content this answer carries, or `None`
-    /// when the read has no lines to place against - a document whose bytes
-    /// are not text.
+    /// Where the anchor sits in the content this read scanned, or `None`
+    /// when this read has no landing to report (the cases the struct's own
+    /// note lists).
     pub resolution: Option<ThreadResolutionWire>,
+    /// Up to five lines from the branch hunks around the placed line, the
+    /// window the chat review excerpt draws; absent when this read placed
+    /// nothing in a hunk, and on a commit-scoped thread even when placed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excerpt: Option<Vec<String>>,
 }
 
 /// Where an anchor sits, as a view draws it: the line in the anchor's own
@@ -868,8 +881,34 @@ pub enum OutdatedReasonWire {
     Ambiguous { matches: usize },
 }
 
-/// Every thread with its landing against `content` - the same content the
-/// record ships, so a page draws a thread where this answer says.
+/// How many lines either side of a placed line the chat's excerpt carries.
+const EXCERPT_AROUND: usize = 2;
+
+/// The hunk lines around `line` on the anchor's side, in the window the chat
+/// drew from the record's diff before the diff came only on a review read.
+fn excerpt_around(anchor: &ReviewAnchor, files: &[FileContent], line: u32) -> Option<Vec<String>> {
+    let file = files.iter().find(|file| file.path == anchor.path)?;
+    for hunk in &file.hunks {
+        let at = hunk.lines.iter().position(|held| match anchor.side {
+            ReviewSide::New => held.new_line == Some(line),
+            ReviewSide::Old => held.old_line == Some(line),
+        });
+        if let Some(at) = at {
+            let from = at.saturating_sub(EXCERPT_AROUND);
+            let to = (at + EXCERPT_AROUND + 1).min(hunk.lines.len());
+            return Some(hunk.lines[from..to].iter().map(|held| held.text.clone()).collect());
+        }
+    }
+    None
+}
+
+/// Every thread with its landing against the scanned branch-layer `files` -
+/// the review read ships that content as `diff`, while an ordinary read scans
+/// only the branch layer to place review threads anchored against the diff's
+/// default branch and build their excerpts, and drops the hunks from `diff` -
+/// and the hunk excerpt around a placed line. `branch_files` is `None` on a
+/// read that skipped the scan or found no populated branch layer, which
+/// leaves every thread unplaced and excerptless.
 ///
 /// **Only a thread numbered against this diff's own base is placed.** A
 /// whole-diff anchor records the base it was written against, and a
@@ -880,19 +919,15 @@ pub enum OutdatedReasonWire {
 /// draws as itself rather than parking it on a guess.
 fn reviewed_threads(
     threads: Vec<ReviewThread>,
-    content: &DiffContent,
+    branch_files: Option<&[FileContent]>,
     default_branch: Option<&str>,
     whole: &WholeFiles,
 ) -> Vec<ReviewedThreadWire> {
-    let files = match &content.branch_ahead {
-        LayerState::Populated(files) => Some(files.as_slice()),
-        LayerState::Clean | LayerState::ScanFailed => None,
-    };
     threads
         .into_iter()
         .map(|thread| {
             let home_base = default_branch == Some(thread.anchor.base_ref.as_str());
-            let resolution = match (&thread.commit, files) {
+            let resolution = match (&thread.commit, branch_files) {
                 (_, Some(files)) if home_base => {
                     // **A commit-scoped anchor's line counts in its own
                     // commit's numbering**, so the in-place shortcut is off
@@ -905,25 +940,128 @@ fn reviewed_threads(
                 }
                 _ => None,
             };
-            ReviewedThreadWire { thread, resolution }
+            let excerpt = match (&resolution, branch_files) {
+                (Some(ThreadResolutionWire::Placed { line, .. }), Some(files))
+                    if thread.commit.is_none() =>
+                {
+                    excerpt_around(&thread.anchor, files, *line)
+                }
+                _ => None,
+            };
+            ReviewedThreadWire { thread, resolution, excerpt }
         })
         .collect()
 }
 
 /// One whole file an anchor needed, and whether the read carried all of it.
+#[derive(Clone)]
 struct WholeFile {
     lines: Vec<String>,
     truncated: bool,
 }
 
-/// The whole files an anchor needed, one per `(path, side)`.
-type WholeFiles = std::collections::HashMap<(String, ReviewSide), WholeFile>;
+impl WholeFile {
+    /// The content bytes this read holds, the measure the whole-file cache
+    /// is bounded on.
+    fn byte_len(&self) -> usize {
+        self.lines.iter().map(String::len).sum()
+    }
+}
 
-/// At most this many whole-file reads per record encode. An ordinary record
-/// reads none - every anchor sits in its hunks - and a review with more
-/// comments outside its hunks than this answers the rest from the bounded
-/// content rather than running an unbounded pile of git subprocesses on
-/// every seat encode.
+/// The whole files an anchor needed, one per `(path, side)`.
+type WholeFiles = std::collections::HashMap<(String, ReviewSide), Arc<WholeFile>>;
+
+/// One whole-file read's outcome, with the ceiling it was taken at and the
+/// tick it was last stored or hit at.
+struct WholeFileRead {
+    ceiling: u64,
+    file: Arc<WholeFile>,
+    last_used: u64,
+}
+
+/// The whole-file cache's bounds for one seat's cached branch scan: the most
+/// entries it keeps and the most whole-file content they may hold between
+/// them. `MAX_TOTAL_BYTES` caps the scan's own diff content; the whole-file
+/// reads taken to place anchors the hunks do not carry are held on that same
+/// scale, so the cached reads cannot grow with every file review threads
+/// have ever touched.
+const WHOLE_FILE_CACHE_MAX_BYTES: usize = MAX_TOTAL_BYTES;
+const WHOLE_FILE_CACHE_MAX_ENTRIES: usize = 16;
+
+/// Whole-file resolution remembered beside a cached branch scan: each
+/// old-side base's resolved merge-base and each successful `(rev, path)`
+/// file read. A failed attempt is not cached, so a transient failure retries
+/// on the next encode.
+///
+/// **Bounded per seat's cached scan**: at most `WHOLE_FILE_CACHE_MAX_ENTRIES`
+/// reads holding `WHOLE_FILE_CACHE_MAX_BYTES` of whole-file content between
+/// them, with the least-recently-used read evicted to fit a new one. A read
+/// whose file alone exceeds the byte bound is not retained at all; the
+/// encode that took it still receives it.
+#[derive(Default)]
+struct WholeFileCache {
+    merge_bases: HashMap<String, String>,
+    reads: HashMap<(String, String), WholeFileRead>,
+    bytes: usize,
+    tick: u64,
+}
+
+impl WholeFileCache {
+    /// The cached read for `key` taken at `ceiling`, refreshing the entry's
+    /// recency. The file is an `Arc` clone taken under the caller's brief
+    /// lock.
+    fn cached(&mut self, key: &(String, String), ceiling: u64) -> Option<Arc<WholeFile>> {
+        let held = self.reads.get_mut(key)?;
+        if held.ceiling != ceiling {
+            return None;
+        }
+        let tick = self.tick.saturating_add(1);
+        self.tick = tick;
+        held.last_used = tick;
+        Some(Arc::clone(&held.file))
+    }
+
+    /// Remember `file` for `key` at `ceiling`, keeping the cache within its
+    /// entry and byte bounds. A read whose file exceeds the byte bound on
+    /// its own is not retained; otherwise least-recently-used entries are
+    /// evicted until the new entry fits.
+    fn store(&mut self, key: (String, String), ceiling: u64, file: Arc<WholeFile>) {
+        let bytes = file.byte_len();
+        let previous = self.reads.remove(&key).map_or(0, |held| held.file.byte_len());
+        self.bytes = self.bytes.saturating_sub(previous);
+        if bytes > WHOLE_FILE_CACHE_MAX_BYTES {
+            return;
+        }
+        while !self.reads.is_empty()
+            && (self.reads.len() >= WHOLE_FILE_CACHE_MAX_ENTRIES
+                || self.bytes.saturating_add(bytes) > WHOLE_FILE_CACHE_MAX_BYTES)
+        {
+            let oldest = self
+                .reads
+                .iter()
+                .min_by_key(|(_, held)| held.last_used)
+                .map(|(held_key, _)| held_key.clone());
+            let Some(oldest) = oldest else {
+                break;
+            };
+            let evicted = self.reads.remove(&oldest).map_or(0, |held| held.file.byte_len());
+            self.bytes = self.bytes.saturating_sub(evicted);
+        }
+        let tick = self.tick.saturating_add(1);
+        self.tick = tick;
+        self.reads.insert(key, WholeFileRead { ceiling, file, last_used: tick });
+        self.bytes = self.bytes.saturating_add(bytes);
+    }
+}
+
+/// At most this many distinct `(path, side)` files outside the hunks are read
+/// per record encode. An ordinary read that skips the scan reads none; one
+/// that scans the branch layer may read whole files for review threads
+/// anchored against the diff's default branch outside its hunks. Once this
+/// many distinct `(path, side)` files outside the hunks have been read,
+/// further anchors answer from the bounded content rather than running an
+/// unbounded pile of git subprocesses on every seat encode. Zero reads when
+/// every anchor sits inside its hunks or no content was scanned.
 const WHOLE_FILE_READS_PER_RECORD: usize = 8;
 
 /// Whether any hunk of `files` carries `anchor.line` on the anchor's side.
@@ -954,30 +1092,41 @@ fn line_carried(anchor: &ReviewAnchor, files: &[FileContent]) -> bool {
 /// thread this record's own diff can draw is read for: another base's
 /// thread, or a commit-scoped one whose line counts in its own commit, keeps
 /// the resolver's answer. A read that fails leaves the anchor to the bounded
-/// content, as before.
+/// content, as before. `branch_files` is `None` on a read that skipped the
+/// scan or found no populated branch layer, which needs no whole-file read
+/// either. A cached branch-scan `entry` remembers each resolved merge-base
+/// and each successful `(rev, path)` read, so an ordinary cache hit spawns no
+/// git subprocess for a file it already read and the cache still holds; a
+/// failed attempt is not remembered and retries on the next encode.
 async fn whole_files_for(
     cwd: &std::path::Path,
     ceiling: u64,
     threads: &[ReviewThread],
-    content: &DiffContent,
+    branch_files: Option<&[FileContent]>,
     default_branch: Option<&str>,
     // The revision the old side resolves against: the sha the diff was pinned
     // to when the read refreshed its base, else the ref's name. A pinned diff
     // read at the name's merge-base would place anchors against a base the
     // diff does not describe.
     base_rev: Option<&str>,
+    // The cached branch-scan entry whose whole-file cache this read reuses,
+    // when the branch scan was itself a cache hit or a fresh scan an ordinary
+    // read keeps. `None` on a review read, which scans fresh every time.
+    entry: Option<&BranchScanEntry>,
 ) -> WholeFiles {
-    let files = match &content.branch_ahead {
-        LayerState::Populated(files) => files.as_slice(),
-        LayerState::Clean | LayerState::ScanFailed => return WholeFiles::new(),
+    let Some(files) = branch_files else {
+        return WholeFiles::new();
     };
     let mut whole = WholeFiles::new();
     // Resolved once per encode, and only if an old-side anchor asks for it.
-    // **The ATTEMPT is remembered, not only its success**: a base whose
-    // merge-base cannot be resolved must not cost one resolve per anchor,
-    // and the read bound below never sees those attempts.
+    // **The attempt is remembered for the rest of this encode, not only its
+    // success**: a base whose merge-base cannot be resolved must not cost one
+    // resolve per anchor, and the read bound below never sees those attempts.
+    // Only a resolved sha is cached, so a transient failure retries on the
+    // next encode.
     let mut old_rev: Option<Option<String>> = None;
     let mut reads = 0_usize;
+    let mut attempted: HashSet<(String, ReviewSide)> = HashSet::new();
     for thread in threads {
         let anchor = &thread.anchor;
         if thread.commit.is_some() || default_branch != Some(anchor.base_ref.as_str()) {
@@ -990,7 +1139,7 @@ async fn whole_files_for(
             continue;
         }
         let key = (anchor.path.clone(), anchor.side);
-        if whole.contains_key(&key) || reads >= WHOLE_FILE_READS_PER_RECORD {
+        if attempted.contains(&key) || reads >= WHOLE_FILE_READS_PER_RECORD {
             continue;
         }
         let (rev, path) = match anchor.side {
@@ -1000,7 +1149,26 @@ async fn whole_files_for(
                     continue;
                 };
                 if old_rev.is_none() {
-                    old_rev = Some(merge_base(cwd, base).await);
+                    let cached = entry.and_then(|entry| {
+                        let cache =
+                            entry.whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        cache.merge_bases.get(base).cloned()
+                    });
+                    old_rev = Some(if let Some(found) = cached {
+                        Some(found)
+                    } else {
+                        note_whole_file_work();
+                        let found = merge_base(cwd, base).await;
+                        if let (Some(entry), Some(found_sha)) = (entry, found.as_ref()) {
+                            entry
+                                .whole
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .merge_bases
+                                .insert(base.to_owned(), found_sha.clone());
+                        }
+                        found
+                    });
                 }
                 let Some(found) = old_rev.as_ref().and_then(|held| held.as_deref()) else {
                     continue;
@@ -1008,19 +1176,41 @@ async fn whole_files_for(
                 (found.to_owned(), file.old_path.clone().unwrap_or_else(|| file.path.clone()))
             }
         };
+        attempted.insert(key.clone());
         reads += 1;
-        if let Ok(read) = read_file_lines(cwd, &rev, &path, ceiling).await {
-            whole.insert(key, WholeFile { lines: read.lines, truncated: read.truncated });
+        let read_key = (rev, path);
+        let cached: Option<Arc<WholeFile>> = entry.and_then(|entry| {
+            let mut cache = entry.whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache.cached(&read_key, ceiling)
+        });
+        let read = if let Some(file) = cached {
+            Some(file)
+        } else {
+            note_whole_file_work();
+            let file = read_file_lines(cwd, &read_key.0, &read_key.1, ceiling)
+                .await
+                .ok()
+                .map(|read| Arc::new(WholeFile { lines: read.lines, truncated: read.truncated }));
+            if let (Some(entry), Some(file)) = (entry, file.as_ref()) {
+                let mut cache =
+                    entry.whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                cache.store(read_key, ceiling, Arc::clone(file));
+            }
+            file
+        };
+        if let Some(file) = read {
+            whole.insert(key, file);
         }
     }
     whole
 }
 
-/// One anchor placed against the bounded content the record carries. With
-/// `trusted` the line number is evidence too, because the branch-ahead
-/// layer is the numbering the anchor was written in - the same trust a
-/// view's overlay extends to its own home scope. Untrusted, the placement
-/// is earned by content and neighbours alone.
+/// One anchor placed against the bounded content this read scanned - the
+/// review read ships that content as `diff`, while an ordinary read scans the
+/// branch layer and drops the hunks. With `trusted` the line number is
+/// evidence too, because the branch-ahead layer is the numbering the anchor
+/// was written in - the same trust a view's overlay extends to its own home
+/// scope. Untrusted, the placement is earned by content and neighbours alone.
 ///
 /// `whole` is the file held for a line the hunks do not carry, and `None`
 /// for a commit-scoped thread, whose numbering belongs to its own commit and
@@ -3859,6 +4049,359 @@ fn stated_base<'a>(
     }
 }
 
+/// Which scan a content read ran: a review read scans both layers, an ordinary
+/// read the branch layer alone.
+#[cfg(any(test, feature = "testing"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ContentScanKind {
+    Full,
+    Branch,
+}
+
+// Counts the content scans this thread ran, so a test can prove that an
+// ordinary read with no review thread anchored against the diff's default
+// branch skips the scan a review read or such a thread needs. **Thread-local,
+// not process-global**: plain `cargo test` runs the lib's tests as parallel
+// threads in one process, so a shared counter would race another test's
+// scans; every test drives the encode on its own current-thread runtime, so
+// the poll that notes a scan is the test thread's own.
+#[cfg(any(test, feature = "testing"))]
+thread_local! {
+    static CONTENT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static CONTENT_SCAN_KINDS: std::cell::RefCell<Vec<ContentScanKind>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Record one diff-content scan and its kind. Production compiles to nothing.
+#[cfg(any(test, feature = "testing"))]
+fn note_scan(kind: ContentScanKind) {
+    CONTENT_SCANS.with(|scans| scans.set(scans.get().saturating_add(1)));
+    CONTENT_SCAN_KINDS.with(|kinds| kinds.borrow_mut().push(kind));
+}
+
+/// Record one full diff-content scan. Production compiles to nothing.
+#[cfg(any(test, feature = "testing"))]
+fn note_content_scan() {
+    note_scan(ContentScanKind::Full);
+}
+
+#[cfg(not(any(test, feature = "testing")))]
+fn note_content_scan() {}
+
+/// Record one branch-layer content scan. Production compiles to nothing.
+#[cfg(any(test, feature = "testing"))]
+fn note_branch_scan() {
+    note_scan(ContentScanKind::Branch);
+}
+
+#[cfg(not(any(test, feature = "testing")))]
+fn note_branch_scan() {}
+
+#[cfg(test)]
+fn content_scans() -> usize {
+    CONTENT_SCANS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn scan_kinds() -> Vec<ContentScanKind> {
+    CONTENT_SCAN_KINDS.with(|kinds| kinds.borrow().clone())
+}
+
+#[cfg(test)]
+fn reset_content_scans() {
+    CONTENT_SCANS.with(|scans| scans.set(0));
+    CONTENT_SCAN_KINDS.with(|kinds| kinds.borrow_mut().clear());
+}
+
+// Counts the git subprocesses whole-file resolution spawned this thread: one
+// merge-base resolve or one whole-file read. Thread-local for the same reason
+// the scan counters are.
+#[cfg(any(test, feature = "testing"))]
+thread_local! {
+    static WHOLE_FILE_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Record one whole-file git call. Production compiles to nothing.
+#[cfg(any(test, feature = "testing"))]
+fn note_whole_file_work() {
+    WHOLE_FILE_WORK.with(|work| work.set(work.get().saturating_add(1)));
+}
+
+#[cfg(not(any(test, feature = "testing")))]
+fn note_whole_file_work() {}
+
+#[cfg(test)]
+fn whole_file_work() -> usize {
+    WHOLE_FILE_WORK.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn reset_whole_file_work() {
+    WHOLE_FILE_WORK.with(|work| work.set(0));
+}
+
+/// Whether this read needs the diff content scanned: the review page's own
+/// read, or a review thread anchored against the diff's default branch that
+/// has to be placed against a populated branch layer. A thread over a `Clean`
+/// or `ScanFailed` branch layer is unplaced and excerptless without the
+/// content, so an ordinary read skips the scan.
+fn needs_diff_content(
+    review: bool,
+    threads: Option<&[ReviewThread]>,
+    default_branch: Option<&str>,
+    branch_ahead_populated: bool,
+) -> bool {
+    review
+        || (branch_ahead_populated
+            && threads.is_some_and(|threads| {
+                threads.iter().any(|thread| default_branch == Some(thread.anchor.base_ref.as_str()))
+            }))
+}
+
+/// How many seats' branch-layer content scans the cache may hold.
+///
+/// **Bounded so a fleet's slots cannot grow it without bound**: one seat's
+/// scan is capped at `MAX_TOTAL_BYTES` of diff content, the whole-file cache
+/// beside it at `WHOLE_FILE_CACHE_MAX_ENTRIES` reads holding
+/// `WHOLE_FILE_CACHE_MAX_BYTES` of content between them, and only seats
+/// whose reads actually scanned the branch layer hold an entry.
+const BRANCH_SCAN_CACHE_SLOTS: usize = 16;
+
+/// The branch-layer content scan a seat last took, held so an ordinary read
+/// reuses it while the branch identity behind it holds.
+///
+/// **Keyed on the branch identity, not on time.** An ordinary seat read scans
+/// the branch layer only to place review threads anchored against the diff's
+/// default branch and build their excerpts; a worktree-only `WorkChanged`
+/// patches the seat up to once a second, and re-scanning the unchanged branch
+/// layer on every patch was a `git diff --name-status` plus one subprocess per
+/// changed file for content that cannot have moved. A read whose branch
+/// identity matches the held entry reuses it without a scan, and reuses the
+/// whole-file reads it already took for the same `(revision, path)` and the
+/// merge-base it resolved. The whole-file cache it reuses is bounded and
+/// evicts the least-recently-used read to fit a new one (see
+/// `WholeFileCache`). A moved identity
+/// (a branch switch, a new commit, a changed base or default branch, or a
+/// changed layer state) replaces it. **Bounded by recency**: when the cache
+/// is full a store evicts the least-recently-used seat, and a cache hit
+/// refreshes a seat's recency so a hot seat outlives an idle one. A failed
+/// scan is neither stored nor served, so a transient `scan_branch` failure
+/// retries on the next ordinary read. A review
+/// read never reads or writes this cache: it scans both layers fresh every
+/// time.
+pub struct BranchScanCache {
+    inner: std::sync::Mutex<BranchScanInner>,
+}
+
+/// The cache's map and its recency clock: a monotonically increasing tick
+/// stamped on each store and refreshed on each hit.
+struct BranchScanInner {
+    entries: HashMap<SessionSlot, CachedBranchScan>,
+    tick: u64,
+}
+
+/// One stored scan and the tick it was last stored or hit at.
+struct CachedBranchScan {
+    entry: Arc<BranchScanEntry>,
+    last_used: u64,
+}
+
+/// One seat's cached branch-layer scan under the identity it was taken for,
+/// with the whole-file reads an ordinary read took against it.
+struct BranchScanEntry {
+    key: BranchScanKey,
+    layer: Arc<LayerState<Vec<FileContent>>>,
+    whole: std::sync::Mutex<WholeFileCache>,
+}
+
+/// What must hold for a cached branch-layer scan to still describe the
+/// branch: the tree it was read in and the identity of the range it read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BranchScanKey {
+    cwd: PathBuf,
+    branch: forge_primitives::git::GitBranch,
+    base_ref: Option<String>,
+    default_branch: Option<String>,
+    layer: BranchLayerKey,
+}
+
+/// The branch layer's own state, with the identity of its ahead chain when
+/// populated: the count, the ordered commit chain (each sha and commit time)
+/// and the aggregate stats move whenever the range the scan reads could.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BranchLayerKey {
+    Clean,
+    ScanFailed,
+    Populated {
+        commit_count: u32,
+        chain: Vec<(String, u64)>,
+        stats: forge_primitives::git_diff::GitDiffStats,
+    },
+    /// The snapshot says the branch is ahead but its commit chain is empty
+    /// (the chain read failed or was cut off), so the range's exact commits
+    /// are unknown: never cached or reused.
+    Unidentified,
+}
+
+impl BranchLayerKey {
+    fn of_ahead(ahead: &forge_primitives::git_diff::GitBranchAhead) -> Self {
+        if ahead.commit_count > 0 && ahead.commits.is_empty() {
+            return Self::Unidentified;
+        }
+        Self::Populated {
+            commit_count: ahead.commit_count,
+            chain: ahead.commits.iter().map(|commit| (commit.sha.clone(), commit.time)).collect(),
+            stats: ahead.stats.clone(),
+        }
+    }
+
+    fn is_unidentified(&self) -> bool {
+        matches!(self, Self::Unidentified)
+    }
+
+    /// Whether this stored layer key describes `snapshot`'s branch layer,
+    /// compared in place: no chain or stats list is cloned, though the stats
+    /// compare walks both per-file lists element-wise. A count above zero
+    /// with an empty commit chain is unidentified and matches nothing.
+    fn matches(&self, snapshot: &forge_workspace::work::WorkSnapshot) -> bool {
+        match &snapshot.diff.branch_ahead {
+            LayerState::Clean => matches!(self, Self::Clean),
+            LayerState::ScanFailed => matches!(self, Self::ScanFailed),
+            LayerState::Populated(ahead) => self.matches_ahead(ahead),
+        }
+    }
+
+    fn matches_ahead(&self, ahead: &forge_primitives::git_diff::GitBranchAhead) -> bool {
+        if ahead.commit_count > 0 && ahead.commits.is_empty() {
+            return false;
+        }
+        let Self::Populated { commit_count, chain, stats } = self else {
+            return false;
+        };
+        *commit_count == ahead.commit_count
+            && chain.len() == ahead.commits.len()
+            && chain
+                .iter()
+                .zip(&ahead.commits)
+                .all(|((sha, time), commit)| sha == &commit.sha && *time == commit.time)
+            && stats == &ahead.stats
+    }
+}
+
+impl BranchScanKey {
+    fn of(snapshot: &forge_workspace::work::WorkSnapshot, base_ref: Option<&str>) -> Self {
+        let layer = match &snapshot.diff.branch_ahead {
+            LayerState::Clean => BranchLayerKey::Clean,
+            LayerState::ScanFailed => BranchLayerKey::ScanFailed,
+            LayerState::Populated(ahead) => BranchLayerKey::of_ahead(ahead),
+        };
+        Self {
+            cwd: snapshot.cwd.clone(),
+            branch: snapshot.diff.branch.clone(),
+            base_ref: base_ref.map(str::to_owned),
+            default_branch: snapshot.diff.default_branch.clone(),
+            layer,
+        }
+    }
+
+    /// Whether this stored key still describes `snapshot` and `base_ref`,
+    /// compared by reference so a cache hit builds no owned key: no chain,
+    /// path, branch or stats list is cloned. Stats equality is still a
+    /// borrowed element-wise compare over its per-file list.
+    fn matches(
+        &self,
+        snapshot: &forge_workspace::work::WorkSnapshot,
+        base_ref: Option<&str>,
+    ) -> bool {
+        self.cwd == snapshot.cwd
+            && self.branch == snapshot.diff.branch
+            && self.base_ref.as_deref() == base_ref
+            && self.default_branch.as_deref() == snapshot.diff.default_branch.as_deref()
+            && self.layer.matches(snapshot)
+    }
+}
+
+impl Default for BranchScanCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BranchScanCache {
+    pub fn new() -> Self {
+        Self { inner: std::sync::Mutex::new(BranchScanInner { entries: HashMap::new(), tick: 0 }) }
+    }
+
+    /// The cached branch-layer scan for `slot`, when the held entry's key
+    /// still describes `snapshot` and `base_ref`. Compared in place, so a hit
+    /// allocates nothing; stats equality still compares the per-file list
+    /// element-wise. A cached `ScanFailed` result is a miss so the next
+    /// ordinary read retries the scan.
+    fn cached(
+        &self,
+        slot: &SessionSlot,
+        snapshot: &forge_workspace::work::WorkSnapshot,
+        base_ref: Option<&str>,
+    ) -> Option<Arc<BranchScanEntry>> {
+        let mut inner = self.inner();
+        if !inner.entries.get(slot).is_some_and(|held| {
+            held.entry.key.matches(snapshot, base_ref)
+                && !matches!(held.entry.layer.as_ref(), LayerState::ScanFailed)
+        }) {
+            return None;
+        }
+        let tick = inner.tick.saturating_add(1);
+        inner.tick = tick;
+        let held = inner.entries.get_mut(slot)?;
+        held.last_used = tick;
+        Some(Arc::clone(&held.entry))
+    }
+
+    /// Keep `layer` for `slot` under `key`, replacing the seat's previous
+    /// scan and evicting the least-recently-used seat's entry when the cache
+    /// is full. An unidentified key and a `ScanFailed` result are not stored.
+    fn store(
+        &self,
+        slot: &SessionSlot,
+        key: BranchScanKey,
+        layer: Arc<LayerState<Vec<FileContent>>>,
+    ) -> Arc<BranchScanEntry> {
+        let cacheable =
+            !key.layer.is_unidentified() && !matches!(layer.as_ref(), LayerState::ScanFailed);
+        let entry = Arc::new(BranchScanEntry {
+            key,
+            layer,
+            whole: std::sync::Mutex::new(WholeFileCache::default()),
+        });
+        if cacheable {
+            let mut inner = self.inner();
+            let tick = inner.tick.saturating_add(1);
+            inner.tick = tick;
+            if !inner.entries.contains_key(slot) && inner.entries.len() >= BRANCH_SCAN_CACHE_SLOTS {
+                let evicted = inner
+                    .entries
+                    .iter()
+                    .min_by_key(|(_, held)| held.last_used)
+                    .map(|(held_slot, _)| held_slot.clone());
+                if let Some(evicted) = evicted {
+                    inner.entries.remove(&evicted);
+                }
+            }
+            inner.entries.insert(
+                slot.clone(),
+                CachedBranchScan { entry: Arc::clone(&entry), last_used: tick },
+            );
+        }
+        entry
+    }
+
+    /// A panicking task must not take the cache with it: the map holds no
+    /// invariant a panic can break.
+    fn inner(&self) -> std::sync::MutexGuard<'_, BranchScanInner> {
+        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 /// One session's record, from the reads a session-scoped view makes.
 async fn session(
     state: &TransportState,
@@ -4057,17 +4600,38 @@ async fn session(
         },
     };
     timings.rescan_ms = slice_ms(at);
-    // The content read, beside the stats one: bounded, and taken here
-    // rather than stored with the row because a record read is a cold load,
-    // a reconnect or a seat swap - not a frame a moving tree pushes.
+    // The row, the git view and the review rows come from the held scan and
+    // the branch it names - none of them reads the diff content, so they are
+    // taken ahead of the content read the placement gate may skip.
+    let (row_base, row_base_error) =
+        stated_base(refresh.as_ref(), held.base, held.base_error.as_deref());
+    // The tree behind the row's depth, from the same held scan and through
+    // the same constructor the pushed frame goes through - one derivation,
+    // so a client that applies the update lands on the record's own answer.
+    let at = std::time::Instant::now();
+    let work = work_from_scan(&held.diff, &held.cwd);
+    let git = git_work_view(&held.diff, row_base, row_base_error);
+    timings.work_ms += slice_ms(at);
+    let branch = work.branch.clone().unwrap_or_default();
+    let at = std::time::Instant::now();
+    let reviews = surface.reviews(slot.project(), &branch);
+    let reviews_read_ms = slice_ms(at);
+    // The content read, bounded: taken only when this read needs it - the
+    // review page's own read, or a review thread anchored against the diff's
+    // default branch to place against a populated branch layer - because an
+    // ordinary record read draws no diff and ships no hunks. The review read
+    // scans both layers; an ordinary read scans the branch layer alone and
+    // never the worktree, reusing the seat's held scan while the branch
+    // identity holds (see [`BranchScanCache`]).
     let base = match &refresh {
         // The drawn diff reads the ref the refresh left: the gate's pinned
         // scan, or the local re-read at the same sha; only a refresh that
         // resolved no sha reads by name. Either way the state the fetch found
         // is this diff's state.
         Some(refresh) => Some(refresh.state),
-        // An ordinary read has not checked the base. Saying so is what keeps a
-        // cached record from drawing its diff as current.
+        // A review read with a populated branch layer and no resolved default
+        // branch has no refresh to state a base, so the state says the base
+        // went unchecked.
         None if held.diff.branch_ahead.is_populated() => {
             Some(forge_primitives::git_diff::BaseState::Unverified)
         }
@@ -4079,44 +4643,76 @@ async fn session(
     // placeholder refresh names the store's own check rather than forge's
     // words for a run that never reported.
     let base_error = diff_base_error(refresh.as_ref(), held.base_error.as_deref());
+    let needs_content = needs_diff_content(
+        review,
+        reviews.threads.as_ref().ok().map(Vec::as_slice),
+        held.diff.default_branch.as_deref(),
+        held.diff.branch_ahead.is_populated(),
+    );
     let at = std::time::Instant::now();
-    let diff = scan_content(&held.cwd, &held.diff, base, base_ref, base_error).await;
+    let (diff, branch_scan, branch_entry) = if needs_content {
+        if review {
+            note_content_scan();
+            let diff = scan_content(&held.cwd, &held.diff, base, base_ref, base_error).await;
+            (Some(diff), None, None)
+        } else {
+            let entry = if let Some(held_entry) = state.branch_scans.cached(slot, &held, base_ref) {
+                held_entry
+            } else {
+                note_branch_scan();
+                let scanned = Arc::new(scan_branch(&held.cwd, &held.diff, base_ref).await);
+                let key = BranchScanKey::of(&held, base_ref);
+                state.branch_scans.store(slot, key, scanned)
+            };
+            (None, Some(Arc::clone(&entry.layer)), Some(entry))
+        }
+    } else {
+        (None, None, None)
+    };
+    let branch_files = match (&diff, &branch_scan) {
+        (Some(content), _) => match &content.branch_ahead {
+            LayerState::Populated(files) => Some(files.as_slice()),
+            LayerState::Clean | LayerState::ScanFailed => None,
+        },
+        (None, Some(layer)) => match layer.as_ref() {
+            LayerState::Populated(files) => Some(files.as_slice()),
+            LayerState::Clean | LayerState::ScanFailed => None,
+        },
+        (None, None) => None,
+    };
     timings.content_ms = slice_ms(at);
     timings.pr_age_s = held
         .diff
         .pr_fetched_at
         .and_then(|at| std::time::SystemTime::now().duration_since(at).ok())
         .map(|age| age.as_secs_f64());
-    let work = work_from_scan(&held.diff, &held.cwd);
-    // The tree behind the row's depth, from the same held scan and through
-    // the same constructor the pushed frame goes through - one derivation,
-    // so a client that applies the update lands on the record's own answer.
-    let (row_base, row_base_error) =
-        stated_base(refresh.as_ref(), held.base, held.base_error.as_deref());
-    let git = git_work_view(&held.diff, row_base, row_base_error);
-    let branch = work.branch.clone().unwrap_or_default();
+    // The whole files for anchors the bounded content cannot place: a read
+    // that skipped the scan reads none, while one that scanned the branch
+    // layer may read whole files for review threads anchored against the
+    // diff's default branch outside its hunks. Once
+    // `WHOLE_FILE_READS_PER_RECORD` (8) distinct `(path, side)` files outside
+    // the hunks have been read, further anchors answer from the bounded
+    // content; zero reads when every anchor sits inside its hunks or no
+    // content was scanned.
     let at = std::time::Instant::now();
-    let reviews = surface.reviews(slot.project(), &branch);
-    // The whole files for anchors the bounded content cannot place: read
-    // only for a comment this record's own diff carries the file of, and
-    // zero reads when every anchor sits inside its hunks.
     let whole = match &reviews.threads {
         Ok(threads) => {
             whole_files_for(
                 &held.cwd,
                 surface.document_max_bytes(),
                 threads,
-                &diff,
+                branch_files,
                 held.diff.default_branch.as_deref(),
                 // The sha this diff was pinned to, when the read refreshed and
                 // pinned one; the name stands in when it did not.
                 base_ref,
+                branch_entry.as_deref(),
             )
             .await
         }
         Err(_) => WholeFiles::new(),
     };
-    timings.reviews_ms = slice_ms(at);
+    timings.reviews_ms = reviews_read_ms + slice_ms(at);
     // The seat's tree half, placed against the working files: the reads
     // are files off disk, so they run off the reactor like the walk below.
     // Zero tree threads means zero reads. A panicked read answers Err, so
@@ -4216,7 +4812,7 @@ async fn session(
         },
         reviews: ReviewsWire {
             threads: ReadWire::from(reviews.threads.map(|threads| {
-                reviewed_threads(threads, &diff, held.diff.default_branch.as_deref(), &whole)
+                reviewed_threads(threads, branch_files, held.diff.default_branch.as_deref(), &whole)
             })),
             reviews: ReadWire::from(reviews.reviews),
         },
@@ -4227,6 +4823,7 @@ async fn session(
                     .map(|held| ReviewedThreadWire {
                         thread: held.thread,
                         resolution: held.placement.map(placement_wire),
+                        excerpt: None,
                     })
                     .collect()
             })),
@@ -4265,7 +4862,7 @@ async fn session(
         git,
         pr: held.diff.pr,
         closes: held.diff.closes,
-        diff,
+        diff: if review { diff } else { None },
     };
     // The tail clock opened before the process read and the resume read falls
     // inside its window, so its slice is the elapsed less that read: the
@@ -4480,8 +5077,6 @@ pub struct SessionPatch {
     pub pr: Option<Option<forge_primitives::git::GitPrInfo>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub closes: Option<Vec<forge_primitives::git::GitIssueRef>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub diff: Option<DiffContent>,
 }
 
 /// One models-page change: only the fields that moved.
@@ -4580,11 +5175,13 @@ pub(crate) fn patch_for_record(subject: &Subject, old: &Value, new: &Value) -> O
 /// conversation, the asks, the processes, the index, the working tree - and
 /// the patch exists for what no frame announces: the resolved composer
 /// (`machine_turn`'s abort says only "not a handoff"), the review rows, the
-/// `/resume` list and the branch diff. Diffing the whole record would re-send
-/// whatever a run of frames moved since the base, and for `conversation`
-/// alone that is the entire window - the megabytes the frames already drew.
-const SEAT_PATCH_FIELDS: &[&str] =
-    &["composer", "reviews", "tree_reviews", "resume_sessions", "diff"];
+/// tree placements and the `/resume` list. Those four are live-patched;
+/// `diff` is the review page's own read (`review: true`) and is never a patch
+/// field, so a tree move never ships the branch's hunks to every subscriber.
+/// Diffing the whole record would re-send whatever a run of frames moved
+/// since the base, and for `conversation` alone that is the entire window -
+/// the megabytes the frames already drew.
+const SEAT_PATCH_FIELDS: &[&str] = &["composer", "reviews", "tree_reviews", "resume_sessions"];
 
 /// What a patch for this subject can carry, as the base keeps it.
 ///
@@ -4636,45 +5233,6 @@ pub(crate) fn project_patch(subject: &Subject, record: Value) -> Value {
         }
         Subject::Dictate | Subject::Usage | Subject::Archived => Value::Null,
         _ => record,
-    }
-}
-
-/// **A patch re-read does not check the base, so it must not claim one.**
-///
-/// The seat patch re-encodes with `review = false`, and that read answers
-/// `unverified` beside any branch layer - the state of a read that did not
-/// look. Carried into a patch, it overwrites the checked pair a review page's
-/// own read produced, and the page's base line then draws a caveat nothing
-/// measured, for as long as the base it measured stays put: its own effect
-/// early-returns when the measured base is unchanged. So the pair the
-/// connection already holds is what the patch states - only the read that
-/// checked a base may name one.
-pub(crate) fn carry_checked_base(subject: &Subject, old: &Value, new: &mut Value) {
-    if !matches!(subject, Subject::Session(_)) {
-        return;
-    }
-    let Some(old_diff) = old.get("diff").and_then(Value::as_object) else {
-        return;
-    };
-    let Some(new_diff) = new.get_mut("diff").and_then(Value::as_object_mut) else {
-        return;
-    };
-    // **No branch layer, no base claim.** The pair describes a layer that is
-    // there to be measured; a diff with nothing ahead of its base carries
-    // neither, and putting one back draws a base line for a layer the record
-    // does not have.
-    if new_diff.get("base").is_none_or(Value::is_null) {
-        return;
-    }
-    for field in ["base", "base_error"] {
-        match old_diff.get(field) {
-            Some(held) => {
-                new_diff.insert(field.to_owned(), held.clone());
-            }
-            None => {
-                new_diff.remove(field);
-            }
-        }
     }
 }
 
@@ -5121,7 +5679,7 @@ mod patches {
             git,
             pr,
             closes,
-            diff,
+            diff: _,
         } = record;
         SessionPatch {
             slot: Some(slot),
@@ -5147,7 +5705,6 @@ mod patches {
             git: Some(git),
             pr: Some(pr),
             closes: Some(closes),
-            diff: Some(diff),
         }
     }
 
@@ -5213,6 +5770,9 @@ mod patches {
         let _: fn(BoardWire) -> BoardPatch = whole_board;
     }
 
+    /// **Every session field but `diff`, which no patch may carry.** `diff` is
+    /// the one session field a patch never carries: it belongs to the
+    /// review-scoped read alone.
     #[test]
     fn the_session_patch_carries_every_session_field() {
         let _: fn(SessionWire) -> SessionPatch = whole_session;
@@ -5626,6 +6186,20 @@ mod patches {
         new["conversation"] = serde_json::json!({ "turns": [{ "messages": [] }] });
         assert_eq!(seat_patch(&old, &new), None, "a conversation-only change is not a patch");
 
+        // The review diff is a read, never a patch: a diff-only change sends
+        // nothing to any subscriber.
+        let mut old = a_session();
+        old["diff"] = serde_json::json!({
+            "worktree": "clean",
+            "branch_ahead": "clean",
+            "base": null,
+            "base_error": null,
+            "truncated": false,
+        });
+        let mut new = old.clone();
+        new["diff"]["truncated"] = serde_json::json!(true);
+        assert_eq!(seat_patch(&old, &new), None, "a diff-only change is not a patch");
+
         let mut new = old.clone();
         new["reviews"] = serde_json::json!({
             "threads": { "outcome": "read", "value": [] },
@@ -5638,63 +6212,21 @@ mod patches {
         );
     }
 
-    /// **A patch states the base its connection holds, and only where a
-    /// branch layer exists to describe.** The re-read behind a patch checks
-    /// no base, so the pair it answers is overwritten with the checked one -
-    /// as the whole field a seat patch sends, and as the base stored for the
-    /// next diff, which is the same value.
-    #[test]
-    fn a_patch_carries_the_checked_base_and_only_over_a_branch_layer() {
-        let subject = Subject::Session(fixture_seat());
-        let projected = |base: Value, error: Value| {
-            serde_json::json!({
-                "diff": {
-                    "worktree": "clean",
-                    "branch_ahead": "clean",
-                    "base": base,
-                    "base_error": error,
-                    "truncated": false,
-                },
-            })
-        };
-        let held = projected(serde_json::json!("local"), Value::Null);
-
-        let mut fresh = projected(serde_json::json!("unverified"), Value::Null);
-        carry_checked_base(&subject, &held, &mut fresh);
-        assert_eq!(
-            fresh["diff"]["base"],
-            serde_json::json!("local"),
-            "the checked state did not cross",
-        );
-
-        let held_failed = projected(serde_json::json!("current"), serde_json::json!("earlier"));
-        let mut failed = projected(serde_json::json!("unverified"), serde_json::json!("boom"));
-        carry_checked_base(&subject, &held_failed, &mut failed);
-        assert_eq!(failed["diff"]["base"], serde_json::json!("current"));
-        assert_eq!(
-            failed["diff"]["base_error"],
-            serde_json::json!("earlier"),
-            "the words did not cross with the state",
-        );
-
-        // A diff with no branch layer has no base to describe, and one over
-        // it draws a line for a layer the record does not carry.
-        let mut bare = projected(Value::Null, Value::Null);
-        carry_checked_base(&subject, &held, &mut bare);
-        assert_eq!(bare["diff"]["base"], Value::Null, "a bare diff grew a base claim");
-
-        let mut home = serde_json::json!({ "diff": { "base": "unverified" } });
-        carry_checked_base(&Subject::Home, &held, &mut home);
-        assert_eq!(home["diff"]["base"], "unverified", "a non-seat subject's diff was rewritten");
-    }
-
     /// **The base a patch is diffed against is the projection, not the
     /// record.** A seat's base holds the fields its patch can name and none of
     /// the megabytes no patch can carry; the subjects with no patch hold
     /// nothing.
     #[test]
     fn a_seat_base_is_the_projection_a_patch_can_carry() {
-        let projected = patch_projection(&Subject::Session(fixture_seat()), &a_session());
+        let mut record = a_session();
+        record["diff"] = serde_json::json!({
+            "worktree": "clean",
+            "branch_ahead": "clean",
+            "base": null,
+            "base_error": null,
+            "truncated": false,
+        });
+        let projected = patch_projection(&Subject::Session(fixture_seat()), &record);
         let fields = projected.as_object().expect("a seat's projection is an object");
         for field in fields.keys() {
             assert!(
@@ -5705,6 +6237,10 @@ mod patches {
         for present in ["composer", "resume_sessions"] {
             assert!(fields.contains_key(present), "the projection dropped {present}");
         }
+        assert!(
+            !fields.contains_key("diff"),
+            "the projection carried diff, which no patch may send"
+        );
         assert_eq!(patch_projection(&Subject::Usage, &usage()), Value::Null);
         assert_eq!(patch_projection(&Subject::Dictate, &Value::Null), Value::Null);
     }
@@ -5734,6 +6270,10 @@ mod patches {
         for present in SEAT_PATCH_FIELDS {
             assert!(fields.contains_key(*present), "the projection dropped {present}");
         }
+        assert!(
+            !fields.contains_key("diff"),
+            "the projection carries diff, which no patch may send"
+        );
         assert_eq!(
             fields.get("composer"),
             Some(&serde_json::json!({ "machine": null })),
@@ -7474,6 +8014,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         // The transport does not read a transcript, so the seat's
@@ -7533,6 +8074,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let read = board(&state, "TestOrg", "proj");
@@ -7581,6 +8123,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let readable = board(&readable_state, "TestOrg", "proj");
@@ -7643,6 +8186,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let read = home(&state, &state.surface).await;
@@ -7741,6 +8285,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let readable = home(&readable_state, &readable_state.surface).await;
@@ -8026,6 +8571,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let empty = encode_subject(&state, &Subject::Home).await.expect("encode");
@@ -8070,6 +8616,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -8109,6 +8656,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -8150,6 +8698,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -8327,6 +8876,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -8377,6 +8927,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let board = encode_subject(&state, &board_subject()).await.expect("encode");
@@ -8706,6 +9257,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let board = encode_subject(&state, &board_subject()).await.expect("encode");
@@ -8736,6 +9288,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -8794,6 +9347,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -8839,6 +9393,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -8890,6 +9445,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -8945,6 +9501,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         fleet
@@ -9014,6 +9571,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -9055,6 +9613,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -9092,6 +9651,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let subject = Subject::Session(seat);
@@ -9108,8 +9668,977 @@ provider = "anthropic"
         );
     }
 
-    /// The record carries the changed files' hunks, bounded and flagged: a
-    /// review surface has no other read of them.
+    /// A one-file content read carrying `hunks`, for the excerpt tests.
+    fn excerpt_files(hunks: Vec<forge_workspace::env::git_diff::hunks::Hunk>) -> Vec<FileContent> {
+        vec![FileContent {
+            path: "f.txt".to_owned(),
+            old_path: None,
+            status: forge_workspace::env::git_diff::hunks::FileStatus::Modified,
+            binary: false,
+            submodule: false,
+            truncated: false,
+            hunks,
+        }]
+    }
+
+    /// One hunk line with the kind and per-side numbers given.
+    fn excerpt_line(
+        kind: forge_workspace::env::git_diff::hunks::DiffLineKind,
+        text: &str,
+        old_line: Option<u32>,
+        new_line: Option<u32>,
+    ) -> forge_workspace::env::git_diff::hunks::DiffLine {
+        forge_workspace::env::git_diff::hunks::DiffLine {
+            kind,
+            text: text.to_owned(),
+            old_line,
+            new_line,
+        }
+    }
+
+    /// A hunk holding `lines`.
+    fn excerpt_hunk(
+        lines: Vec<forge_workspace::env::git_diff::hunks::DiffLine>,
+    ) -> forge_workspace::env::git_diff::hunks::Hunk {
+        forge_workspace::env::git_diff::hunks::Hunk {
+            old_start: 1,
+            old_count: 0,
+            new_start: 1,
+            new_count: 0,
+            lines,
+        }
+    }
+
+    fn excerpt_anchor(side: ReviewSide, line: u32) -> ReviewAnchor {
+        ReviewAnchor {
+            path: "f.txt".to_owned(),
+            side,
+            line,
+            content_hash: 1,
+            context: Vec::new(),
+            base_ref: "main".to_owned(),
+        }
+    }
+
+    /// **An old-side anchor reads the old numbering even where an old and a
+    /// new line carry the same number in one hunk.** The window centres on
+    /// the removed line, not the added line beside it.
+    #[test]
+    fn excerpt_around_anchors_on_the_anchors_own_side() {
+        use forge_workspace::env::git_diff::hunks::DiffLineKind::{Added, Context, Removed};
+        let lines = vec![
+            excerpt_line(Context, "one", Some(1), Some(1)),
+            excerpt_line(Context, "two", Some(2), Some(2)),
+            excerpt_line(Context, "three", Some(3), Some(3)),
+            excerpt_line(Removed, "removed four", Some(4), None),
+            excerpt_line(Added, "added four", None, Some(4)),
+            excerpt_line(Context, "five", Some(5), Some(5)),
+            excerpt_line(Context, "six", Some(6), Some(6)),
+        ];
+        let files = excerpt_files(vec![excerpt_hunk(lines)]);
+        assert_eq!(
+            excerpt_around(&excerpt_anchor(ReviewSide::Old, 4), &files, 4),
+            Some(vec![
+                "two".to_owned(),
+                "three".to_owned(),
+                "removed four".to_owned(),
+                "added four".to_owned(),
+                "five".to_owned(),
+            ]),
+            "the old side centres on the removed line",
+        );
+        assert_eq!(
+            excerpt_around(&excerpt_anchor(ReviewSide::New, 4), &files, 4),
+            Some(vec![
+                "three".to_owned(),
+                "removed four".to_owned(),
+                "added four".to_owned(),
+                "five".to_owned(),
+                "six".to_owned(),
+            ]),
+            "the new side centres on the added line with the same number",
+        );
+    }
+
+    /// **A mid-hunk anchor yields five lines (two either side), and an anchor
+    /// at a short hunk's end clamps the window rather than reading past it.**
+    #[test]
+    fn excerpt_around_is_five_lines_and_clamps_at_the_hunks_end() {
+        use forge_workspace::env::git_diff::hunks::DiffLineKind::Added;
+        let lines: Vec<_> =
+            (1..=10).map(|n| excerpt_line(Added, &format!("line {n}"), None, Some(n))).collect();
+        let files = excerpt_files(vec![excerpt_hunk(lines)]);
+        let excerpt = excerpt_around(&excerpt_anchor(ReviewSide::New, 6), &files, 6)
+            .expect("a mid-hunk anchor finds its window");
+        assert_eq!(
+            excerpt,
+            vec!["line 4", "line 5", "line 6", "line 7", "line 8"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<String>>(),
+            "two lines either side of the anchor",
+        );
+        assert_eq!(excerpt.len(), 5, "exactly five lines");
+
+        let short: Vec<_> =
+            (1..=5).map(|n| excerpt_line(Added, &format!("short {n}"), None, Some(n))).collect();
+        let files = excerpt_files(vec![excerpt_hunk(short)]);
+        assert_eq!(
+            excerpt_around(&excerpt_anchor(ReviewSide::New, 5), &files, 5),
+            Some(vec!["short 3".to_owned(), "short 4".to_owned(), "short 5".to_owned(),]),
+            "an anchor at the hunk's end clamps its window",
+        );
+    }
+
+    /// **When two hunks carry the anchored number, the first match wins.**
+    #[test]
+    fn excerpt_around_takes_the_first_hunk_carrying_the_line() {
+        use forge_workspace::env::git_diff::hunks::DiffLineKind::Added;
+        let first: Vec<_> =
+            (4..=6).map(|n| excerpt_line(Added, &format!("first {n}"), None, Some(n))).collect();
+        let second: Vec<_> =
+            (4..=6).map(|n| excerpt_line(Added, &format!("second {n}"), None, Some(n))).collect();
+        let files = excerpt_files(vec![excerpt_hunk(first), excerpt_hunk(second)]);
+        assert_eq!(
+            excerpt_around(&excerpt_anchor(ReviewSide::New, 5), &files, 5),
+            Some(vec!["first 4".to_owned(), "first 5".to_owned(), "first 6".to_owned(),]),
+            "the first hunk containing the number answers",
+        );
+    }
+
+    /// **An anchor with no hunk line to centre on yields no excerpt**: a path
+    /// the scanned content does not carry, or a line no hunk holds.
+    #[test]
+    fn excerpt_around_is_none_without_a_carried_line() {
+        use forge_workspace::env::git_diff::hunks::DiffLineKind::Added;
+        let lines: Vec<_> =
+            (1..=3).map(|n| excerpt_line(Added, &format!("line {n}"), None, Some(n))).collect();
+        let files = excerpt_files(vec![excerpt_hunk(lines)]);
+
+        let mut missing = excerpt_anchor(ReviewSide::New, 2);
+        missing.path = "other.txt".to_owned();
+        assert_eq!(
+            excerpt_around(&missing, &files, 2),
+            None,
+            "a path the scanned content does not carry has no excerpt",
+        );
+        assert_eq!(
+            excerpt_around(&excerpt_anchor(ReviewSide::New, 9), &files, 9),
+            None,
+            "a line no hunk carries has no excerpt",
+        );
+        assert_eq!(
+            excerpt_around(&excerpt_anchor(ReviewSide::Old, 2), &files, 2),
+            None,
+            "an old-side anchor has no removed line at the added line's number",
+        );
+    }
+
+    /// **The content scan's gate is exact**: the review page's own read, or a
+    /// review thread anchored against the diff's default branch over a
+    /// populated branch layer.
+    #[test]
+    fn needs_diff_content_says_which_reads_scan_the_content() {
+        let thread = |base: &str, commit: Option<&str>| forge_primitives::review::ReviewThread {
+            id: "t".to_owned(),
+            anchor: forge_primitives::review::ReviewAnchor {
+                path: "branch.txt".to_owned(),
+                side: forge_primitives::review::ReviewSide::New,
+                line: 1,
+                content_hash: 1,
+                context: Vec::new(),
+                base_ref: base.to_owned(),
+            },
+            comments: Vec::new(),
+            status: forge_primitives::review::ReviewStatus::Open,
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+            updated_at: "2026-01-01T00:00:00Z".to_owned(),
+            commit: commit.map(str::to_owned),
+        };
+
+        assert!(
+            needs_diff_content(true, None, None, false),
+            "the review page's read always scans, populated branch layer or none",
+        );
+        let branch = [thread("main", None)];
+        assert!(
+            needs_diff_content(false, Some(&branch), Some("main"), true),
+            "a review thread anchored against the diff's default branch needs the content",
+        );
+        let scoped = [thread("main", Some("abc123"))];
+        assert!(
+            needs_diff_content(false, Some(&scoped), Some("main"), true),
+            "a commit-scoped thread against the same base is placed here too",
+        );
+        assert!(
+            !needs_diff_content(false, Some(&branch), Some("main"), false),
+            "a thread anchored against the diff's default branch over a Clean or ScanFailed \
+             branch layer scans nothing",
+        );
+        assert!(
+            !needs_diff_content(false, Some(&scoped), Some("main"), false),
+            "nor does a commit-scoped one",
+        );
+        assert!(
+            !needs_diff_content(false, Some(&[]), Some("main"), true),
+            "no threads needs no scan",
+        );
+        assert!(
+            !needs_diff_content(false, Some(&branch), None, true),
+            "a thread with no default branch to anchor against scans nothing",
+        );
+        let other = [thread("HEAD", None)];
+        assert!(
+            !needs_diff_content(false, Some(&other), Some("main"), true),
+            "a thread numbered against another base is never placed here",
+        );
+        assert!(
+            !needs_diff_content(false, None, Some("main"), true),
+            "an Err threads read scans nothing",
+        );
+    }
+
+    /// **An ordinary read carries no diff; the review-scoped read carries
+    /// it.** The same seat encodes to `diff: null` on an ordinary read and to
+    /// the two layers' files on the review page's own.
+    #[tokio::test]
+    async fn only_a_review_read_carries_the_diff() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let state = fixture_state(root.path()).await;
+        let seat = fixture_seat();
+        let subject = Subject::Session(seat.clone());
+
+        let encoded = encode_subject(&state, &subject).await.expect("the seat encodes");
+        assert!(encoded["diff"].is_null(), "an ordinary read carries no diff: {encoded}");
+
+        let (reviewed, _) =
+            encode_subject_timed(&state, &subject, true).await.expect("the review read encodes");
+        let worktree = reviewed["diff"]["worktree"]["populated"]
+            .as_array()
+            .expect("the worktree layer is populated");
+        assert!(
+            worktree.iter().any(|file| file["path"] == "added.txt"),
+            "the worktree file crosses: {reviewed}",
+        );
+        let ahead = reviewed["diff"]["branch_ahead"]["populated"]
+            .as_array()
+            .expect("the branch layer is populated");
+        assert!(
+            ahead.iter().any(|file| file["path"] == "branch.txt"),
+            "the branch file crosses: {reviewed}",
+        );
+        assert_eq!(reviewed["diff"]["truncated"], false, "nothing was withheld");
+    }
+
+    /// **An ordinary read with no review thread anchored against the diff's
+    /// default branch skips the content scan.** The review page's own read
+    /// still scans once and carries the hunks.
+    #[tokio::test]
+    async fn an_ordinary_read_skips_the_content_scan_without_a_default_branch_anchored_thread() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let state = fixture_state(root.path()).await;
+
+        reset_content_scans();
+        let ordinary = encode_subject(&state, &Subject::Session(fixture_seat()))
+            .await
+            .expect("the seat encodes");
+        assert!(ordinary["diff"].is_null(), "an ordinary read carries no diff: {ordinary}");
+        assert_eq!(
+            content_scans(),
+            0,
+            "an ordinary read with no review thread anchored against the diff's default branch \
+             scanned the content",
+        );
+
+        reset_content_scans();
+        let (reviewed, _) = encode_subject_timed(&state, &Subject::Session(fixture_seat()), true)
+            .await
+            .expect("the review read encodes");
+        assert_eq!(content_scans(), 1, "the review read scans the content once");
+        let ahead = reviewed["diff"]["branch_ahead"]["populated"]
+            .as_array()
+            .expect("the review read carries the branch hunks");
+        assert!(
+            ahead.iter().any(|file| file["path"] == "branch.txt"),
+            "the branch file crosses: {reviewed}",
+        );
+    }
+
+    /// **An ordinary read still places a review thread anchored against the
+    /// diff's default branch and carries its excerpt**, with the same answer
+    /// the review page's own read gives: the content scan is gated per read,
+    /// not per seat.
+    #[tokio::test]
+    async fn an_ordinary_read_places_default_branch_anchored_threads_as_a_review_read_does() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let state = fixture_state_seeded(root.path(), |fleet| {
+            let thread = forge_primitives::review::ReviewThread {
+                id: "placed".to_owned(),
+                anchor: forge_primitives::review::ReviewAnchor {
+                    path: "branch.txt".to_owned(),
+                    side: forge_primitives::review::ReviewSide::New,
+                    line: 1,
+                    content_hash: forge_workspace::env::git_diff::resolver::anchor_hash(
+                        "committed on the branch",
+                    ),
+                    context: Vec::new(),
+                    base_ref: "main".to_owned(),
+                },
+                comments: vec![forge_primitives::review::ReviewComment {
+                    author: forge_primitives::review::ReviewAuthor::User,
+                    text: "c".to_owned(),
+                    at: "2026-01-01T00:00:00Z".to_owned(),
+                    review_id: None,
+                }],
+                status: forge_primitives::review::ReviewStatus::Open,
+                created_at: "2026-01-01T00:00:00Z".to_owned(),
+                updated_at: "2026-01-01T00:00:00Z".to_owned(),
+                commit: None,
+            };
+            assert!(
+                fleet.workspace().upsert_review_thread("proj", "worktree-pr", thread),
+                "the review thread anchored against the diff's default branch stores",
+            );
+        })
+        .await;
+
+        reset_content_scans();
+        let ordinary = encode_subject(&state, &Subject::Session(fixture_seat()))
+            .await
+            .expect("the seat encodes");
+        assert_eq!(
+            content_scans(),
+            1,
+            "the ordinary read with a review thread anchored against the diff's default branch \
+             scanned once",
+        );
+        assert!(ordinary["diff"].is_null(), "and carries no diff: {ordinary}");
+
+        reset_content_scans();
+        let (reviewed, _) = encode_subject_timed(&state, &Subject::Session(fixture_seat()), true)
+            .await
+            .expect("the review read encodes");
+        assert_eq!(content_scans(), 1, "the review read scanned once too");
+
+        let ordinary_threads =
+            ordinary["reviews"]["threads"]["value"].as_array().expect("the threads read");
+        let reviewed_threads =
+            reviewed["reviews"]["threads"]["value"].as_array().expect("the threads read");
+        assert_eq!(ordinary_threads.len(), 1, "the stored thread crossed: {ordinary}");
+        assert_eq!(
+            ordinary_threads[0]["resolution"],
+            serde_json::json!({"state": "placed", "line": 1, "moved_from": null}),
+            "the ordinary read places the thread: {ordinary}",
+        );
+        assert_eq!(
+            ordinary_threads[0]["resolution"], reviewed_threads[0]["resolution"],
+            "the ordinary read and the review read place the thread alike",
+        );
+        assert_eq!(
+            ordinary_threads[0]["excerpt"],
+            serde_json::json!(["committed on the branch", "second line", "third line"]),
+            "the ordinary read carries the hunk window around the placed line: {ordinary}",
+        );
+        assert_eq!(
+            reviewed_threads[0]["excerpt"], ordinary_threads[0]["excerpt"],
+            "and the review read carries the same excerpt",
+        );
+    }
+
+    /// **An ordinary read that needs content scans the branch layer alone; a
+    /// review read scans both layers.** The read picks which scan runs, and
+    /// the counter records the kind.
+    #[tokio::test]
+    async fn an_ordinary_read_scans_the_branch_layer_only_and_a_review_read_scans_both() {
+        let root = fixture_dir();
+        let state = fixture_state_seeded(root.path(), |fleet| {
+            assert!(
+                fleet.workspace().upsert_review_thread(
+                    "proj",
+                    "worktree-pr",
+                    default_branch_anchored_thread()
+                ),
+                "the review thread anchored against the diff's default branch stores",
+            );
+        })
+        .await;
+        let seat = fixture_seat();
+
+        reset_content_scans();
+        let ordinary = encode_subject(&state, &Subject::Session(seat.clone()))
+            .await
+            .expect("the seat encodes");
+        assert!(ordinary["diff"].is_null(), "an ordinary read carries no diff: {ordinary}");
+        assert_eq!(content_scans(), 1, "the ordinary read scans once");
+        assert_eq!(
+            scan_kinds(),
+            vec![ContentScanKind::Branch],
+            "an ordinary read scans the branch layer alone (full 0)",
+        );
+
+        reset_content_scans();
+        let (reviewed, _) = encode_subject_timed(&state, &Subject::Session(seat), true)
+            .await
+            .expect("the review read encodes");
+        assert_eq!(content_scans(), 1, "the review read scans once");
+        assert_eq!(
+            scan_kinds(),
+            vec![ContentScanKind::Full],
+            "a review read scans both layers in one full scan",
+        );
+        let ahead = reviewed["diff"]["branch_ahead"]["populated"]
+            .as_array()
+            .expect("the review read carries the branch hunks");
+        assert!(
+            ahead.iter().any(|file| file["path"] == "branch.txt"),
+            "the branch file crosses: {reviewed}",
+        );
+    }
+
+    /// **An ordinary read with a review thread anchored against the diff's
+    /// default branch over a branch layer that is not populated skips the
+    /// content scan.** `Clean` and `ScanFailed` both leave the thread unplaced
+    /// and excerptless, so scanning would only burn git subprocesses; the
+    /// review page's own read still scans for its worktree layer.
+    #[tokio::test]
+    async fn an_ordinary_read_skips_the_scan_when_the_branch_layer_is_not_populated() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        fleet.start("TestOrg", "proj").expect("the project starts");
+        let seat = fixture_seat();
+        let surface = fleet.surface();
+        let repo = tempfile::tempdir().expect("a repository directory");
+        fixture_repo(repo.path());
+        let thread = forge_primitives::review::ReviewThread {
+            id: "placed".to_owned(),
+            anchor: forge_primitives::review::ReviewAnchor {
+                path: "branch.txt".to_owned(),
+                side: forge_primitives::review::ReviewSide::New,
+                line: 1,
+                content_hash: forge_workspace::env::git_diff::resolver::anchor_hash(
+                    "committed on the branch",
+                ),
+                context: Vec::new(),
+                base_ref: "main".to_owned(),
+            },
+            comments: Vec::new(),
+            status: forge_primitives::review::ReviewStatus::Open,
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+            updated_at: "2026-01-01T00:00:00Z".to_owned(),
+            commit: None,
+        };
+        assert!(
+            fleet.workspace().upsert_review_thread("proj", "worktree-pr", thread),
+            "the review thread anchored against the diff's default branch stores",
+        );
+        let state = TransportState {
+            surface,
+            work: Arc::new(WorkCache::new()),
+            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
+            live: Mutex::new(crate::live::Live::new()),
+            conversation_reads: TransportState::reads_for(fleet.workspace()),
+            uploads: TransportState::no_uploads(),
+            settings: crate::transport::settings_channel(),
+            browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
+            heartbeat: Heartbeat::default(),
+        };
+        for layer in [
+            forge_primitives::git_diff::LayerState::Clean,
+            forge_primitives::git_diff::LayerState::ScanFailed,
+        ] {
+            let mut diff = forge_workspace::env::git_diff::scan(
+                repo.path(),
+                &std::collections::HashMap::new(),
+                None,
+            )
+            .await;
+            diff.branch_ahead = layer;
+            state.surface.store_work_snapshot(
+                &seat,
+                forge_workspace::work::WorkSnapshot {
+                    diff,
+                    cwd: repo.path().to_owned(),
+                    read_at: std::time::Instant::now(),
+                    base: None,
+                    base_at: None,
+                    base_error: None,
+                },
+            );
+
+            reset_content_scans();
+            let ordinary = encode_subject(&state, &Subject::Session(seat.clone()))
+                .await
+                .expect("the seat encodes");
+            assert_eq!(
+                content_scans(),
+                0,
+                "an ordinary read over a non-populated branch layer scanned the content",
+            );
+            assert!(ordinary["diff"].is_null(), "and carries no diff: {ordinary}");
+            let threads =
+                ordinary["reviews"]["threads"]["value"].as_array().expect("the threads read");
+            assert_eq!(threads.len(), 1, "the stored thread crossed: {ordinary}");
+            assert!(
+                threads[0]["resolution"].is_null(),
+                "a thread with no branch layer to place against is unplaced: {ordinary}",
+            );
+            assert!(threads[0].get("excerpt").is_none(), "and carries no excerpt: {ordinary}");
+
+            reset_content_scans();
+            let _ = encode_subject_timed(&state, &Subject::Session(seat.clone()), true)
+                .await
+                .expect("the review read encodes");
+            assert_eq!(content_scans(), 1, "the review page's own read still scans");
+        }
+    }
+
+    /// One review thread on `branch.txt`'s first line, anchored against `main`.
+    fn default_branch_anchored_thread() -> forge_primitives::review::ReviewThread {
+        forge_primitives::review::ReviewThread {
+            id: "placed".to_owned(),
+            anchor: forge_primitives::review::ReviewAnchor {
+                path: "branch.txt".to_owned(),
+                side: forge_primitives::review::ReviewSide::New,
+                line: 1,
+                content_hash: forge_workspace::env::git_diff::resolver::anchor_hash(
+                    "committed on the branch",
+                ),
+                context: Vec::new(),
+                base_ref: "main".to_owned(),
+            },
+            comments: Vec::new(),
+            status: forge_primitives::review::ReviewStatus::Open,
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+            updated_at: "2026-01-01T00:00:00Z".to_owned(),
+            commit: None,
+        }
+    }
+
+    /// Re-scan `repo` into `surface`'s stored seat snapshot, as the watch's
+    /// pass does when the tree or the branch moves.
+    async fn store_repo_scan(
+        surface: &crate::surface::ViewSurface,
+        seat: &SessionSlot,
+        repo: &Path,
+    ) {
+        let diff =
+            forge_workspace::env::git_diff::scan(repo, &std::collections::HashMap::new(), None)
+                .await;
+        surface.store_work_snapshot(
+            seat,
+            forge_workspace::work::WorkSnapshot {
+                diff,
+                cwd: repo.to_owned(),
+                read_at: std::time::Instant::now(),
+                base: None,
+                base_at: None,
+                base_error: None,
+            },
+        );
+    }
+
+    /// **An ordinary read reuses its branch-layer scan while the branch
+    /// identity holds.** A worktree-only move patches the seat up to once a
+    /// second, and the branch-ahead content cannot change on it; the cached
+    /// scan answers again without another content scan. A new commit moves
+    /// the branch identity and scans afresh.
+    #[tokio::test]
+    async fn an_ordinary_read_reuses_the_branch_scan_until_the_branch_identity_changes() {
+        let root = fixture_dir();
+        let state = fixture_state_seeded(root.path(), |fleet| {
+            assert!(
+                fleet.workspace().upsert_review_thread(
+                    "proj",
+                    "worktree-pr",
+                    default_branch_anchored_thread()
+                ),
+                "the thread stores",
+            );
+        })
+        .await;
+        let seat = fixture_seat();
+        let repo = root.path().join("diff-repo");
+
+        reset_content_scans();
+        let first = encode_subject(&state, &Subject::Session(seat.clone()))
+            .await
+            .expect("the seat encodes");
+        assert_eq!(content_scans(), 1, "the first ordinary read scans the branch layer once");
+        let placed = first["reviews"]["threads"]["value"][0]["resolution"].clone();
+        assert_eq!(
+            placed,
+            serde_json::json!({"state": "placed", "line": 1, "moved_from": null}),
+            "the review thread anchored against the diff's default branch is placed: {first}",
+        );
+
+        // A worktree-only move: the branch commits hold.
+        std::fs::write(repo.join("kept.txt"), "one\ntwo\nthree\nfour\n").expect("write kept.txt");
+        store_repo_scan(&state.surface, &seat, &repo).await;
+        let again = encode_subject(&state, &Subject::Session(seat.clone()))
+            .await
+            .expect("the seat re-encodes");
+        assert_eq!(content_scans(), 1, "a worktree-only move reuses the cached branch scan");
+        assert_eq!(
+            again["reviews"]["threads"]["value"][0]["resolution"], placed,
+            "the cached branch layer places the thread the same way: {again}",
+        );
+
+        // A new commit on the branch moves the branch identity.
+        git_in(&repo, &["add", "-A"]);
+        git_in(&repo, &["commit", "-qm", "second"]);
+        store_repo_scan(&state.surface, &seat, &repo).await;
+        let _ = encode_subject(&state, &Subject::Session(seat))
+            .await
+            .expect("the seat encodes after the commit");
+        assert_eq!(content_scans(), 2, "a new branch commit re-scans the branch layer");
+    }
+
+    /// **A review read scans both layers fresh every encode.** The cache an
+    /// ordinary read keeps does not answer a review read, whose `diff`
+    /// carries the hunks at this instant.
+    #[tokio::test]
+    async fn a_review_read_rescans_the_content_every_time() {
+        let root = fixture_dir();
+        let state = fixture_state_seeded(root.path(), |fleet| {
+            assert!(
+                fleet.workspace().upsert_review_thread(
+                    "proj",
+                    "worktree-pr",
+                    default_branch_anchored_thread()
+                ),
+                "the thread stores",
+            );
+        })
+        .await;
+        let seat = fixture_seat();
+
+        reset_content_scans();
+        let _ = encode_subject_timed(&state, &Subject::Session(seat.clone()), true)
+            .await
+            .expect("the review read encodes");
+        assert_eq!(content_scans(), 1, "the first review read scans both layers once");
+        let _ = encode_subject_timed(&state, &Subject::Session(seat), true)
+            .await
+            .expect("the review read encodes again");
+        assert_eq!(content_scans(), 2, "a second review read scans both layers again");
+    }
+
+    /// A work snapshot for `cwd` under `layer`, with the fixture branch and
+    /// base; its branch-ahead layer carries the key `layer` describes.
+    fn scan_snapshot(cwd: &Path, layer: BranchLayerKey) -> forge_workspace::work::WorkSnapshot {
+        let branch_ahead = match layer {
+            BranchLayerKey::Clean => LayerState::Clean,
+            BranchLayerKey::ScanFailed => LayerState::ScanFailed,
+            BranchLayerKey::Populated { commit_count, chain, stats } => {
+                LayerState::Populated(forge_primitives::git_diff::GitBranchAhead {
+                    commit_count,
+                    stats,
+                    commits: chain
+                        .into_iter()
+                        .map(|(sha, time)| forge_primitives::git::GitCommit {
+                            sha,
+                            subject: String::new(),
+                            stats: forge_primitives::git_diff::GitDiffStats::default(),
+                            time,
+                        })
+                        .collect(),
+                })
+            }
+            BranchLayerKey::Unidentified => {
+                LayerState::Populated(forge_primitives::git_diff::GitBranchAhead {
+                    commit_count: 1,
+                    stats: forge_primitives::git_diff::GitDiffStats::default(),
+                    commits: Vec::new(),
+                })
+            }
+        };
+        forge_workspace::work::WorkSnapshot {
+            diff: forge_primitives::git_diff::GitDiffSnapshot {
+                branch: forge_primitives::git::GitBranch::Named("worktree-pr".to_owned()),
+                pushed_sha: None,
+                pr_fetched_at: None,
+                default_branch: Some("main".to_owned()),
+                repo_gate: forge_primitives::git_diff::RepoGate::InRepo,
+                worktree: LayerState::Clean,
+                branch_ahead,
+                pr: None,
+                closes: Vec::new(),
+            },
+            cwd: cwd.to_path_buf(),
+            read_at: std::time::Instant::now(),
+            base: None,
+            base_at: None,
+            base_error: None,
+        }
+    }
+
+    /// A populated layer key over `chain` with `files` changed files.
+    fn populated_layer(count: u32, chain: &[(&str, u64)], files: usize) -> BranchLayerKey {
+        BranchLayerKey::Populated {
+            commit_count: count,
+            chain: chain.iter().map(|(sha, time)| ((*sha).to_owned(), *time)).collect(),
+            stats: forge_primitives::git_diff::GitDiffStats {
+                total_files: files,
+                ..forge_primitives::git_diff::GitDiffStats::default()
+            },
+        }
+    }
+
+    /// **The branch-scan identity covers the whole ahead chain, not only its
+    /// newest commit.** A count-preserving rewrite whose chain differs behind
+    /// the same tip, or whose tip differs, must not reuse the old scan; a
+    /// changed stats block invalidates too.
+    #[test]
+    fn a_branch_scan_key_covers_the_whole_commit_chain() {
+        let cache = BranchScanCache::new();
+        let slot = fixture_seat();
+        let cwd = Path::new("/tmp/scan-key-repo");
+        let layer: Arc<LayerState<Vec<FileContent>>> = Arc::new(LayerState::Clean);
+        let original = scan_snapshot(cwd, populated_layer(2, &[("tip", 20), ("older", 10)], 1));
+        cache.store(&slot, BranchScanKey::of(&original, None), Arc::clone(&layer));
+        assert!(cache.cached(&slot, &original, None).is_some(), "the identical identity hits");
+
+        let rewritten = scan_snapshot(cwd, populated_layer(2, &[("tip", 20), ("other", 10)], 1));
+        assert!(
+            cache.cached(&slot, &rewritten, None).is_none(),
+            "the same count and tip with a different chain behind it misses",
+        );
+        let moved = scan_snapshot(cwd, populated_layer(2, &[("newer", 21), ("older", 10)], 1));
+        assert!(cache.cached(&slot, &moved, None).is_none(), "a different tip misses");
+        let restatted = scan_snapshot(cwd, populated_layer(2, &[("tip", 20), ("older", 10)], 2));
+        assert!(cache.cached(&slot, &restatted, None).is_none(), "changed stats miss");
+
+        let mut elsewhere = original.clone();
+        elsewhere.cwd = Path::new("/tmp/other-repo").to_path_buf();
+        assert!(cache.cached(&slot, &elsewhere, None).is_none(), "a different cwd misses");
+        let mut other_branch = original.clone();
+        other_branch.diff.branch = forge_primitives::git::GitBranch::Named("other".to_owned());
+        assert!(cache.cached(&slot, &other_branch, None).is_none(), "a different branch misses");
+        let mut other_default = original.clone();
+        other_default.diff.default_branch = Some("master".to_owned());
+        assert!(
+            cache.cached(&slot, &other_default, None).is_none(),
+            "a different default branch misses",
+        );
+        assert!(
+            cache.cached(&slot, &original, Some("origin/main")).is_none(),
+            "a different base ref misses",
+        );
+        assert!(
+            cache.cached(&slot, &original, None).is_some(),
+            "the unchanged identity still hits after the misses",
+        );
+    }
+
+    /// **An ahead count above zero with an empty commit chain is
+    /// unidentified**: the range's commits are unknown, so the key is never
+    /// stored and never served from the cache.
+    #[test]
+    fn an_unidentified_branch_layer_is_never_cached_or_reused() {
+        let ahead = forge_primitives::git_diff::GitBranchAhead {
+            commit_count: 3,
+            stats: forge_primitives::git_diff::GitDiffStats::default(),
+            commits: Vec::new(),
+        };
+        assert!(
+            matches!(BranchLayerKey::of_ahead(&ahead), BranchLayerKey::Unidentified),
+            "a positive count with no commits is unidentified",
+        );
+        let empty = forge_primitives::git_diff::GitBranchAhead {
+            commit_count: 0,
+            stats: forge_primitives::git_diff::GitDiffStats::default(),
+            commits: Vec::new(),
+        };
+        assert!(
+            matches!(
+                BranchLayerKey::of_ahead(&empty),
+                BranchLayerKey::Populated { commit_count: 0, .. }
+            ),
+            "a clean ahead range stays populated",
+        );
+
+        let cache = BranchScanCache::new();
+        let slot = fixture_seat();
+        let snapshot = scan_snapshot(Path::new("/tmp/scan-key-repo"), BranchLayerKey::Unidentified);
+        let layer: Arc<LayerState<Vec<FileContent>>> = Arc::new(LayerState::Populated(Vec::new()));
+        let _ = cache.store(&slot, BranchScanKey::of(&snapshot, None), layer);
+        assert!(
+            cache.cached(&slot, &snapshot, None).is_none(),
+            "an unidentified branch identity is never served from the cache",
+        );
+    }
+
+    /// **Eviction drops the least-recently-used seat's scan, not an arbitrary
+    /// one.** Filling past the slot bound evicts the oldest entry; a seat
+    /// touched by a cache hit survives ahead of an untouched one.
+    #[test]
+    fn the_branch_scan_cache_evicts_the_least_recently_used_seat() {
+        let cache = BranchScanCache::new();
+        let cwd = Path::new("/tmp/scan-key-repo");
+        let layer: Arc<LayerState<Vec<FileContent>>> = Arc::new(LayerState::Clean);
+        let snapshot = scan_snapshot(cwd, populated_layer(1, &[("tip", 10)], 1));
+        let key = BranchScanKey::of(&snapshot, None);
+        let slots: Vec<SessionSlot> = (0..=BRANCH_SCAN_CACHE_SLOTS)
+            .map(|n| SessionSlot::thread("TestOrg", "proj", format!("seat-{n}")))
+            .collect();
+        for slot in &slots[..BRANCH_SCAN_CACHE_SLOTS] {
+            cache.store(slot, key.clone(), Arc::clone(&layer));
+        }
+        assert_eq!(
+            cache.inner().entries.len(),
+            BRANCH_SCAN_CACHE_SLOTS,
+            "the cache fills to its slot bound",
+        );
+
+        assert!(
+            cache.cached(&slots[0], &snapshot, None).is_some(),
+            "the oldest seat is still held"
+        );
+        cache.store(&slots[BRANCH_SCAN_CACHE_SLOTS], key.clone(), Arc::clone(&layer));
+
+        assert_eq!(
+            cache.inner().entries.len(),
+            BRANCH_SCAN_CACHE_SLOTS,
+            "the bound holds after eviction",
+        );
+        assert!(
+            cache.cached(&slots[1], &snapshot, None).is_none(),
+            "the least-recently-used seat was evicted",
+        );
+        assert!(
+            cache.cached(&slots[0], &snapshot, None).is_some(),
+            "the seat touched by a hit survived the eviction",
+        );
+        assert!(
+            cache.cached(&slots[BRANCH_SCAN_CACHE_SLOTS], &snapshot, None).is_some(),
+            "the seat just stored is held",
+        );
+    }
+
+    /// **A `ScanFailed` branch scan is neither stored nor served from the
+    /// cache**, so a transient scan failure retries on the next ordinary read
+    /// while a clean or populated layer stays cached.
+    #[test]
+    fn a_failed_branch_scan_is_not_cached_or_served() {
+        let cache = BranchScanCache::new();
+        let slot = fixture_seat();
+        let snapshot =
+            scan_snapshot(Path::new("/tmp/scan-key-repo"), populated_layer(1, &[("tip", 10)], 1));
+        let key = BranchScanKey::of(&snapshot, None);
+        let failed: Arc<LayerState<Vec<FileContent>>> = Arc::new(LayerState::ScanFailed);
+        let _ = cache.store(&slot, key.clone(), failed);
+        assert!(
+            cache.cached(&slot, &snapshot, None).is_none(),
+            "a failed scan is not served from the cache",
+        );
+        assert!(cache.inner().entries.is_empty(), "a failed scan is not stored");
+
+        let clean: Arc<LayerState<Vec<FileContent>>> = Arc::new(LayerState::Clean);
+        cache.store(&slot, key.clone(), clean);
+        assert!(cache.cached(&slot, &snapshot, None).is_some(), "a clean scan is cached");
+        let populated: Arc<LayerState<Vec<FileContent>>> =
+            Arc::new(LayerState::Populated(Vec::new()));
+        cache.store(&slot, key.clone(), populated);
+        assert!(cache.cached(&slot, &snapshot, None).is_some(), "a populated scan is cached");
+
+        let entry = Arc::new(BranchScanEntry {
+            key: key.clone(),
+            layer: Arc::new(LayerState::ScanFailed),
+            whole: std::sync::Mutex::new(WholeFileCache::default()),
+        });
+        cache.inner().entries.insert(slot.clone(), CachedBranchScan { entry, last_used: 1 });
+        assert!(
+            cache.cached(&slot, &snapshot, None).is_none(),
+            "a cached failed scan reads as a miss even if one is present",
+        );
+    }
+
+    /// **A whole-file read larger than the cache's byte bound is not
+    /// cached**, so one big file cannot pin the whole budget on its own.
+    #[test]
+    fn a_whole_file_read_over_the_cache_budget_is_not_retained() {
+        let mut cache = WholeFileCache::default();
+        let key = ("HEAD".to_owned(), "big.txt".to_owned());
+        let over = Arc::new(WholeFile {
+            lines: vec!["x".repeat(WHOLE_FILE_CACHE_MAX_BYTES + 1)],
+            truncated: false,
+        });
+        cache.store(key.clone(), 1 << 20, over);
+        assert!(cache.cached(&key, 1 << 20).is_none(), "an over-budget read is not retained");
+        assert_eq!(cache.bytes, 0, "and its bytes are not counted");
+    }
+
+    /// **Whole-file cache eviction drops the least-recently-used read**, not
+    /// an arbitrary one: a read touched by a hit outlives an untouched one,
+    /// and the entry bound holds after a store past it.
+    #[test]
+    fn the_whole_file_cache_evicts_the_least_recently_used_read() {
+        let mut cache = WholeFileCache::default();
+        let key = |n: usize| ("HEAD".to_owned(), format!("f{n}.txt"));
+        let file =
+            |n: usize| Arc::new(WholeFile { lines: vec![format!("file {n}")], truncated: false });
+        for n in 0..WHOLE_FILE_CACHE_MAX_ENTRIES {
+            cache.store(key(n), 1 << 20, file(n));
+        }
+        assert_eq!(
+            cache.reads.len(),
+            WHOLE_FILE_CACHE_MAX_ENTRIES,
+            "the cache fills to its entry bound",
+        );
+        assert!(cache.cached(&key(0), 1 << 20).is_some(), "the oldest read is still held");
+        cache.store(key(WHOLE_FILE_CACHE_MAX_ENTRIES), 1 << 20, file(WHOLE_FILE_CACHE_MAX_ENTRIES));
+        assert_eq!(
+            cache.reads.len(),
+            WHOLE_FILE_CACHE_MAX_ENTRIES,
+            "the entry bound holds after eviction",
+        );
+        assert!(
+            cache.cached(&key(1), 1 << 20).is_none(),
+            "the least-recently-used read was evicted"
+        );
+        assert!(cache.cached(&key(0), 1 << 20).is_some(), "the read touched by a hit survived");
+        assert!(
+            cache.cached(&key(WHOLE_FILE_CACHE_MAX_ENTRIES), 1 << 20).is_some(),
+            "the read just stored is held",
+        );
+    }
+
+    /// **The cache also evicts by bytes**: entries that fit one at a time
+    /// cannot both stay, and the total held stays within the byte bound.
+    #[test]
+    fn the_whole_file_cache_evicts_oldest_reads_to_fit_its_byte_bound() {
+        let mut cache = WholeFileCache::default();
+        let half = WHOLE_FILE_CACHE_MAX_BYTES / 2 + 1;
+        let key = |n: usize| ("HEAD".to_owned(), format!("f{n}.txt"));
+        let file = |n: usize| {
+            Arc::new(WholeFile { lines: vec![format!("{n}").repeat(half)], truncated: false })
+        };
+        cache.store(key(0), 1 << 20, file(0));
+        cache.store(key(1), 1 << 20, file(1));
+        assert!(
+            cache.cached(&key(0), 1 << 20).is_none(),
+            "the older read was evicted so the new one fits",
+        );
+        assert!(cache.cached(&key(1), 1 << 20).is_some(), "the newer read is held");
+        assert!(cache.bytes <= WHOLE_FILE_CACHE_MAX_BYTES, "the byte bound holds");
+        assert_eq!(cache.reads.len(), 1, "only one half-budget read fits beside itself");
+    }
+
+    /// **A whole-file cache hit hands back the cached `Arc`, not a copy of
+    /// its lines**, so an ordinary encode's hit is O(1).
+    #[test]
+    fn a_whole_file_cache_hit_shares_the_cached_arc() {
+        let mut cache = WholeFileCache::default();
+        let key = ("HEAD".to_owned(), "wide.txt".to_owned());
+        let file = Arc::new(WholeFile { lines: vec!["wide 1".to_owned()], truncated: false });
+        cache.store(key.clone(), 1 << 20, Arc::clone(&file));
+        let hit = cache.cached(&key, 1 << 20).expect("the read hits");
+        assert!(Arc::ptr_eq(&hit, &file), "a hit shares the cached allocation");
+    }
+
+    /// The review read carries the changed files' hunks, bounded and flagged:
+    /// a review surface has no other read of them.
     ///
     /// Its own fleet and its own repository rather than `fixture_state`'s: what
     /// this pins is the hunk shape of a three-file diff, and the shared
@@ -9149,10 +10678,12 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
-        let encoded = encode_subject(&state, &Subject::Session(seat)).await.expect("encode");
+        let (encoded, _) =
+            encode_subject_timed(&state, &Subject::Session(seat), true).await.expect("encode");
 
         let files = encoded["diff"]["worktree"]["populated"]
             .as_array()
@@ -9174,8 +10705,8 @@ provider = "anthropic"
         );
     }
 
-    /// The record resolves each all-changes thread against the content it
-    /// ships, and leaves a commit-scoped thread unresolved.
+    /// The record resolves each all-changes thread against the branch content
+    /// the read scanned; the `diff` field itself ships only on review reads.
     ///
     /// The landing rides the read because a client has no working tree to
     /// re-scan.
@@ -9279,10 +10810,12 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
-        let encoded = encode_subject(&state, &Subject::Session(seat)).await.expect("encode");
+        let (encoded, _) =
+            encode_subject_timed(&state, &Subject::Session(seat), true).await.expect("encode");
 
         let threads =
             encoded["reviews"]["threads"]["value"].as_array().expect("the threads read answered");
@@ -9292,6 +10825,17 @@ provider = "anthropic"
             serde_json::json!({"state": "placed", "line": 1, "moved_from": null}),
             "an anchored line still carrying its text lands where it was written: {encoded}",
         );
+        assert_eq!(
+            of("placed")["excerpt"],
+            serde_json::json!(["committed on the branch", "second line", "third line"]),
+            "the placed thread carries the hunk window around its line: {encoded}",
+        );
+        for excerptless in ["gone", "scoped", "scoped-moved", "scoped-gone", "other-base"] {
+            assert!(
+                of(excerptless).get("excerpt").is_none(),
+                "the {excerptless} thread carries no excerpt: {encoded}",
+            );
+        }
         assert_eq!(
             of("gone")["resolution"],
             serde_json::json!({"state": "outdated", "reason": "gone"}),
@@ -9438,6 +10982,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let encoded = encode_subject(&state, &Subject::Session(seat)).await.expect("encode");
@@ -9463,6 +11008,144 @@ provider = "anthropic"
             of("scoped-borrow")["resolution"],
             serde_json::json!({"state": "outdated", "reason": "gone"}),
             "a commit-scoped thread never borrows the branch's read: {encoded}",
+        );
+        for whole_file in ["revealed-new", "revealed-old"] {
+            assert!(
+                of(whole_file).get("excerpt").is_none(),
+                "the whole-file-placed {whole_file} thread carries no excerpt: the window is \
+                 hunk-only: {encoded}",
+            );
+        }
+    }
+
+    /// **An ordinary read reuses its whole-file reads while the branch
+    /// identity holds.** A worktree-only move patches the seat up to once a
+    /// second; the branch tip and the merge-base cannot move on it, so a
+    /// second encode spawns no git subprocess for a whole file already read
+    /// for the same revision. A new branch commit moves the identity and
+    /// reads afresh.
+    #[tokio::test]
+    async fn an_ordinary_read_reuses_whole_file_reads_until_the_branch_identity_changes() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        fleet.start("TestOrg", "proj").expect("the project starts");
+        let seat = fixture_seat();
+        let surface = fleet.surface();
+        let repo = tempfile::tempdir().expect("a repository directory");
+        wide_repo(repo.path());
+        let diff = forge_workspace::env::git_diff::scan(
+            repo.path(),
+            &std::collections::HashMap::new(),
+            None,
+        )
+        .await;
+        surface.store_work_snapshot(
+            &seat,
+            forge_workspace::work::WorkSnapshot {
+                diff,
+                cwd: repo.path().to_owned(),
+                read_at: std::time::Instant::now(),
+                base: None,
+                base_at: None,
+                base_error: None,
+            },
+        );
+        let thread = |id: &str, side| forge_primitives::review::ReviewThread {
+            id: id.to_owned(),
+            anchor: forge_primitives::review::ReviewAnchor {
+                path: "wide.txt".to_owned(),
+                side,
+                line: 2,
+                content_hash: forge_workspace::env::git_diff::resolver::anchor_hash("wide 2"),
+                context: vec!["wide 1".to_owned(), "wide 3".to_owned()],
+                base_ref: "main".to_owned(),
+            },
+            comments: Vec::new(),
+            status: forge_primitives::review::ReviewStatus::Open,
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+            updated_at: "2026-01-01T00:00:00Z".to_owned(),
+            commit: None,
+        };
+        for held in
+            [thread("revealed-new", ReviewSide::New), thread("revealed-old", ReviewSide::Old)]
+        {
+            assert!(
+                fleet.workspace().upsert_review_thread("proj", "worktree-pr", held),
+                "the thread stores",
+            );
+        }
+        let state = TransportState {
+            surface,
+            work: Arc::new(WorkCache::new()),
+            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
+            live: Mutex::new(crate::live::Live::new()),
+            conversation_reads: TransportState::reads_for(fleet.workspace()),
+            uploads: TransportState::no_uploads(),
+            settings: crate::transport::settings_channel(),
+            browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
+            heartbeat: Heartbeat::default(),
+        };
+
+        reset_content_scans();
+        reset_whole_file_work();
+        let first = encode_subject(&state, &Subject::Session(seat.clone()))
+            .await
+            .expect("the seat encodes");
+        assert_eq!(content_scans(), 1, "the first ordinary read scans the branch layer once");
+        assert_eq!(
+            whole_file_work(),
+            3,
+            "the first encode resolves the merge-base once and reads both whole files",
+        );
+        let placed = serde_json::json!({"state": "placed", "line": 2, "moved_from": null});
+        assert_eq!(landing(&first, "revealed-new"), placed, "the new-side anchor places: {first}");
+        assert_eq!(landing(&first, "revealed-old"), placed, "the old-side anchor places: {first}");
+
+        // A worktree-only move: the branch identity holds.
+        std::fs::write(repo.path().join("wide.txt"), "working tree edit\n").expect("write");
+        store_repo_scan(&state.surface, &seat, repo.path()).await;
+        let again = encode_subject(&state, &Subject::Session(seat.clone()))
+            .await
+            .expect("the seat re-encodes");
+        assert_eq!(content_scans(), 1, "a worktree-only move reuses the cached branch scan");
+        assert_eq!(
+            whole_file_work(),
+            3,
+            "and reuses the whole-file reads: no git subprocess ran for them",
+        );
+        assert_eq!(
+            landing(&again, "revealed-new"),
+            placed,
+            "the cached whole file places the new-side anchor: {again}",
+        );
+        assert_eq!(
+            landing(&again, "revealed-old"),
+            placed,
+            "the cached whole file places the old-side anchor: {again}",
+        );
+
+        // A new commit on the branch moves the branch identity, with the
+        // branch's own line still outside the hunks.
+        std::fs::write(repo.path().join("wide.txt"), wide_lines("wide ten changed again"))
+            .expect("write");
+        git_in(repo.path(), &["add", "-A"]);
+        git_in(repo.path(), &["commit", "-qm", "second"]);
+        store_repo_scan(&state.surface, &seat, repo.path()).await;
+        let third = encode_subject(&state, &Subject::Session(seat))
+            .await
+            .expect("the seat encodes after the commit");
+        assert_eq!(content_scans(), 2, "a new branch commit re-scans the branch layer");
+        assert_eq!(whole_file_work(), 6, "and whole-file resolution reads the branch tip afresh");
+        assert_eq!(
+            landing(&third, "revealed-new"),
+            placed,
+            "the fresh whole file places the new-side anchor: {third}",
+        );
+        assert_eq!(
+            landing(&third, "revealed-old"),
+            placed,
+            "the fresh whole file places the old-side anchor: {third}",
         );
     }
 
@@ -9527,6 +11210,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         encode_subject(&state, &Subject::Session(seat.clone())).await.expect("encode")
@@ -9678,9 +11362,12 @@ provider = "anthropic"
             None,
         )
         .await;
-        let content =
-            forge_workspace::env::git_diff::content::scan(repo.path(), &snapshot, None, None, None)
+        let branch =
+            forge_workspace::env::git_diff::content::scan_branch(repo.path(), &snapshot, None)
                 .await;
+        let LayerState::Populated(branch) = branch else {
+            panic!("the branch layer is populated");
+        };
         let threads = vec![wide_thread(
             "revealed-old",
             ReviewSide::Old,
@@ -9691,18 +11378,32 @@ provider = "anthropic"
         )];
         let key = ("wide.txt".to_owned(), ReviewSide::Old);
 
-        let pinned =
-            whole_files_for(repo.path(), 1 << 20, &threads, &content, Some("main"), Some(&base))
-                .await;
+        let pinned = whole_files_for(
+            repo.path(),
+            1 << 20,
+            &threads,
+            Some(&branch),
+            Some("main"),
+            Some(&base),
+            None,
+        )
+        .await;
         assert!(pinned.contains_key(&key), "the pinned base places the anchor");
         assert!(
             pinned[&key].lines.iter().any(|line| line.as_str() == "wide 2"),
             "and the file it read is the merge-base's",
         );
 
-        let by_name =
-            whole_files_for(repo.path(), 1 << 20, &threads, &content, Some("main"), Some(&moved))
-                .await;
+        let by_name = whole_files_for(
+            repo.path(),
+            1 << 20,
+            &threads,
+            Some(&branch),
+            Some("main"),
+            Some(&moved),
+            None,
+        )
+        .await;
         assert_eq!(
             by_name[&key].lines.get(1).map(String::as_str),
             Some("wide 1"),
@@ -9850,20 +11551,14 @@ provider = "anthropic"
         }
         git_in(repo.path(), &["add", "-A"]);
         git_in(repo.path(), &["commit", "-qm", "base"]);
-        let content = DiffContent {
-            worktree: LayerState::Clean,
-            branch_ahead: LayerState::Populated(files),
-            base: Some(forge_primitives::git_diff::BaseState::Current),
-            base_error: None,
-            truncated: false,
-        };
         let whole = whole_files_for(
             repo.path(),
             10 * 1024 * 1024,
             &threads,
-            &content,
+            Some(&files),
             Some("main"),
             Some("main"),
+            None,
         )
         .await;
         assert_eq!(whole.len(), 8, "the encode stops at its eight-file bound");
@@ -9871,6 +11566,192 @@ provider = "anthropic"
             !whole.contains_key(&("f9.txt".to_owned(), ReviewSide::New)),
             "and the threads past it keep the bounded content's answer",
         );
+    }
+
+    /// **An over-budget whole-file read is still answered to the encode that
+    /// took it.** The cache does not retain it, but the record's own
+    /// `WholeFiles` keeps the file the anchor was placed against.
+    #[tokio::test]
+    async fn an_over_budget_whole_file_read_still_answers_its_own_encode() {
+        let repo = tempfile::tempdir().expect("a repository directory");
+        init_repo(repo.path());
+        let line = "x".repeat(1024);
+        let contents = format!("{line}\n").repeat(600);
+        std::fs::write(repo.path().join("big.txt"), &contents).expect("write");
+        git_in(repo.path(), &["add", "-A"]);
+        git_in(repo.path(), &["commit", "-qm", "base"]);
+        let files = vec![FileContent {
+            path: "big.txt".to_owned(),
+            old_path: None,
+            status: forge_workspace::env::git_diff::hunks::FileStatus::Modified,
+            binary: false,
+            submodule: false,
+            truncated: false,
+            hunks: vec![forge_workspace::env::git_diff::hunks::Hunk {
+                old_start: 1,
+                old_count: 1,
+                new_start: 1,
+                new_count: 1,
+                lines: vec![forge_workspace::env::git_diff::hunks::DiffLine {
+                    kind: forge_workspace::env::git_diff::hunks::DiffLineKind::Context,
+                    text: line.clone(),
+                    old_line: Some(1),
+                    new_line: Some(1),
+                }],
+            }],
+        }];
+        let thread = ReviewThread {
+            id: "big".to_owned(),
+            anchor: ReviewAnchor {
+                path: "big.txt".to_owned(),
+                side: ReviewSide::New,
+                line: 500,
+                content_hash: forge_workspace::env::git_diff::resolver::anchor_hash(&line),
+                context: vec![line.clone(), line.clone()],
+                base_ref: "main".to_owned(),
+            },
+            comments: Vec::new(),
+            status: forge_primitives::review::ReviewStatus::Open,
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+            updated_at: "2026-01-01T00:00:00Z".to_owned(),
+            commit: None,
+        };
+        let entry = BranchScanEntry {
+            key: BranchScanKey::of(&scan_snapshot(repo.path(), BranchLayerKey::Clean), None),
+            layer: Arc::new(LayerState::Clean),
+            whole: std::sync::Mutex::new(WholeFileCache::default()),
+        };
+        reset_whole_file_work();
+        let whole = whole_files_for(
+            repo.path(),
+            10 * 1024 * 1024,
+            &[thread],
+            Some(&files),
+            Some("main"),
+            Some("main"),
+            Some(&entry),
+        )
+        .await;
+        let key = ("big.txt".to_owned(), ReviewSide::New);
+        assert!(whole.contains_key(&key), "the encode still gets the freshly read file");
+        assert_eq!(whole[&key].lines.len(), 600, "all of it, past the cache budget");
+        assert_eq!(whole_file_work(), 1, "one whole-file read ran");
+        let cache = entry.whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(cache.reads.is_empty(), "but the over-budget read is not cached");
+        assert_eq!(cache.bytes, 0, "and holds no cached bytes");
+    }
+
+    /// **A failed whole-file attempt is not remembered across encodes**: a
+    /// read or merge-base that fails is retried on the next encode instead
+    /// of being served as a miss until the branch identity moves.
+    #[tokio::test]
+    async fn a_failed_whole_file_attempt_is_not_cached_and_retries() {
+        let repo = tempfile::tempdir().expect("a repository directory");
+        init_repo(repo.path());
+        std::fs::write(repo.path().join("present.txt"), "one\ntwo\nthree\n").expect("write");
+        git_in(repo.path(), &["add", "-A"]);
+        git_in(repo.path(), &["commit", "-qm", "base"]);
+        let files = vec![FileContent {
+            path: "missing.txt".to_owned(),
+            old_path: None,
+            status: forge_workspace::env::git_diff::hunks::FileStatus::Modified,
+            binary: false,
+            submodule: false,
+            truncated: false,
+            hunks: vec![forge_workspace::env::git_diff::hunks::Hunk {
+                old_start: 3,
+                old_count: 1,
+                new_start: 3,
+                new_count: 1,
+                lines: vec![forge_workspace::env::git_diff::hunks::DiffLine {
+                    kind: forge_workspace::env::git_diff::hunks::DiffLineKind::Context,
+                    text: "three".to_owned(),
+                    old_line: Some(3),
+                    new_line: Some(3),
+                }],
+            }],
+        }];
+        let thread = |side| ReviewThread {
+            id: "failed".to_owned(),
+            anchor: ReviewAnchor {
+                path: "missing.txt".to_owned(),
+                side,
+                line: 2,
+                content_hash: forge_workspace::env::git_diff::resolver::anchor_hash("two"),
+                context: vec!["one".to_owned(), "three".to_owned()],
+                base_ref: "main".to_owned(),
+            },
+            comments: Vec::new(),
+            status: forge_primitives::review::ReviewStatus::Open,
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+            updated_at: "2026-01-01T00:00:00Z".to_owned(),
+            commit: None,
+        };
+        let entry = BranchScanEntry {
+            key: BranchScanKey::of(&scan_snapshot(repo.path(), BranchLayerKey::Clean), None),
+            layer: Arc::new(LayerState::Clean),
+            whole: std::sync::Mutex::new(WholeFileCache::default()),
+        };
+
+        reset_whole_file_work();
+        let first = whole_files_for(
+            repo.path(),
+            1 << 20,
+            &[thread(ReviewSide::New)],
+            Some(&files),
+            Some("main"),
+            Some("main"),
+            Some(&entry),
+        )
+        .await;
+        assert!(first.is_empty(), "the missing file leaves the anchor unread");
+        assert_eq!(whole_file_work(), 1, "one read was attempted");
+        {
+            let cache = entry.whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(cache.reads.is_empty(), "the failed read is not remembered");
+        }
+        let second = whole_files_for(
+            repo.path(),
+            1 << 20,
+            &[thread(ReviewSide::New)],
+            Some(&files),
+            Some("main"),
+            Some("main"),
+            Some(&entry),
+        )
+        .await;
+        assert!(second.is_empty(), "the retry still finds no file");
+        assert_eq!(whole_file_work(), 2, "the next encode retries the failed read");
+
+        reset_whole_file_work();
+        let third = whole_files_for(
+            repo.path(),
+            1 << 20,
+            &[thread(ReviewSide::Old)],
+            Some(&files),
+            Some("main"),
+            Some("no-such-ref"),
+            Some(&entry),
+        )
+        .await;
+        assert!(third.is_empty(), "an unresolvable base leaves the anchor unread");
+        assert_eq!(whole_file_work(), 1, "one merge-base resolve was attempted");
+        {
+            let cache = entry.whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(cache.merge_bases.is_empty(), "the failed merge-base is not remembered");
+        }
+        let fourth = whole_files_for(
+            repo.path(),
+            1 << 20,
+            &[thread(ReviewSide::Old)],
+            Some(&files),
+            Some("main"),
+            Some("no-such-ref"),
+            Some(&entry),
+        )
+        .await;
+        assert!(fourth.is_empty(), "the retry still finds no base");
+        assert_eq!(whole_file_work(), 2, "the next encode retries the merge-base resolve");
     }
 
     /// A read cut before the anchored line cannot answer: the record carries
@@ -9887,7 +11768,7 @@ provider = "anthropic"
         };
         let cut = WholeFiles::from([(
             ("wide.txt".to_owned(), ReviewSide::New),
-            WholeFile { lines: vec!["wide 1".to_owned()], truncated: true },
+            Arc::new(WholeFile { lines: vec!["wide 1".to_owned()], truncated: true }),
         )]);
         assert!(
             resolution_wire(&anchor, &[], true, Some(&cut)).is_none(),
@@ -9895,7 +11776,7 @@ provider = "anthropic"
         );
         let whole = WholeFiles::from([(
             ("wide.txt".to_owned(), ReviewSide::New),
-            WholeFile { lines: vec!["wide 1".to_owned()], truncated: false },
+            Arc::new(WholeFile { lines: vec!["wide 1".to_owned()], truncated: false }),
         )]);
         assert!(
             matches!(
@@ -9913,7 +11794,10 @@ provider = "anthropic"
         let anchor = wide_thread("commit", ReviewSide::New, 2, "wide 2", &["wide 1"], None).anchor;
         let whole = WholeFiles::from([(
             ("wide.txt".to_owned(), ReviewSide::New),
-            WholeFile { lines: vec!["wide 1".to_owned(), "wide 2".to_owned()], truncated: false },
+            Arc::new(WholeFile {
+                lines: vec!["wide 1".to_owned(), "wide 2".to_owned()],
+                truncated: false,
+            }),
         )]);
         assert!(
             matches!(
@@ -9965,6 +11849,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -10015,6 +11900,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -10124,6 +12010,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -10161,6 +12048,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let huge = "x".repeat(100_000);
@@ -10464,6 +12352,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -10515,6 +12404,7 @@ provider = "anthropic"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -10678,6 +12568,7 @@ mode = \"toggle\"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -10713,6 +12604,7 @@ mode = \"toggle\"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let seat = fixture_seat();
@@ -10796,6 +12688,7 @@ mode = \"toggle\"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -10825,6 +12718,7 @@ mode = \"toggle\"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -10856,6 +12750,7 @@ mode = \"toggle\"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -10943,6 +12838,7 @@ mode = \"toggle\"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -11014,6 +12910,7 @@ mode = \"toggle\"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -11095,6 +12992,7 @@ mode = \"toggle\"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         }
     }
@@ -11359,6 +13257,7 @@ mode = \"toggle\"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         state.conversations.insert(&seat, Conversation::new(vec![opens_turn_at(1)], 0, 0));
@@ -11395,6 +13294,7 @@ mode = \"toggle\"
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         state.conversations.insert(&seat, Conversation::new(vec![opens_turn_at(1)], 0, 0));
@@ -11718,10 +13618,16 @@ mode = \"toggle\"
         let caught = captured();
         let line = caught
             .lines()
+            // **This test's own record, not a parallel test's**: the capture
+            // subscriber is process-global, so another rebuild test writing
+            // the same slot and `want` is in the same buffer.
             .find(|line| {
                 line.contains("\"seat_copy_rebuilt\"")
                     && line.contains("\"slot\":\"TestOrg/proj/orchestrator\"")
                     && line.contains("\"want\":4")
+                    && line.contains("\"prior\":1")
+                    && line.contains("\"from\":3")
+                    && line.contains("\"got\":2")
             })
             .unwrap_or_else(|| panic!("the rebuild logs its own record; caught: {caught}"));
         let parsed: serde_json::Value = serde_json::from_str(line).expect("the line is JSON");

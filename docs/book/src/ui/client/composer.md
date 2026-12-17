@@ -6,6 +6,39 @@ card, or the reason it cannot take input. The queued prompts that pile above it 
 queue](./queue.md)'s page. The drawing it is held against is
 [web-composer.html](./web-composer.html), beside this page.
 
+**The surface is anchored at the column's foot and grows upward over the
+conversation.** On the session page the composer and the conversation share
+one grid cell, so the composer's height never resizes the conversation's
+viewport: the conversation reserves only the resting row - the live row and
+the field line, with the surface's border and foot padding - as bottom
+padding, and every transient state (an ask's dock, a take's card, a notice,
+pasted images, the queue pile) overlays the column above it. The composer's
+wrapper leaves the scrollbar's 8px gutter clear with its right padding, so
+the overlay never covers or intercepts the column's scrollbar. The composer
+is its own stacking context above the conversation column's, so the
+composer's own chrome (a dock ask card, a take's card, a notice, pasted
+images, an open menu) covers the follow circle and the queue pile; the queue
+pile sits inside the conversation column, and while a pile or ending line is
+drawn the 44px follow circle lifts above the pile's extent - the pile's own
+height plus the 8px gap above the composer's live box plus the 14px
+clearance. Once the box height is measured the lift is clamped inside the
+conversation box: when the pile's top reaches the top 72px of the box the
+circle sits 14px under the box top, or 14px above the foot for a box under
+72px tall. While the lift is unclamped the circle keeps its 14px clearance
+above the pile and the pile never covers it; once clamped, a pile whose top
+reaches the pinned circle's band - including any pile deeper than the
+column - can cover it. The composer stays above both. The queue pile
+hangs above the composer's whole live box - every
+transient lane included, with the resting height as fallback - with its
+right edge stopping at the scrollbar's gutter. A seat opened straight into a dock ask or a
+blocker keeps its own last resting height when it has one, else the last
+resting height any seat measured this run - the fallback of the composer
+resting-height store shared across seats - and reserves nothing on a cold
+start, until its own field row mounts; the dock already covers the foot, and the reserve lands when the
+field row does. So composer chrome
+moves no conversation row: at the bottom the column follows the foot, and
+scrolled up it stays on its row.
+
 The draft is the reader's own state and this client holds it, per seat: a draft follows the
 seat, comes back when the reader does, and never walks into the seat being moved to. Nothing the
 card shows is a bundled default; every list it opens is a live read.
@@ -435,7 +468,8 @@ record, so the body does not come alive under it.
 
 The card is drawn and checked on the session page's column, at 1600 and at
 430. At 1600 the idle band measures 83px, or 46px on a seat with nothing to
-report; an open menu does not move it. At 430 it measures 121px: every control
+report, and that resting band is the height the conversation reserves when the
+composer is at rest; an open menu does not move it. At 430 it measures 121px: every control
 a finger reaches takes a 44px target under a coarse pointer, keyed on the
 pointer rather than the width - the phone has no push-to-talk key, so the mic
 is the only way into dictation there - and the key hints stand down because a

@@ -34,9 +34,9 @@ use super::frame::FrameTransport as _;
 use super::origin as origin_gate;
 use super::wire::{
     CopyEpoch, FileContentWire, NotReady, OpenTimings, ReviewedThreadWire, SettledRead,
-    SettledSnapshot, StreamVersion, cap_message_record, cap_tool_records, carry_checked_base,
-    catch_up, conversation_for, copy_epoch_state, encode_subject, encode_subject_timed,
-    floor_cursor, page_within, patch_for_record, patch_projection, placement_wire, project_patch,
+    SettledSnapshot, StreamVersion, cap_message_record, cap_tool_records, catch_up,
+    conversation_for, copy_epoch_state, encode_subject, encode_subject_timed, floor_cursor,
+    page_within, patch_for_record, patch_projection, placement_wire, project_patch,
 };
 use super::{PROTOCOL_VERSION, TransportState, WRITE_BOUND, WriteStalled, write_within};
 use crate::live::Live;
@@ -133,17 +133,18 @@ struct StreamRecord {
     /// base is the handful of fields its patch can name rather than the
     /// conversation and the file index no patch ever carries.
     projection: serde_json::Value,
-    /// The tree a seat's `diff` and review slices were last drawn against.
+    /// The tree a seat's review rows, placements and excerpts were last drawn
+    /// against.
     ///
     /// **`WorkChanged` is the frame that moves a seat's working row.** The
     /// branch layer (which branch, what it is ahead of, what the last base
     /// check measured) and the uncommitted tree both decide what the record's
-    /// slices say, so a move in either re-reads the seat; the PR row and the
-    /// issues a PR closes do not, and cross as the frame they already are.
-    /// Held beside the base so a mark can tell the two apart without a read:
-    /// the price is one seat encode per announced tree move, bounded by the
-    /// patch coalesce. `None` for a subject whose record is not a seat's, and
-    /// for a seat whose read is still in flight.
+    /// review slices say, so a move in either re-reads the seat; the PR row
+    /// and the issues a PR closes do not, and cross as the frame they already
+    /// are. Held beside the base so a mark can tell the two apart without a
+    /// read: the price is one seat encode per announced tree move, bounded by
+    /// the patch coalesce. `None` for a subject whose record is not a seat's,
+    /// and for a seat whose read is still in flight.
     stamp: Option<BranchStamp>,
     /// The seed this base came from: minted by [`Watching::seed`], never
     /// reset (a release drops the stream; a re-subscribe mints a new epoch).
@@ -152,8 +153,8 @@ struct StreamRecord {
     epoch: u64,
 }
 
-/// The tree identity a seat's record states: what its `diff` and review
-/// slices are drawn against.
+/// The tree identity a seat's record states: what its review rows, placements
+/// and excerpts are drawn against.
 ///
 /// **The uncommitted tree is part of it** because the tree half's threads are
 /// placed against the working files on every record read: a file moving above
@@ -5466,8 +5467,10 @@ fn home_forwards_only(update: &SessionUpdate) -> bool {
 /// **A seat is dirtied only by what its own frames do not carry**: its
 /// conversation, asks and working row reach the client as frames and are
 /// applied there, and re-encoding the seat record per token append would be
-/// the read this cut deletes. Its record's four slices have no frame at all
-/// (`SEAT_PATCH_FIELDS`), so those are what [`seat_slices_moved`] watches.
+/// the read this cut deletes. Its record's four live-patched slices have no
+/// frame at all (`SEAT_PATCH_FIELDS`), so those are what
+/// [`seat_slices_moved`] watches; `diff` is not a patch field at all - it is
+/// the review page's own read (`review: true`).
 /// **A take's own frames are its deltas and dirty nothing; its LANDING is
 /// different** - the seat's composer notice is a record slice, and the
 /// landing frame reaches only the connection that dictated - so a landed take
@@ -5510,14 +5513,14 @@ fn mark_patches(
 /// frame carries.
 ///
 /// **The four slices have their own movers, and one of them is the seat's
-/// own frame.** `diff` and the review placements ride `WorkChanged`; the
-/// review rows ride a review turn's tally (`ReviewActivityNotice`) and a
-/// review store write (`ReviewsChanged`); `/resume`'s list rides another
-/// non-thread session's occupant and the boot catalog; `composer` rides
-/// `MachineTurn`, the resolved machine the handoff and a compaction both
-/// feed, a landed take's words, and the send that spends them. A variant
-/// that carries none of them leaves the seat alone, which is what keeps a
-/// token append from buying a seat encode.
+/// own frame.** The review placements and the excerpts the review rows carry
+/// ride `WorkChanged`; the review rows ride a review turn's tally
+/// (`ReviewActivityNotice`) and a review store write (`ReviewsChanged`);
+/// `/resume`'s list rides another non-thread session's occupant and the boot
+/// catalog; `composer` rides `MachineTurn`, the resolved machine the handoff
+/// and a compaction both feed, a landed take's words, and the send that
+/// spends them. A variant that carries none of them leaves the seat alone,
+/// which is what keeps a token append from buying a seat encode.
 fn seat_slices_moved(
     surface: &ViewSurface,
     seat: &SessionSlot,
@@ -5592,12 +5595,12 @@ fn seat_slices_moved(
             }
         }
         // **The branch layer and the uncommitted tree are what make the
-        // diff and the tree placements stale, and no frame carries either as
-        // the record states it.** A branch move, a landed base fetch, a
-        // checkout and a file moving under an anchor all ride this frame, so
-        // each one re-reads the seat; the PR row and the issues a PR closes
-        // ride it too and are drawn from the frame, so they alone leave the
-        // seat alone.
+        // review rows, tree placements and excerpts stale, and no frame
+        // carries any of them as the record states it.** A branch move, a landed
+        // base fetch, a checkout and a file moving under an anchor all ride
+        // this frame, so each one re-reads the seat; the PR row and the
+        // issues a PR closes ride it too and are drawn from the frame, so
+        // they alone leave the seat alone.
         SessionUpdate::WorkChanged { key, work, git, .. } if key == seat => {
             let moved_stamp = BranchStamp::of(work, git);
             // No base to compare against - the subject's first read is still
@@ -5895,10 +5898,10 @@ fn apply_patch_answer(
         // and the cycle projected the fresh record before answering. A field
         // outside the projection can never be patched, so diffing it would
         // only produce a frame the client could not use.
-        let mut projected = new;
-        // **The re-read did not check the base**, so it may not restate one:
-        // the pair the connection already holds came from a read that did.
-        carry_checked_base(&subject, &held.projection, &mut projected);
+        let projected = new;
+        // **A patch carries no diff**, so no base pair rides it: the review
+        // page's own read (`review: true`) is where the diff and its checked
+        // base come from.
         let Some(patch) = patch_for_record(&subject, &held.projection, &projected) else {
             watching.streams.insert(subject, held);
             continue;
@@ -7181,6 +7184,7 @@ fn document_answer(
         .map(|held| ReviewedThreadWire {
             thread: held.thread,
             resolution: held.placement.map(placement_wire),
+            excerpt: None,
         })
         .collect();
     ServerMessage::DocumentRead {
@@ -8913,6 +8917,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         }
     }
@@ -9333,6 +9338,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
@@ -13387,6 +13393,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
@@ -13487,6 +13494,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -13525,6 +13533,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let seat = forge_primitives::SessionSlot::orchestrator("TestOrg", "proj");
@@ -13572,6 +13581,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
 
@@ -14281,6 +14291,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
@@ -14676,6 +14687,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
@@ -14758,6 +14770,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
@@ -14833,6 +14846,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
@@ -14926,6 +14940,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
@@ -15081,6 +15096,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let cwd = state.surface.roster().cwd_for(&seat).expect("the seat's own directory");
@@ -15250,6 +15266,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         };
         let seat = SessionSlot::orchestrator("TestOrg", "proj");
@@ -18823,7 +18840,7 @@ mod tests {
         let Answer::Patches(answer) = answer else { panic!("a patch answer, not another kind") };
         let value = answer.reads[0].outcome.as_ref().expect("the seat encodes");
         let fields = value.as_object().expect("a seat's projection is an object");
-        let carried = ["composer", "reviews", "tree_reviews", "resume_sessions", "diff"];
+        let carried = ["composer", "reviews", "tree_reviews", "resume_sessions"];
         for field in fields.keys() {
             assert!(
                 carried.contains(&field.as_str()),
@@ -18834,6 +18851,122 @@ mod tests {
             fields.contains_key("composer"),
             "the answer carries the projection's fields: {value}",
         );
+    }
+
+    /// **A tree move patches no diff to a subscriber.** The patch cycle's
+    /// re-read is an ordinary read and carries no diff, and `diff` is not a
+    /// patch field: a `WorkChanged` that moves the uncommitted tree stats
+    /// marks the seat and patches nothing when no review row, tree placement
+    /// or excerpt moved.
+    #[tokio::test]
+    async fn a_tree_move_patches_no_diff_to_a_subscriber() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        fleet.start("TestOrg", "proj").expect("the project starts");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        let fold = crate::transport::spawn_fold_thread(
+            Arc::clone(&state),
+            state.surface.subscribe_mirror(),
+        )
+        .expect("the fold thread starts");
+        let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
+        subscribed_home(&to_server, &written).await;
+        {
+            let frames = written.lock().expect("the frame log");
+            let snapshot =
+                frames
+                    .iter()
+                    .find_map(|frame| match frame {
+                        ServerMessage::Snapshot {
+                            subject: Subject::Session(read), data, ..
+                        } if read == &seat => Some(data),
+                        _ => None,
+                    })
+                    .expect("the seat's snapshot crossed");
+            assert!(
+                snapshot["git"]["worktree"].is_null(),
+                "precondition: the stream's stamp carries no worktree stats: {snapshot}",
+            );
+        }
+
+        // **A second watched subject moves in the same burst.** The one
+        // `PatchAnswer` covers every ask of the cycle and its reads are
+        // applied as a unit, so the home patch arriving proves the cycle for
+        // this `WorkChanged` finished - a ping only proves the loop ran its
+        // turns, while the off-loop cycle could land its answer after it.
+        fleet.workspace().seed_test_usage(
+            "Acct",
+            forge_primitives::usage::UsageSnapshot {
+                source: forge_primitives::usage::UsageSourceKind::Oauth,
+                fetched_at: std::time::SystemTime::now(),
+                five_hour: None,
+                seven_day: None,
+                seven_day_opus: None,
+                seven_day_sonnet: None,
+                extra_usage: None,
+                spend: None,
+                balance: Some(12.5),
+            },
+        );
+        fleet.emit(SessionUpdate::AccountsChanged {
+            accounts: fleet.workspace().account_pool_view(),
+        });
+        fleet.emit(SessionUpdate::WorkChanged {
+            key: seat.clone(),
+            work: crate::work::WorkState { branch: None, changed: Some(1), ..Default::default() },
+            git: forge_primitives::git_diff::GitWorkView {
+                worktree: Some(forge_primitives::git_diff::GitDiffStats {
+                    files: Vec::new(),
+                    total_files: 1,
+                    total_added: 1,
+                    total_removed: 0,
+                }),
+                ..Default::default()
+            },
+            pr: None,
+            closes: Vec::new(),
+        });
+
+        // The home patch proves the shared cycle was applied; the ping after
+        // it orders the loop's writes past every frame that answer carried.
+        until(
+            || !patches_of(&written, &Subject::Home).is_empty(),
+            "the home patch the shared cycle owed",
+        )
+        .await;
+        let pongs = pongs_in(&written);
+        send_ping(&to_server);
+        until(|| pongs_in(&written) == pongs + 1, "the pong after the applied answer").await;
+
+        let patches = patches_of(&written, &Subject::Session(seat.clone()));
+        for (_, data) in &patches {
+            assert!(data.get("diff").is_none(), "a tree move patched a diff: {data}");
+        }
+        assert!(
+            patches.is_empty(),
+            "a tree move with no review rows moved patched nothing: {patches:?}",
+        );
+        let snapshots = written
+            .lock()
+            .expect("the frame log")
+            .iter()
+            .filter(|frame| {
+                matches!(
+                    frame,
+                    ServerMessage::Snapshot { subject: Subject::Session(read), .. }
+                        if read == &seat
+                )
+            })
+            .count();
+        assert_eq!(snapshots, 1, "the tree move bought a whole read");
+
+        drop(to_server);
+        let _ = driven.await;
+        drop(fold);
     }
 
     /// **A failed patch read logs and sends nothing, leaving the base.**
@@ -19275,8 +19408,8 @@ mod tests {
 
     /// **A seat's record is dirtied only by what its frames do not carry.**
     /// A `WorkChanged` that moves the branch layer, the uncommitted tree or
-    /// a base measurement leaves the `diff` and review slices stale; one
-    /// that moves only the PR row crosses as the frame it is.
+    /// a base measurement leaves the `reviews` and `tree_reviews` slices
+    /// stale; one that moves only the PR row crosses as the frame it is.
     #[test]
     fn only_the_unframed_notices_dirty_a_seat() {
         let slot = orchestrator();
@@ -23173,6 +23306,7 @@ mod tests {
             uploads: TransportState::no_uploads(),
             settings: crate::transport::settings_channel(),
             browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
             heartbeat: Heartbeat::default(),
         });
         state.conversations.insert(

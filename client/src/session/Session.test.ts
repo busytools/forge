@@ -5,8 +5,9 @@ import { render } from 'svelte/server';
 import { describe, expect, it, vi } from 'vitest';
 
 import { surface } from '../browser/surface.svelte';
+import { composerRest } from '../composer/rest.svelte';
 import { homeWire } from '../dev/fixture.data';
-import { PROTOCOL_VERSION } from '../protocol';
+import { PROTOCOL_VERSION, subjectKey } from '../protocol';
 import { repoPath } from '../repo';
 import type { Connection } from '../socket';
 import type { AgentRow, HomeWire } from '../wire/home';
@@ -769,30 +770,101 @@ describe('the app grid', () => {
   });
 
   /**
-   * **The end of a conversation reads like the middle of one.** The last row's
-   * own trailing space is the whole of the space between them: the column
-   * draws no bottom padding, the composer adds none of its own above the
-   * surface, and it cancels the grid's row gap for its own row alone, because
-   * a `row-gap` the app drops for one row is a gap it drops for every row
-   * added later.
+   * **The composer overlays the conversation's foot in its one grid cell.**
+   * `main.chat` fills the cell and `.composer` anchors to the cell's end at
+   * content height over it, so composer chrome changing never resizes the
+   * conversation viewport. The scroller reserves only the resting composer
+   * height through `--composer-rest`, and no margin reopens a gap above the
+   * composer.
    */
-  it('ends the conversation at the composer, with the foot as one row', () => {
+  it('overlays the composer on the conversation foot in one grid cell', () => {
+    expect(body('.session-page'), 'the page grid has a second row again').toContain(
+      'grid-template-rows: minmax(0, 1fr)',
+    );
+    expect(body('.session-page main.chat'), 'the chat leaves the shared row').toContain(
+      'grid-row: 1',
+    );
+    const slot = body('.session-page .composer');
+    expect(slot, 'the composer leaves the chat cell it overlays').toContain('grid-row: 1');
+    expect(slot, 'the composer is not anchored to the cell end').toContain('align-self: end');
+    expect(slot, 'the overlay box intercepts clicks meant for the conversation').toContain(
+      'pointer-events: none',
+    );
+    expect(slot, 'the overlay leaves the column scrollbar gutter clear').toContain(
+      'padding: 0 8px 2px 0',
+    );
     // Every rule the sheet writes for `.composer`, not just the last: the
     // grid placement is the sheet's last one and would answer for it.
     const composer = [...sheet.matchAll(/^\s*\.composer\s*\{([^}]*)\}/gm)].map(
       (hit) => hit[1] ?? '',
     );
+    expect(composer.length, 'the sheet spells .composer at all').toBeGreaterThan(0);
+    expect(composer.join(' '), 'the grid row gap is back above the composer').not.toContain(
+      'margin-top',
+    );
     expect(
-      composer.some((rule) => rule.includes('margin-top: calc(-1 * var(--ins))')),
-      'the grid row gap is back above the composer',
+      composer.some((rule) => rule.includes('padding: 0 8px 2px 0')),
+      'the composer leaves the scrollbar gutter clear on the right',
     ).toBe(true);
+    const comp = [...sheet.matchAll(/^\s*\.comp\s*\{([^}]*)\}/gm)].map((hit) => hit[1] ?? '');
     expect(
-      composer.some((rule) => rule.includes('padding: 0 0 2px')),
-      'the surface adds padding above itself, so the foot reads looser than the rows',
+      comp.some((rule) => rule.includes('pointer-events: auto')),
+      'the surface cannot be clicked through the overlay box',
     ).toBe(true);
     expect(body('.conv'), 'the column reserves bottom padding again').toContain(
-      'padding: 2px 8px 0 0',
+      'padding: 2px 8px var(--composer-rest, 0px) 0',
     );
+  });
+
+  /**
+   * **The circle clears the resting composer box and stacks under it.** The
+   * conversation column now runs behind the overlaid composer, so a follow
+   * button pinned to its foot would land over the box and take its presses;
+   * the composer's own transient chrome (dock ask, notice, take card) has to
+   * cover the circle rather than the circle covering the composer.
+   */
+  it('keeps the follow button above the resting composer and below its chrome', () => {
+    const follow = body('.follow');
+    expect(follow, 'the circle floats above the resting composer surface').toContain(
+      'bottom: calc(var(--composer-rest, 0px) + 14px)',
+    );
+    const slot = body('.session-page .composer');
+    expect(slot, 'the composer is its own stacking context').toContain('position: relative');
+    const stack = Number(/z-index:\s*(\d+)/.exec(slot)?.[1]);
+    const circle = Number(/z-index:\s*(\d+)/.exec(follow)?.[1]);
+    expect(Number.isFinite(stack), 'the composer declares a z-index').toBe(true);
+    expect(Number.isFinite(circle), 'the follow button declares a z-index').toBe(true);
+    expect(stack, 'composer chrome paints over the follow button').toBeGreaterThan(circle);
+    expect(
+      body('.conv-body'),
+      'the conversation box is the containing block for the pile and the follow circle',
+    ).toContain('position: relative');
+  });
+
+  /**
+   * **The page publishes the composer's two heights for the seat it shows.**
+   * The shared store is the only source they have: the scroller reserves the
+   * resting height through `--composer-rest`, and the queue pile clears the
+   * composer's live box through `--composer-live`.
+   */
+  it('carries the composer reserve and live box from the store onto the page', () => {
+    const key = subjectKey({ session: ORCHESTRATOR });
+    composerRest.set(key, 92);
+    composerRest.setLive(key, 148);
+    try {
+      const html = draw();
+      const page = /<div[^>]*class="session-page[^"]*"[^>]*>/.exec(html)?.[0] ?? '';
+      const style = /style="([^"]*)"/.exec(page)?.[1] ?? '';
+      const compact = style.replace(/\s+/g, '');
+      expect(compact, 'the page drew no composer reserve from the store').toContain(
+        '--composer-rest:92px',
+      );
+      expect(compact, 'the page drew no live composer height from the store').toContain(
+        '--composer-live:148px',
+      );
+    } finally {
+      composerRest.reset();
+    }
   });
 });
 

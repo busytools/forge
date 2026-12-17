@@ -11,6 +11,7 @@
   import { echoes } from './echoes.svelte';
   import { wantsMotion } from './glide';
   import { appear, drawnAt } from './motion';
+  import { pileExtent } from './pile-extent.svelte';
   import { renderInlineProse } from './prose';
   import {
     drawnRows,
@@ -134,6 +135,35 @@
   let cursor = $state<string | null>(null);
 
   let pile = $state<HTMLElement | null>(null);
+  /** The pile's root element, whichever branch draws it, measured for the follow lift. */
+  let pileRoot = $state<HTMLElement | null>(null);
+
+  /**
+   * The pile's rendered height, published per seat so the conversation's
+   * follow circle can clear it. A pile that leaves the DOM - either branch
+   * ending, or this component unmounting - clears the seat's extent.
+   */
+  $effect(() => {
+    const el = pileRoot;
+    const key = seat;
+    if (el === null) {
+      pileExtent.clear(key);
+      return;
+    }
+    const read = (): void => {
+      pileExtent.set(key, el.getBoundingClientRect().height);
+    };
+    read();
+    if (typeof ResizeObserver === 'undefined') {
+      return () => pileExtent.clear(key);
+    }
+    const observer = new ResizeObserver(read);
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      pileExtent.clear(key);
+    };
+  });
 
   /**
    * Every card's position on the pass just drawn.
@@ -340,7 +370,7 @@
 </script>
 
 {#if drawn.length > 0}
-  <div class="pile">
+  <div class="pile" bind:this={pileRoot}>
     <!-- The head is OUTSIDE the listbox: a listbox holds options and nothing
          else, so the cancel control - the mouse's way to the same act as
          backspace - sits beside it rather than inside an option. -->
@@ -432,49 +462,81 @@
 {:else if line !== null || refused.length > 0}
   <!-- The queue is empty and a card left with a word: the line stands where
        the pile was, because a row that vanishes silently reads as one that was
-       delivered. -->
-  {#each refused as ending, at (`refused-${at}`)}
-    <!-- A retry needs words to send, here as on the drawn pile above. -->
-    {#if retryable(ending.source) && ending.text !== ''}
-      <div class="ended">
-        {endingLine(ending, endingWords)}
-        <button class="retry" type="button" onclick={() => retry(ending.text, ending.source)}>
-          retry
-        </button>
-      </div>
-    {:else}
-      <div class="ended">{endingLine(ending, endingWords)}</div>
-    {/if}
-  {/each}
-  {#if line !== null}
-    <div class="ended">
-      {line}
-      {#if ended !== null && retryable(ended.source) && ended.text !== ''}
-        <button class="retry" type="button" onclick={() => retry(ended.text, ended.source)}>
-          retry
-        </button>
+       delivered. It rides the same absolute overlay as the pile so its
+       appearing never resizes the conversation list. -->
+  <div class="pile endings" bind:this={pileRoot}>
+    {#each refused as ending, at (`refused-${at}`)}
+      <!-- A retry needs words to send, here as on the drawn pile above. -->
+      {#if retryable(ending.source) && ending.text !== ''}
+        <div class="ended">
+          {endingLine(ending, endingWords)}
+          <button class="retry" type="button" onclick={() => retry(ending.text, ending.source)}>
+            retry
+          </button>
+        </div>
+      {:else}
+        <div class="ended">{endingLine(ending, endingWords)}</div>
       {/if}
-    </div>
-  {/if}
+    {/each}
+    {#if line !== null}
+      <div class="ended">
+        {line}
+        {#if ended !== null && retryable(ended.source) && ended.text !== ''}
+          <button class="retry" type="button" onclick={() => retry(ended.text, ended.source)}>
+            retry
+          </button>
+        {/if}
+      </div>
+    {/if}
+  </div>
 {/if}
 
 <style>
-  /* The pile owns its height: the face plus one step per row above it, so the
-     column above shrinks by exactly that much and nothing paints over it. */
+  /* The pile overlays the conversation's foot: its face plus one step per
+     row above it hangs absolutely over the column, above the composer's whole
+     live box, so its appearing or leaving never resizes the list. */
   .qlist {
     outline: none;
   }
-  /* **The pile sits at the conversation's foot.** No seam above it: the
-     header meets the last chat row, where the block gap this used to carry
-     read as a row of its own (the maintainer, 2026-11-03). Its height stays its own, so
-     the column above shrinks by exactly that much and nothing paints over
-     it, and the gap below it to the box stays. */
+  /* **The pile hangs above the composer's live box.** It is out of flow and
+     anchored to the column foot, lifted by the composer's live height (every
+     transient lane included, resting height as fallback) plus the 8px gap
+     above the box; no flow margin is spent above or below. Its right edge
+     stops at the scrollbar gutter so the column's scrollbar stays clear. The
+     conv-body is its containing block. It paints above the follow circle's
+     resting position (z-index 6) so the parked reader's button never covers
+     the pile, and the conversation lifts that circle above the pile's
+     published height while a pile or ending line is drawn. Once the
+     conversation box height is measured the lift is clamped inside it: when
+     the pile's top reaches the top 72px of the box the circle sits 14px
+     under the box top, or 14px above the foot for a box under 72px tall.
+     While the lift is unclamped the circle keeps its 14px clearance above
+     the pile and the pile never covers it; once clamped, a pile whose top
+     reaches the pinned circle's band - including any pile deeper than the
+     column - can cover it, as the pile's z-index 7 still paints above the
+     circle's z-index 6. The composer's own stacking context (z-index 7) is
+     above both. */
   .pile {
+    position: absolute;
+    left: 0;
+    right: 8px;
+    bottom: calc(var(--composer-live, var(--composer-rest, 0px)) + 8px);
+    z-index: 7;
     margin-top: 0;
-    margin-bottom: 8px;
+    margin-bottom: 0;
   }
+  /* The header and the ending line ride the pile's overlay over the
+     conversation, so each carries its own opaque ground from the theme
+     (--dim on --s2 clears AA; --s3 does not) - a transparent line lets the
+     chat prose behind it show through its words. A content-hugging pill
+     rather than a full-width bar, so a short line does not paint a band
+     across the column; the radius and horizontal padding match the cards. */
   .ended {
-    padding: 2px 0 0 11px;
+    width: fit-content;
+    max-width: 100%;
+    padding: 3px 13px;
+    border-radius: var(--r);
+    background: var(--s2);
     font-family: var(--mono);
     font-size: var(--fs-label);
     color: var(--dim);
@@ -510,15 +572,24 @@
     }
   }
   /* The header's pieces sit together: a right-pinned hint is a step in the
-     mock's tile and a canyon in the real column (#1705). */
+     mock's tile and a canyon in the real column (#1705). It carries the same
+     opaque pill ground as the ending line, so the rows behind the overlay
+     never show through it. **The pill meets the card stack with no gap**: the
+     margin that used to sit here was a transparent slit the conversation prose
+     peeked through between the header and the top card. */
   .qcount {
     display: flex;
     align-items: baseline;
     gap: 9px;
+    width: fit-content;
+    max-width: 100%;
+    padding: 3px 13px;
+    border-radius: var(--r);
+    background: var(--s2);
     font-family: var(--mono);
     font-size: var(--fs-label);
     color: var(--dim);
-    margin-bottom: 5px;
+    margin-bottom: 0;
   }
   .qcount b {
     color: var(--muted);

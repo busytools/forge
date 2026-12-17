@@ -26,7 +26,7 @@ file tree, and the diff with the threads on their lines.
 | Header        | the back link to the seat, `Review`, the branch, the round count, and the loop's state - `N replies to read`, in the warn tone while any thread waits on the reader, and `N open`                                                                                               | the record's `work.branch`, and the two review halves              |
 | Tabs          | `Conversation` and `Files changed`, with the commit count                                                                                                                                                                                                                       | the record's git chain                                             |
 | Scope         | the scope on screen and its place (`scope 3 of 9`), a stepper whose ends stop, the keys, the unified/split picker, and the comments' stepper with its `N/M` count                                                                                                                | the record's git chain (the commit list), and the scope's own threads |
-| Base          | the ref the All changes diff is measured against: the page asks for its own read on open, and that read answers at once - the last completed check the checkout holds, or the base unchecked when it holds none - and kicks a throttled background check whose measurement turns the page verified when it reaches the page; a line above the canvas says how far behind upstream it is, or that it could not be checked together with the fetch's own words for why, when the fetch could not land | the record's `diff.base` and `diff.baseError`, and the ref's name from `record.git.defaultBranch`; the page's own re-asks watch `record.git.base` |
+| Base          | the ref the All changes diff is measured against: the diff and its base come from the page's review-scoped read, asked for on open; that read answers at once - the last completed check the checkout holds, or the base unchecked when it holds none - and kicks a throttled background check whose measurement turns the page verified when it reaches the page; a line above the canvas says how far behind upstream it is, or that it could not be checked together with the fetch's own words for why, when the fetch could not land | the review-scoped record's `diff.base` and `diff.baseError`, and the ref's name from `record.git.defaultBranch`; the page's own re-asks watch the record's branch, default branch, ahead chain and measured base |
 | Tree          | the scope's files as their own hierarchy - a row per directory and per file, folders before files, indented by depth, each row carrying the files view's own glyph for its kind; a directory carries the files beneath it, and the file whose region the reader is inside is marked as the current one                                    | the scope's diff, the threads in that scope, and the canvas's own scroll |
 | Canvas        | the scope's files as diffs, with each thread inserted under its own line, the composer under the line a comment is being written on, and GitHub's own gap strips between two hunks (above the first, below the last) that draw the lines the diff left out, a press at a time      | the scope's diff, the threads, the server's landing per thread, and the file's whole content read |
 | Outdated      | every thread whose code could not be placed, drawn against the lines captured when the comment was written                                                                                                                                                                      | the threads half                                                   |
@@ -50,7 +50,9 @@ carries its line:
   its own commit's view still draws it where it was written.
 - An all-changes thread sits where the server's landing puts it. The record
   carries, per thread, the resolver's own answer against the content it
-  ships - placed at a line (with the line it moved from, when it moved), or
+  ships - placed at a line (with the line it moved from, when it moved; a
+  commit-scoped landing names no `moved_from`, its recorded number counting
+  in the commit's numbering), or
   outdated with the resolver's reason. A thread with no landing carried -
   a read that answered none - is parked rather than guessed onto its
   recorded line.
@@ -59,9 +61,12 @@ carries its line:
   a commit's diff, so placing it there would be a guess the resolver refuses
   to make.
 
-**The all-changes diff is measured against a base the page's own read answers
-at once, and the check that keeps it fresh runs off the read.** Opening the
-review page asks the server for a review-scoped read. On a seat with a
+**The diff comes from the page's own review-scoped read, and the check that
+keeps its base fresh runs off the read.** Only a review-scoped read returns
+`diff`: an ordinary seat record carries `diff: null`, and the page holds the
+existing `Reading the base for the diff...` line until its own review-scoped
+answer lands rather than drawing an empty canvas or a base it never read.
+Opening the review page asks the server for that read. On a seat with a
 session, the base fetch is never waited on: it answers the last completed
 check the checkout holds, or the base unchecked when it holds none, pinned to
 the local tip the diff is read at, and it kicks a throttled background
@@ -84,15 +89,34 @@ arrives as `work_changed`; the page sees the measured base - its state or the
 words a failed check left - disagree with the one its own read drew and asks
 its own read again, which answers from that measurement rather than paying
 the network. So the page turns verified on its own with no second fetch and no
-second click. Every other read of
+second click. **One stamp decides when the page asks again**: it watches the
+seat's branch, the default branch, the branch's ahead chain and the measured
+base the git row carries, and only a record that carries `diff` (a
+review-read answer) sets it. The first review answer for the seat runs the
+heal check - a read that answered `unverified` while the measured base
+differs from the one it drew asks its own read again - and a first answer
+that is outrun-absorbed asks once for a fresh review read: a record the
+stream has outrun is one whose frames moved past the answer's encode point,
+so its diff is older than the stamp beside it, and the fresh answer shares
+that stamp and asks nothing more. Later stamp moves ask again, so a branch
+move, a default-branch change, a new commit in the chain or a base
+measurement that landed all refresh the diff. **While the
+page is hidden nothing is asked**: a stamp move marks an ask owed instead of
+scheduling one, and a timer armed before the page went hidden that fires
+while it is hidden holds its ask the same way. Returning visible asks once
+when an ask is owed, and asks nothing when no ask is owed.
+Leaving the page cancels a pending ask and removes the visibility listener.
+Every other read of
 a seat with a session serves what the stores hold and never waits on the base
 (a seat with none still looks its PR up on the read - see the socket page -
-which is that read's own network call), so
-a record this page did not read itself is drawn with no base line at all: it
-has not checked, and the page says nothing it cannot back. When the fetch
-cannot run, the page says so above the canvas instead of drawing the files as
-the branch's change: plainly that the base could not be checked, and, once the
-failed check lands, the fetch's own words for why. A lag count is still drawn
+which is that read's own network call), and it carries no `diff`: an ordinary
+answer never supplies one and never clears one the page already holds, so the
+pending line stands only while the held record carries no `diff`, and the
+page draws nothing it cannot back.
+When the fetch cannot run, the page says so above the canvas instead of
+drawing the files as the branch's change: plainly that the base could not be
+checked, and, once the failed check lands, the fetch's own words for why. A
+lag count is still drawn
 when a record carries
 one, and this server no longer measures it: a successful refresh trusts the
 ref its own explicit refspec wrote, and a failed one reads no remote tip to
@@ -393,11 +417,12 @@ carries.
 
 - **A seat's reviews**, the ordinary case.
 - **Nothing yet**: `Reading the base for the diff...` with the work spinner
-  before the first record arrives. The page's own read builds the record
-  before it answers, and on a seat with no session it also carries the base
-  check; the line names that work rather than drawing a generic load, and a
-  branch with nothing to fetch still reads its base, so the words stay true
-  either way.
+  before the first record arrives, and while the held record carries no
+  `diff` yet - an ordinary seat read before the page's own review-scoped
+  answer lands. The page's own read builds the record before it answers, and
+  on a seat with no session it also carries the base check; the line names
+  that work rather than drawing a generic load, and a branch with nothing to
+  fetch still reads its base, so the words stay true either way.
 - **A refused seat**: the server's own sentence, drawn the way the sibling
   routes draw a refused subscription.
 - **A half that failed**: the two reads fail apart on the server, so each is

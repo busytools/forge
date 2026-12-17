@@ -24,6 +24,33 @@ export const records: Handed[] = [];
  */
 export const keptMounted: string[] = [];
 
+/** One list mount's cache seed: the per-row sizes and the default size. */
+export interface CacheSeed {
+  /** Sizes in row order, `-1` where the row was never measured; null for no cache. */
+  sizes: number[] | null;
+  /** The estimate unmeasured rows are seeded with; null when no cache was handed. */
+  defaultSize: number | null;
+}
+
+/**
+ * The cache seed each list mount was handed, by the order it mounted.
+ *
+ * **`null` fields for a mount handed no cache.** The real list reads `cache`
+ * once at mount (virtua's `createListLayout(data.length, itemSize, cache)`),
+ * so what a mount was given is the whole of the seed it lays out with: the
+ * sizes array in row order and the default size beside it.
+ */
+export const caches: CacheSeed[] = [];
+
+/**
+ * Every replacement cache seed a mounted list was handed after its mount seed.
+ *
+ * `virtua` reads `cache` once at mount, so a column that builds the seed once
+ * per mount keeps handing the same array; an entry here means the column
+ * rebuilt the seed on a publish.
+ */
+export const cacheChanges: unknown[] = [];
+
 /**
  * One scroll the column asked the list for.
  *
@@ -77,6 +104,8 @@ export const layout = { reads: 0 };
 export function clear(): void {
   records.length = 0;
   keptMounted.length = 0;
+  caches.length = 0;
+  cacheChanges.length = 0;
   pins.length = 0;
   moves.length = 0;
   layout.reads = 0;
@@ -85,7 +114,6 @@ export function clear(): void {
   element.quantise = 0;
   gate.misses = 0;
   gate.rangeMisses = 0;
-  gate.stalls = 0;
   gate.mounts = 0;
 }
 
@@ -104,7 +132,7 @@ export function clear(): void {
  * and draw nothing. `rangeMisses` is that mount; the two failures are separate
  * facts, and a mount can draw no rows having measured.
  */
-export const gate = { misses: 0, rangeMisses: 0, stalls: 0, mounts: 0 };
+export const gate = { misses: 0, rangeMisses: 0, mounts: 0 };
 
 /** Make the next list mount miss its viewport measurement, as #2825's did. */
 export function stuckOnce(): void {
@@ -125,17 +153,6 @@ export function stuckEveryMount(): void {
  */
 export function stuckRangeOnce(): void {
   gate.rangeMisses = 1;
-  gate.mounts = 0;
-}
-
-/**
- * Arm the next change of rows this list is handed to leave it drawing nothing:
- * a seat's kept conversation swapped onto a list whose range the seat before
- * it froze. The mount itself is healthy; the range is not, so this arms no
- * mount and only the mount count it starts from is reset, like its siblings'.
- */
-export function stallNextSwap(): void {
-  gate.stalls += 1;
   gate.mounts = 0;
 }
 

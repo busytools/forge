@@ -72,6 +72,8 @@ const seat = vi.hoisted(() => ({
   /** Every `clearReview`, which is the page letting its read go. */
   cleared: [] as unknown[],
   rereads: [] as { review?: boolean }[],
+  /** Every ask with the seat it named, so a case can tell which seat read. */
+  asked: [] as { slot: unknown; options: { review?: boolean } }[],
 }));
 
 vi.mock('../session/live', () => ({
@@ -85,6 +87,9 @@ vi.mock('../session/live', () => ({
     return {
       subscribe: (fn: (read: unknown) => void) => {
         seat.listeners.add(fn);
+        // A store hands its value over on subscribe: a page handed another
+        // seat starts from nothing until that seat's own record lands.
+        fn({ wire: null, refused: null, review: false });
         return () => {
           seat.listeners.delete(fn);
         };
@@ -95,8 +100,9 @@ vi.mock('../session/live', () => ({
   clearReview: (_connection: unknown, slot: unknown) => {
     seat.cleared.push(slot);
   },
-  rereadSeat: (_connection: unknown, _slot: unknown, options?: { review?: boolean }) => {
+  rereadSeat: (_connection: unknown, slot: unknown, options?: { review?: boolean }) => {
     seat.rereads.push(options ?? {});
+    seat.asked.push({ slot, options: options ?? {} });
   },
 }));
 
@@ -114,9 +120,11 @@ import type { Connection } from '../socket';
 import type { SessionRecord } from '../session/wire';
 import type { SessionSlot } from '../wire/types';
 import Review from './Review.svelte';
+import SlotHarness from './testing/SlotHarness.svelte';
 import { anchorHash } from './write';
 
 const SLOT: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
+const SLOT_B: SessionSlot = { org: 'Busytools', project: 'forge', label: 'review-slice' };
 
 /** One file with one line, which the comment box's door is drawn on. */
 const DIFF = {
@@ -468,6 +476,7 @@ async function draw(
   viewer.built = [];
   scrolled = [];
   seat.rereads = [];
+  seat.asked = [];
   seat.watched = [];
   seat.cleared = [];
   app = mount(Review, {
@@ -1859,6 +1868,37 @@ describe('the steppers', () => {
   });
 
   /**
+   * **An unmeasured seat has nothing to disagree with.** The heal compares
+   * the diff's unverified base against what the seat's row measured; a row
+   * that has not measured yet holds no value to compare, so no read is asked
+   * on the strength of a missing measurement.
+   */
+  it('does not ask when the first answer is unverified and the seat has measured no base', () => {
+    seat.rereads = [];
+    seat.watched = [];
+    seat.cleared = [];
+    seat.listeners.clear();
+    app = mount(Review, {
+      target: document.body,
+      props: { connection: connection(), slot: SLOT, dictation: true },
+    });
+    flushSync();
+    vi.useFakeTimers();
+    push({
+      wire: record(IDLE, [], [], DIFF, [], 0, { state: 'unverified' }, 'main', null),
+      refused: null,
+      review: true,
+    });
+    flushSync();
+    expect(seat.rereads, 'the debounce runs first').toEqual([]);
+    vi.advanceTimersByTime(10_001);
+    flushSync();
+    expect(seat.rereads, 'an unmeasured base asked a read for a check it could not owe').toEqual(
+      [],
+    );
+  });
+
+  /**
    * **A failed check's words are news even when its state is not.** A page that
    * drew the base unchecked has to hear the reason the watch's refresh could
    * not run; `unverified` alone is the state it already drew, so the words are
@@ -2065,6 +2105,513 @@ describe('the steppers', () => {
       document.querySelector('.rv-menu-note')?.textContent,
       'the picker says why it is empty',
     ).toContain('the commit list could not be read');
+  });
+});
+
+/**
+ * **The review page draws and refreshes its own diff.** An ordinary seat
+ * record carries no diff; the page asks its own review-scoped read and draws
+ * the canvas only once an answer carrying one lands. A stamp of the branch
+ * name, the default branch, the branch-ahead chain and the seat's measured
+ * base decides when the drawn diff has gone old under a live record, and the
+ * page holds its asks while hidden.
+ */
+describe('the diff the review read answers', () => {
+  it('names the wait while the held record carries no diff, then draws its own answer', async () => {
+    app = mount(Review, {
+      target: document.body,
+      props: { connection: connection(), slot: SLOT, dictation: true },
+    });
+    flushSync();
+    push({ wire: { ...record(IDLE), diff: null }, refused: null, review: false });
+    flushSync();
+
+    const pending = document.querySelector('.pending');
+    expect(
+      pending?.textContent,
+      'an ordinary record holds no diff, so the pending line stands',
+    ).toContain('Reading the base for the diff');
+    expect(pending?.querySelector('.ring'), 'with the work spinner beside it').not.toBeNull();
+    expect(
+      document.querySelector('.rv-body'),
+      'no canvas draws a diff that is not held',
+    ).toBeNull();
+
+    push({ wire: record(IDLE), refused: null, review: true });
+    flushSync();
+    await settle(() => document.querySelector('.rv-body') !== null);
+    expect(document.querySelector('.pending'), 'the review answer landed the canvas').toBeNull();
+    expect(document.querySelector('.rv-body'), 'and the canvas drew').not.toBeNull();
+  });
+
+  it('asks its own read when the branch, default branch, chain or measured base moves', async () => {
+    const first = { sha: 'aaaaaaa', subject: 'one' };
+    await draw([], [], true, DIFF, [first], 1, { state: 'current' }, 'main', true, {
+      state: 'current',
+    });
+    vi.useFakeTimers();
+
+    const moved = (wire: unknown): void => {
+      const before = seat.rereads.length;
+      push({ wire, refused: null, review: true });
+      flushSync();
+      expect(seat.rereads, 'the debounce runs first').toHaveLength(before);
+      // Past the floor the last ask started.
+      vi.advanceTimersByTime(10_001);
+      flushSync();
+      expect(seat.rereads, 'the moved stamp asked a read').toHaveLength(before + 1);
+      expect(seat.rereads.at(-1)).toEqual({ review: true });
+    };
+
+    moved(
+      record(IDLE, [], [], DIFF, [first], 1, { state: 'current' }, 'develop', {
+        state: 'current',
+      }),
+    );
+    moved({
+      ...record(IDLE, [], [], DIFF, [first], 1, { state: 'current' }, 'develop', {
+        state: 'current',
+      }),
+      work: { branch: 'other', dirt: 'clean' },
+    });
+    moved({
+      ...record(
+        IDLE,
+        [],
+        [],
+        DIFF,
+        [first, { sha: 'bbbbbbb', subject: 'two' }],
+        2,
+        { state: 'current' },
+        'develop',
+        { state: 'current' },
+      ),
+      work: { branch: 'other', dirt: 'clean' },
+    });
+    moved({
+      ...record(
+        IDLE,
+        [],
+        [],
+        DIFF,
+        [first, { sha: 'bbbbbbb', subject: 'two' }],
+        2,
+        { state: 'current' },
+        'develop',
+        { state: 'behind', behind: 1 },
+      ),
+      work: { branch: 'other', dirt: 'clean' },
+    });
+  });
+
+  it('never arms the review re-ask on an ordinary record whose stamp moved', async () => {
+    seat.rereads = [];
+    app = mount(Review, {
+      target: document.body,
+      props: { connection: connection(), slot: SLOT, dictation: true },
+    });
+    flushSync();
+    push({ wire: { ...record(IDLE), diff: null }, refused: null, review: false });
+    flushSync();
+    vi.useFakeTimers();
+    const first = { sha: 'aaaaaaa', subject: 'one' };
+
+    push({
+      wire: {
+        ...record(
+          IDLE,
+          [],
+          [],
+          null,
+          [first, { sha: 'bbbbbbb', subject: 'two' }],
+          2,
+          { state: 'current' },
+          'develop',
+          { state: 'behind', behind: 1 },
+        ),
+        diff: null,
+        work: { branch: 'other', dirt: 'clean' },
+      },
+      refused: null,
+      review: false,
+    });
+    flushSync();
+    vi.advanceTimersByTime(10_001);
+    flushSync();
+    expect(seat.rereads, 'an ordinary record whose stamp moved asked a review read').toEqual([]);
+
+    vi.useRealTimers();
+    push({ wire: record(IDLE), refused: null, review: true });
+    flushSync();
+    await settle(() => document.querySelector('.rv-body') !== null);
+    expect(document.querySelector('.pending'), 'the review answer landed the canvas').toBeNull();
+    expect(document.querySelector('.rv-body'), 'a record carrying a diff drew it').not.toBeNull();
+  });
+
+  /**
+   * **An outrun-absorbed first record asks once for a fresh diff.** The
+   * absorb hands the page the frames' newer chain and base with an answer's
+   * diff encoded before them - a diff older than the stamp beside it.
+   * Baselining on that record would draw the older diff under the newer stamp
+   * until the stamp moved again, so the page asks its own read once and draws
+   * the fresh answer.
+   */
+  it('asks one read when the first diff-carrying record came from an outrun absorb', async () => {
+    seat.rereads = [];
+    app = mount(Review, {
+      target: document.body,
+      props: { connection: connection(), slot: SLOT, dictation: true },
+    });
+    flushSync();
+    vi.useFakeTimers();
+
+    const diffWith = (path: string, text: string): unknown => ({
+      state: 'populated',
+      files: [
+        {
+          path,
+          oldPath: null,
+          status: 'modified',
+          binary: false,
+          submodule: false,
+          truncated: false,
+          hunks: [
+            {
+              oldStart: 1,
+              oldCount: 1,
+              newStart: 1,
+              newCount: 1,
+              lines: [{ kind: 'context', text, oldLine: 1, newLine: 1 }],
+            },
+          ],
+        },
+      ],
+    });
+    const chain = [
+      { sha: 'aaaaaaa', subject: 'one' },
+      { sha: 'bbbbbbb', subject: 'two' },
+    ];
+    push({
+      wire: record(
+        IDLE,
+        [],
+        [],
+        diffWith('src/stale.rs', 'stale-line'),
+        chain,
+        2,
+        { state: 'current' },
+        'main',
+        { state: 'current' },
+      ),
+      refused: null,
+      review: true,
+      outran: true,
+    });
+    flushSync();
+    expect(seat.rereads, 'the debounce runs first').toEqual([]);
+    vi.advanceTimersByTime(2_001);
+    flushSync();
+    expect(seat.rereads, 'the outrun-absorbed diff asked a fresh review read').toEqual([
+      { review: true },
+    ]);
+
+    // The fresh answer lands with the same stamp and a new diff: it draws, and
+    // asks nothing more.
+    push({
+      wire: record(
+        IDLE,
+        [],
+        [],
+        diffWith('src/fresh.rs', 'fresh-line'),
+        chain,
+        2,
+        { state: 'current' },
+        'main',
+        { state: 'current' },
+      ),
+      refused: null,
+      review: true,
+      outran: false,
+    });
+    flushSync();
+    vi.advanceTimersByTime(10_001);
+    flushSync();
+    expect(seat.rereads, 'the fresh answer asked nothing more').toEqual([{ review: true }]);
+
+    vi.useRealTimers();
+    await settle(() => document.querySelector('[data-path="src/fresh.rs"]') !== null);
+    expect(
+      document.querySelector('[data-path="src/stale.rs"]'),
+      'the older outrun diff is replaced by the fresh one',
+    ).toBeNull();
+  });
+
+  it('asks nothing while the page is hidden, and holds an owed ask for the return', async () => {
+    await draw([], [], true, DIFF, [{ sha: 'aaaaaaa', subject: 'one' }], 1, { state: 'current' });
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+
+    // A move while hidden schedules nothing and marks an ask owed.
+    push({
+      wire: record(
+        IDLE,
+        [],
+        [],
+        DIFF,
+        [
+          { sha: 'aaaaaaa', subject: 'one' },
+          { sha: 'bbbbbbb', subject: 'two' },
+        ],
+        2,
+        { state: 'current' },
+      ),
+      refused: null,
+      review: true,
+    });
+    flushSync();
+    vi.advanceTimersByTime(10_001);
+    flushSync();
+    expect(seat.rereads, 'a hidden page read while nobody was looking').toEqual([]);
+
+    // The page comes back: the owed ask runs once.
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    flushSync();
+    vi.advanceTimersByTime(2_001);
+    flushSync();
+    expect(seat.rereads, 'the return asks the read it owed').toEqual([{ review: true }]);
+
+    // A second visibility event with nothing owed asks nothing more.
+    document.dispatchEvent(new Event('visibilitychange'));
+    flushSync();
+    vi.advanceTimersByTime(10_001);
+    flushSync();
+    expect(seat.rereads, 'a stale owed flag asked twice').toEqual([{ review: true }]);
+  });
+
+  it('holds an ask armed while visible when the page goes hidden before it fires', async () => {
+    await draw([], [], true, DIFF, [{ sha: 'aaaaaaa', subject: 'one' }], 1, { state: 'current' });
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+
+    push({
+      wire: record(
+        IDLE,
+        [],
+        [],
+        DIFF,
+        [
+          { sha: 'aaaaaaa', subject: 'one' },
+          { sha: 'bbbbbbb', subject: 'two' },
+        ],
+        2,
+        { state: 'current' },
+      ),
+      refused: null,
+      review: true,
+    });
+    flushSync();
+    // The debounce is armed; the page goes hidden before it fires.
+    hidden.mockReturnValue(true);
+    vi.advanceTimersByTime(2_001);
+    flushSync();
+    expect(seat.rereads, 'an armed ask read while the page was hidden').toEqual([]);
+
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    flushSync();
+    vi.advanceTimersByTime(2_001);
+    flushSync();
+    expect(seat.rereads, 'the return asks the held read once').toEqual([{ review: true }]);
+  });
+
+  it('asks nothing on a visibility return when no stamp moved while hidden', async () => {
+    await draw([], [], true, DIFF, [{ sha: 'aaaaaaa', subject: 'one' }], 1, { state: 'current' });
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+
+    push({
+      wire: record(IDLE, [], [], DIFF, [{ sha: 'aaaaaaa', subject: 'one' }], 1, {
+        state: 'current',
+      }),
+      refused: null,
+      review: true,
+    });
+    flushSync();
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    flushSync();
+    vi.advanceTimersByTime(10_001);
+    flushSync();
+    expect(seat.rereads, 'a return with nothing owed asked a read').toEqual([]);
+  });
+
+  it('clears a pending ask and removes the visibility listener on unmount', async () => {
+    const added = vi.spyOn(document, 'addEventListener');
+    const removed = vi.spyOn(document, 'removeEventListener');
+    await draw([], [], true, DIFF, [{ sha: 'aaaaaaa', subject: 'one' }], 1, { state: 'current' });
+    const listened = added.mock.calls
+      .filter(([name]) => name === 'visibilitychange')
+      .map(([, fn]) => fn);
+    expect(listened.length, 'precondition: the page listens for the return').toBeGreaterThan(0);
+    vi.useFakeTimers();
+
+    push({
+      wire: record(
+        IDLE,
+        [],
+        [],
+        DIFF,
+        [
+          { sha: 'aaaaaaa', subject: 'one' },
+          { sha: 'bbbbbbb', subject: 'two' },
+        ],
+        2,
+        { state: 'current' },
+      ),
+      refused: null,
+      review: true,
+    });
+    flushSync();
+    expect(seat.rereads, 'precondition: the moved stamp armed the debounce').toEqual([]);
+
+    if (app !== null) await unmount(app);
+    app = null;
+    flushSync();
+    vi.advanceTimersByTime(10_001);
+    flushSync();
+
+    expect(seat.rereads, 'a pending ask ran after the page left').toEqual([]);
+    const taken = removed.mock.calls
+      .filter(([name]) => name === 'visibilitychange')
+      .map(([, fn]) => fn);
+    expect(
+      listened.every((fn) => taken.includes(fn)),
+      'the visibility listener was left on the document',
+    ).toBe(true);
+  });
+
+  /** The page mounted once over two seats it can be handed between. */
+  function openTwo(): { flip: () => void } {
+    seat.rereads = [];
+    seat.asked = [];
+    seat.watched = [];
+    seat.cleared = [];
+    // `mount` hands back the component's exports, and the test drives the
+    // switch through them.
+    const column = mount(SlotHarness, {
+      target: document.body,
+      props: { connection: connection(), first: SLOT, second: SLOT_B, dictation: true },
+    }) as unknown as { flip: () => void };
+    app = column;
+    flushSync();
+    return column;
+  }
+
+  /** The record an answer carries, for the seat it answers. */
+  function answered(
+    at: SessionSlot,
+    commits: { sha: string; subject: string }[],
+    total: number,
+  ): unknown {
+    return {
+      ...record(IDLE, [], [], DIFF, commits, total, { state: 'current' }, 'main', {
+        state: 'current',
+      }),
+      slot: at,
+    };
+  }
+
+  const ONE = { sha: 'aaaaaaa', subject: 'one' };
+  const TWO = { sha: 'bbbbbbb', subject: 'two' };
+
+  it('drops a pending ask when the page is handed another seat', () => {
+    const column = openTwo();
+    push({ wire: answered(SLOT, [ONE], 1), refused: null, review: true });
+    flushSync();
+    expect(seat.rereads, 'precondition: the first answer is the baseline').toEqual([]);
+
+    vi.useFakeTimers();
+    push({ wire: answered(SLOT, [ONE, TWO], 2), refused: null, review: true });
+    flushSync();
+    expect(seat.rereads, 'precondition: the moved stamp armed the debounce').toEqual([]);
+
+    column.flip();
+    flushSync();
+    push({ wire: answered(SLOT_B, [], 0), refused: null, review: true });
+    flushSync();
+    vi.advanceTimersByTime(10_001);
+    flushSync();
+
+    expect(seat.rereads, 'a pending ask from the first seat read the second').toEqual([]);
+    expect(
+      seat.asked.filter((call) => call.slot === SLOT_B),
+      'the second seat was asked before it owed a read',
+    ).toEqual([]);
+  });
+
+  it('holds no owed ask from a seat the page no longer holds', () => {
+    const column = openTwo();
+    push({ wire: answered(SLOT, [ONE], 1), refused: null, review: true });
+    flushSync();
+
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    push({ wire: answered(SLOT, [ONE, TWO], 2), refused: null, review: true });
+    flushSync();
+    vi.advanceTimersByTime(10_001);
+    flushSync();
+    expect(seat.rereads, 'a hidden page read while nobody was looking').toEqual([]);
+
+    column.flip();
+    flushSync();
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    flushSync();
+    vi.advanceTimersByTime(10_001);
+    flushSync();
+
+    expect(seat.rereads, "the first seat's owed ask ran for the second").toEqual([]);
+    expect(
+      seat.asked.filter((call) => call.slot === SLOT_B),
+      "the return asked the second seat for the first seat's move",
+    ).toEqual([]);
+  });
+
+  it("does not let the first seat's ask throttle the second seat's first move", () => {
+    const column = openTwo();
+    push({ wire: answered(SLOT, [ONE], 1), refused: null, review: true });
+    flushSync();
+
+    vi.useFakeTimers();
+    push({ wire: answered(SLOT, [ONE, TWO], 2), refused: null, review: true });
+    flushSync();
+    vi.advanceTimersByTime(2_001);
+    flushSync();
+    expect(seat.rereads, 'precondition: the first seat asked its own read').toEqual([
+      { review: true },
+    ]);
+
+    column.flip();
+    flushSync();
+    push({ wire: answered(SLOT_B, [ONE], 1), refused: null, review: true });
+    flushSync();
+    vi.advanceTimersByTime(2_001);
+    flushSync();
+    expect(seat.rereads, "the second seat's first answer is its baseline").toEqual([
+      { review: true },
+    ]);
+
+    push({ wire: answered(SLOT_B, [ONE, TWO], 2), refused: null, review: true });
+    flushSync();
+    expect(seat.rereads, 'the debounce runs first').toEqual([{ review: true }]);
+    vi.advanceTimersByTime(2_001);
+    flushSync();
+    expect(seat.rereads, "the second seat's ask waited on the first seat's floor").toEqual([
+      { review: true },
+      { review: true },
+    ]);
+    expect(seat.asked.at(-1)?.slot, 'the ask named the second seat').toBe(SLOT_B);
   });
 });
 

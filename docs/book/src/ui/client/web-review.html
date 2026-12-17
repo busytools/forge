@@ -122,8 +122,9 @@
      hovers is not a label. */
   .rv-base { font-family: var(--mono); font-size: var(--fs-data); color: var(--warn);
     padding: 2px 2px 6px; }
-  /* The wait before the page has a record: the work spinner, the same ring
-     every surface draws for work in flight, beside the wait's own words. */
+  /* The wait before the page has a record, or before the review-scoped
+     answer carrying its diff lands: the work spinner, the same ring every
+     surface draws for work in flight, beside the wait's own words. */
   .pending .ring { width: 10px; height: 10px; display: inline-block; border-radius: 50%;
     border: 1.6px solid rgba(244,118,0,.3); border-top-color: var(--accent);
     margin-right: 7px; vertical-align: -1px; animation: spin 900ms linear infinite; }
@@ -785,8 +786,11 @@
     <p class="rv-quiet">
       The page's own read builds the record and checks the base before it draws
       the diff; only a seat with no session waits on that check, since nothing
-      else would deliver it. While it works this line is the whole page; a
-      refusal takes its place in the server's own words.
+      else would deliver it. The diff crosses only on this review-scoped read,
+      so a held record without one keeps this line rather than drawing an empty
+      canvas; a hidden page does not refresh, and returning visible asks again
+      when the branch or the base moved. While the read works this line is the
+      whole page; a refusal takes its place in the server's own words.
     </p>
   </section>
 </main>

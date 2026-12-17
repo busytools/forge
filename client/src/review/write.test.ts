@@ -172,6 +172,7 @@ describe('the commands the page writes', () => {
       updated_at: '2026-01-01T01:00:00Z',
       commit: null,
       resolution: null,
+      excerpt: null,
     };
     const payload = withReply(thread, 'still off');
     expect(payload.comments.map((turn) => turn.text)).toEqual(['why this?', 'fixed', 'still off']);
@@ -238,6 +239,7 @@ describe('the commands the page writes', () => {
       updated_at: '2026-01-01T01:00:00Z',
       commit: null,
       resolution: null,
+      excerpt: null,
     };
     const payload = withEditedTurn(thread, 0, 'why this, actually?');
     expect(payload.comments.map((turn) => turn.text)).toEqual(['why this, actually?', 'fixed']);

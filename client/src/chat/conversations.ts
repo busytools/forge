@@ -23,10 +23,12 @@
  *
  * **The held conversations are a working set, not the whole fleet.** Eight
  * most recently shown seats keep theirs; a seat beyond that keeps its
- * subscription and record current - header, strip, file index and diff -
- * while its folded conversation is released by eviction. A later show of it
- * returns through a fresh Chat that seeds from the store's newest page and
- * asks one newest-page read to catch up.
+ * subscription and record current - header, strip and file index - while its
+ * folded conversation is released by eviction. `diff` is not a seat-patch
+ * field: only the review page's own review-scoped read returns it, and an
+ * ordinary record carries `null`. A later show of it returns through a fresh
+ * Chat that seeds from the store's newest page and asks one newest-page read
+ * to catch up.
  */
 import { SvelteMap } from 'svelte/reactivity';
 
@@ -34,12 +36,36 @@ import { clearJournal, openJournal } from '../eviction-journal';
 import type { Connection } from '../socket';
 import type { Anchor } from './anchor';
 import type { Chat, Conversation } from './conversation';
+import { sizes, type RowSizes } from './row-sizes';
 
 /** One seat's open conversation and the column that keeps folding it. */
 export interface HeldChat {
   connection: Connection;
   chat: Chat;
   stop: () => void;
+}
+
+/**
+ * The split/whole turn tracking one seat had at the column's last pass.
+ *
+ * **Held on the connection, not in the column**, because the column unmounts
+ * when the reader leaves the session page while the seat's measured heights
+ * persist beside it - so a fresh column has to restore which turns were whole
+ * rows at that last pass and which were already parts.
+ */
+export interface SeatSplits {
+  /** The turns that were already parts at the seat's last pass. */
+  split: Set<string>;
+  /**
+   * The turns that were whole rows at the seat's last pass. A turn that
+   * appears as parts is a crossing when it was whole here; a turn that was
+   * already parts at the last pass leaves the head part's (the first
+   * slice, which keeps the turn's key) remembered height in `rowHeights`
+   * untouched and arms no seed - a remounted column or an emptied record
+   * forgetting the seat's split history does not turn the head part's
+   * height into a whole turn's total.
+   */
+  whole: Set<string>;
 }
 
 /**
@@ -61,6 +87,12 @@ export interface Conversations {
   kept: SvelteMap<string, Conversation>;
   /** Each held seat's open conversation, which keeps folding after the page leaves. */
   live: SvelteMap<string, HeldChat>;
+  /** Each seat's measured turn heights; survives switches. */
+  turnSizes: Map<string, RowSizes>;
+  /** Each seat's measured item heights by row key, for the list's cache seed. */
+  rowHeights: Map<string, Map<string, number>>;
+  /** Each seat's split/whole turn tracking at its last pass; survives unmounts. */
+  splitTracking: Map<string, SeatSplits>;
   /** The shown seats whose conversations are held, oldest first. */
   recent: string[];
   /** Seats whose conversation an eviction released, owed a newest-page read on return. */
@@ -183,11 +215,47 @@ export function conversationsFor(connection: Connection): Conversations {
   const fresh: Conversations = {
     kept: new SvelteMap(),
     live: new SvelteMap(),
+    turnSizes: new Map(),
+    rowHeights: new Map(),
+    splitTracking: new Map(),
     recent: [],
     evicted: new Set(),
   };
   HELD.set(connection, fresh);
   return fresh;
+}
+
+/** The shown-or-visited seat's measured turn heights; survives switches. */
+export function turnSizesFor(connection: Connection, key: string): RowSizes {
+  const held = conversationsFor(connection);
+  let found = held.turnSizes.get(key);
+  if (found === undefined) {
+    found = sizes();
+    held.turnSizes.set(key, found);
+  }
+  return found;
+}
+
+/** The seat's measured item heights by row key, for the list's cache seed. */
+export function rowHeightsFor(connection: Connection, key: string): Map<string, number> {
+  const held = conversationsFor(connection);
+  let heights = held.rowHeights.get(key);
+  if (heights === undefined) {
+    heights = new Map();
+    held.rowHeights.set(key, heights);
+  }
+  return heights;
+}
+
+/** The seat's split/whole turn tracking at the column's last pass. */
+export function splitsFor(connection: Connection, key: string): SeatSplits {
+  const held = conversationsFor(connection);
+  let splits = held.splitTracking.get(key);
+  if (splits === undefined) {
+    splits = { split: new Set<string>(), whole: new Set<string>() };
+    held.splitTracking.set(key, splits);
+  }
+  return splits;
 }
 
 /**
@@ -252,6 +320,9 @@ export function releaseConversation(connection: Connection, key: string): void {
   held.live.get(key)?.stop();
   held.live.delete(key);
   held.kept.delete(key);
+  held.turnSizes.delete(key);
+  held.rowHeights.delete(key);
+  held.splitTracking.delete(key);
   const at = held.recent.indexOf(key);
   if (at >= 0) held.recent.splice(at, 1);
   held.evicted.delete(key);

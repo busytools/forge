@@ -52,6 +52,7 @@ function thread(
     updated_at: '2026-10-10T00:00:00Z',
     commit: null,
     resolution: null,
+    excerpt: null,
     ...extra,
   };
 }

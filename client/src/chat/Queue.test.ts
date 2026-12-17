@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 
 import axe from 'axe-core';
 import { JSDOM } from 'jsdom';
-import { flushSync, mount } from 'svelte';
+import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { subjectKey } from '../protocol';
@@ -14,6 +14,7 @@ import { echoes } from './echoes.svelte';
 import Queue from './Queue.svelte';
 import { faceAt, NO_WORD_AFTER_MS, walk } from './queue';
 import Composed from './testing/Composed.svelte';
+import { pileExtent } from './pile-extent.svelte';
 
 /**
  * The pile: the rows the core holds, the walk's arithmetic, and what this
@@ -278,10 +279,9 @@ describe('the queue pile', () => {
     expect(host.querySelector('.pile')).toBeNull();
   });
 
-  it('sits at the conversation foot with no seam above it', () => {
-    // The gap between the last chat row and the pile's top read as a row of
-    // its own (the maintainer, 2026-11-03). The pile keeps its own height and its gap
-    // below, and takes none above: the header meets the last row.
+  it('overlays the column above the resting composer and never resizes the list', () => {
+    // The pile hangs absolutely above the resting composer surface: it never
+    // takes flow height, so its appearing or leaving cannot resize the list.
     const { connection } = recording();
     draw(rows('one'), connection);
 
@@ -293,20 +293,79 @@ describe('the queue pile', () => {
     const markup = host.innerHTML;
     const css = `${SHEET}\n${QUEUE_STYLE}`;
     const rule = /\.pile\s*\{[^}]*\}/.exec(css)?.[0] ?? '';
-    expect(rule, 'the pile rule is in one of the sheets').toContain('margin-top: 0');
+    expect(rule, 'the pile rule is in one of the sheets').toContain('position: absolute');
+    expect(rule, 'it hangs above the composer live box, resting height as fallback').toContain(
+      'bottom: calc(var(--composer-live, var(--composer-rest, 0px)) + 8px)',
+    );
+    expect(rule, 'it leaves the scrollbar gutter clear on the right').toContain('right: 8px');
+    expect(rule, 'it sits over the conversation column and the follow circle').toContain(
+      'z-index: 7',
+    );
+    const followZ = Number(/\.follow \{([^}]*)\}/.exec(css)?.[1]?.match(/z-index:\s*(\d+)/)?.[1]);
+    const pileZ = Number(rule.match(/z-index:\s*(\d+)/)?.[1]);
+    expect(pileZ, 'the pile paints above the parked reader follow circle').toBeGreaterThan(followZ);
+    expect(rule, 'no seam above the pile').toContain('margin-top: 0');
+    expect(rule, 'no margin below it either').toContain('margin-bottom: 0');
     const dom = new JSDOM(
-      `<!doctype html><html><head><style>${rule}</style></head><body><div class="conv">${markup}</div></body></html>`,
+      `<!doctype html><html><head><style>${rule}</style></head><body><div class="conv-body">${markup}</div></body></html>`,
       { pretendToBeVisual: true },
     );
     const held = dom.window.document.querySelector('.pile');
     if (held === null) throw new Error('the pile did not draw');
     const style = dom.window.getComputedStyle(held);
+    expect(style.position, 'the pile is out of flow').toBe('absolute');
     expect(Number.parseFloat(style.marginTop), 'no seam above the pile').toBe(0);
-    expect(Number.parseFloat(style.marginBottom), 'the gap below it to the box stays').toBe(8);
-    expect(
-      ['', 'static'],
-      'the pile stays in flow, so it cannot paint over the row above',
-    ).toContain(style.position);
+    expect(Number.parseFloat(style.marginBottom), 'no margin below it').toBe(0);
+  });
+
+  it('draws the ending-only line in the same overlay', () => {
+    // The queue is empty and a card left with a word: that line must ride the
+    // absolute overlay too, or its appearing resizes the conversation list.
+    const { connection } = recording();
+    mount(Queue, {
+      target: host,
+      props: {
+        rows: [],
+        ended: {
+          text: 'the lost one',
+          state: 'not_sent',
+          reason: 'the session ended before this prompt ran',
+          source: 'you',
+        },
+        slot: SLOT,
+        connection,
+      },
+    });
+    flushSync();
+
+    const held = host.querySelector('.pile.endings');
+    expect(held, 'the ending-only branch draws inside the pile overlay').not.toBeNull();
+    expect(held?.querySelector('.ended')?.textContent, 'and the ending line is in it').toContain(
+      'not sent',
+    );
+  });
+
+  it('grounds the pile header and ending line on an opaque surface', () => {
+    // The pile overlays the conversation's prose and turn summaries; a
+    // transparent header or ending line lets the rows behind it show through
+    // the text.
+    const css = `${SHEET}\n${QUEUE_STYLE}`;
+    const ruleOf = (selector: string): string =>
+      new RegExp(`\\${selector}\\s*\\{[^}]*\\}`).exec(css)?.[0] ?? '';
+    for (const selector of ['.qcount', '.ended']) {
+      const rule = ruleOf(selector);
+      expect(rule, `${selector} is in one of the sheets`).not.toBe('');
+      const background = /background(?:-color)?:\s*([^;]+)/.exec(rule)?.[1]?.trim() ?? '';
+      expect(background, `${selector} declares a background`).not.toBe('');
+      expect(background, `${selector} is not transparent`).not.toMatch(/transparent|none|rgba?\(/);
+      // Grounded on --s2: --dim on --s3 is below AA contrast.
+      expect(background, `${selector} grounds on --s2`).toBe('var(--s2)');
+    }
+    // The header pill meets the card stack with no gap: a margin here is a
+    // transparent slit the conversation prose behind the overlay shows through.
+    expect(ruleOf('.qcount'), 'no slit between the header pill and the stack').toContain(
+      'margin-bottom: 0',
+    );
   });
 
   it('walks from the newest to the oldest and back into the box', () => {
@@ -621,6 +680,130 @@ describe('the queue pile', () => {
     const found = await axe.run(document.body);
 
     expect(found.violations.map((violation) => violation.id)).toEqual([]);
+  });
+});
+
+describe('the queue pile extent', () => {
+  const seat = subjectKey({ session: SLOT });
+
+  /** What the pile's own ResizeObserver watches, and whether it is live. */
+  class WatchingResizeObserver {
+    static all: WatchingResizeObserver[] = [];
+    run: () => void;
+    nodes: Element[] = [];
+    active = true;
+    constructor(run: () => void) {
+      this.run = run;
+      WatchingResizeObserver.all.push(this);
+    }
+    observe(node: Element): void {
+      this.nodes.push(node);
+    }
+    disconnect(): void {
+      this.active = false;
+    }
+  }
+
+  function fire(node: Element): void {
+    for (const watcher of WatchingResizeObserver.all) {
+      if (watcher.active && watcher.nodes.includes(node)) watcher.run();
+    }
+  }
+
+  function heightOf(node: Element | null, get: () => number): void {
+    if (!(node instanceof HTMLElement)) throw new Error('the pile drew no node to measure');
+    node.getBoundingClientRect = () => ({
+      top: 0,
+      bottom: get(),
+      height: get(),
+      width: 0,
+      left: 0,
+      right: 0,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+  }
+
+  const original: unknown = Reflect.get(globalThis, 'ResizeObserver');
+
+  beforeEach(() => {
+    WatchingResizeObserver.all = [];
+    Reflect.set(globalThis, 'ResizeObserver', WatchingResizeObserver);
+    pileExtent.clear(seat);
+  });
+
+  afterEach(() => {
+    Reflect.set(globalThis, 'ResizeObserver', original);
+    pileExtent.clear(seat);
+  });
+
+  it('keeps a height per seat and clears at zero or on an explicit clear', () => {
+    pileExtent.set('pile-a', 60);
+    pileExtent.set('pile-b', 90);
+    expect(pileExtent.of('pile-a'), 'each seat keeps its own extent').toBe(60);
+    expect(pileExtent.of('pile-b')).toBe(90);
+    expect(pileExtent.of('never-measured'), 'no pile reads 0').toBe(0);
+    pileExtent.set('pile-a', 0);
+    expect(pileExtent.of('pile-a'), 'a zero clears the seat extent').toBe(0);
+    pileExtent.clear('pile-b');
+    expect(pileExtent.of('pile-b'), 'an explicit clear forgets it').toBe(0);
+  });
+
+  it('publishes the drawn pile height and clears it when the pile leaves', async () => {
+    const { connection } = recording();
+    const app = mount(Composed, {
+      target: host,
+      props: { rows: rows('one'), slot: SLOT, connection },
+    });
+    flushSync();
+    const root = host.querySelector('.pile');
+    if (root === null) throw new Error('the pile did not draw');
+    let height = 120;
+    heightOf(root, () => height);
+    fire(root);
+    flushSync();
+    expect(pileExtent.of(seat), 'the drawn pile publishes its rendered height').toBe(120);
+
+    height = 180;
+    fire(root);
+    flushSync();
+    expect(pileExtent.of(seat), 'a pile that grows moves the extent').toBe(180);
+
+    pageOf(app).rows = [];
+    flushSync();
+    expect(host.querySelector('.pile'), 'the pile left the DOM').toBeNull();
+    expect(pileExtent.of(seat), 'an empty queue clears the seat extent').toBe(0);
+
+    await unmount(app);
+  });
+
+  it('publishes an ending-only pile and clears it on unmount', async () => {
+    const { connection } = recording();
+    const app = mount(Queue, {
+      target: host,
+      props: {
+        rows: [],
+        ended: {
+          text: 'the lost one',
+          state: 'not_sent',
+          reason: 'the session ended before this prompt ran',
+          source: 'you',
+        },
+        slot: SLOT,
+        connection,
+      },
+    });
+    flushSync();
+    const root = host.querySelector('.pile.endings');
+    if (root === null) throw new Error('the ending-only pile did not draw');
+    heightOf(root, () => 25);
+    fire(root);
+    flushSync();
+    expect(pileExtent.of(seat), 'the ending-only pile publishes its height').toBe(25);
+
+    await unmount(app);
+    expect(pileExtent.of(seat), 'unmounting the pile clears the seat extent').toBe(0);
   });
 });
 

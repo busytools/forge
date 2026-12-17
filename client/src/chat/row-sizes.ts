@@ -34,7 +34,7 @@ export function heldReserve(size: number | undefined): string | undefined {
 }
 
 /** A column's own memory of what each of its rows measured. */
-interface RowSizes {
+export interface RowSizes {
   /** What `key`'s row last measured, or `undefined` for one never measured. */
   sizeOf(key: string | null | undefined): number | undefined;
   /**
@@ -79,4 +79,14 @@ export function sizes(): RowSizes {
       }
     },
   };
+}
+
+/** A virtua cache snapshot for a list mount: each row's remembered height
+ * by key in the current row order, -1 where the row was never measured. */
+export function seedSizes(
+  rows: readonly { key: string }[],
+  remembered: ReadonlyMap<string, number>,
+  defaultSize: number,
+): [number[], number] {
+  return [rows.map((row) => remembered.get(row.key) ?? -1), defaultSize];
 }

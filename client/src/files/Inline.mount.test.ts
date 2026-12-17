@@ -41,6 +41,7 @@ const THREAD: ReviewThreadRecord = {
   updated_at: '2026-01-01T00:00:00Z',
   commit: null,
   resolution: { state: 'placed', line: 3, moved_from: null },
+  excerpt: null,
 };
 
 const ROW: RailRow = { thread: THREAD, line: 3, movedFrom: null, stale: false };

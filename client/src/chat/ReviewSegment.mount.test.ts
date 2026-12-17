@@ -65,6 +65,7 @@ const withThreads = (
           updated_at: '2026-01-01T00:00:00Z',
           commit: null,
           resolution: { state: 'placed', line: 7, moved_from: null },
+          excerpt: ['one', 'two', 'three', 'four'],
         },
       ],
     },
@@ -224,7 +225,10 @@ describe("the review panel's placement", () => {
     expect(row?.getAttribute('aria-expanded'), 'the click expands it').toBe('true');
     const code = document.querySelector('.sg-code');
     expect(code, 'and the commented code arrives').not.toBeNull();
-    expect(code?.textContent, 'borrowed from the branch the record carries').toContain('one');
+    expect(
+      code?.textContent,
+      'the thread row excerpt around the placed line, as the server windowed it',
+    ).toContain('one');
     expect(document.querySelector('.sg-list')?.textContent, 'beside the words').toContain(
       'answered words',
     );
