@@ -457,9 +457,12 @@ struct State {
     /// hand instead of waiting thirty seconds for the next read.
     catch_up_interval: Duration,
     /// The shell's ledger of outstanding wire asks, by the ask id minted for
-    /// the frame: what tells a snapshot answer its origin, whether a shell
-    /// read is fresh or stale, and which page mark a refusal or a released
-    /// sentence is about.
+    /// the frame: what tells a snapshot answer its origin, the freshness
+    /// verdict every origin's answer carries (a shell read's, or a page
+    /// answer's the shell judged for its folded record), and which page mark
+    /// a refusal or a released sentence is about. A stale answer of either
+    /// origin rides `fresh: false`, so the page's gate and seat store do not
+    /// seed from it or adopt it as fresh.
     asks: HashMap<u64, WireAsk>,
     /// Every ask id currently in `asks`: what stops the socket's own ask
     /// event at write time from re-recording an id the bridge already
@@ -2792,12 +2795,14 @@ impl Bridge {
                 if let Some(occupant) = owed_now {
                     self.replacement_read(socket_id, &key, occupant.as_deref());
                 }
-                // **The desktop-only provenance names the answer kind and,
-                // for a shell read, its freshness verdict**: the page's gate
-                // and seat store judge by them. The wire ask stays on the
-                // frame so the page matches a page answer to its mark, and a
-                // stale page answer carries `fresh: false` so the store does
-                // not seed from it.
+                // **The desktop-only provenance names the answer kind and
+                // its freshness verdict, whichever origin asked**: the page's
+                // gate and seat store judge by them. The wire ask stays on
+                // the frame so the page matches a page answer to its mark,
+                // and a stale answer of any origin carries `fresh: false` so
+                // the page store does not seed from it or adopt it as fresh
+                // - an outrun page answer keeps the folded record, and the
+                // page's own marks still judge its view without rewinding.
                 let mut frame = message;
                 if let Some(object) = frame.as_object_mut() {
                     let provenance = match &origin {
