@@ -284,7 +284,10 @@
    * no ahead layer and a branch that merges back both draw a chain of
    * nothing - and the first review answer also runs the heal: one that
    * answered `unverified` while the seat's row measured something else asks
-   * again.
+   * again. **An outrun-absorbed record is never baselined on**: its stamp is
+   * the frames' newer one while its diff was encoded before them, so the
+   * first sight of one asks once for a fresh read and the fresh answer is
+   * what the baseline comes from.
    */
   function stampOf(held: SessionRecord): string {
     return [
@@ -307,6 +310,13 @@
     stampSeat = at;
     drawnStamp = stamp;
     if (first) {
+      // **An outrun-absorbed diff is older than the stamp beside it.** Asking
+      // once for a fresh review read replaces the stale diff; the fresh
+      // answer shares this stamp and asks nothing more.
+      if (read.outran === true) {
+        askAgainSoon();
+        return;
+      }
       const measured = baseOf(record.git.base, record.git.baseError);
       const drawn = baseOf(record.diff.base, record.diff.baseError);
       if (read.review && drawn === 'unverified' && measured !== null && measured !== drawn) {

@@ -2199,6 +2199,104 @@ describe('the diff the review read answers', () => {
     expect(document.querySelector('.rv-body'), 'a record carrying a diff drew it').not.toBeNull();
   });
 
+  /**
+   * **An outrun-absorbed first record asks once for a fresh diff.** The
+   * absorb hands the page the frames' newer chain and base with an answer's
+   * diff encoded before them - a diff older than the stamp beside it.
+   * Baselining on that record would draw the older diff under the newer stamp
+   * until the stamp moved again, so the page asks its own read once and draws
+   * the fresh answer.
+   */
+  it('asks one read when the first diff-carrying record came from an outrun absorb', async () => {
+    seat.rereads = [];
+    app = mount(Review, {
+      target: document.body,
+      props: { connection: connection(), slot: SLOT, dictation: true },
+    });
+    flushSync();
+    vi.useFakeTimers();
+
+    const diffWith = (path: string, text: string): unknown => ({
+      state: 'populated',
+      files: [
+        {
+          path,
+          oldPath: null,
+          status: 'modified',
+          binary: false,
+          submodule: false,
+          truncated: false,
+          hunks: [
+            {
+              oldStart: 1,
+              oldCount: 1,
+              newStart: 1,
+              newCount: 1,
+              lines: [{ kind: 'context', text, oldLine: 1, newLine: 1 }],
+            },
+          ],
+        },
+      ],
+    });
+    const chain = [
+      { sha: 'aaaaaaa', subject: 'one' },
+      { sha: 'bbbbbbb', subject: 'two' },
+    ];
+    push({
+      wire: record(
+        IDLE,
+        [],
+        [],
+        diffWith('src/stale.rs', 'stale-line'),
+        chain,
+        2,
+        { state: 'current' },
+        'main',
+        { state: 'current' },
+      ),
+      refused: null,
+      review: true,
+      outran: true,
+    });
+    flushSync();
+    expect(seat.rereads, 'the debounce runs first').toEqual([]);
+    vi.advanceTimersByTime(2_001);
+    flushSync();
+    expect(seat.rereads, 'the outrun-absorbed diff asked a fresh review read').toEqual([
+      { review: true },
+    ]);
+
+    // The fresh answer lands with the same stamp and a new diff: it draws, and
+    // asks nothing more.
+    push({
+      wire: record(
+        IDLE,
+        [],
+        [],
+        diffWith('src/fresh.rs', 'fresh-line'),
+        chain,
+        2,
+        { state: 'current' },
+        'main',
+        { state: 'current' },
+      ),
+      refused: null,
+      review: true,
+      outran: false,
+    });
+    flushSync();
+    vi.advanceTimersByTime(10_001);
+    flushSync();
+    expect(seat.rereads, 'the fresh answer asked nothing more').toEqual([{ review: true }]);
+
+    vi.useRealTimers();
+    await settle(() => document.querySelector('[data-path="src/fresh.rs"]') !== null);
+    expect(
+      document.querySelector('[data-path="src/stale.rs"]'),
+      'the older outrun diff is replaced by the fresh one',
+    ).toBeNull();
+  });
+
   it('asks nothing while the page is hidden, and holds an owed ask for the return', async () => {
     await draw([], [], true, DIFF, [{ sha: 'aaaaaaa', subject: 'one' }], 1, { state: 'current' });
     vi.useFakeTimers();

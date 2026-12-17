@@ -5632,6 +5632,60 @@ describe('the review read', () => {
   });
 
   /**
+   * **An outrun-absorbed record says its diff came from an outrun absorb.**
+   * The absorb keeps the frames' newer record and takes the answer's diff, so
+   * the diff can be older than the stamp beside it; the page needs that told
+   * so it asks once for a fresh review read instead of baselining on it.
+   */
+  it('marks an outrun-absorbed record as outran, and clears it on a fresh answer', () => {
+    const connection = drivable();
+    const view = watchSession(connection, ORCHESTRATOR, true, { review: true });
+    const seen: { read: SessionRead | null } = { read: null };
+    const stop = view.subscribe((next) => {
+      seen.read = next;
+    });
+    connection.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 } },
+        { epoch: 'one', seq: 1 },
+      ),
+    );
+    expect(seen.read?.outran, 'a normal answer is not marked outran').toBe(false);
+
+    // The review read goes out and a frame carries the record past its encode
+    // point, so the answer is absorbed for its slices and diff only.
+    connection.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('hello') } }, 1));
+    paint();
+    rereadSeat(connection, ORCHESTRATOR, { review: true });
+    connection.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('more', 'u2') } }, 2));
+    paint();
+    connection.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, diff: reviewDiff },
+        { epoch: 'one', seq: 1 },
+      ),
+    );
+    paint();
+    expect(seen.read?.outran, 'the absorbed outrun answer is marked outran').toBe(true);
+    expect(seen.read?.review, 'and still marked as the review read').toBe(true);
+
+    // A fresh review answer lands and clears the mark.
+    rereadSeat(connection, ORCHESTRATOR, { review: true });
+    connection.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, diff: reviewDiff },
+        { epoch: 'one', seq: 3 },
+      ),
+    );
+    paint();
+    expect(seen.read?.outran, 'a fresh answer is not marked outran').toBe(false);
+    stop();
+  });
+
+  /**
    * **Letting the seat go crosses the transport, and it is not a read.** Left
    * unsaid, the transport's held scope would keep re-asking the review read
    * on every reconnect for a seat nobody is reviewing.

@@ -61,6 +61,13 @@ export interface SessionRead {
    */
   review: boolean;
   /**
+   * Whether `wire.diff` came from an answer the frames outran: the absorb
+   * kept the frames' newer stamp (branch, chain, measured base) and took the
+   * answer's diff, so the diff is older than the stamp beside it. A page that
+   * draws it cannot baseline on that stamp; it asks once for a fresh read.
+   */
+  outran?: boolean;
+  /**
    * Patches the socket could not place for this seat, held for the page to
    * say so (rule 25): a frame this client cannot read is drawn as itself
    * rather than dropped in silence.
@@ -128,6 +135,8 @@ interface Seat {
   askingReview: boolean;
   /** Whether the record in hand came from a review read. */
   readReview: boolean;
+  /** Whether the record in hand's diff came from an outrun absorb. */
+  outran: boolean;
   /**
    * A read wanted while one was already in flight, with the one-shot scope it
    * asked for (`{}` for the seat's own).
@@ -503,6 +512,7 @@ export function clearReview(connection: Connection, slot: SessionSlot): void {
   // Nothing this page read belongs to a review sitting any more: a later
   // mount draws the held record without a base line until its own read lands.
   seat.readReview = false;
+  seat.outran = false;
   // **A want latched behind that ask is no longer the review page's.** Left
   // at review scope, the answer landing would fire a fresh review read for a
   // page nobody draws.
@@ -620,6 +630,7 @@ function createSeat(
     review,
     askingReview: false,
     readReview: false,
+    outran: false,
     wanted: null,
     replaceFor: undefined,
     asking: false,
@@ -718,6 +729,7 @@ function createSeat(
       wire: seat.wire,
       refused: seat.refused,
       review: seat.readReview,
+      outran: seat.outran,
       heldPatches: store?.unexpected() ?? [],
       loading: store?.state().kind === 'loading',
       resyncing: store?.state().kind === 'resyncing',
@@ -858,12 +870,13 @@ function createSeat(
    * the whole of it too: neither is a frame in a stream, so neither waits for
    * a paint.
    */
-  function publish(next: SessionRecord | null, refused: string | null): void {
+  function publish(next: SessionRecord | null, refused: string | null, outran = false): void {
     seat.wire = next;
     seat.refused = refused;
     // A refusal has no record for a read to have produced, so it is no
     // review answer either.
     seat.readReview = next !== null && seat.askingReview;
+    seat.outran = next !== null && outran;
     flush();
   }
 
@@ -928,6 +941,7 @@ function createSeat(
         resume_sessions: answer.resume_sessions,
       },
       null,
+      true,
     );
   }
 
