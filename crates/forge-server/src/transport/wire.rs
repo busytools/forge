@@ -836,10 +836,11 @@ pub enum FileContentWire {
 /// content and neighbours, never by the commit-numbered line, which
 /// addresses unrelated code here.
 ///
-/// `resolution` is `None` when this read has no landing to report: a
-/// thread numbered against another base, a branch layer the scan did not
-/// populate, a document whose bytes are not text, or a whole-file read cut
-/// before the anchored line.
+/// `resolution` is `None` when this read has no landing to report: a thread
+/// numbered against another base or with no resolved default branch, a
+/// branch layer the scan did not populate, a document whose bytes are not
+/// text, a whole-file read cut before the anchored line, or a tree-review
+/// file that could not be read or whose seat has no cwd.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct ReviewedThreadWire {
