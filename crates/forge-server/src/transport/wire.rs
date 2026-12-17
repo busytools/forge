@@ -9128,6 +9128,152 @@ provider = "anthropic"
         );
     }
 
+    /// A one-file content read carrying `hunks`, for the excerpt tests.
+    fn excerpt_files(hunks: Vec<forge_workspace::env::git_diff::hunks::Hunk>) -> Vec<FileContent> {
+        vec![FileContent {
+            path: "f.txt".to_owned(),
+            old_path: None,
+            status: forge_workspace::env::git_diff::hunks::FileStatus::Modified,
+            binary: false,
+            submodule: false,
+            truncated: false,
+            hunks,
+        }]
+    }
+
+    /// One hunk line with the kind and per-side numbers given.
+    fn excerpt_line(
+        kind: forge_workspace::env::git_diff::hunks::DiffLineKind,
+        text: &str,
+        old_line: Option<u32>,
+        new_line: Option<u32>,
+    ) -> forge_workspace::env::git_diff::hunks::DiffLine {
+        forge_workspace::env::git_diff::hunks::DiffLine {
+            kind,
+            text: text.to_owned(),
+            old_line,
+            new_line,
+        }
+    }
+
+    /// A hunk holding `lines`.
+    fn excerpt_hunk(
+        lines: Vec<forge_workspace::env::git_diff::hunks::DiffLine>,
+    ) -> forge_workspace::env::git_diff::hunks::Hunk {
+        forge_workspace::env::git_diff::hunks::Hunk {
+            old_start: 1,
+            old_count: 0,
+            new_start: 1,
+            new_count: 0,
+            lines,
+        }
+    }
+
+    fn excerpt_anchor(side: ReviewSide, line: u32) -> ReviewAnchor {
+        ReviewAnchor {
+            path: "f.txt".to_owned(),
+            side,
+            line,
+            content_hash: 1,
+            context: Vec::new(),
+            base_ref: "main".to_owned(),
+        }
+    }
+
+    /// **An old-side anchor reads the old numbering even where an old and a
+    /// new line carry the same number in one hunk.** The window centres on
+    /// the removed line, not the added line beside it.
+    #[test]
+    fn excerpt_around_anchors_on_the_anchors_own_side() {
+        use forge_workspace::env::git_diff::hunks::DiffLineKind::{Added, Context, Removed};
+        let lines = vec![
+            excerpt_line(Context, "one", Some(1), Some(1)),
+            excerpt_line(Context, "two", Some(2), Some(2)),
+            excerpt_line(Context, "three", Some(3), Some(3)),
+            excerpt_line(Removed, "removed four", Some(4), None),
+            excerpt_line(Added, "added four", None, Some(4)),
+            excerpt_line(Context, "five", Some(5), Some(5)),
+            excerpt_line(Context, "six", Some(6), Some(6)),
+        ];
+        let files = excerpt_files(vec![excerpt_hunk(lines)]);
+        assert_eq!(
+            excerpt_around(&excerpt_anchor(ReviewSide::Old, 4), &files, 4),
+            Some(vec![
+                "two".to_owned(),
+                "three".to_owned(),
+                "removed four".to_owned(),
+                "added four".to_owned(),
+                "five".to_owned(),
+            ]),
+            "the old side centres on the removed line",
+        );
+        assert_eq!(
+            excerpt_around(&excerpt_anchor(ReviewSide::New, 4), &files, 4),
+            Some(vec![
+                "three".to_owned(),
+                "removed four".to_owned(),
+                "added four".to_owned(),
+                "five".to_owned(),
+                "six".to_owned(),
+            ]),
+            "the new side centres on the added line with the same number",
+        );
+    }
+
+    /// **A mid-hunk anchor yields five lines (two either side), and an anchor
+    /// at a short hunk's end clamps the window rather than reading past it.**
+    #[test]
+    fn excerpt_around_is_five_lines_and_clamps_at_the_hunks_end() {
+        use forge_workspace::env::git_diff::hunks::DiffLineKind::Added;
+        let lines: Vec<_> =
+            (1..=10).map(|n| excerpt_line(Added, &format!("line {n}"), None, Some(n))).collect();
+        let files = excerpt_files(vec![excerpt_hunk(lines)]);
+        let excerpt = excerpt_around(&excerpt_anchor(ReviewSide::New, 6), &files, 6)
+            .expect("a mid-hunk anchor finds its window");
+        assert_eq!(
+            excerpt,
+            vec!["line 4", "line 5", "line 6", "line 7", "line 8"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<String>>(),
+            "two lines either side of the anchor",
+        );
+        assert_eq!(excerpt.len(), 5, "exactly five lines");
+
+        let short: Vec<_> =
+            (1..=5).map(|n| excerpt_line(Added, &format!("short {n}"), None, Some(n))).collect();
+        let files = excerpt_files(vec![excerpt_hunk(short)]);
+        assert_eq!(
+            excerpt_around(&excerpt_anchor(ReviewSide::New, 5), &files, 5),
+            Some(vec![
+                "short 3".to_owned(),
+                "short 4".to_owned(),
+                "short 5".to_owned(),
+            ]),
+            "an anchor at the hunk's end clamps its window",
+        );
+    }
+
+    /// **When two hunks carry the anchored number, the first match wins.**
+    #[test]
+    fn excerpt_around_takes_the_first_hunk_carrying_the_line() {
+        use forge_workspace::env::git_diff::hunks::DiffLineKind::Added;
+        let first: Vec<_> =
+            (4..=6).map(|n| excerpt_line(Added, &format!("first {n}"), None, Some(n))).collect();
+        let second: Vec<_> =
+            (4..=6).map(|n| excerpt_line(Added, &format!("second {n}"), None, Some(n))).collect();
+        let files = excerpt_files(vec![excerpt_hunk(first), excerpt_hunk(second)]);
+        assert_eq!(
+            excerpt_around(&excerpt_anchor(ReviewSide::New, 5), &files, 5),
+            Some(vec![
+                "first 4".to_owned(),
+                "first 5".to_owned(),
+                "first 6".to_owned(),
+            ]),
+            "the first hunk containing the number answers",
+        );
+    }
+
     /// **The content scan's gate is exact**: the review page's own read, or a
     /// branch review thread whose base is the diff's default branch over a
     /// populated branch layer.
