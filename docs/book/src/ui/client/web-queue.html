@@ -60,12 +60,15 @@
 
   .qcount { display: flex; align-items: baseline; gap: 9px; width: fit-content; max-width: 100%;
     padding: 3px 13px; border-radius: var(--r); background: var(--s2);
-    font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); margin-bottom: 5px; }
+    font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); margin-bottom: 0; }
   .qcount b { color: var(--muted); font-weight: 400; }
   /* The header's pieces sit together: a right-pinned hint is a step in this
      tile and a canyon in the real column, so the shipped rule clusters them
      (#1705). Like the ending line, it carries a content-hugging opaque pill
-     ground so the rows behind the overlay never show through it. */
+     ground so the rows behind the overlay never show through it. The pill
+     meets the card stack with no gap: a margin here was a transparent slit
+     the conversation prose peeked through between the header and the top
+     card. */
 
   .qstack { position: relative; }
   .qcard { position: absolute; left: 0; right: 0; bottom: 0;
