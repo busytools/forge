@@ -9399,8 +9399,16 @@ describe('the seat sequence', () => {
       {
         name: 'active seat_range refusal',
         run: (connection, page) => {
+          for (let at = 1; at <= 5; at += 1) {
+            page.land(
+              frameOf(
+                { chat_appended: { key: ORCHESTRATOR, msg: spoke(`line ${at}`, `u${at}`) } },
+                at,
+              ),
+            );
+          }
           page.land(
-            frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3),
+            frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('seven', 'u7') } }, 7),
           );
           connection.emitAsk({ seat: ORCHESTRATOR, ask: 903, kind: 'range', state: 'sent' });
           page.land(rangeRefusal());
@@ -9446,9 +9454,75 @@ describe('the seat sequence', () => {
           connection.refreshes,
           `${entry.name}: the second in-flight refusal was not spent`,
         ).toHaveLength(1);
+        // The reset returns the baseline to zero: a new-run frame below the
+        // old high-water applies rather than dropping as already drawn.
+        page.land(
+          frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('new first', 'n1') } }, 1),
+        );
+        paint();
+        expect(spoken(page), `${entry.name}: the baseline was not reset`).toContain('new first');
       }
       page.stop();
     }
+  });
+
+  /**
+   * **An active seat_range refusal resets the whole run to the baseline.** It
+   * is one of the seven run-reset events: generation, held, owed, noted and
+   * range-ask state clear and the count returns to the baseline, so a
+   * repository event in the restarted run notes again and a low new-run
+   * frame applies rather than dropping as already drawn.
+   */
+  it('an active seat_range refusal resets the whole run to the baseline', () => {
+    const connection = drivable();
+    git.show(ORCHESTRATOR);
+    const page = watch(connection);
+    const note = vi.spyOn(git, 'note');
+    const commit: SessionUpdate = {
+      chat_appended: {
+        key: ORCHESTRATOR,
+        msg: {
+          type: 'system',
+          subtype: 'vcs_state_changed',
+          kind: 'commit',
+          branch: 'main',
+          uuid: 'v1',
+        },
+      },
+    };
+    const push: SessionUpdate = {
+      chat_appended: {
+        key: ORCHESTRATOR,
+        msg: {
+          type: 'system',
+          subtype: 'vcs_state_changed',
+          kind: 'push',
+          branch: 'main',
+          uuid: 'v2',
+        },
+      },
+    };
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 1 }));
+    page.land(frameOf(commit, 1));
+    expect(note, 'precondition: the old run event noted').toHaveBeenCalledTimes(1);
+    connection.emitAsk({ seat: ORCHESTRATOR, ask: 77, kind: 'range', state: 'sent' });
+    page.land(rangeRefusal(77));
+    paint();
+    expect(connection.refreshes, 'the active refusal did not ask for a whole read').toHaveLength(1);
+
+    // The run is reset: the same low number notes again and a new-run frame
+    // below the old high-water applies instead of dropping.
+    page.land(frameOf(push, 1));
+    paint();
+    expect(note, 'the pre-refusal noted span survived the active refusal').toHaveBeenCalledTimes(2);
+    expect(git.noteNow()?.line, 'the restarted run event missed the strip').toBe('pushed main');
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('new two', 'n2') } }, 2));
+    paint();
+    expect(spoken(page), 'the new-run frame below the old high-water was dropped').toContain(
+      'new two',
+    );
+    note.mockRestore();
+    page.stop();
   });
 
   it('a lowering restart resets seen, lastSeq, owed, repairHeld and noted to the baseline', () => {

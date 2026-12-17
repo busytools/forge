@@ -2045,17 +2045,15 @@ function createSeat(
           // **A refusal is active only for a range ask sent in this run.**
           // The entry is keyed by the wire ask id and generation; a refusal
           // answering an ask from before a reset is spent and ignored. An
-          // active refusal bumps the generation (so every other in-flight
-          // range ask's refusal is spent), clears the run's holds and buys
-          // one whole read.
+          // active refusal is one of the run-reset events: it bumps the
+          // generation (so every other in-flight range ask's refusal is
+          // spent), clears the run's held, owed, noted and range-ask state,
+          // returns the count to the baseline and buys one whole read.
           const ask = message.ask;
           const gen = typeof ask === 'number' ? seat.rangeAsks.get(ask) : undefined;
           if (typeof ask === 'number') seat.rangeAsks.delete(ask);
           if (typeof ask !== 'number' || gen !== seat.generation) return;
-          seat.generation += 1;
-          seat.owed.length = 0;
-          seat.repairHeld.length = 0;
-          seat.rangeAsks.clear();
+          resetRun(seat.epoch, null);
           reread();
         }
         return;
