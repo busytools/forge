@@ -8769,6 +8769,59 @@ mod tests {
         );
     }
 
+    /// **A new page instance's connect clears the park's stream gap.** The
+    /// parked numbered frame owes anchors to the old page; the fresh
+    /// connection starts with none and its first beat emits no `seat_anchors`.
+    #[tokio::test]
+    async fn a_connect_clears_the_parked_stream_gap() {
+        let first = stub().await;
+        let second = stub().await;
+        let (bridge, mut rx) = bridge();
+        let old = bridge.connect(first.url.clone());
+        connected(&bridge).await;
+        bridge.heartbeat(Some(true));
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+
+        park(&bridge);
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 2,
+                "span": 1,
+                "update": {
+                    "context_usage_snapshot": { "percentage": 0.5, "key": seat()["session"] },
+                },
+            }),
+        )
+        .await;
+        assert!(bridge.lock().stream_gap, "precondition: the parked number set the gap");
+
+        let live = bridge.connect(second.url.clone());
+        connected(&bridge).await;
+        assert_ne!(old, live, "precondition: the connect replaced the socket");
+        assert!(!bridge.lock().stream_gap, "connect cleared the old page's stream gap");
+        drain(&mut rx);
+
+        bridge.heartbeat(Some(true));
+        let inbound = inbound_frames(&mut rx);
+        assert!(
+            inbound.iter().all(|frame| frame["kind"] != json!("seat_anchors")),
+            "a fresh connection's first beat owes no anchors: {inbound:?}",
+        );
+        assert!(!bridge.lock().stream_gap, "the beat did not reopen the gap");
+    }
+
     /// **The anchors go out before the parked ring and the catch-up.** A
     /// direct visible beat after a park emits `seat_anchors`, then the
     /// stripped parked frame, then the reconciled snapshot.
