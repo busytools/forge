@@ -6382,6 +6382,85 @@ describe('the seat sequence', () => {
   });
 
   /**
+   * **An active refusal on a hidden page waits for the return.** A hidden
+   * page has no reader to redraw; the refusal reset is kept and the web
+   * path asks its deferred whole read once the page returns.
+   */
+  it('a hidden active refusal waits for the page to return on the web path', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 1 }));
+    // A hole opens a range ask in the current run.
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    expect(connection.ranges, 'precondition: the hole asked for its range').toHaveLength(1);
+    const before = connection.refreshes.length;
+    hidePage();
+    page.land(rangeRefusal());
+    expect(connection.refreshes, 'a hidden page reread on an active refusal').toHaveLength(before);
+    delete (document as { hidden?: boolean }).hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(
+      connection.refreshes,
+      'the returning web page did not ask the deferred read',
+    ).toHaveLength(before + 1);
+    page.stop();
+  });
+
+  /**
+   * **The desktop shell's return covers the refused seat.** Its anchors and
+   * catch-up already answer the seat, so a deferred refusal read is not sent
+   * as an extra page read on return.
+   */
+  it('a hidden active refusal on the desktop shell sends no extra read on return', () => {
+    const connection = drivable(false, false, true);
+    const page = watch(connection);
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 1 }));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    const before = connection.refreshes.length;
+    hidePage();
+    page.land(rangeRefusal());
+    expect(connection.refreshes, 'a hidden page reread on an active refusal').toHaveLength(before);
+    delete (document as { hidden?: boolean }).hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(
+      connection.refreshes,
+      'the desktop return sent an extra page read over its anchors and catch-up',
+    ).toHaveLength(before);
+    page.stop();
+  });
+
+  /**
+   * **A fresh answer clears a deferred hidden refusal read.** The answer
+   * covers the seat while the page is hidden, so the return has nothing left
+   * to ask for.
+   */
+  it('a fresh answer clears a deferred hidden refusal read', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 1 }));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    const before = connection.refreshes.length;
+    hidePage();
+    page.land(rangeRefusal());
+    expect(connection.refreshes, 'a hidden page reread on an active refusal').toHaveLength(before);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'fresh' } },
+        { epoch: 'occ', seq: 1 },
+        { provenance: { kind: 'replacement', fresh: true } },
+      ),
+    );
+    delete (document as { hidden?: boolean }).hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(
+      connection.refreshes,
+      'the fresh answer did not clear the deferred refusal read',
+    ).toHaveLength(before);
+    page.stop();
+  });
+
+  /**
    * **An occupant-change frame starts a new run whose refusal buys its own
    * read.** The old epoch's active refusal bumped the generation; a numbered
    * seal and its fresh record reset the run again, so the new epoch's own

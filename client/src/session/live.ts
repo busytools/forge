@@ -1022,6 +1022,13 @@ function createSeat(
   }
 
   /**
+   * Whether an active refusal on a hidden page deferred its whole read to the
+   * return. The desktop shell's anchors and catch-up cover the seat on return,
+   * so only the web path asks; a fresh answer or reset clears it earlier.
+   */
+  let deferredReread = false;
+
+  /**
    * The page can paint again: draw what a suspended paint never did.
    *
    * **Recovery here must not depend on a new update or a read**, which is
@@ -1041,6 +1048,10 @@ function createSeat(
       (seat.held?.state().kind === 'refused' || !connection.holds(subject))
     ) {
       retrySeat();
+    }
+    if (deferredReread && !cannotPaint()) {
+      deferredReread = false;
+      if (connection.answersReplacements !== true) reread();
     }
     if (queued !== null) flush();
   }
@@ -1092,6 +1103,7 @@ function createSeat(
   function release(): void {
     if (released) return;
     released = true;
+    deferredReread = false;
     clearRetry();
     stopAsks?.();
     stopMessages?.();
@@ -1140,6 +1152,7 @@ function createSeat(
    */
   function resetRun(epoch: string | null, seq: number | null): void {
     seat.generation += 1;
+    deferredReread = false;
     seat.owed.length = 0;
     seat.repairHeld.length = 0;
     seat.rangeAsks.clear();
@@ -1286,6 +1299,7 @@ function createSeat(
    * record it never asked for.
    */
   function answeredRead(): void {
+    deferredReread = false;
     read();
     serveWanted();
   }
@@ -2054,6 +2068,14 @@ function createSeat(
           if (typeof ask === 'number') seat.rangeAsks.delete(ask);
           if (typeof ask !== 'number' || gen !== seat.generation) return;
           resetRun(seat.epoch, null);
+          if (cannotPaint()) {
+            // **A hidden page has no paint to wait for and no reader to
+            // redraw.** Keep the reset and defer the read; the return's
+            // anchors and catch-up cover the desktop shell, while the web
+            // path serves its own deferred read from `wake`.
+            deferredReread = true;
+            return;
+          }
           reread();
         }
         return;
