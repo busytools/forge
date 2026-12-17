@@ -10120,7 +10120,8 @@ mod tests {
 
     /// **A seat_range error echoes the ask and the epoch that ask named**, so
     /// the client attributes the refusal to the exact ask and judges whether
-    /// it is active by the epoch it was asked for.
+    /// it is active by the range ask id's entry in its ledger (the generation
+    /// it was sent under); the echoed epoch is not consulted.
     #[tokio::test]
     async fn a_seat_range_error_echoes_its_ask_and_epoch() {
         let fleet =
