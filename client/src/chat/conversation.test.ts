@@ -559,19 +559,22 @@ function fakeConnection(
     { snapshot: () => unknown; dropped: () => number; updates: () => unknown[] } | undefined,
 ) {
   const asks: ClientMessage[] = [];
+  const failedAsks: ClientMessage[] = [];
   const listeners = new Set<(message: ServerMessage) => void>();
   const statuses = new Set<(status: ConnectionStatus) => void>();
   const updates: SessionUpdate[] = [];
+
+  const ask = (conversation: SessionSlot, before: string | null, turns: number): boolean => {
+    asks.push({ kind: 'more', conversation, before, turns });
+    return true;
+  };
 
   const connection = {
     subscribe: () => ({ state: () => ({ kind: 'loading' }) }),
     unsubscribe: () => undefined,
     refresh: () => undefined,
     dispatch: () => null,
-    more: (conversation: SessionSlot, before: string | null, turns: number) => {
-      asks.push({ kind: 'more', conversation, before, turns });
-      return true;
-    },
+    more: ask,
     onMessage: (fn: (message: ServerMessage) => void) => {
       listeners.add(fn);
       return () => listeners.delete(fn);
@@ -591,6 +594,8 @@ function fakeConnection(
     asks,
     /** The `more` asks alone, which is what every test here reads. */
     more: () => asks.filter((ask) => ask.kind === 'more'),
+    /** The `more` asks the socket refused, which `more()` does not record. */
+    failed: () => failedAsks.filter((ask) => ask.kind === 'more'),
     send(message: ServerMessage): void {
       for (const fn of listeners) fn(message);
     },
@@ -606,6 +611,19 @@ function fakeConnection(
     /** Every further ask fails at the socket, as one on a closing link does. */
     refuseAsks(): void {
       (connection as unknown as { more: () => boolean }).more = () => false;
+    },
+    /** One ask fails at the socket, then asks succeed again. */
+    failNextAsk(): void {
+      const previous = (connection as unknown as { more: typeof ask }).more;
+      (connection as unknown as { more: typeof ask }).more = (
+        conversation: SessionSlot,
+        before: string | null,
+        turns: number,
+      ) => {
+        failedAsks.push({ kind: 'more', conversation, before, turns });
+        (connection as unknown as { more: typeof ask }).more = previous;
+        return false;
+      };
     },
     /** A refusal, which is the answer a page is not. */
     refuse(what: string, why: string, seat?: SessionSlot | null, subject?: Subject): void {
@@ -10290,6 +10308,18 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     reread: false,
   });
 
+  const idsOf = (messages: readonly unknown[] | undefined): Array<string | null> =>
+    (messages ?? []).map((message) => (message as { uuid?: string }).uuid ?? null);
+
+  const bigText = (name: string, mb: number): string =>
+    `${name} ${'x'.repeat(Math.floor(mb * (1 << 20)))}`;
+
+  const bigSaid = (id: string, text: string): unknown => ({
+    type: 'assistant',
+    uuid: id,
+    message: { id, role: 'assistant', model: 'm', content: [{ type: 'text', text }] },
+  });
+
   it('asks no page on a turn end, shown or hidden', () => {
     for (const hidden of [false, true]) {
       const server = fakeConnection();
@@ -11654,6 +11684,1524 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
       (chat as unknown as { settledPending: unknown[] }).settledPending,
       'the queue drained empty',
     ).toEqual([]);
+    stop();
+  });
+
+  it('stop clears deferredAsk and pendingReread', () => {
+    const one = fakeConnection();
+    const first = new Chat(one.connection, ORCHESTRATOR);
+    let stop = first.start();
+    first.leaving();
+    one.refuse('subscribe', 'x', ORCHESTRATOR);
+    expect(one.more(), 'the hidden refusal owes the ask while hidden').toEqual([]);
+    stop();
+    stop = first.start();
+    first.showing();
+    expect(one.more(), 'the restart cleared the owed deferred ask').toEqual([]);
+    stop();
+
+    const two = fakeConnection();
+    const second = new Chat(two.connection, ORCHESTRATOR);
+    stop = second.start();
+    two.send(rereadFrame());
+    expect(two.more(), 'the cue waits for the load').toEqual([]);
+    stop();
+    stop = second.start();
+    two.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    expect(two.more(), 'the restart cleared the pending reread cue').toEqual([]);
+    stop();
+  });
+
+  it('reread cue answers once after a successful load', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(rereadFrame());
+    server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    expect(server.more(), 'the cue answered the load with one newest-page read').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+    server.send(page([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    expect(server.more(), 'the landing fired no second newest-page read').toHaveLength(1);
+    stop();
+  });
+
+  it('reread cue re-arms a failed send', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(rereadFrame());
+    server.failNextAsk();
+    server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    expect(server.more(), 'the cue re-armed its failed send').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+    stop();
+  });
+
+  it('reread cue waits while hidden and pays on return', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(rereadFrame());
+    chat.leaving();
+    server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    expect(server.more(), 'the hidden landing asked nothing').toEqual([]);
+    chat.showing();
+    expect(server.more(), 'the return asks the newest page once').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+    stop();
+  });
+
+  it('askOrSettle debt paid once by a shown snapshot', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    chat.leaving();
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'new' } });
+    chat.showing();
+    expect(server.more(), 'the return waits for the swap snapshot').toEqual([]);
+    server.send(record([], null));
+    expect(server.more(), 'the empty snapshot asks the newest page once').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+    chat.leaving();
+    chat.showing();
+    server.send(page([turn('n1', 'new words'), turn('n2', 'and more')], 'c2'));
+    expect(server.more(), 'the paid debt is not spent again').toHaveLength(1);
+    stop();
+  });
+
+  it('showing spends an owed debt after hidden swap and refused more', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    chat.leaving();
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'new' } });
+    server.refuse('more', 'forge holds no session for TestOrg/proj/orchestrator', ORCHESTRATOR);
+    expect(server.more(), 'the hidden refusal asked nothing').toEqual([]);
+    chat.showing();
+    expect(server.more(), 'the return spends the owed ask once').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+    stop();
+  });
+
+  it('showing clears a paid deferred ask', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    chat.leaving();
+    server.refuse('subscribe', 'x', ORCHESTRATOR);
+    chat.showing();
+    expect(server.more(), 'the return sends one newest-page ask').toHaveLength(1);
+    chat.leaving();
+    chat.showing();
+    server.send(page([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    expect(server.more(), 'the paid ask was cleared').toHaveLength(1);
+    stop();
+  });
+
+  it('showing follow-up want fires once after owed ask success', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    chat.leaving();
+    server.refuse('subscribe', 'x', ORCHESTRATOR);
+    chat.showing();
+    expect(server.more(), 'the return sends the owed ask').toHaveLength(1);
+    server.send(page([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    expect(server.more(), 'the landing fires no follow-up ask').toHaveLength(1);
+    stop();
+  });
+
+  it('showing follow-up want fires when owed ask is swallowed', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    expect(chat.older(), 'precondition: an older ask is in flight').toBe(true);
+    expect(server.more(), 'precondition: one older ask went out').toHaveLength(1);
+    chat.leaving();
+    server.refuse('subscribe', 'x', ORCHESTRATOR);
+    chat.showing();
+    expect(server.more(), 'the owed return ask was swallowed by the in-flight ask').toHaveLength(1);
+    server.send(page([turn('t0', 'older words')], null));
+    expect(server.more(), 'the landing fires one newest follow-up read').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: 'c1', turns: MORE_TURNS },
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+    stop();
+  });
+
+  it('showing does not arm a retry timer without refusal', () => {
+    vi.useFakeTimers();
+    try {
+      const server = fakeConnection();
+      const chat = new Chat(server.connection, ORCHESTRATOR);
+      const stop = chat.start();
+      server.send(page([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+      chat.leaving();
+      chat.showing();
+      vi.advanceTimersByTime(1_000);
+      server.refuse('more', 'the conversation is not held yet', ORCHESTRATOR);
+      vi.advanceTimersByTime(1_100);
+      expect(server.more(), 'no retry armed before the refusal fires early').toEqual([]);
+      vi.advanceTimersByTime(1_000);
+      expect(server.more(), 'the refusal retry fires one newest-page ask').toEqual([
+        { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+      ]);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('returnIfWanted owes a hidden deferredAsk', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    expect(chat.older(), 'precondition: an older ask is in flight').toBe(true);
+    chat.leaving();
+    server.refuse('subscribe', 'x', ORCHESTRATOR);
+    chat.showing();
+    expect(server.more(), 'the owed return ask was swallowed while shown').toHaveLength(1);
+    chat.leaving();
+    server.send(page([turn('t0', 'older words')], null));
+    expect(server.more(), 'the hidden landing asks nothing').toHaveLength(1);
+    chat.showing();
+    expect(server.more(), 'the next return spends the owed newest-page ask').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: 'c1', turns: MORE_TURNS },
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+    stop();
+  });
+
+  it('empty reconciled swap page with cursor asks nothing', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('a1', 'old words'), turn('a2', 'and more')], 'c0'));
+    server.failNextAsk();
+    server.send(catchUpOf('occupant-B', [], 'c0'));
+    expect(server.more(), 'the empty reconciled swap page asks nothing').toEqual([]);
+    expect(server.failed(), 'the swap newest-page ask failed at the socket').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+    stop();
+  });
+
+  it('fresh named catch-up page asks nothing', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(catchUp([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    expect(server.more(), 'the named catch-up page asks nothing').toEqual([]);
+    stop();
+  });
+
+  it('loaded catch-up empty asks nothing', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    expect(server.more(), 'precondition: the snapshot asked nothing').toEqual([]);
+    server.send(catchUp([], null));
+    expect(server.more(), 'the loaded empty catch-up asks nothing').toEqual([]);
+    stop();
+  });
+
+  it('fresh empty snapshot with cursor asks newest not older', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(record([], 'c0'));
+    expect(
+      server.more(),
+      'the fresh empty snapshot asks the newest page, not the older cursor',
+    ).toEqual([{ kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS }]);
+    stop();
+  });
+
+  it('snapshot for another occupant leaves swap expectation', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    chat.leaving();
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'new' } });
+    expect(server.more(), 'the hidden swap asked nothing').toEqual([]);
+    server.send(recordOf('other', [turn('o1', 'other words')], 'c1'));
+    chat.showing();
+    expect(server.more(), 'the return still waits for the new occupant snapshot').toEqual([]);
+    stop();
+  });
+
+  it('older page keeps a hidden owed deferredAsk', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    expect(chat.older(), 'precondition: an older ask is in flight').toBe(true);
+    chat.leaving();
+    server.refuse('subscribe', 'x', ORCHESTRATOR);
+    expect(server.more(), 'the hidden refusal asked nothing more').toHaveLength(1);
+    server.send(page([turn('t0', 'older words')], null));
+    expect(server.more(), 'the older landing asked nothing while hidden').toHaveLength(1);
+    chat.showing();
+    expect(server.more(), 'the return spends the owed ask once').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: 'c1', turns: MORE_TURNS },
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+    stop();
+  });
+
+  it('empty page answer keeps a hidden owed deferredAsk', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    chat.leaving();
+    server.refuse('subscribe', 'x', ORCHESTRATOR);
+    server.send(page([], null));
+    expect(server.more(), 'the empty crossing page asked nothing while hidden').toEqual([]);
+    chat.showing();
+    expect(server.more(), 'the return spends the owed ask once').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+    stop();
+  });
+
+  it('reconciled swap snapshot without handle keeps owed deferredAsk', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('a1', 'old words'), turn('a2', 'and more')], 'c0'));
+    chat.leaving();
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      reconciled: true,
+      data: {
+        header: { session_id: 'occupant-B' },
+        conversation: { turns: [turn('b1', 'new words')] },
+      },
+    });
+    expect(server.more(), 'the hidden snapshot asked nothing').toEqual([]);
+    chat.showing();
+    expect(server.more(), 'the return asks the newest page once').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+    stop();
+  });
+
+  it('lookup aliases after page settle merges alias-keyed delta', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([], null));
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('work') } });
+    server.send(page([{ key: 'P', messages: [promptRow('work'), said('answer'), ended()] }], null));
+    const settled = get(chat.value).turns[0];
+    expect(get(chat.value).turns, 'precondition: the live turn settled in place').toHaveLength(1);
+    expect(settled?.also, 'precondition: the page key joined as alias').toEqual(['P']);
+    server.send(delta([{ key: 'P', messages: [promptRow('other'), said('x'), endedAs('r-x')] }]));
+    const turns = get(chat.value).turns;
+    expect(turns, 'the alias-keyed delta merged into the settled turn').toHaveLength(1);
+    expect(turns[0]?.key, 'the live key stays').toBe('live:u-work');
+    expect(idsOf(turns[0]?.messages), 'the held frames stay and the new frames joined').toEqual([
+      'u-work',
+      'a-answer',
+      'r-1',
+      'u-other',
+      'a-x',
+      'r-x',
+    ]);
+    stop();
+  });
+
+  it('empty delta leaves record identity', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([turn('t1', 'one'), turn('t2', 'two')], null));
+    const before = get(chat.value);
+    server.send(delta([]));
+    expect(get(chat.value), 'the empty delta published nothing new').toBe(before);
+    stop();
+  });
+
+  it('empty delta queued pre-load drains without being kept', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(delta([]));
+    server.send(record([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    expect(
+      (chat as unknown as { settledPending: unknown[] }).settledPending,
+      'the queued empty delta drained away',
+    ).toEqual([]);
+    expect(get(chat.value).turns, 'the snapshot loaded').toHaveLength(2);
+    server.send(page([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    expect(get(chat.value).turns, 'no stale empty row folded in').toHaveLength(2);
+    expect(
+      (chat as unknown as { settledPending: unknown[] }).settledPending,
+      'nothing remained queued after the landing',
+    ).toEqual([]);
+    stop();
+  });
+
+  it('same-key delta pieces follow page order across rows', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([{ key: 't1', messages: [promptRow('a'), said('x'), promptRow('c')] }], 'c1'));
+    server.send(
+      delta([
+        { key: 't1', messages: [promptRow('a'), promptRow('c')] },
+        { key: 't1', messages: [promptRow('c'), promptRow('a'), promptRow('d')] },
+      ]),
+    );
+    const turns = get(chat.value).turns;
+    expect(turns, 'one row').toHaveLength(1);
+    expect(turns[0]?.key, 'the key stays t1').toBe('t1');
+    expect(turns[0]?.also, 'the key joined as its own alias').toEqual(['t1']);
+    expect(idsOf(turns[0]?.messages), 'page order places the re-carried frames').toEqual([
+      'u-a',
+      'a-x',
+      'u-c',
+      'u-d',
+    ]);
+    stop();
+  });
+
+  it('appended row is mapped for next delta', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([], null));
+    server.send(delta([{ key: 't1', messages: [said('f1')] }]));
+    server.send(delta([{ key: 't1', messages: [said('f1'), said('f2')] }]));
+    const turns = get(chat.value).turns;
+    expect(turns, 'the second delta merged into the appended row').toHaveLength(1);
+    expect(JSON.stringify(turns[0]?.messages), 'the new frame joined').toContain('a-f2');
+    stop();
+  });
+
+  it('unchanged delta keeps turn and list identity', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([turn('t1', 'one')], null));
+    const before = get(chat.value);
+    server.send(delta([{ key: 't1', messages: [promptRow('one')] }]));
+    const after = get(chat.value);
+    expect(after.turns, 'the turns list stays the same array').toBe(before.turns);
+    expect(after.turns[0], 'the unchanged turn keeps its object').toBe(before.turns[0]);
+    stop();
+  });
+
+  it('subset reordered repeated row keeps held order and identity', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([{ key: 't1', messages: [promptRow('a'), promptRow('b')] }], null));
+    const before = get(chat.value).turns[0];
+    server.send(delta([{ key: 't1', messages: [promptRow('b'), promptRow('a')] }]));
+    const turns = get(chat.value).turns;
+    expect(turns, 'one row').toHaveLength(1);
+    expect(turns[0], 'the reordered subset keeps the held turn object').toBe(before);
+    expect(idsOf(turns[0]?.messages), 'the held order stays').toEqual(['u-a', 'u-b']);
+    stop();
+  });
+
+  it('replaced row remapped for next delta', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    server.send(delta([{ key: 't1', messages: [said('f1')] }]));
+    server.send(delta([{ key: 't1', messages: [said('f2')] }]));
+    const turns = get(chat.value).turns;
+    expect(turns, 'two rows').toHaveLength(2);
+    expect(turns[0]?.key).toBe('t1');
+    const drawn = JSON.stringify(turns[0]?.messages);
+    expect(drawn, 'the first delta frame stayed').toContain('a-f1');
+    expect(drawn, 'and the second joined').toContain('a-f2');
+    stop();
+  });
+
+  it('fresh appended row keyed for next delta name match', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([], null));
+    server.send(delta([{ key: 't1', messages: [said('f1')] }]));
+    server.send(delta([{ key: 't1', messages: [said('other')] }]));
+    const turns = get(chat.value).turns;
+    expect(turns, 'the unrelated keyed delta merged into the appended row').toHaveLength(1);
+    expect(turns[0]?.key).toBe('t1');
+    const drawn = JSON.stringify(turns[0]?.messages);
+    expect(drawn, 'the held frame stays').toContain('a-f1');
+    expect(drawn, 'and the new frame joined').toContain('a-other');
+    stop();
+  });
+
+  it('repeated keyed row keeps held-only frames', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([turn('t1', 'one')], null));
+    server.send(delta([{ key: 't1', messages: [promptRow('other'), said('ans'), ended()] }]));
+    const turns = get(chat.value).turns;
+    expect(turns, 'one row').toHaveLength(1);
+    expect(turns[0]?.key).toBe('t1');
+    expect(turns[0]?.also, 'the held key is not recorded as a fresh alias').toBeUndefined();
+    expect(idsOf(turns[0]?.messages), 'the held-only frame stays and the new frames join').toEqual([
+      'u-one',
+      'u-other',
+      'a-ans',
+      'r-1',
+    ]);
+    stop();
+  });
+
+  it('delta rows with queued prompt held back and skipped', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([{ key: 't1', messages: [forgedUnder('queued', 'q1')] }], null));
+    server.update({
+      prompt_queued: { key: ORCHESTRATOR, uuid: 'q1', source: 'you', text: 'queued' },
+    });
+    const before = get(chat.value).turns[0];
+    expect(before?.messages, 'precondition: the announcement emptied the row').toEqual([]);
+    server.send(
+      delta([
+        { key: 't1', messages: [forgedUnder('queued', 'q1')] },
+        { key: 'fresh', messages: [forgedUnder('queued', 'q1')] },
+      ]),
+    );
+    const turns = get(chat.value).turns;
+    expect(turns, 'the held-back rows added no turn').toHaveLength(1);
+    expect(turns[0], 'the emptied row stayed the same object').toBe(before);
+    expect(turns[0]?.messages, 'and carries no queued frame').toEqual([]);
+    server.send(
+      delta([
+        { key: 't1', messages: [forgedUnder('queued', 'q1'), promptRow('keep')] },
+        { key: 'fresh', messages: [forgedUnder('queued', 'q1'), promptRow('keep2')] },
+      ]),
+    );
+    const kept = get(chat.value).turns;
+    expect(kept, 'the partially held-back rows landed').toHaveLength(2);
+    expect(
+      kept.map((row) => row.key),
+      'the repeated row kept its key and the fresh row opened its own',
+    ).toEqual(['t1', 'fresh']);
+    expect(
+      kept.map((row) => idsOf(row.messages)),
+      'only the held-back frames were stripped',
+    ).toEqual([['u-keep'], ['u-keep2']]);
+    expect(JSON.stringify(kept), 'the queued uuid never reached a row').not.toContain('q1');
+    stop();
+  });
+
+  it('same-key delta pieces with no shared frames merge', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([], null));
+    server.send(
+      delta([
+        { key: 'K', messages: [promptRow('a'), said('a-ans'), endedAs('r-a')] },
+        { key: 'K', messages: [promptRow('b'), endedAs('r-b')] },
+      ]),
+    );
+    const turns = get(chat.value).turns;
+    expect(turns, 'the two same-key pieces merged into one row').toHaveLength(1);
+    expect(turns[0]?.key, 'the piece key names the row').toBe('K');
+    expect(turns[0]?.also, 'the piece key is recorded once').toEqual(['K']);
+    expect(idsOf(turns[0]?.messages), 'both pieces landed').toEqual([
+      'u-a',
+      'a-a-ans',
+      'r-a',
+      'u-b',
+      'r-b',
+    ]);
+    stop();
+  });
+
+  it('distinct-key chain into placed row', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    const mid1 = said('mid1');
+    const next2 = said('next2');
+    const fresh3 = promptRow('fresh3');
+    server.send(page([turn('t1', 'one')], null));
+    server.send(
+      delta([
+        { key: 'r1', messages: [promptRow('one'), mid1, endedAs('e1')] },
+        { key: 'B', messages: [mid1, next2, endedAs('e2')] },
+        { key: 'B', messages: [fresh3, endedAs('e3')] },
+      ]),
+    );
+    const turns = get(chat.value).turns;
+    expect(turns, 'the chain merged into one row').toHaveLength(1);
+    const drawn = JSON.stringify(turns[0]?.messages);
+    expect(drawn, 'mid1 stayed').toContain('a-mid1');
+    expect(drawn, 'next2 joined').toContain('a-next2');
+    expect(drawn, 'fresh3 joined').toContain('u-fresh3');
+    stop();
+  });
+
+  it('delta row matching held turn then same-key no-share piece', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([turn('t1', 'one')], null));
+    server.send(
+      delta([
+        { key: 'r1', messages: [promptRow('one'), said('mid1')] },
+        { key: 'r1', messages: [said('mid2')] },
+      ]),
+    );
+    const turns = get(chat.value).turns;
+    expect(turns, 'one row').toHaveLength(1);
+    const drawn = JSON.stringify(turns[0]?.messages);
+    expect(drawn, 'the match frame stayed').toContain('a-mid1');
+    expect(drawn, 'the same-key piece joined').toContain('a-mid2');
+    stop();
+  });
+
+  it('two delta rows on one held turn keep both frames', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([turn('t1', 'one')], null));
+    server.send(
+      delta([
+        { key: 'r1', messages: [promptRow('one'), said('mid1')] },
+        { key: 't1', messages: [said('mid2')] },
+      ]),
+    );
+    const turns = get(chat.value).turns;
+    expect(turns, 'one row').toHaveLength(1);
+    expect(turns[0]?.key).toBe('t1');
+    const drawn = JSON.stringify(turns[0]?.messages);
+    expect(drawn, 'the matched frame stayed').toContain('a-mid1');
+    expect(drawn, 'the second row frame joined').toContain('a-mid2');
+    stop();
+  });
+
+  it('counter-opening delta with non-folded last turn appends', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([{ key: 't1', messages: [promptRow('work'), said('one')] }], null));
+    server.send(delta([{ key: 'd1', messages: [clocked(5, 10)] }]));
+    const turns = get(chat.value).turns;
+    expect(turns, 'the counter opened its own row').toHaveLength(2);
+    expect(turns[1]?.key).toBe('d1');
+    expect(idsOf(turns[1]?.messages)).toEqual(['thinking-5']);
+    stop();
+  });
+
+  it('counter before folded run appends not merges', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([{ key: 't1', messages: [promptRow('work'), folded(10, 20, 100)] }], null));
+    server.send(delta([{ key: 'd1', messages: [clocked(5, 10)] }]));
+    const turns = get(chat.value).turns;
+    expect(turns, 'the earlier counter opened its own row').toHaveLength(2);
+    expect(turns[1]?.key).toBe('d1');
+    stop();
+  });
+
+  it('counter after folded run appends not merges', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([{ key: 't1', messages: [promptRow('work'), folded(10, 20, 100)] }], null));
+    server.send(delta([{ key: 'd1', messages: [clocked(25, 10)] }]));
+    const turns = get(chat.value).turns;
+    expect(turns, 'the later counter opened its own row').toHaveLength(2);
+    expect(turns[1]?.key).toBe('d1');
+    stop();
+  });
+
+  it('counter on folded run start merges', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([{ key: 't1', messages: [promptRow('work'), folded(10, 20, 100)] }], null));
+    server.send(delta([{ key: 'd1', messages: [clocked(10, 10)] }]));
+    const turns = get(chat.value).turns;
+    expect(turns, 'the on-run counter continued the folded turn').toHaveLength(1);
+    expect(turns[0]?.key).toBe('t1');
+    expect(JSON.stringify(turns[0]?.messages), 'the folded run stayed').toContain('thinking-20');
+    stop();
+  });
+
+  it('counter-opening delta on empty conversation appends', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([], null));
+    server.send(delta([{ key: 'd1', messages: [clocked(5, 10)] }]));
+    const turns = get(chat.value).turns;
+    expect(turns, 'the counter opened one row').toHaveLength(1);
+    expect(turns[0]?.key).toBe('d1');
+    expect(idsOf(turns[0]?.messages)).toEqual(['thinking-5']);
+    stop();
+  });
+
+  it('found match not overwritten by continues', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(
+      page(
+        [
+          { key: 't1', messages: [promptRow('one'), clocked(15, 10)] },
+          { key: 't2', messages: [promptRow('two'), folded(10, 20, 100)] },
+        ],
+        null,
+      ),
+    );
+    const before = get(chat.value).turns;
+    expect(before, 'precondition: two held turns').toHaveLength(2);
+    server.send(delta([{ key: 'x', messages: [clocked(15, 10), said('extra')] }]));
+    const turns = get(chat.value).turns;
+    expect(turns, 'still two turns').toHaveLength(2);
+    expect(turns[1], 'the folded tail turn is untouched').toBe(before[1]);
+    expect(
+      JSON.stringify(turns[0]?.messages),
+      'the matched turn received the extra frame',
+    ).toContain('a-extra');
+    stop();
+  });
+
+  it('live preference among hits-and-shares candidates', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([], null));
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('live') } });
+    server.send(delta([{ key: 'n', messages: [promptRow('other')] }]));
+    const before = get(chat.value).turns;
+    expect(
+      before.map((row) => row.key),
+      'precondition: live then newer held',
+    ).toEqual(['live:u-live', 'n']);
+    server.send(
+      delta([{ key: 'copy', messages: [promptRow('live'), promptRow('other'), said('extra')] }]),
+    );
+    const turns = get(chat.value).turns;
+    expect(turns, 'still two turns').toHaveLength(2);
+    expect(turns[0]?.key, 'the live candidate won').toBe('live:u-live');
+    expect(JSON.stringify(turns[0]?.messages), 'the copy merged into the live turn').toContain(
+      'a-extra',
+    );
+    expect(turns[1]?.key, 'the newer turn kept its key').toBe('n');
+    expect(idsOf(turns[1]?.messages), 'the newer turn kept its own frame').toEqual(['u-other']);
+    expect(JSON.stringify(turns[1]?.messages), 'the newer turn is untouched').not.toContain(
+      'a-extra',
+    );
+    stop();
+  });
+
+  it('folded live shares candidate vs newer hits candidate', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([], null));
+    server.send(delta([{ key: 'n', messages: [promptRow('n-frame')] }]));
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('l-open') } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: clocked(3, 10) } });
+    const before = get(chat.value).turns;
+    expect(
+      before.map((row) => row.key),
+      'precondition: older id turn then live newer',
+    ).toEqual(['n', 'live:u-l-open']);
+    server.send(delta([{ key: 'copy', messages: [promptRow('n-frame'), folded(0, 9, 100)] }]));
+    const turns = get(chat.value).turns;
+    expect(turns, 'still two turns').toHaveLength(2);
+    expect(turns[0]?.key, 'the older id-hit turn won').toBe('n');
+    expect(JSON.stringify(turns[0]?.messages), 'the copy merged into it').toContain('thinking-9');
+    expect(turns[1]?.key, 'the live shares-only turn stayed').toBe('live:u-l-open');
+    const live = JSON.stringify(turns[1]?.messages);
+    expect(live, 'with its raw counter').toContain('thinking-3');
+    expect(live, 'and none of the copy').not.toContain('thinking-9');
+    stop();
+  });
+
+  it('folded scans do not overwrite a found match', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([], null));
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('l2-open') } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: clocked(3, 10) } });
+    server.send(delta([{ key: 'n', messages: [promptRow('n-frame')] }]));
+    const before = get(chat.value).turns;
+    expect(
+      before.map((row) => row.key),
+      'precondition: live older then newer id turn',
+    ).toEqual(['live:u-l2-open', 'n']);
+    server.send(delta([{ key: 'copy', messages: [promptRow('n-frame'), folded(0, 9, 100)] }]));
+    const turns = get(chat.value).turns;
+    expect(turns, 'still two turns').toHaveLength(2);
+    expect(turns[0]?.key, 'the live shares-only turn stayed').toBe('live:u-l2-open');
+    const live = JSON.stringify(turns[0]?.messages);
+    expect(live, 'with its raw counter').toContain('thinking-3');
+    expect(live, 'and none of the copy').not.toContain('thinking-9');
+    expect(turns[1]?.key, 'the id-hit turn won').toBe('n');
+    expect(JSON.stringify(turns[1]?.messages), 'and received the copy').toContain('thinking-9');
+    stop();
+  });
+
+  it('folded match not overwritten by newer shares-only turn', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([], null));
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('l-open') } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: clocked(3, 10) } });
+    server.send(delta([{ key: 'n', messages: [clocked(4, 10)] }]));
+    const before = get(chat.value).turns;
+    expect(
+      before.map((row) => row.key),
+      'precondition: live older then newer counter turn',
+    ).toEqual(['live:u-l-open', 'n']);
+    server.send(delta([{ key: 'copy', messages: [folded(0, 9, 100)] }]));
+    const turns = get(chat.value).turns;
+    expect(turns, 'still two turns').toHaveLength(2);
+    expect(turns[0]?.key, 'the live folded match won').toBe('live:u-l-open');
+    const live = JSON.stringify(turns[0]?.messages);
+    expect(live, 'and received the folded run').toContain('thinking-9');
+    expect(live, 'without its covered raw counter').not.toContain('thinking-3');
+    expect(turns[1]?.key, 'the newer counter turn stayed').toBe('n');
+    const newer = JSON.stringify(turns[1]?.messages);
+    expect(newer, 'with its raw counter').toContain('thinking-4');
+    expect(newer, 'and none of the copy').not.toContain('thinking-9');
+    stop();
+  });
+
+  it('unmatched folded delta with live turn appends', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([], null));
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('live') } });
+    server.send(delta([{ key: 'f', messages: [folded(0, 9, 100)] }]));
+    const turns = get(chat.value).turns;
+    expect(turns, 'the unmatched folded row opened its own turn').toHaveLength(2);
+    expect(turns[0]?.key, 'the live turn stayed').toBe('live:u-live');
+    expect(idsOf(turns[0]?.messages), 'the live turn kept its own frame').toEqual(['u-live']);
+    expect(JSON.stringify(turns[0]?.messages), 'without the folded run').not.toContain(
+      'thinking-9',
+    );
+    expect(turns[1]?.key, 'the folded row was appended').toBe('f');
+    expect(idsOf(turns[1]?.messages)).toEqual(['thinking-9']);
+    stop();
+  });
+
+  it('non-live folded match merges through shares scan', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([{ key: 't1', messages: [promptRow('one'), clocked(3, 10)] }], null));
+    server.send(delta([{ key: 'f', messages: [folded(0, 9, 100)] }]));
+    const turns = get(chat.value).turns;
+    expect(turns, 'the folded copy merged into the held turn').toHaveLength(1);
+    expect(turns[0]?.key).toBe('t1');
+    expect(idsOf(turns[0]?.messages), 'the raw covered counter was replaced').toEqual([
+      'u-one',
+      'thinking-9',
+    ]);
+    stop();
+  });
+
+  it('split piece row is settled not live', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([{ key: 't1', messages: [promptRow('a')] }], null));
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('b') } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('b-answer') } });
+    server.send(
+      delta([
+        {
+          key: null,
+          messages: [typed('a'), said('a-new'), said('b-answer'), endedAs('r-b')],
+        },
+      ]),
+    );
+    const turns = get(chat.value).turns;
+    expect(
+      turns.map((row) => row.key),
+      'the split kept two rows',
+    ).toEqual(['t1', 'live:u-b']);
+    const piece = turns[0] as NonNullable<(typeof turns)[0]>;
+    expect(beingWritten(piece), 'the earlier piece row is settled').toBe(false);
+    expect(inFlight(piece), 'and not in flight').toBe(false);
+    expect(idsOf(piece.messages), 'the earlier row gained its frame').toEqual(['u-a', 'a-a-new']);
+    stop();
+  });
+
+  it('later same-key row merges into split piece row', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([{ key: 't1', messages: [promptRow('a')] }], null));
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('b') } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('b-answer') } });
+    server.send(
+      delta([
+        {
+          key: null,
+          messages: [typed('a'), said('a-new'), said('b-answer'), endedAs('r-b')],
+        },
+        { key: 't1', messages: [said('a-second')] },
+      ]),
+    );
+    const turns = get(chat.value).turns;
+    expect(
+      turns.map((row) => row.key),
+      'the split kept two rows',
+    ).toEqual(['t1', 'live:u-b']);
+    const drawn = JSON.stringify(turns[0]?.messages);
+    expect(drawn, 'the split frame stayed').toContain('a-a-new');
+    expect(drawn, 'and the later same-key frame joined').toContain('a-a-second');
+    stop();
+  });
+
+  it('later distinct-key row matching split piece row merges', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([{ key: 't1', messages: [promptRow('a')] }], null));
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('b') } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('b-answer') } });
+    server.send(
+      delta([
+        {
+          key: null,
+          messages: [typed('a'), said('a-new'), said('b-answer'), endedAs('r-b')],
+        },
+        { key: 'z', messages: [said('a-new'), said('extra-z')] },
+      ]),
+    );
+    const turns = get(chat.value).turns;
+    expect(
+      turns.map((row) => row.key),
+      'the split kept two rows',
+    ).toEqual(['t1', 'live:u-b']);
+    const drawn = JSON.stringify(turns[0]?.messages);
+    expect(drawn, 'the split frame stayed').toContain('a-a-new');
+    expect(drawn, 'and the distinct-key row joined').toContain('a-extra-z');
+    stop();
+  });
+
+  it('non-live held turn delta applies pairHookRuns', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([{ key: 't1', messages: [promptRow('one')] }], null));
+    server.send(
+      delta([
+        {
+          key: 'x',
+          messages: [promptRow('one'), hook('h1', 'hook_started'), hookCopy('h1'), ended()],
+        },
+      ]),
+    );
+    const turns = get(chat.value).turns;
+    expect(turns, 'one row').toHaveLength(1);
+    const drawn = JSON.stringify(turns[0]?.messages);
+    expect(drawn, 'the live hook stayed').toContain('hook_started');
+    expect(drawn, 'the transcript hook copy was paired away').not.toContain('"transcript":true');
+    stop();
+  });
+
+  it('live grown-zero row keeps raw prepared row', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([], null));
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('work') } });
+    server.send(
+      delta([
+        {
+          key: 'p',
+          messages: [promptRow('work'), hook('h1', 'hook_started'), hookCopy('h1'), ended()],
+        },
+      ]),
+    );
+    const turns = get(chat.value).turns;
+    expect(turns, 'the live turn settled in place').toHaveLength(1);
+    const drawn = JSON.stringify(turns[0]?.messages);
+    expect(drawn, 'the live hook stayed').toContain('hook_started');
+    expect(drawn, 'and the transcript hook copy stayed').toContain('"transcript":true');
+    stop();
+  });
+
+  it('single-match also records exactly the piece key', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([], null));
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('work') } });
+    server.send(delta([{ key: 'S', messages: [promptRow('work'), said('extra'), ended()] }]));
+    const turns = get(chat.value).turns;
+    expect(turns, 'one row').toHaveLength(1);
+    expect(turns[0]?.key).toBe('live:u-work');
+    expect(turns[0]?.also, 'only the piece key is recorded').toEqual(['S']);
+    stop();
+  });
+
+  it('mergeInto alias adds and keeps identity', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([], null));
+    const pG = promptRow('go');
+    const sO = said('one');
+    const eR = endedAs('r-a');
+    server.send(
+      delta([
+        { key: 'K', messages: [pG, sO, eR] },
+        { key: 'B', messages: [pG, sO, eR] },
+      ]),
+    );
+    const first = get(chat.value).turns;
+    expect(first, 'same frames merged into one row').toHaveLength(1);
+    expect(first[0]?.key).toBe('K');
+    expect(first[0]?.also, 'the later alias is recorded without a sentinel').toEqual(['B']);
+    server.send(
+      delta([
+        { key: 'K', messages: [pG, sO, eR] },
+        { key: 'K', messages: [pG, sO, eR] },
+      ]),
+    );
+    const afterAlias = get(chat.value).turns[0];
+    expect(afterAlias?.also, 'the key joins the alias list').toEqual(['B', 'K']);
+    server.send(
+      delta([
+        { key: 'K', messages: [pG, sO, eR] },
+        { key: 'K', messages: [pG, sO, eR] },
+      ]),
+    );
+    expect(get(chat.value).turns[0], 'the unchanged merge keeps its object').toBe(afterAlias);
+    stop();
+  });
+
+  it('borrowed piece ownFrames folded counter not duplicated', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([], null));
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('l-open') } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: clocked(5, 10) } });
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('l-frame') } });
+    server.send(page([{ key: 't1', messages: [promptRow('a')] }], null));
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'precondition: the live turn opened',
+    ).toEqual(['t1', 'live:a-l-open']);
+    server.send(
+      delta([
+        {
+          key: null,
+          messages: [promptRow('a'), folded(0, 9, 100), said('l-frame'), endedAs('r-l')],
+        },
+      ]),
+    );
+    const turns = get(chat.value).turns;
+    expect(
+      turns.map((row) => row.key),
+      'the split kept both rows',
+    ).toEqual(['t1', 'live:a-l-open']);
+    expect(JSON.stringify(turns[0]?.messages), 'the earlier piece gained the folded run').toContain(
+      'thinking-9',
+    );
+    const later = JSON.stringify(turns[1]?.messages);
+    expect(later, 'the live row keeps its opening').toContain('a-l-open');
+    expect(later, 'and its closing frame').toContain('a-l-frame');
+    expect(later, 'and the result').toContain('r-l');
+    expect(later, 'the raw covered counter is not duplicated').not.toContain('thinking-5');
+    stop();
+  });
+
+  it('live field spread keeps before and running', () => {
+    const run = (messages: unknown[]) => {
+      const server = fakeConnection();
+      const chat = new Chat(server.connection, ORCHESTRATOR);
+      const stop = chat.start();
+      server.send(page([], null));
+      server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('live') } });
+      server.send(recordOf('occupant', [], null, true));
+      expect(
+        get(chat.value).turns.at(-1)?.running,
+        'precondition: the record marks the turn running',
+      ).toBe(true);
+      server.send(
+        page(
+          [
+            {
+              key: 't-live',
+              messages: [promptRow('live'), bigSaid('a-big', bigText('answer', 5))],
+            },
+          ],
+          'c-handle',
+        ),
+      );
+      const stamped = get(chat.value).turns.at(-1);
+      expect(stamped?.before, 'precondition: the page stamped the handle').toBe('c-handle');
+      expect(stamped?.running, 'precondition: the running mark survived the page').toBe(true);
+      server.send(delta([{ key: null, messages }]));
+      const settled = get(chat.value).turns.at(-1);
+      stop();
+      return settled;
+    };
+    const grown = run([promptRow('live'), ended()]);
+    expect(grown?.before, 'the grown settle kept the page handle').toBe('c-handle');
+    expect(grown?.running, 'and the running mark').toBe(true);
+    const unchanged = run([promptRow('live'), bigSaid('a-big', bigText('answer', 5))]);
+    expect(unchanged?.before, 'the grown-zero settle kept the page handle').toBe('c-handle');
+    expect(unchanged?.running, 'and the running mark').toBe(true);
+  });
+
+  it('unturned counter covered by page folded run is not ridden raw', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([], null));
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: clocked(5, 10) } });
+    server.send(delta([{ key: 't1', messages: [promptRow('work'), folded(0, 9, 100)] }]));
+    const turns = get(chat.value).turns;
+    expect(turns, 'one row').toHaveLength(1);
+    expect(idsOf(turns[0]?.messages), 'the covered counter was not ridden raw').toEqual([
+      'u-work',
+      'thinking-9',
+    ]);
+    stop();
+  });
+
+  it('unturned hook with no drawn row does not throw and stays unturned', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([], null));
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: hook('h1', 'hook_started') } });
+    server.update({
+      prompt_queued: { key: ORCHESTRATOR, uuid: 'u-q', source: 'you', text: 'queued' },
+    });
+    server.send(delta([{ key: 'x', messages: [forgedUnder('queued', 'u-q')] }]));
+    expect(get(chat.value).turns, 'no drawn row left the turns empty').toEqual([]);
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('after') } });
+    const turns = get(chat.value).turns;
+    expect(turns, 'the new prompt opened one turn').toHaveLength(1);
+    const drawn = JSON.stringify(turns[0]?.messages);
+    expect(drawn, 'carrying the kept hook frame').toContain('h1');
+    expect(drawn, 'and the prompt').toContain('u-after');
+    stop();
+  });
+
+  it('unturned bytes stay finite with held-back delta', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([], null));
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: clocked(5, 10) } });
+    server.update({
+      prompt_queued: { key: ORCHESTRATOR, uuid: 'u-q', source: 'you', text: 'queued' },
+    });
+    const before = get(chat.value);
+    expect(Number.isFinite(before.bytes), 'precondition: bytes are finite').toBe(true);
+    server.send(delta([{ key: 'x', messages: [forgedUnder('queued', 'u-q')] }]));
+    const after = get(chat.value);
+    expect(Number.isFinite(after.bytes), 'bytes stayed finite').toBe(true);
+    expect(after.bytes, 'and unchanged by the held-back delta').toBe(before.bytes);
+    stop();
+  });
+
+  it('unturned cleared when page carries every frame', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([], null));
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: clocked(5, 10) } });
+    server.update({
+      prompt_queued: { key: ORCHESTRATOR, uuid: 'thinking-9', source: 'you', text: 'queued' },
+    });
+    server.send(delta([{ key: 'x', messages: [folded(0, 9, 100)] }]));
+    expect(get(chat.value).turns, 'the held-back row drew nothing').toEqual([]);
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('after') } });
+    const turns = get(chat.value).turns;
+    expect(turns, 'the new prompt opened one turn').toHaveLength(1);
+    expect(idsOf(turns[0]?.messages), 'the covered unturned frame was cleared').toEqual([
+      'u-after',
+    ]);
+    stop();
+  });
+
+  it('ridden frame healed once when page carries its copy', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([], null));
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: clocked(5, 10) } });
+    server.send(delta([{ key: 't1', messages: [promptRow('work'), ended()] }]));
+    expect(
+      JSON.stringify(get(chat.value).turns),
+      'precondition: the counter rode the delta',
+    ).toContain('thinking-5');
+    const row = {
+      key: 't1',
+      messages: [promptRow('work'), ended(), clocked(5, 40)],
+    };
+    server.send(page([row], null));
+    const turns = get(chat.value).turns;
+    const drawn = JSON.stringify(turns);
+    expect(drawn.split('thinking-5').length - 1, 'thinking-5 appears exactly once').toBe(1);
+    expect(drawn, 'the page copy replaced the ridden frame').toContain('"estimated_tokens":40');
+    expect(drawn, 'the stale ridden copy is gone').not.toContain('"estimated_tokens":10');
+    stop();
+  });
+
+  it('hidden settle delta trims the window', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([], null));
+    chat.leaving();
+    server.send(delta([{ key: 'a', messages: [promptRow('a')] }]));
+    server.send(delta([{ key: 'b', messages: [bigSaid('a-b', bigText('b', 5))] }]));
+    server.send(delta([{ key: 'c', messages: [bigSaid('a-c', bigText('c', 5))] }]));
+    const held = get(chat.value);
+    expect(held.bytes, 'the hidden window is inside the byte budget').toBeLessThanOrEqual(
+      HISTORY_WINDOW_BYTES,
+    );
+    expect(
+      held.turns.map((row) => row.key),
+      'only the newest row fits the budget',
+    ).toEqual(['c']);
+    stop();
+  });
+
+  it('atNamed delta-replaced row keeps landing BLOCK on trim', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([{ key: 's1', messages: [promptRow('s')] }], 'c0'));
+    server.send(
+      page(
+        [
+          { key: 't1', messages: [promptRow('a')] },
+          { key: 't2', messages: [promptRow('b')] },
+        ],
+        'c1',
+      ),
+    );
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the older rows sit above the newest page floor',
+    ).toEqual(['t1', 't2', 's1']);
+    server.send(
+      delta([
+        { key: 't1', messages: [promptRow('a'), bigSaid('a-big1', bigText('big1', 5))] },
+        { key: 'x', messages: [promptRow('b'), bigSaid('a-big2', bigText('big2', 4))] },
+      ]),
+    );
+    expect(get(chat.value).bytes, 'the delta landed over the window').toBeGreaterThan(
+      HISTORY_WINDOW_BYTES,
+    );
+    chat.trim();
+    const trimmed = get(chat.value);
+    expect(
+      trimmed.turns.map((row) => row.key),
+      'the landing run was dropped whole',
+    ).toEqual(['s1']);
+    expect(trimmed.bytes, 'the kept window is inside the budget').toBeLessThanOrEqual(
+      HISTORY_WINDOW_BYTES,
+    );
+    stop();
+  });
+
+  it('single-match delta row keeps landing BLOCK on trim', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([{ key: 's1', messages: [promptRow('s')] }], 'c0'));
+    server.send(
+      page(
+        [
+          { key: 't1', messages: [promptRow('a')] },
+          { key: 't2', messages: [promptRow('b')] },
+        ],
+        'c1',
+      ),
+    );
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the older rows sit above the newest page floor',
+    ).toEqual(['t1', 't2', 's1']);
+    server.send(
+      delta([
+        { key: 'x', messages: [promptRow('a'), bigSaid('a-big1', bigText('big1', 5))] },
+        { key: 't2', messages: [promptRow('b'), bigSaid('a-big2', bigText('big2', 4))] },
+      ]),
+    );
+    expect(get(chat.value).bytes, 'the delta landed over the window').toBeGreaterThan(
+      HISTORY_WINDOW_BYTES,
+    );
+    chat.trim();
+    const trimmed = get(chat.value);
+    expect(
+      trimmed.turns.map((row) => row.key),
+      'the landing run was dropped whole',
+    ).toEqual(['s1']);
+    expect(trimmed.bytes, 'the kept window is inside the budget').toBeLessThanOrEqual(
+      HISTORY_WINDOW_BYTES,
+    );
+    stop();
+  });
+
+  it('split-piece delta row keeps landing BLOCK on trim', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([{ key: 's1', messages: [promptRow('s')] }], 'c0'));
+    server.send(
+      page(
+        [
+          { key: 't1', messages: [promptRow('a')] },
+          { key: 't2', messages: [promptRow('b'), said('b-answer')] },
+        ],
+        'c1',
+      ),
+    );
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the older rows sit above the newest page floor',
+    ).toEqual(['t1', 't2', 's1']);
+    server.send(
+      delta([
+        {
+          key: null,
+          messages: [
+            typed('a'),
+            bigSaid('a-big-piece', bigText('piece', 5)),
+            said('b-answer'),
+            bigSaid('a-big-match', bigText('match', 4)),
+          ],
+        },
+      ]),
+    );
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the carried split replaced both older rows',
+    ).toEqual(['t1', 't2', 's1']);
+    expect(get(chat.value).bytes, 'the delta landed over the window').toBeGreaterThan(
+      HISTORY_WINDOW_BYTES,
+    );
+    chat.trim();
+    const trimmed = get(chat.value);
+    expect(
+      trimmed.turns.map((row) => row.key),
+      'the landing run was dropped whole',
+    ).toEqual(['s1']);
+    expect(trimmed.bytes, 'the kept window is inside the budget').toBeLessThanOrEqual(
+      HISTORY_WINDOW_BYTES,
+    );
+    stop();
+  });
+
+  it('replaced shown deferredAsk cleared by empty landing', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'new' } });
+    expect(server.more(), 'the swap asked the newest page once').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+    server.send(page([], null));
+    chat.leaving();
+    chat.showing();
+    expect(server.more(), 'the empty swap landing cleared the owed ask').toHaveLength(1);
+    stop();
+  });
+
+  it('beforeOutside route for later merged row', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([], null));
+    for (const msg of [promptRow('open'), folded(0, 9, 100), said('l-frame')]) {
+      server.update({ chat_appended: { key: ORCHESTRATOR, msg } });
+    }
+    const held = get(chat.value).turns;
+    expect(
+      held.map((row) => row.key),
+      'precondition: the live turn carries the open, the folded run and the frame',
+    ).toEqual(['live:u-open']);
+    expect(
+      idsOf(held[0]?.messages),
+      'precondition: the folded run sits between the page frames',
+    ).toEqual(['u-open', 'thinking-9', 'a-l-frame']);
+    server.send(
+      delta([
+        { key: 'r1', messages: [promptRow('open')] },
+        { key: 'r2', messages: [said('l-frame')] },
+      ]),
+    );
+    const turns = get(chat.value).turns;
+    expect(
+      turns.map((row) => row.key),
+      'the two delta rows merged into the live turn',
+    ).toEqual(['live:u-open']);
+    expect(
+      idsOf(turns[0]?.messages),
+      'the re-carried frame stays after the drawn-only folded run',
+    ).toEqual(['u-open', 'thinking-9', 'a-l-frame']);
+    expect(turns[0]?.also, 'both route keys joined as aliases').toEqual(['r1', 'r2']);
+    stop();
+  });
+
+  it('hidden refused subscribe clears a pending reread cue', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(rereadFrame());
+    expect(server.more(), 'the cue waits for the load').toEqual([]);
+    chat.leaving();
+    server.refuse('subscribe', 'x', ORCHESTRATOR);
+    expect(server.more(), 'the hidden refusal asked nothing').toEqual([]);
+    chat.showing();
+    expect(server.more(), 'the return asks the newest page once').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+    server.send(page([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    expect(server.more(), 'the landing fired no duplicate read').toHaveLength(1);
+    stop();
+  });
+
+  it('seatless refusal recovery ask fires no duplicate read', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    expect(server.more(), 'precondition: the loaded page asked nothing').toEqual([]);
+    server.reach('closed');
+    server.refuse('subscribe', 'x');
+    expect(server.more(), 'the seatless recovery asks the newest page once').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+    server.send(page([turn('t1', 'one'), turn('t2', 'two')], 'c1'));
+    expect(server.more(), 'the landing fired no duplicate read').toHaveLength(1);
+    stop();
+  });
+
+  it('foundToken fallback keeps later row matching changed working row', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([turn('t1', 'one')], null));
+    server.send(
+      delta([
+        { key: 't1', messages: [promptRow('one'), said('mid'), ended()] },
+        { key: 'other', messages: [said('mid'), said('next'), endedAs('r-2')] },
+      ]),
+    );
+    const turns = get(chat.value).turns;
+    expect(turns, 'both rows merged into one').toHaveLength(1);
+    expect(turns[0]?.key).toBe('t1');
+    const drawn = JSON.stringify(turns[0]?.messages);
+    expect(drawn, 'the shared frame stayed').toContain('a-mid');
+    expect(drawn, 'the later row frame joined').toContain('a-next');
+    stop();
+  });
+
+  it('folded-coverage delta matches by run', () => {
+    const run = (messages: unknown[]) => {
+      const server = fakeConnection();
+      const chat = new Chat(server.connection, ORCHESTRATOR);
+      const stop = chat.start();
+      server.send(page([], null));
+      server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('l-open') } });
+      server.update({ chat_appended: { key: ORCHESTRATOR, msg: clocked(3, 10) } });
+      server.send(delta([{ key: 'm', messages }]));
+      const turns = get(chat.value).turns;
+      stop();
+      return turns;
+    };
+    const mixed = run([folded(0, 9, 100), said('after')]);
+    expect(mixed, 'the mixed folded row merged into the live turn').toHaveLength(1);
+    const mixedDrawn = JSON.stringify(mixed[0]?.messages);
+    expect(mixedDrawn, 'carrying the folded run').toContain('thinking-9');
+    expect(mixedDrawn, 'and the plain frame').toContain('a-after');
+    expect(mixedDrawn, 'without the covered raw counter').not.toContain('thinking-3');
+    const foldedOnly = run([folded(0, 9, 100)]);
+    expect(foldedOnly, 'the folded-only row merged into the live turn').toHaveLength(1);
+    const foldedDrawn = JSON.stringify(foldedOnly[0]?.messages);
+    expect(foldedDrawn, 'carrying the folded run').toContain('thinking-9');
+    expect(foldedDrawn, 'without the covered raw counter').not.toContain('thinking-3');
+  });
+
+  it('delta row sharing only words with id-less row does not match', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([{ key: 't1', messages: [forged('echo')] }], null));
+    server.send(delta([{ key: 'x', messages: [folded(0, 9, 100), forged('echo')] }]));
+    const turns = get(chat.value).turns;
+    expect(turns, 'the words-only row opened its own turn').toHaveLength(2);
+    expect(turns.map((row) => row.key)).toEqual(['t1', 'x']);
+    stop();
+  });
+
+  it('id-overlap beats shares-only match across turns', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([{ key: 't1', messages: [promptRow('one')] }], null));
+    server.send(delta([{ key: 't2', messages: [promptRow('two'), clocked(3, 10)] }]));
+    server.send(
+      delta([{ key: 'x', messages: [promptRow('one'), folded(0, 9, 100), said('extra')] }]),
+    );
+    const turns = get(chat.value).turns;
+    expect(turns, 'still two turns').toHaveLength(2);
+    expect(turns[0]?.key).toBe('t1');
+    const first = JSON.stringify(turns[0]?.messages);
+    expect(first, 'the id-hit turn received the copy').toContain('a-extra');
+    expect(first, 'and the folded run').toContain('thinking-9');
+    expect(turns[1]?.key).toBe('t2');
+    const second = JSON.stringify(turns[1]?.messages);
+    expect(second, 'the newer shares-only turn stayed').toContain('thinking-3');
+    expect(second, 'without the copy').not.toContain('a-extra');
+    stop();
+  });
+
+  it('delta-created alias registered for next delta', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([], null));
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('work') } });
+    server.send(delta([{ key: 'K', messages: [promptRow('work'), said('first'), ended()] }]));
+    const settled = get(chat.value).turns[0];
+    expect(settled?.also, 'precondition: the delta key joined as alias').toEqual(['K']);
+    server.send(delta([{ key: 'K', messages: [promptRow('other'), said('other-ans')] }]));
+    const turns = get(chat.value).turns;
+    expect(turns, 'the alias-keyed delta merged into the settled turn').toHaveLength(1);
+    expect(turns[0]?.key).toBe('live:u-work');
+    expect(JSON.stringify(turns[0]?.messages), 'the new frames joined').toContain('a-other-ans');
     stop();
   });
 });
