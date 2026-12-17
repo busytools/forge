@@ -278,11 +278,6 @@ fn oldest_ask(asks: &HashMap<u64, WireAsk>, key: &str) -> Option<u64> {
     asks.iter().filter(|(_, ask)| ask.key == key).min_by_key(|(id, _)| **id).map(|(id, _)| *id)
 }
 
-/// Record one ask the bridge itself just issued, at the moment it was issued:
-/// its run generation and the seat's fold count then are what its answer is
-/// judged against, and recording it before the socket task writes the frame
-/// lets back-to-back reads (a REPLACES burst, a page ask racing a catch-up)
-/// see the ask in flight.
 /// Remember an ask id whose answer or refusal landed, keeping the retired
 /// window bounded to [`RETIRED_ASKS`].
 fn retire_ask(retired: &mut VecDeque<u64>, ask: u64) {
@@ -292,6 +287,11 @@ fn retire_ask(retired: &mut VecDeque<u64>, ask: u64) {
     retired.push_back(ask);
 }
 
+/// Record one ask the bridge itself just issued, at the moment it was issued:
+/// its run generation and the seat's fold count then are what its answer is
+/// judged against, and recording it before the socket task writes the frame
+/// lets back-to-back reads (a REPLACES burst, a page ask racing a catch-up)
+/// see the ask in flight.
 fn record_ask(state: &mut State, ask: u64, key: &str, origin: AskOrigin) {
     let run = state.runs.get(key).copied().unwrap_or(0);
     let folds = state.records.moved(key);
