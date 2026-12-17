@@ -2629,27 +2629,25 @@ impl Bridge {
                     socket.browser_detach();
                 }
             }
-            Err(why) => {
-                let current = {
-                    let mut state = self.lock();
-                    let current =
-                        state.attach_generation == generation && state.socket_id == socket_id;
-                    if current {
-                        state.attach = None;
-                        state.attach_generation = state.attach_generation.wrapping_add(1);
-                    }
-                    current
-                };
-                if current {
-                    self.message(
-                        socket_id,
-                        json!({ "kind": "browser_surface_failed", "reason": why }),
-                        0,
-                        0.0,
-                    );
-                }
-            }
+            Err(why) => self.reattach_failed(socket_id, generation, &why),
         }
+    }
+
+    /// A refused re-attach fails the surface, **pinned to the socket and
+    /// attach generation the re-attach started under**: the check, the drop,
+    /// the overlay lower, the shell event and the frame all happen under one
+    /// guard, so a newer attach landing in the meantime is neither lowered
+    /// nor told its predecessor's refusal.
+    fn reattach_failed(&self, socket_id: u64, generation: u64, why: &str) {
+        let mut state = self.lock();
+        if state.attach_generation != generation || state.socket_id != socket_id {
+            return;
+        }
+        state.attach = None;
+        state.attach_generation = state.attach_generation.wrapping_add(1);
+        let emit = json!({ "id": null, "tab": null, "reason": why });
+        let message = json!({ "kind": "browser_surface_failed", "reason": why });
+        self.surface_failed_locked(&mut state, None, None, emit, message);
     }
 
     fn message(self: &Arc<Self>, socket_id: u64, message: Value, bytes: usize, parse_ms: f64) {
@@ -11328,6 +11326,61 @@ mod tests {
         };
         assert_eq!(frame["reason"], json!("the browser could not be attached"));
         assert!(bridge.lock().attach.is_none(), "the refused live attach was kept");
+    }
+
+    /// **A refusal for a superseded attach generation neither lowers nor
+    /// fails the surface now up.** The failure is pinned to the socket and
+    /// generation the re-attach started under, and the lower, the shell
+    /// event and the frame share the one guard that checked them.
+    #[test]
+    fn a_superseded_reattach_failure_leaves_the_live_attach_alone() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        {
+            let mut state = bridge.lock();
+            state.socket_id = 42;
+            state.attach = Some(Attach { seat: seat(), tab: Some(7), page: None });
+            state.attach_generation = 4;
+        }
+        bridge.reattach_failed(42, 3, "the browser could not be attached");
+        bridge.reattach_failed(41, 4, "the browser could not be attached");
+        {
+            let state = bridge.lock();
+            assert_eq!(
+                state.attach.as_ref().and_then(|attach| attach.tab),
+                Some(7),
+                "a superseded re-attach's refusal cleared the live attach",
+            );
+            assert_eq!(state.attach_generation, 4, "a superseded refusal moved the generation");
+        }
+        assert!(rx.try_recv().is_err(), "a superseded refusal queued a shell event or a frame");
+
+        let before = bridge.locks.load(Ordering::Relaxed);
+        bridge.reattach_failed(42, 4, "the browser could not be attached");
+        assert_eq!(bridge.locks.load(Ordering::Relaxed) - before, 1, "the refusal takes one guard");
+        {
+            let state = bridge.lock();
+            assert!(state.attach.is_none(), "the live refusal kept the dead attach");
+            assert_eq!(state.attach_generation, 5, "the live refusal moved the generation");
+        }
+        let shell = rx.try_recv().expect("the failure's shell event crossed the sink");
+        match &shell.event {
+            ClientEvent::Shell { event, payload } => {
+                assert_eq!(*event, "browser_surface_failed", "the failure reaches the shell");
+                assert_eq!(payload["id"], Value::Null, "a refused re-attach names no tab");
+                assert_eq!(payload["tab"], Value::Null, "a refused re-attach names no tab");
+                assert_eq!(
+                    payload["reason"],
+                    json!("the browser could not be attached"),
+                    "the shell event carries the refusal's reason",
+                );
+            }
+            other => panic!("expected a shell event, got {other:?}"),
+        }
+        let frames = inbound_frames(&mut rx);
+        assert_eq!(frames.len(), 1, "the live refusal reaches the page once: {frames:?}");
+        assert_eq!(frames[0]["kind"], json!("browser_surface_failed"));
+        assert_eq!(frames[0]["reason"], json!("the browser could not be attached"));
     }
 
     /// **A refused Open is the surface's failure, not the last tab's
