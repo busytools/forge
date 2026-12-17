@@ -344,6 +344,24 @@ describe('the queue pile', () => {
     );
   });
 
+  it('grounds the pile header and ending line on an opaque surface', () => {
+    // The pile overlays the conversation's prose and turn summaries; a
+    // transparent header or ending line lets the rows behind it show through
+    // the text.
+    const css = `${SHEET}\n${QUEUE_STYLE}`;
+    const ruleOf = (selector: string): string =>
+      new RegExp(`\\${selector}\\s*\\{[^}]*\\}`).exec(css)?.[0] ?? '';
+    for (const selector of ['.qcount', '.ended']) {
+      const rule = ruleOf(selector);
+      expect(rule, `${selector} is in one of the sheets`).not.toBe('');
+      const background = /background(?:-color)?:\s*([^;]+)/.exec(rule)?.[1]?.trim() ?? '';
+      expect(background, `${selector} declares a background`).not.toBe('');
+      expect(background, `${selector} is not transparent`).not.toMatch(/transparent|none|rgba?\(/);
+      // Grounded on --s2: --dim on --s3 is below AA contrast.
+      expect(background, `${selector} grounds on --s2`).toBe('var(--s2)');
+    }
+  });
+
   it('walks from the newest to the oldest and back into the box', () => {
     const { connection } = recording();
     draw(rows('one', 'two'), connection);

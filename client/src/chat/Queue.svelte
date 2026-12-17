@@ -485,8 +485,18 @@
     margin-top: 0;
     margin-bottom: 0;
   }
+  /* The header and the ending line ride the pile's overlay over the
+     conversation, so each carries its own opaque ground from the theme
+     (--dim on --s2 clears AA; --s3 does not) - a transparent line lets the
+     chat prose behind it show through its words. A content-hugging pill
+     rather than a full-width bar, so a short line does not paint a band
+     across the column; the radius and horizontal padding match the cards. */
   .ended {
-    padding: 2px 0 0 11px;
+    width: fit-content;
+    max-width: 100%;
+    padding: 3px 13px;
+    border-radius: var(--r);
+    background: var(--s2);
     font-family: var(--mono);
     font-size: var(--fs-label);
     color: var(--dim);
@@ -522,11 +532,18 @@
     }
   }
   /* The header's pieces sit together: a right-pinned hint is a step in the
-     mock's tile and a canyon in the real column (#1705). */
+     mock's tile and a canyon in the real column (#1705). It carries the same
+     opaque pill ground as the ending line, so the rows behind the overlay
+     never show through it. */
   .qcount {
     display: flex;
     align-items: baseline;
     gap: 9px;
+    width: fit-content;
+    max-width: 100%;
+    padding: 3px 13px;
+    border-radius: var(--r);
+    background: var(--s2);
     font-family: var(--mono);
     font-size: var(--fs-label);
     color: var(--dim);
