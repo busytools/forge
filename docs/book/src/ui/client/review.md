@@ -94,9 +94,13 @@ seat's branch, the default branch, the branch's ahead chain and the measured
 base the git row carries, and only a record that carries `diff` (a
 review-read answer) sets it. The first review answer for the seat runs the
 heal check - a read that answered `unverified` while the measured base
-differs from the one it drew asks its own read again - and later stamp moves
-ask again, so a branch move, a default-branch change, a new commit in the
-chain or a base measurement that landed all refresh the diff. **While the
+differs from the one it drew asks its own read again - and a first answer
+that is outrun-absorbed asks once for a fresh review read: a record the
+stream has outrun is one whose frames moved past the answer's encode point,
+so its diff is older than the stamp beside it, and the fresh answer shares
+that stamp and asks nothing more. Later stamp moves ask again, so a branch
+move, a default-branch change, a new commit in the chain or a base
+measurement that landed all refresh the diff. **While the
 page is hidden nothing is asked**: a stamp move marks an ask owed instead of
 scheduling one, and a timer armed before the page went hidden that fires
 while it is hidden holds its ask the same way. Returning visible asks once
