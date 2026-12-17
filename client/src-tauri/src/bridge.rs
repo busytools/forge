@@ -926,23 +926,29 @@ impl Bridge {
     /// The takeover lowered: stop viewing the profile, so the server's idle
     /// clock can release it.
     ///
-    /// **A lower with nothing attached sends nothing.** The page lowers on
-    /// several paths (its own close, its unmount, the hardware Back) and
-    /// more than one can fire for one takeover; each one used to tell the
-    /// server to detach an attachment that was already gone.
+    /// **A lower with nothing attached and no attach in flight sends
+    /// nothing.** The page lowers on several paths (its own close, its
+    /// unmount, the hardware Back) and more than one can fire for one
+    /// takeover; each one used to tell the server to detach an attachment
+    /// that was already gone.
+    ///
+    /// **The detach goes out under the guard that takes the attach and claims
+    /// the fresh generation.** The socket post is a non-blocking channel
+    /// send, so the guard costs nothing there, and holding it across the post
+    /// pins the lower between the attach it took and the wire: a newer
+    /// `browser_view` cannot start between them and have its server viewer
+    /// detached by this lower.
     pub fn browser_detach(&self) {
-        let send = {
-            let mut state = self.lock();
-            let held = take_attach(&mut state);
-            let pending = state.attach_in_flight.take();
-            state.attach_generation = state.attach_generation.wrapping_add(1);
-            // **An attach in flight has its request out ahead of this lower**,
-            // so the server can hold a viewer for it even with nothing landed
-            // here yet: the detach goes out behind that request and clears it.
-            let send = held.is_some() || pending == Some(AttachOp::Attach);
-            if send { state.socket.clone() } else { None }
-        };
-        if let Some(socket) = send {
+        let mut state = self.lock();
+        let held = take_attach(&mut state);
+        let pending = state.attach_in_flight.take();
+        state.attach_generation = state.attach_generation.wrapping_add(1);
+        // **An attach in flight has its request out ahead of this lower**, so
+        // the server can hold a viewer for it even with nothing landed here
+        // yet: the detach goes out behind that request and clears it.
+        if (held.is_some() || pending == Some(AttachOp::Attach))
+            && let Some(socket) = state.socket.clone()
+        {
             socket.browser_detach();
         }
     }
@@ -12310,6 +12316,77 @@ mod tests {
         bridge.lock().attach = Some(Attach { seat: seat(), tab: None, page: None });
         assert!(take_attach(&mut bridge.lock()).is_some(), "the first lower finds it");
         assert!(take_attach(&mut bridge.lock()).is_none(), "the second finds nothing");
+    }
+
+    /// **The lower takes one guard and sends the detach under it.** The
+    /// socket post is non-blocking, so holding the state guard across it pins
+    /// the lower between the attach it took and the wire: a newer attach
+    /// cannot slip in between and be detached by this lower.
+    #[tokio::test]
+    async fn a_lower_takes_one_guard_and_sends_its_detach_under_it() {
+        let (bridge, _rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        let opening = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(4)).await }
+        });
+        answer_attach(&mut server).await;
+        opening.await.expect("the task joins").expect("the attach landed");
+
+        let before = bridge.locks.load(Ordering::Relaxed);
+        bridge.browser_detach();
+        assert_eq!(
+            bridge.locks.load(Ordering::Relaxed) - before,
+            1,
+            "the lower takes one guard and posts the detach under it",
+        );
+        server.heard_until(|v| v["kind"] == "browser_detach").await;
+        assert!(bridge.lock().attach.is_none(), "the lower kept the attach");
+    }
+
+    /// **A lower during an in-flight attach is ordered behind it on the wire
+    /// and its landing does not bring the attach back.** The attach request
+    /// went out under its own guard, the detach posts behind it, and the
+    /// attach's late answer holds a superseded token.
+    #[tokio::test]
+    async fn a_lower_during_an_attach_detaches_it_and_discards_its_answer() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        drain(&mut rx);
+        let opening = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(5)).await }
+        });
+        let asked = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let id = asked["reply_to"].as_u64().expect("the asker minted a reply id");
+
+        let before = bridge.locks.load(Ordering::Relaxed);
+        bridge.browser_detach();
+        assert_eq!(
+            bridge.locks.load(Ordering::Relaxed) - before,
+            1,
+            "the lower takes one guard and posts the detach under it",
+        );
+        let sent = server.heard_until(|v| v["kind"] == "browser_detach").await;
+        assert_eq!(sent["kind"], json!("browser_detach"), "the in-flight attach is detached");
+
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": id,
+                "body": { "ok": true, "profile": "Busytools/work", "tab": 5 },
+            }))
+            .expect("broadcast");
+        let landed =
+            opening.await.expect("the task joins").expect("the late answer is still the caller's");
+        assert_eq!(landed["tab"], json!(5), "the caller receives its own answer");
+        assert!(bridge.lock().attach.is_none(), "a lowered attach came back");
+        assert!(inbound_frames(&mut rx).is_empty(), "a lowered attach reached the page");
     }
 
     /// **A download or a file ask belongs to the tab on screen.** The shell
