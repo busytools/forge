@@ -310,7 +310,7 @@ impl Workspace {
             return false;
         };
         session.lock();
-        self.rebase_vault_asks(true);
+        self.rebase_vault_asks();
         tracing::info!(event_name = "vault_locked", "the vault was locked by the rotation watcher");
         true
     }
@@ -721,18 +721,33 @@ mod tests {
         let caller = SessionSlot::orchestrator("Default", "forge");
         let draft = VaultDraft::new(VaultTool::Get, "read the password for 'bank'");
         workspace.vault_asks.register(&caller, draft, false);
+        let batch = forge_primitives::vault::VaultBatchDraft::new(vec![
+            forge_primitives::vault::VaultBatchItem::from_draft(&VaultDraft::new(
+                VaultTool::Trash,
+                "move 'bank' to the trash",
+            )),
+        ]);
+        workspace.vault_asks.register_batch(&caller, batch, false);
         assert!(!session.is_locked());
 
         assert!(workspace.lock_vault());
 
         assert!(session.is_locked(), "the lock drops the keys");
         let asks = forge_primitives::AskSource::asks(workspace.vault_asks.as_ref(), &caller);
+        assert_eq!(asks.len(), 2, "both parked cards remain held");
         assert!(
             asks.iter().any(|ask| matches!(
                 &ask.payload,
                 crate::protocol::PendingAsk::Vault(draft) if draft.needs_unlock
             )),
             "the parked card asks for the password again",
+        );
+        assert!(
+            asks.iter().any(|ask| matches!(
+                &ask.payload,
+                crate::protocol::PendingAsk::VaultBatch(draft) if draft.needs_unlock
+            )),
+            "the parked batch card asks for the password again",
         );
     }
 

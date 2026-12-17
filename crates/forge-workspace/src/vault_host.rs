@@ -70,6 +70,9 @@ impl VaultEmit for VaultPorts {
             VaultUpdate::AskPending { key, draft } => {
                 self.updates.send_answering(SessionUpdate::VaultAskPending { key, draft: *draft })
             }
+            VaultUpdate::BatchAskPending { key, draft } => self
+                .updates
+                .send_answering(SessionUpdate::VaultBatchAskPending { key, draft: *draft }),
             VaultUpdate::AskResolved { key, id, ending } => {
                 self.updates.send(SessionUpdate::VaultAskResolved { key, id, ending })
             }
@@ -109,6 +112,10 @@ impl VaultHost for Workspace {
 
     fn cwd(&self, seat: &SessionSlot) -> Option<PathBuf> {
         self.cwd_for_session(seat).map(PathBuf::from)
+    }
+
+    fn seat_live(&self, seat: &SessionSlot) -> bool {
+        self.session_is_live(seat)
     }
 
     /// The origin of the seat's current tab, read through the browser family
@@ -336,10 +343,10 @@ impl Workspace {
     }
 
     /// Re-stamp every call still parked after the shared session's lock state
-    /// changed. A card whose sibling unlocked is an ordinary approve card
-    /// from here; a re-lock asks for the password again.
-    pub(crate) fn rebase_vault_asks(&self, needs_unlock: bool) {
-        self.vault_asks.rebase(needs_unlock);
+    /// changed, from the live session. A card whose sibling unlocked is an
+    /// ordinary approve card from here; a re-lock asks for the password again.
+    pub(crate) fn rebase_vault_asks(&self) {
+        self.vault_asks.rebase();
     }
 }
 
@@ -454,7 +461,9 @@ mod tests {
     #[test]
     fn the_family_updates_cross_to_their_wire_frames() {
         use crate::update_fanout::SubscriberRole;
-        use forge_primitives::vault::{VaultAskEnding, VaultDraft, VaultTool};
+        use forge_primitives::vault::{
+            VaultAskEnding, VaultBatchDraft, VaultBatchItem, VaultDraft, VaultTool,
+        };
 
         let updates = UpdateFanout::default();
         let seq: Arc<Mutex<HashMap<SessionSlot, u64>>> = Arc::new(Mutex::new(HashMap::new()));
@@ -472,6 +481,16 @@ mod tests {
         // report says none took it.
         assert!(observer.try_recv().is_ok(), "the observer still sees the ask was raised");
 
+        let batch_draft = VaultBatchDraft::new(vec![VaultBatchItem::from_draft(&draft)]);
+        assert!(
+            !ports.emit(VaultUpdate::BatchAskPending {
+                key: key.clone(),
+                draft: Box::new(batch_draft.clone()),
+            }),
+            "an observer alone cannot answer a parked batch",
+        );
+        assert!(observer.try_recv().is_ok(), "the observer still sees the batch was raised");
+
         let mut answerer = updates.subscribe(SubscriberRole::Answering);
         assert!(
             ports
@@ -484,6 +503,22 @@ mod tests {
                 assert_eq!(got_draft.id, draft.id);
             }
             other => panic!("the parked call crossed as {other:?}"),
+        }
+
+        assert!(
+            ports.emit(VaultUpdate::BatchAskPending {
+                key: key.clone(),
+                draft: Box::new(batch_draft.clone()),
+            }),
+            "an answering subscriber makes the parked batch answerable",
+        );
+        match std::sync::Arc::unwrap_or_clone(answerer.try_recv().expect("the batch card").update) {
+            SessionUpdate::VaultBatchAskPending { key: got, draft: got_draft } => {
+                assert_eq!(got, key, "the batch card is addressed to the seat that asked");
+                assert_eq!(got_draft.id, batch_draft.id);
+                assert_eq!(got_draft.actions.len(), 1);
+            }
+            other => panic!("the parked batch crossed as {other:?}"),
         }
 
         assert!(ports.emit(VaultUpdate::AskResolved {

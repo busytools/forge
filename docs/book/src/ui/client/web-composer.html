@@ -52,6 +52,10 @@
     display: flex; flex-direction: column; gap: 18px; }
   .row { display: flex; gap: 22px; flex-wrap: wrap; }
   .col { flex: 1 1 420px; min-width: 0; }
+  /* The batch stages keep the mockup's 460px card (and 410px phone card)
+     rather than growing to the stage width. */
+  .col.vb-col { flex: 0 1 460px; min-width: 0; }
+  .col.vb-phone-col { flex: 0 1 410px; min-width: 0; max-width: 100%; }
   .lab { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
     letter-spacing: .06em; text-transform: uppercase; margin-bottom: 6px; }
   .lab .h { float: right; color: var(--accent); letter-spacing: 0; text-transform: none; }
@@ -240,6 +244,11 @@
     margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* The verb on the head that carries the destination line is fixed. */
   .dock .d-head .q.dest-verb { flex: 0 0 auto; }
+  /* A batch head wraps cleanly: the count never ellipsizes, and the tag and
+     tool name take the next line instead. */
+  .dock .d-head.wrap { flex-wrap: wrap; }
+  .dock .d-head.wrap .q { flex: none; }
+  .dock .d-head.wrap .headend .q { margin-left: 0; }
   .dock .d-q { font-size: 16px; font-weight: 500; color: var(--text); }
   .dock .headend { margin-left: auto; display: flex; align-items: center; gap: 5px; }
   .dock .segs { display: flex; align-items: center; gap: 5px; }
@@ -314,6 +323,47 @@
     background: var(--s1); color: var(--text); font-family: var(--mono);
     font-size: var(--fs-data); white-space: pre-wrap; overflow-wrap: anywhere;
     max-height: 180px; overflow-y: auto; }
+  /* The vault batch's list: one card, every item in order, capped and
+     scrollable so the count, the rule line and the verbs stay on screen. */
+  .dock .vb { display: flex; flex-direction: column; border: 1px solid var(--line);
+    border-radius: 10px; background: var(--s1); overflow-y: auto; overflow-x: hidden;
+    max-height: 252px; }
+  .dock .vb:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .dock .wv:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .dock .vb-item { display: flex; gap: 10px; padding: 8px 11px;
+    border-top: 1px solid var(--line); }
+  .dock .vb-item:first-child { border-top: 0; }
+  .dock .vb-n { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
+    flex: none; width: 14px; padding-top: 2px; }
+  .dock .vb-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .dock .vb-top { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  .dock .vb-tool { font-family: var(--mono); font-size: var(--fs-label); color: var(--muted); }
+  .dock .vb-sum { font-size: var(--fs-base); font-weight: 500; color: var(--text);
+    overflow-wrap: anywhere; }
+  .dock .vb-desc { color: var(--dim); font-size: var(--fs-data);
+    overflow-wrap: anywhere; }
+  .dock .vb-desc.mono { font-family: var(--mono); font-size: var(--fs-label);
+    overflow-wrap: anywhere; }
+  .dock .vb .wv { margin-top: 3px; }
+  /* The list and the masked diff scroll inside the card: the same 8px skin
+     the client sheet gives every scroller, so the capped list draws its bar;
+     these two thumbs are raised to >=3:1 on --s1. */
+  .dock .vb::-webkit-scrollbar,
+  .dock .wv::-webkit-scrollbar { width: 8px; cursor: pointer; }
+  .dock .vb::-webkit-scrollbar-track,
+  .dock .wv::-webkit-scrollbar-track { background: transparent; cursor: pointer; }
+  .dock .vb::-webkit-scrollbar-corner,
+  .dock .wv::-webkit-scrollbar-corner { background: transparent; cursor: pointer; }
+  .dock .vb::-webkit-scrollbar-thumb,
+  .dock .wv::-webkit-scrollbar-thumb { background: var(--ctl); border-radius: 99px;
+    cursor: pointer; }
+  .dock .vb::-webkit-scrollbar-thumb:hover,
+  .dock .wv::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+  .dock .vb::-webkit-scrollbar-thumb:active,
+  .dock .wv::-webkit-scrollbar-thumb:active { background: var(--muted); }
+  @container (max-width: 420px) {
+    .dock .vb-top { flex-direction: column; gap: 1px; }
+  }
   /* A locked vault card's unlock fields: boxes, because what is typed is a
      credential, not the reader's own words. */
   .dock .unlock { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -500,6 +550,7 @@
 
   /* ---------- the phone ---------- */
   .phone { width: 410px; max-width: 100%; }
+  .phone.bare .band { border: 0; border-radius: 0; padding: 0; background: none; }
   .phone .band { border: 1px solid var(--line); border-radius: 18px; padding: 10px;
     background: rgba(9,12,20,.6); }
 </style>
@@ -861,9 +912,15 @@ on the folded bar.</p>
             <span class="t">read the password for 'bank'</span>
             <svg class="chevc" width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M7.823 1.677 4.927 4.573A.25.25 0 0 0 5.104 5H7.25v3.236a.75.75 0 1 0 1.5 0V5h2.146a.25.25 0 0 0 .177-.427L8.177 1.677a.25.25 0 0 0-.354 0Z"/></svg></div>
         </div></div></div></div>
+        <div class="surf" style="margin-top:8px"><div class="slot"><div class="ask-body"><div class="dock">
+          <div class="qbar"><span class="qm"><svg class="ic"><use href="#i-decide"/></svg></span>
+            <span class="t">3 vault actions, applied in order</span>
+            <svg class="chevc" width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M7.823 1.677 4.927 4.573A.25.25 0 0 0 5.104 5H7.25v3.236a.75.75 0 1 0 1.5 0V5h2.146a.25.25 0 0 0 .177-.427L8.177 1.677a.25.25 0 0 0-.354 0Z"/></svg></div>
+        </div></div></div></div>
       </div>
       <p class="note" style="margin:8px 0 0">Question, permission, held post, document hand-off,
-      browser hand-off, terminal hand-off, a held vault call and a held configuration write: one
+      browser hand-off, terminal hand-off, a held vault call, a held vault batch and a held
+      configuration write: one
       line each, the
       kind's mark leading.</p>
     </div>
@@ -1013,8 +1070,9 @@ on the folded bar.</p>
       names the failure - the master password was refused, the device unlock was refused, or
       the vault locked while the card waited - with the unlock asked again, by the password
       field or the device gesture where the card leads with it: the retry happens where the
-      person is. A session that locks under
-      an operation card comes back the same way, and its retry runs the operation already
+      person is. A session that locks under an operation card whose approval carries unlock
+      material opens in place and runs the operation already approved; an approval with no
+      unlock material comes back the same way, and its retry runs the operation already
       approved. A failed write draws no such card; its card is spent and the tool row says what,
       if anything, ran.</p>
     </div>
@@ -1235,6 +1293,544 @@ on the folded bar.</p>
       <p class="note" style="margin:8px 0 0">While the OS prompt is up the button says what the
       card is waiting for and cannot be pressed twice; the row's other verbs stay as they were.
       The state ends when the gesture does.</p>
+    </div>
+  </div>
+  <div class="row">
+    <div class="col vb-col">
+      <div class="lab">held vault batch, unlocked</div>
+      <div class="comp"><div class="surf">
+        <div class="live-row">
+          <span class="live-door att"><svg class="ic"><use href="#i-decide"/></svg>vault waiting</span>
+          <span class="live-fig"><span class="ring"></span><span>0:42</span>
+            <span class="sep">&middot;</span><span>thinking 1.2k</span></span>
+          <span class="div"></span>
+          <span class="live-more">+8</span>
+        </div>
+        <div class="slot"><div class="ask-body"><div class="dock">
+          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
+            <span class="mono">vault &middot; vault__batch</span>
+            <span class="headend"><span class="q mono">3 actions</span>
+              <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
+          <div class="d-q">3 vault actions, applied in order</div>
+          <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
+            <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
+              <div class="vb-top"><span class="vb-tool">vault__update</span>
+                <span class="vb-sum">change password, notes on 'bank'</span></div>
+              <div class="vb-desc">item: bank</div>
+              <div class="vb-desc mono">id: cipher-bank</div>
+              <div class="vb-desc">the change, with every secret value masked</div>
+              <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 1 (bank) with every secret value masked">notes, password changed</pre>
+            </div></div>
+            <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">2</span><div class="vb-body">
+              <div class="vb-top"><span class="vb-tool">vault__trash</span>
+                <span class="vb-sum">move 'old forum' to the trash</span></div>
+              <div class="vb-desc">item: old forum</div>
+              <div class="vb-desc mono">id: cipher-forum</div>
+            </div></div>
+            <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">3</span><div class="vb-body">
+              <div class="vb-top"><span class="vb-tool">vault__folder_create</span>
+                <span class="vb-sum">create folder 'Finance'</span></div>
+              <div class="vb-desc">item: Finance</div>
+            </div></div>
+          </div>
+          <div class="desc">Every item is attempted in this order after approval. If one fails,
+            the rest still run and the result names each item applied or failed.</div>
+          <div class="acts"><span class="btn p">Approve all 3</span>
+            <span class="btn">Send back with a note</span><span class="btn d">Decline</span></div>
+          <div class="keys"><span><span class="k">tab</span> through the list, its diffs and the verbs</span>
+            <span><span class="k">&#9166;</span> activates</span>
+            <span><span class="k">esc</span> declines</span></div>
+        </div></div></div>
+      </div></div>
+      <p class="note" style="margin:8px 0 0">A held vault batch is one card listing every action
+      in the agent's order, each row carrying the tool's wire name, the core's one-line
+      summary and the same detail lines a single vault card draws. The list is read-only: one
+      approval covers every row, so there is no per-row tick box. The line under the list
+      states the order and the partial-failure rule before the person approves.</p>
+    </div>
+    <div class="col vb-col">
+      <div class="lab">held vault batch, reads and writes</div>
+      <div class="comp"><div class="surf">
+        <div class="live-row">
+          <span class="live-door att"><svg class="ic"><use href="#i-decide"/></svg>vault waiting</span>
+          <span class="live-fig"><span class="ring"></span><span>0:42</span>
+            <span class="sep">&middot;</span><span>thinking 1.2k</span></span>
+          <span class="div"></span>
+          <span class="live-more">+8</span>
+        </div>
+        <div class="slot"><div class="ask-body"><div class="dock">
+          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
+            <span class="mono">vault &middot; vault__batch</span>
+            <span class="headend"><span class="q mono">2 actions</span>
+              <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
+          <div class="d-q">2 vault actions, applied in order</div>
+          <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
+            <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
+              <div class="vb-top"><span class="vb-tool">vault__get</span>
+                <span class="vb-sum">read password, totp for 'bank'</span></div>
+              <div class="vb-desc">item: bank</div>
+              <div class="vb-desc mono">id: cipher-bank</div>
+              <div class="vb-desc">field: password, totp</div>
+              <div class="vb-desc mono">writes to: /tmp/forge-vault-1/a-2</div>
+            </div></div>
+            <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">2</span><div class="vb-body">
+              <div class="vb-top"><span class="vb-tool">vault__attachment_put</span>
+                <span class="vb-sum">replace 'recovery.txt' on 'bank' with 'codes.txt'</span></div>
+              <div class="vb-desc">item: bank</div>
+              <div class="vb-desc mono">id: cipher-bank</div>
+              <div class="vb-desc">attachment: codes.txt (2048 bytes) &middot; replaces 'recovery.txt'</div>
+            </div></div>
+          </div>
+          <div class="desc">Every item is attempted in this order after approval. If one fails,
+            the rest still run and the result names each item applied or failed.</div>
+          <div class="acts"><span class="btn p">Approve all 2</span>
+            <span class="btn">Send back with a note</span><span class="btn d">Decline</span></div>
+          <div class="keys"><span><span class="k">tab</span> through the list, its diffs and the verbs</span>
+            <span><span class="k">&#9166;</span> activates</span>
+            <span><span class="k">esc</span> declines</span></div>
+        </div></div></div>
+      </div></div>
+      <p class="note" style="margin:8px 0 0">All thirteen single vault tools can ride a batch,
+      reads included: a <span class="mono">get</span> row names its fields and the destination
+      its plaintext lands in, and an attachment row names the file, its size and what it
+      replaces. A send-back note is one note for the whole batch.</p>
+    </div>
+    <div class="col vb-col">
+      <div class="lab">held vault batch, locked</div>
+      <div class="comp"><div class="surf">
+        <div class="live-row">
+          <span class="live-door att"><svg class="ic"><use href="#i-decide"/></svg>vault waiting</span>
+          <span class="live-fig"><span class="ring"></span><span>0:42</span>
+            <span class="sep">&middot;</span><span>thinking 1.2k</span></span>
+          <span class="div"></span>
+          <span class="live-more">+8</span>
+        </div>
+        <div class="slot"><div class="ask-body"><div class="dock">
+          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
+            <span class="mono">vault &middot; vault__batch</span>
+            <span class="headend"><span class="q mono">2 actions</span>
+              <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
+          <div class="d-q">2 vault actions, applied in order</div>
+          <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
+            <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
+              <div class="vb-top"><span class="vb-tool">vault__update</span>
+                <span class="vb-sum">change password on 'cipher-bank'</span></div>
+              <div class="vb-desc mono">id: cipher-bank</div>
+              <div class="vb-desc">the change, with every secret value masked</div>
+              <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 1 with every secret value masked">password changed</pre>
+            </div></div>
+            <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">2</span><div class="vb-body">
+              <div class="vb-top"><span class="vb-tool">vault__get</span>
+                <span class="vb-sum">read password for item cipher-notes</span></div>
+              <div class="vb-desc mono">id: cipher-notes</div>
+              <div class="vb-desc">field: password</div>
+              <div class="vb-desc mono">writes to: /tmp/forge-vault-1/a-2</div>
+            </div></div>
+          </div>
+          <div class="desc">Every item is attempted in this order after approval. If one fails,
+            the rest still run and the result names each item applied or failed.</div>
+          <div class="desc">Approving unlocks the shared session first; the batch card returns
+            under a fresh id whose rows gain the decrypted item names and summaries, and its
+            own approval runs them.</div>
+          <div class="unlock">
+            <span class="fld"><span class="ph">master password</span></span>
+            <span class="fld"><span class="ph">2FA code (optional)</span></span>
+          </div>
+          <div class="acts"><span class="btn p off">Approve all 2</span>
+            <span class="btn">Send back with a note</span><span class="btn d">Decline</span></div>
+          <div class="keys"><span><span class="k">tab</span> through the list, its diffs and the fields</span>
+            <span><span class="k">&#9166;</span> activates</span>
+            <span><span class="k">esc</span> declines</span></div>
+        </div></div></div>
+      </div></div>
+      <p class="note" style="margin:8px 0 0">The unlock rule is unchanged: a locked batch
+      card's approval unlocks the shared session and nothing else. The verb keeps the
+      <span class="mono">Approve all 2</span> label while its press only unlocks, as the
+      unlock line above it says. A fresh batch card comes back under a new id whose rows
+      gain the decrypted item names and summaries the unlock made readable (actions with no
+      decryptable item stay as they were), while the headline stays the count line, and its
+      own <span class="mono">Approve all 2</span> runs the batch. A refused unlock re-parks
+      the batch card as a failure card the same way a single call's does.</p>
+    </div>
+  </div>
+  <div class="row">
+    <div class="col vb-col">
+      <div class="lab">held vault batch, a long list</div>
+      <div class="comp"><div class="surf">
+        <div class="live-row">
+          <span class="live-door att"><svg class="ic"><use href="#i-decide"/></svg>vault waiting</span>
+          <span class="live-fig"><span class="ring"></span><span>0:42</span>
+            <span class="sep">&middot;</span><span>thinking 1.2k</span></span>
+          <span class="div"></span>
+          <span class="live-more">+8</span>
+        </div>
+        <div class="slot"><div class="ask-body"><div class="dock">
+          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
+            <span class="mono">vault &middot; vault__batch</span>
+            <span class="headend"><span class="q mono">8 actions</span>
+              <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
+          <div class="d-q">8 vault actions, applied in order</div>
+          <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
+            <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
+              <div class="vb-top"><span class="vb-tool">vault__update</span>
+                <span class="vb-sum">change password on 'bank'</span></div>
+              <div class="vb-desc">item: bank</div>
+              <div class="vb-desc mono">id: cipher-bank</div>
+              <div class="vb-desc">the change, with every secret value masked</div>
+              <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 1 (bank) with every secret value masked">password changed</pre>
+            </div></div>
+            <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">2</span><div class="vb-body">
+              <div class="vb-top"><span class="vb-tool">vault__update</span>
+                <span class="vb-sum">change password on 'email'</span></div>
+              <div class="vb-desc">item: email</div>
+              <div class="vb-desc mono">id: cipher-email</div>
+              <div class="vb-desc">the change, with every secret value masked</div>
+              <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 2 (email) with every secret value masked">password changed</pre>
+            </div></div>
+            <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">3</span><div class="vb-body">
+              <div class="vb-top"><span class="vb-tool">vault__update</span>
+                <span class="vb-sum">change password on 'git host'</span></div>
+              <div class="vb-desc">item: git host</div>
+              <div class="vb-desc mono">id: cipher-git</div>
+              <div class="vb-desc">the change, with every secret value masked</div>
+              <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 3 (git host) with every secret value masked">password changed</pre>
+            </div></div>
+            <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">4</span><div class="vb-body">
+              <div class="vb-top"><span class="vb-tool">vault__trash</span>
+                <span class="vb-sum">move 'old forum' to the trash</span></div>
+              <div class="vb-desc">item: old forum</div>
+              <div class="vb-desc mono">id: cipher-forum</div>
+            </div></div>
+            <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">5</span><div class="vb-body">
+              <div class="vb-top"><span class="vb-tool">vault__update</span>
+                <span class="vb-sum">change password on 'shared vault'</span></div>
+              <div class="vb-desc">item: shared vault</div>
+              <div class="vb-desc mono">id: cipher-shared</div>
+              <div class="vb-desc">the change, with every secret value masked</div>
+              <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 5 (shared vault) with every secret value masked">password changed</pre>
+            </div></div>
+            <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">6</span><div class="vb-body">
+              <div class="vb-top"><span class="vb-tool">vault__update</span>
+                <span class="vb-sum">change password on 'router'</span></div>
+              <div class="vb-desc">item: router</div>
+              <div class="vb-desc mono">id: cipher-router</div>
+              <div class="vb-desc">the change, with every secret value masked</div>
+              <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 6 (router) with every secret value masked">password changed</pre>
+            </div></div>
+            <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">7</span><div class="vb-body">
+              <div class="vb-top"><span class="vb-tool">vault__update</span>
+                <span class="vb-sum">change password on 'nas'</span></div>
+              <div class="vb-desc">item: nas</div>
+              <div class="vb-desc mono">id: cipher-nas</div>
+              <div class="vb-desc">the change, with every secret value masked</div>
+              <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 7 (nas) with every secret value masked">password changed</pre>
+            </div></div>
+            <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">8</span><div class="vb-body">
+              <div class="vb-top"><span class="vb-tool">vault__folder_create</span>
+                <span class="vb-sum">create folder 'Finance'</span></div>
+              <div class="vb-desc">item: Finance</div>
+            </div></div>
+          </div>
+          <div class="desc">Every item is attempted in this order after approval. If one fails,
+            the rest still run and the result names each item applied or failed.</div>
+          <div class="acts"><span class="btn p">Approve all 8</span>
+            <span class="btn">Send back with a note</span><span class="btn d">Decline</span></div>
+          <div class="keys"><span><span class="k">tab</span> through the list, its diffs and the verbs</span>
+            <span><span class="k">&#9166;</span> activates</span>
+            <span><span class="k">esc</span> declines</span></div>
+        </div></div></div>
+      </div></div>
+      <p class="note" style="margin:8px 0 0">A long batch caps the list at about two rows and
+      scrolls inside it, so the count, the rule line and the verbs stay on screen. The scroll
+      region is focusable for keyboard and touch: the arrow keys, PageUp, PageDown, Home, End
+      and Space scroll it while it has focus. The head's chevron still folds the whole card to
+      one bar.</p>
+    </div>
+    <div class="col vb-col">
+      <div class="lab">held vault batch, the answer on its way</div>
+      <div class="comp"><div class="surf">
+        <div class="live-row">
+          <span class="live-door att"><svg class="ic"><use href="#i-decide"/></svg>vault waiting</span>
+          <span class="live-fig"><span class="ring"></span><span>0:42</span>
+            <span class="sep">&middot;</span><span>thinking 1.2k</span></span>
+          <span class="div"></span>
+          <span class="live-more">+8</span>
+        </div>
+        <div class="slot"><div class="ask-body"><div class="dock">
+          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
+            <span class="mono">vault &middot; vault__batch</span>
+            <span class="headend"><span class="q mono">2 actions</span>
+              <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
+          <div class="d-q">2 vault actions, applied in order</div>
+          <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
+            <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
+              <div class="vb-top"><span class="vb-tool">vault__get</span>
+                <span class="vb-sum">read password, totp for 'bank'</span></div>
+              <div class="vb-desc">item: bank</div>
+              <div class="vb-desc mono">id: cipher-bank</div>
+              <div class="vb-desc">field: password, totp</div>
+              <div class="vb-desc mono">writes to: /tmp/forge-vault-1/a-2</div>
+            </div></div>
+            <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">2</span><div class="vb-body">
+              <div class="vb-top"><span class="vb-tool">vault__attachment_put</span>
+                <span class="vb-sum">replace 'recovery.txt' on 'bank' with 'codes.txt'</span></div>
+              <div class="vb-desc">item: bank</div>
+              <div class="vb-desc mono">id: cipher-bank</div>
+              <div class="vb-desc">attachment: codes.txt (2048 bytes) &middot; replaces 'recovery.txt'</div>
+            </div></div>
+          </div>
+          <div class="desc">Every item is attempted in this order after approval. If one fails,
+            the rest still run and the result names each item applied or failed.</div>
+          <div class="acts"><span class="btn p off">Approve all 2</span>
+            <span class="btn off">Send back with a note</span>
+            <span class="btn d off">Decline</span></div>
+          <div class="keys"><span class="answering"><span class="ring"></span>sending &middot; it
+            holds until the core takes it</span></div>
+        </div></div></div>
+      </div></div>
+      <p class="note" style="margin:8px 0 0">A press does not stand the batch card down: it stays
+      with the answer on its way, every verb drawn unavailable, until the seat's pending read
+      drops the ask. A send that could not cross draws its reason as the alert line under the
+      unlock block and the verbs answer again; a refusal the core answers re-parks the card
+      under a fresh id with the refusal sentence as its headline. A crossing that hears nothing
+      for the bound says the answer may still go through and offers only the timed-out verb
+      again.</p>
+    </div>
+    <div class="col vb-col">
+      <div class="lab">held vault batch, a refused unlock</div>
+      <div class="comp"><div class="surf">
+        <div class="live-row">
+          <span class="live-door att"><svg class="ic"><use href="#i-decide"/></svg>vault waiting</span>
+          <span class="live-fig"><span class="ring"></span><span>0:42</span>
+            <span class="sep">&middot;</span><span>thinking 1.2k</span></span>
+          <span class="div"></span>
+          <span class="live-more">+8</span>
+        </div>
+        <div class="slot"><div class="ask-body"><div class="dock">
+          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
+            <span class="mono">vault &middot; vault__batch</span>
+            <span class="headend"><span class="q mono">2 actions</span>
+              <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
+          <div class="d-q">the master password was refused; type it again to retry</div>
+          <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
+            <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
+              <div class="vb-top"><span class="vb-tool">vault__update</span>
+                <span class="vb-sum">change password on 'cipher-bank'</span></div>
+              <div class="vb-desc mono">id: cipher-bank</div>
+              <div class="vb-desc">the change, with every secret value masked</div>
+              <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 1 with every secret value masked">password changed</pre>
+            </div></div>
+            <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">2</span><div class="vb-body">
+              <div class="vb-top"><span class="vb-tool">vault__get</span>
+                <span class="vb-sum">read password for item cipher-notes</span></div>
+              <div class="vb-desc mono">id: cipher-notes</div>
+              <div class="vb-desc">field: password</div>
+              <div class="vb-desc mono">writes to: /tmp/forge-vault-1/a-2</div>
+            </div></div>
+          </div>
+          <div class="desc">Every item is attempted in this order after approval. If one fails,
+            the rest still run and the result names each item applied or failed.</div>
+          <div class="desc">Approving unlocks the shared session first; the batch card returns
+            under a fresh id whose rows gain the decrypted item names and summaries, and its
+            own approval runs them.</div>
+          <div class="unlock">
+            <span class="fld"><span class="ph">master password</span></span>
+            <span class="fld"><span class="ph">2FA code (optional)</span></span>
+          </div>
+          <div class="acts"><span class="btn p off">Approve all 2</span>
+            <span class="btn">Send back with a note</span><span class="btn d">Decline</span></div>
+          <div class="keys"><span><span class="k">tab</span> through the list, its diffs and the fields</span>
+            <span><span class="k">&#9166;</span> activates</span>
+            <span><span class="k">esc</span> declines</span></div>
+        </div></div></div>
+      </div></div>
+      <p class="note" style="margin:8px 0 0">A refused unlock does not leave the batch gone with a
+      tool-row error. The spent card settles and the batch re-parks under a fresh id whose
+      failure sentence is its headline - the master password was refused, the device unlock
+      was refused, or the vault locked while the card waited - with the unlock asked again,
+      by the password field or the device gesture where the card leads with it. The alert
+      line under the unlock block is where a refusal the card itself raises draws - a press
+      that could not send, a timed-out answer, a refused gesture - and every verb answers
+      again once the card is waiting. If the session locks while the batch card waits, the
+      card draws the unlock fields: an approval carrying unlock material offered on the card
+      itself (a typed master password or the device gesture) opens the session in place and the
+      batch already approved runs, while an approval with no unlock material re-parks the
+      failure card naming the lock, and its retry unlock runs the batch without a further
+      batch-approval card.</p>
+    </div>
+  </div>
+  <div class="row">
+    <div class="col vb-col">
+      <div class="lab">held vault batch, the answer may still go through</div>
+      <div class="comp"><div class="surf">
+        <div class="live-row">
+          <span class="live-door att"><svg class="ic"><use href="#i-decide"/></svg>vault waiting</span>
+          <span class="live-fig"><span class="ring"></span><span>0:42</span>
+            <span class="sep">&middot;</span><span>thinking 1.2k</span></span>
+          <span class="div"></span>
+          <span class="live-more">+8</span>
+        </div>
+        <div class="slot"><div class="ask-body"><div class="dock">
+          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
+            <span class="mono">vault &middot; vault__batch</span>
+            <span class="headend"><span class="q mono">2 actions</span>
+              <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
+          <div class="d-q">2 vault actions, applied in order</div>
+          <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
+            <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
+              <div class="vb-top"><span class="vb-tool">vault__update</span>
+                <span class="vb-sum">change password, notes on 'bank'</span></div>
+              <div class="vb-desc">item: bank</div>
+              <div class="vb-desc mono">id: cipher-bank</div>
+              <div class="vb-desc">the change, with every secret value masked</div>
+              <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 1 (bank) with every secret value masked">notes, password changed</pre>
+            </div></div>
+            <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">2</span><div class="vb-body">
+              <div class="vb-top"><span class="vb-tool">vault__trash</span>
+                <span class="vb-sum">move 'old forum' to the trash</span></div>
+              <div class="vb-desc">item: old forum</div>
+              <div class="vb-desc mono">id: cipher-forum</div>
+            </div></div>
+          </div>
+          <div class="desc">Every item is attempted in this order after approval. If one fails,
+            the rest still run and the result names each item applied or failed.</div>
+          <div class="desc why" role="alert">this answer may still go through; send it again to confirm</div>
+          <div class="acts"><span class="btn p">Approve all 2</span>
+            <span class="btn off">Send back with a note</span>
+            <span class="btn d off">Decline</span></div>
+          <div class="keys"><span><span class="k">tab</span> through the list, its diffs and the verbs</span>
+            <span><span class="k">&#9166;</span> activates</span></div>
+        </div></div></div>
+      </div></div>
+      <p class="note" style="margin:8px 0 0">A crossing that hears nothing for the 30 s bound
+      releases the wait without confirming the answer. The timed-out verb stays live so it can
+      be sent again; the others stay unavailable, because the shell's writer is FIFO and a
+      different decision would queue behind the earlier answer. Escape is offered only when it
+      re-sends a timed-out decline.</p>
+    </div>
+    <div class="col vb-col">
+      <div class="lab">held vault batch, locked &middot; enrolled device</div>
+      <div class="comp"><div class="surf">
+        <div class="live-row">
+          <span class="live-door att"><svg class="ic"><use href="#i-decide"/></svg>vault waiting</span>
+          <span class="live-fig"><span class="ring"></span><span>0:42</span>
+            <span class="sep">&middot;</span><span>thinking 1.2k</span></span>
+          <span class="div"></span>
+          <span class="live-more">+8</span>
+        </div>
+        <div class="slot"><div class="ask-body"><div class="dock">
+          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
+            <span class="mono">vault &middot; vault__batch</span>
+            <span class="headend"><span class="q mono">2 actions</span>
+              <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
+          <div class="d-q">2 vault actions, applied in order</div>
+          <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
+            <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
+              <div class="vb-top"><span class="vb-tool">vault__update</span>
+                <span class="vb-sum">change password on 'cipher-bank'</span></div>
+              <div class="vb-desc mono">id: cipher-bank</div>
+              <div class="vb-desc">the change, with every secret value masked</div>
+              <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 1 with every secret value masked">password changed</pre>
+            </div></div>
+            <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">2</span><div class="vb-body">
+              <div class="vb-top"><span class="vb-tool">vault__get</span>
+                <span class="vb-sum">read password for item cipher-notes</span></div>
+              <div class="vb-desc mono">id: cipher-notes</div>
+              <div class="vb-desc">field: password</div>
+              <div class="vb-desc mono">writes to: /tmp/forge-vault-1/a-2</div>
+            </div></div>
+          </div>
+          <div class="desc">Every item is attempted in this order after approval. If one fails,
+            the rest still run and the result names each item applied or failed.</div>
+          <div class="desc">Approving unlocks the shared session first; the batch card returns
+            under a fresh id whose rows gain the decrypted item names and summaries, and its
+            own approval runs them.</div>
+          <div class="unlock">
+            <span class="btn p bio">Unlock with this device</span>
+            <span class="btn link">use the Vaultwarden password</span>
+          </div>
+          <div class="acts"><span class="btn">Send back with a note</span>
+            <span class="btn d">Decline</span></div>
+          <div class="keys"><span><span class="k">&#9166;</span> unlocks with this device</span>
+            <span><span class="k">tab</span> to the password, the send-back or the decline</span>
+            <span><span class="k">esc</span> declines</span></div>
+        </div></div></div>
+      </div></div>
+      <p class="note" style="margin:8px 0 0">Where the device holds an enrolment, the gesture is
+      the card's primary action and Enter runs it; the master password is one link beneath it,
+      so a broken sensor is a working path away. The gesture is the first phase: the unlock
+      material it releases rides only that approval, and the batch is a second card. The list
+      stays the same read-only list, and its scroll keys reach it from the keyboard.</p>
+    </div>
+  </div>
+  <div class="row">
+    <div class="col vb-col">
+      <div class="lab">held vault batch, one action</div>
+      <div class="comp"><div class="surf">
+        <div class="live-row">
+          <span class="live-door att"><svg class="ic"><use href="#i-decide"/></svg>vault waiting</span>
+          <span class="live-fig"><span class="ring"></span><span>0:42</span>
+            <span class="sep">&middot;</span><span>thinking 1.2k</span></span>
+          <span class="div"></span>
+          <span class="live-more">+8</span>
+        </div>
+        <div class="slot"><div class="ask-body"><div class="dock">
+          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
+            <span class="mono">vault &middot; vault__batch</span>
+            <span class="headend"><span class="q mono">1 action</span>
+              <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
+          <div class="d-q">1 vault action, applied in order</div>
+          <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
+            <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
+              <div class="vb-top"><span class="vb-tool">vault__update</span>
+                <span class="vb-sum">change password on 'bank'</span></div>
+              <div class="vb-desc">item: bank</div>
+              <div class="vb-desc mono">id: cipher-bank</div>
+              <div class="vb-desc">the change, with every secret value masked</div>
+              <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 1 (bank) with every secret value masked">password changed</pre>
+            </div></div>
+          </div>
+          <div class="desc">Every item is attempted in this order after approval. If one fails,
+            the rest still run and the result names each item applied or failed.</div>
+          <div class="acts"><span class="btn p">Approve</span>
+            <span class="btn">Send back with a note</span><span class="btn d">Decline</span></div>
+          <div class="keys"><span><span class="k">tab</span> through the list, its diffs and the verbs</span>
+            <span><span class="k">&#9166;</span> activates</span>
+            <span><span class="k">esc</span> declines</span></div>
+        </div></div></div>
+      </div></div>
+      <p class="note" style="margin:8px 0 0">A batch of one keeps the same card and list: the
+      head counts <span class="mono">1 action</span>, the headline reads
+      <span class="mono">1 vault action, applied in order</span>, and the lone action's primary
+      verb is <span class="mono">Approve</span>, never <span class="mono">Approve all 1</span>.</p>
+    </div>
+    <div class="col vb-col">
+      <div class="lab">held vault batch, unreadable actions</div>
+      <div class="comp"><div class="surf">
+        <div class="live-row">
+          <span class="live-door att"><svg class="ic"><use href="#i-decide"/></svg>vault waiting</span>
+          <span class="live-fig"><span class="ring"></span><span>0:42</span>
+            <span class="sep">&middot;</span><span>thinking 1.2k</span></span>
+          <span class="div"></span>
+          <span class="live-more">+8</span>
+        </div>
+        <div class="slot"><div class="ask-body"><div class="dock">
+          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
+            <span class="mono">vault &middot; vault__batch</span>
+            <span class="headend"><span class="q mono">0 actions</span>
+              <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
+          <div class="d-q">batch of unreadable actions</div>
+          <p class="desc why" role="alert">this batch carries no readable actions</p>
+          <div class="acts"><span class="btn p off">Approve</span>
+            <span class="btn off">Send back with a note</span><span class="btn d">Decline</span></div>
+        </div></div></div>
+      </div></div>
+      <p class="note" style="margin:8px 0 0">A batch whose action list cannot be read draws the
+      alert and no list, no rule line and no key hints: the head counts
+      <span class="mono">0 actions</span>, <span class="mono">Approve</span> and
+      <span class="mono">Send back with a note</span> stay unavailable, and
+      <span class="mono">Decline</span> stays live and answers the call with nothing run (Esc
+      declines too).</p>
     </div>
   </div>
   <div class="row">
@@ -2061,6 +2657,58 @@ the key hints stand down; the row clips rather than wrapping.</p>
         </div>
         <div class="tb-page"><span>the page the session prepared</span></div>
       </div></div>
+    </div>
+  </div>
+  <div class="row">
+    <div class="col vb-phone-col">
+      <div class="lab">held vault batch</div>
+      <div class="phone bare"><div class="band"><div class="comp"><div class="surf">
+        <div class="live-row">
+          <span class="live-door att"><svg class="ic"><use href="#i-decide"/></svg>vault waiting</span>
+          <span class="live-fig"><span class="ring"></span><span>0:42</span></span>
+          <span class="live-more">+8</span>
+        </div>
+        <div class="slot"><div class="ask-body"><div class="dock">
+          <div class="d-head wrap"><span class="tag warn">&#9888; needs you</span>
+            <span class="mono">vault &middot; vault__batch</span>
+            <span class="headend"><span class="q mono">3 actions</span>
+              <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></span></div>
+          <div class="d-q">3 vault actions, applied in order</div>
+          <div class="vb" tabindex="0" role="list" aria-label="the vault actions in this batch">
+            <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">1</span><div class="vb-body">
+              <div class="vb-top"><span class="vb-tool">vault__update</span>
+                <span class="vb-sum">change password, notes on 'bank'</span></div>
+              <div class="vb-desc">item: bank</div>
+              <div class="vb-desc mono">id: cipher-bank</div>
+              <div class="vb-desc">the change, with every secret value masked</div>
+              <pre class="wv mono" tabindex="0" role="region" aria-label="the change for action 1 (bank) with every secret value masked">notes, password changed</pre>
+            </div></div>
+            <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">2</span><div class="vb-body">
+              <div class="vb-top"><span class="vb-tool">vault__trash</span>
+                <span class="vb-sum">move 'old forum' to the trash</span></div>
+              <div class="vb-desc">item: old forum</div>
+              <div class="vb-desc mono">id: cipher-forum</div>
+            </div></div>
+            <div class="vb-item" role="listitem"><span class="vb-n" aria-hidden="true">3</span><div class="vb-body">
+              <div class="vb-top"><span class="vb-tool">vault__folder_create</span>
+                <span class="vb-sum">create folder 'Finance'</span></div>
+              <div class="vb-desc">item: Finance</div>
+            </div></div>
+          </div>
+          <div class="desc">Every item is attempted in this order after approval. If one fails,
+            the rest still run and the result names each item applied or failed.</div>
+          <div class="acts"><span class="btn p">Approve all 3</span>
+            <span class="btn">Send back with a note</span><span class="btn d">Decline</span></div>
+          <div class="keys"><span><span class="k">tab</span> through the list, its diffs and the verbs</span>
+            <span><span class="k">&#9166;</span> activates</span>
+            <span><span class="k">esc</span> declines</span></div>
+        </div></div></div>
+      </div></div></div></div>
+      <p class="note" style="margin:8px 0 0">At phone width the tool name and summary stack
+      inside each row, the list keeps its capped scroll, the verbs keep 44px targets under
+      <span class="mono">pointer: coarse</span>, and the key hints row draws as on every other
+      card. The same markup draws on desktop, Android and web because it is one Svelte
+      component in the shared dock.</p>
     </div>
   </div>
 </div>

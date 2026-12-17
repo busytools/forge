@@ -241,7 +241,9 @@ reader's OWN prompt - a cron's, a peer's or forge's own does not count as
 looking. A turn
 that finishes on a visited seat nobody is drawing therefore arms its
 diamond, and opening the seat spends it; the subscription is what keeps
-the return instant, not what clears the mark.
+the return instant for a seat whose conversation is still held (a seat
+outside the eight most recently shown starts from its newest page and catches
+up on return), not what clears the mark.
 
 Two things this page does not draw are the schedules a project holds and the
 account a row chips. Each is drawn elsewhere: the schedules on the session

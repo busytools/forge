@@ -781,7 +781,15 @@ export function leafOf(
       : task !== undefined && (task.backgrounded || task.status !== 'in_progress')
         ? task.status
         : settledBy(result, abandoned);
-  const forge = forgeCardOf(name, input, result);
+  // **A settled call with no result draws no card**: its input describes work
+  // that never answered, so a pending card would put "waiting for your
+  // approval" on a dead row and hide the failure tail. A result that IS there
+  // still builds its card, including a partial-failure vault batch whose
+  // `is_error` result carries the per-item results.
+  const forge =
+    result === undefined && settled !== 'pending' && settled !== 'in_progress'
+      ? null
+      : forgeCardOf(name, input, result);
   // **What the RESULT said**, which is not the same as a body with lines in
   // it: a mutation's body is its diff, drawn from the call's own input, so a
   // refused Edit opens onto a diff whether or not the CLI said a word.
@@ -812,8 +820,9 @@ export function leafOf(
     // A card's own title wins: it names the subject the call acted on, which
     // is the one thing on the row a reader scans for - the tool's name reads
     // as plumbing. A failed forge call has no card - its result is the reason,
-    // and the reason draws as every failure does - so its subject comes from
-    // the input, and never from the tool it was.
+    // and the reason draws as every failure does - except a partial-failure
+    // vault batch, whose results card draws with its chips and title - so its
+    // subject comes from the input, and never from the tool it was.
     title:
       forge?.title ??
       forgeRowTitle(

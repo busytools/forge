@@ -273,11 +273,11 @@ batch through the save path above and the watcher's reload push follows;
 declining writes nothing. A `settings_write_resolved` names the ending, so
 a view that did not answer it can close the dock.
 
-**A vault call parks the same way.** Every `vault__*` call parks as
-`vault_ask_pending` on the seat - bar the refusals that need no person: an
+**A vault call parks the same way.** Every single-tool `vault__*` call parks
+as `vault_ask_pending` on the seat - bar the refusals that need no person: an
 origin that differs from the item's URI, a `custom:` field with no name, and
 a field that cannot be typed are refused before any card exists. The draft
-draws no secret: the tool, the item, the field or masked diff, where a
+(`VaultDraft`) draws no secret: the tool, the item, the field or masked diff, where a
 reveal's plaintext will land (`destination`, the private temp directory), an
 attachment read's id (its vault-side name and size only once the session is
 open), an attachment put's local file name and size (the replaced
@@ -292,14 +292,114 @@ that card, and registers the operation as a fresh `vault_ask_pending` under a
 new id - named with what the unlock made readable - and only its own approval
 runs the call. `needs_unlock` is stamped from the live session on every read,
 so the other parked cards re-base to ordinary approve cards, and the unlock
-pushes a restamped `vault_ask_pending` for each card still parked; a call
-that then re-locks the session (a failed refresh, or a decryption that means
-the keys rotated) pushes the restamped frame the other way. `vault_ask_resolved`
+pushes a restamped `vault_ask_pending` for each parked card whose lock stamp
+(the `needs_unlock` value the parked frame carried) changes (a card whose
+stamp already matches the live state is not re-sent); a relock pushes the
+restamped frame the other way only from the paths that rebase the parked
+cards' registry - a decryption failure under the key the session already
+holds (meaning the account rotated its keys), a manual lock, or an operation's
+completion that finds the session locked - while a failed refresh during
+prepare or a post-unlock refill locks without restamping parked cards, and
+the client follows that lock through `vault_lock_changed`.
+`vault_ask_resolved`
 names the ending. **The
 answer is a local channel**: it travels the same connection the card came
 over, and the password's privacy is the socket's - `[server] bind` is the
 boundary, so a vault answer is only meaningful over loopback or the private
 network the config names.
+
+**A batch of vault calls parks as one card.** A `vault__batch` call - up to 50
+actions, each one of the thirteen single tools - is validated and prepared
+whole before any card exists: every action's arguments are parsed against its
+own tool's closed schema, its secret file routes and attachment upload file
+are resolved and read, its reveal destination is resolved, and the create
+type-field check, reveal field validation and attachment checks run (a
+patch's item-type check runs only when the action runs, after approval). The
+first invalid action refuses the whole batch naming
+its position and tool and nothing is parked. The attachment files an
+`attachment_put` action reads count against the single attachment cap across
+the batch: the total prepared bytes may not exceed 525 MiB
+(`MAX_ATTACHMENT_BYTES`), and the action that crosses it refuses the whole
+batch at prepare, naming its position and tool. While the shared session is
+locked, the checks that need the keys - item lookups, the fill origin match
+and the decrypted names the card draws - are deferred: the batch parks with
+what can be known without keys (the fill action still reads the tab's
+origin), the unlock refills the item names and summaries in the unlocking
+batch's re-parked card (a batch card restamped by another call's unlock keeps
+its as-parked rows), and a deferred check that fails at run fails only that
+item while the rest still run. A
+valid batch parks as `vault_batch_ask_pending` on the seat, carrying one
+`VaultBatchDraft`: the `id` the answer is addressed by, the headline
+`summary` (the count line `N vault actions, applied in order`, or `1 vault
+action, applied in order` for one action, or the refusal sentence when a
+refused unlock re-parks it - `the master password was refused; type it again
+to retry`, `the vault locked while the card waited; unlock it again to retry`
+or `the device unlock was refused; enter the master password to retry`),
+`actions` in the agent's order, and `needs_unlock` stamped from the live
+session as a single draft's is. Each action carries the same draw facts a
+single `VaultDraft` carries, without its own id or unlock stamp: `tool`,
+`summary`, and the optional `item_id`, `item_name`, `field`, `destination`,
+`masked_diff` and `attachment` (omitted when absent), and the draft carries
+no secret value. In the seat's `pending_asks` the ask's kind is `vault_batch`;
+its needs-you kind - the seat row's `pending` field, a
+`PendingInteractionKind` - stays `vault`. The blocked tool call waits for
+`respond_vault_ask { key, id, answer }` with the batch's id and the same
+answer shape as a single call, and `vault_ask_resolved` names the ending by
+that id, clearing a parked batch as it clears a single call. **The unlock is
+the single gate's, once for the whole batch**: a locked batch card's approval
+unlocks the shared session only, settles that card, and registers the batch
+as a fresh `vault_batch_ask_pending` under a new id whose rows gain the
+decrypted item names and summaries the unlock made readable (actions with no
+decryptable item stay as they were) while the headline stays the count line,
+and only that card's own approval runs the actions. If the session locks while
+that card waits, the client follows `vault_lock_changed` and draws the unlock
+fields on it: an approval carrying unlock material offered on the card itself
+(a typed master password with its 2FA code, or the refresh token and user key a
+platform authenticator released) opens the session in place and the
+already-approved batch runs; an approval carrying none re-parks
+the batch card as a failure card naming the lock, and its retry unlock runs the batch without a further
+batch-approval card. An
+unlock pushes a restamped `vault_batch_ask_pending` for each parked batch card
+whose lock stamp changes (a card whose stamp already matches the live state is
+not re-sent); a relock pushes the restamped frame from the paths that rebase
+the parked cards' registry - a decryption failure under the key the session
+already holds (meaning the account rotated its keys), a manual lock, and an
+operation's completion that finds the session locked (including an idle-bound
+lock detected there); a failed refresh during another call's prepare or during a
+post-unlock refill locks the session without restamping parked cards, and the
+client follows that lock through `vault_lock_changed`. After approval the actions
+run in the listed order, one after another; a failed action does not stop the
+rest, and the tool's result is
+`{results: [{index, tool, summary, outcome, result|error}]}` in that order:
+`index` is the 1-based position (an integer), `tool` the action's wire name,
+`summary` the row's summary, `outcome` `applied` or `failed`, and either
+`result` (the named single tool's own JSON result) or `error` (a string);
+`is_error` is true when any action failed while the JSON body stays. Most
+failed write actions' `error` carries the operation's outcome class in prose
+- `the operation did not run: ...` when nothing ran, `the server answered but
+the reply could not be read; check before retrying: ...` when a success status
+came back with an unreadable reply; a write that landed or partly landed
+returns a plain message naming what landed (a create returning 2xx with no id,
+an attachment upload failing after its slot exists), a transport error sending
+a write before any step landed is wrapped `the operation did not run`; a
+transport error reading the write's own success reply is the unreadable-reply
+class; a transport error after a landed step keeps the plain landed message. A
+read the tool makes before its write keeps its own error text when the reply
+is unreadable; the exception is the fresh server sync a write runs just
+before sending to confirm the account's wrapped user key has not changed,
+whose failure is wrapped `the operation did not run`. A failed read or a
+refused fill returns the operation's plain error text. The class is in the
+prose, not a JSON key.
+A declined or sent-back batch returns a plain refusal error, not a `results`
+list. The secret file keys (`password_file`, `notes_file`, `totp_file`,
+`number_file`, `code_file`, `custom_fields_files`) and the `generate` flag
+(a boolean that mints the password in process) sit inside each action's
+`args`, not at the batch top level. A `vault__get` action with `fields` in a
+batch lands in its own private subdirectory under the session's reveal root,
+so two gets in one batch keep both sets of files; the next reveal (single or
+batch) or a vault lock clears the previous plaintext, and a clean process
+exit removes the temp directory (a killed process leaves it under the temp
+root until the OS clears it).
 
 **A device's enrolment is kept current, not created, over the socket.** No
 command creates one: a client that already holds a sealed row keeps it
@@ -364,7 +464,7 @@ variants, 67 of them struct variants; the seven unit variants,
 `vault_lock`, cross as the name alone. An update is the same
 shape one level in,
 `{"kind": "update", "update": {"chat_appended": {"key": ..., "msg": ...}}}`,
-and 76 of `SessionUpdate`'s 79 variants are struct variants too. The other
+and 77 of `SessionUpdate`'s 80 variants are struct variants too. The other
 three are why the update payload is not one shape: they are unit variants and
 cross as the name alone - `"catalog_loaded"`, `"cli_version_changed"` and
 `"dictate_availability"`.
@@ -1425,7 +1525,7 @@ conversation, and what the composer is doing.
 | `background_tasks`            | The seat's live tasks: the CLI's background registry plus the long foreground calls it announces on `task_started` and ends with a `task_notification`, a terminal `task_updated`, or the turn the call ran in, each entry saying whether the CLI backgrounded it (`is_backgrounded`), with the line the row leads with, the command its own call carried and the call that began it. The processes feed leads its rows with these, because a backgrounded bash is detached from claude's tree and the OS walk cannot see it for itself.                                                                                                                                                                                                                                                                                                                                                                                      |
 | `monitors`                    | The watches the session has running.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `terminal`                    | The seat's terminal as the strip draws it, `null` until one is opened: the id, shell, cwd, size, whether the shell is alive, the state (with its `source`), the title and whether a hand-off holds it. Pushed as `terminal_changed` when a marked shell's state changes and on an open, a close and a hand-off park or resolve. **A markless shell publishes no running-to-idle transition**: its state is pushed only right after PTY output, when the quiet window cannot have elapsed, and at shell exit, so a markless command's finish stays unshown until a park or resolve announce, the shell's exit, or a whole-record read.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `pending_asks`                | Every prompt the seat is holding, oldest first within each kind that keeps arrival order, the held kinds leading (a Slack draft, a browser hand-off, a document hand-off, a terminal hand-off, a held vault call, a held configuration write); the vault registry keeps no arrival order, so its own cards have none to offer. Two questions of one batch or two calls that ran in parallel park several at once, so this is what a client that attached mid-batch reads.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `pending_asks`                | Every prompt the seat is holding, oldest first within each kind that keeps arrival order, the held kinds leading (a Slack draft, a browser hand-off, a document hand-off, a terminal hand-off, a held vault call or batch, a held configuration write); the vault registry keeps no arrival order, so its own cards have none to offer. Two questions of one batch or two calls that ran in parallel park several at once, so this is what a client that attached mid-batch reads.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `pending_ask`                 | The front of `pending_asks` - the prompt a client that draws a single ask waits on, `null` when there is none. Kept beside the list so a client reading only this one still draws the oldest ask.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `reviews`                     | The review threads and the submitted reviews, each read separately so an unreadable one is not reported as empty. Each thread row carries its `resolution` - where the anchor lands in the branch content this read scanned: placed at a line (with the line it moved from, when it moved; a commit-scoped landing names no `moved_from`, its recorded number counting in the commit's numbering), or outdated with the reason the anchor could not be placed (the anchored code is gone, or matches more than one place), and `null` when the read has no landing to report - and, for a non-commit thread it placed in a branch hunk, `excerpt`: up to five lines from the branch hunks around the placed line on the anchor's side, the window the chat's review excerpt draws. `excerpt` is absent when the read placed nothing in a hunk, for a commit-scoped thread (one written inside a commit, whose line counts in that commit's numbering - see the review page), for a thread numbered against another base, and for `tree_reviews`, the seat-tree half beside this one: the files page's threads, each placed against the seat's own working files by line content and neighbours in the same `resolution` shape, with no `excerpt` on any row and `null` when no landing could be taken. A read scans the branch content for these whenever it is the review page's own, or an ordinary read meets any thread anchored against the default branch over a populated branch layer, even when the record's `diff` is `null`. An ordinary read over a branch layer that is `clean` or `scan_failed` leaves its threads unplaced and excerptless without a scan; the review page's own read still scans for its worktree layer, with its threads unplaced and excerptless when the branch layer is not populated.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `slash_commands`, `subagents` | What the CLI last advertised: its commands and its agent-type catalogue, pushed as `slash_commands_changed` / `subagents_changed` when a turn's init (or a plugin reload, for the commands) moves them.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |

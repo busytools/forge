@@ -604,7 +604,7 @@
     if (held.kind === 'terminal_hand_off') {
       return { mark: ASK_MARKS[held.kind], label: 'terminal waiting', tone: 'att' as const };
     }
-    if (held.kind === 'vault') {
+    if (held.kind === 'vault' || held.kind === 'vault_batch') {
       return { mark: ASK_MARKS[held.kind], label: 'vault waiting', tone: 'att' as const };
     }
     return { mark: ASK_MARKS['browser_hand_off'], label: 'browser waiting', tone: 'att' as const };
@@ -795,7 +795,7 @@
    */
   $effect(() => {
     const held = ask;
-    if (held !== null && held.kind === 'vault') {
+    if (held !== null && (held.kind === 'vault' || held.kind === 'vault_batch')) {
       box.shownVault = held.request.id;
       box.ended = null;
     }
@@ -2454,7 +2454,9 @@
     if (current.kind === 'browser_hand_off') return `handoff:${current.request.id}`;
     if (current.kind === 'terminal_hand_off') return `terminal:${current.request.id}`;
     if (current.kind === 'settings_write') return `settings:${current.request.id}`;
-    if (current.kind === 'vault') return `vault:${current.request.id}`;
+    if (current.kind === 'vault' || current.kind === 'vault_batch') {
+      return `vault:${current.request.id}`;
+    }
     return `slack:${current.request.id}`;
   }
 
@@ -2474,7 +2476,8 @@
       current.kind === 'terminal_hand_off' ||
       current.kind === 'document_hand_off' ||
       current.kind === 'settings_write' ||
-      current.kind === 'vault'
+      current.kind === 'vault' ||
+      current.kind === 'vault_batch'
     ) {
       return current.request.id;
     }

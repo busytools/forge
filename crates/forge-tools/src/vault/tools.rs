@@ -1,11 +1,12 @@
 //! The vault family's MCP tools (`mcp__forge__vault__*`).
 //!
-//! Thirteen tools, every one held for the reader's approval: the blocked
-//! handler parks a `VaultDraft` in the family's registry, the dock draws it,
-//! and no operation runs in the vault unless the answer approved it. The card
-//! never carries a secret value, and neither does a result: a read answers
-//! with the path of a private temp file, and a fill types the value into the
-//! page without it ever crossing the call.
+//! Thirteen single tools plus `vault__batch`, every one held for the
+//! reader's approval: the blocked handler parks a `VaultDraft` (or one
+//! `VaultBatchDraft` for a batch) in the family's registry, the dock draws
+//! it, and no operation runs in the vault unless the answer approved it. The
+//! card never carries a secret value, and neither does a result: a read
+//! answers with the path of a private temp file, and a fill types the value
+//! into the page without it ever crossing the call.
 //!
 //! The family describes itself through `forge_mcp::ToolProvider`, so the
 //! host registers it without this crate depending on the CLI subprocess
@@ -23,6 +24,10 @@ use serde_json::Value;
 use crate::vault::facade::{
     CreateInput, CustomFieldFileInput, PatchInput, VaultFacade, VaultToolError, WriteFiles,
 };
+use crate::vault::{MAX_BATCH_ACTIONS, VaultAction, VaultBatchOutcome};
+
+/// The one batch tool, advertised beside the thirteen single tools.
+const BATCH_TOOL: &str = "vault__batch";
 
 /// The vault family, bound to the session whose dock answers its calls.
 pub struct VaultTools {
@@ -35,8 +40,8 @@ impl VaultTools {
         Self { facade, slot }
     }
 
-    fn describe(tool: VaultTool) -> &'static str {
-        match tool {
+    fn describe(tool: VaultTool) -> String {
+        let base = match tool {
             VaultTool::Search => {
                 "Search the vault by item name, username or URI, case-insensitively. Returns \
                  metadata only: {items: [{id, name, username, uris, folder, collection, \
@@ -152,7 +157,100 @@ impl VaultTools {
                  Folder. The call is held; the card says so plainly. The card is the \
                  approval for this call, so never pre-ask the same decision in chat first."
             }
-        }
+        };
+        format!("{base} To submit several vault actions under one approval, use vault__batch.")
+    }
+
+    fn batch_description() -> &'static str {
+        "Submit several vault actions in one held call: one approval card lists every \
+         action in the order given, and one decision covers every action: approving \
+         attempts them all in the listed order and declining runs none. `actions` is a \
+         list of `{tool, args}` where `tool` is any of the thirteen vault tools and \
+         `args` is exactly the object that tool takes. Each action is parsed against \
+         its own schema and its inputs are prepared (files read, the create type-field \
+         check, reveal field validation and attachment checks) before the card is shown; a \
+         patch's item-type check runs when the action runs; an invalid action refuses the \
+         whole batch naming its position and tool and nothing is parked. At most 50 \
+         actions may ride one batch, and the `attachment_put` files of all actions \
+         together may total at most 525 MiB; a batch over that is refused naming the \
+         action. After approval every action is attempted in the listed order; if one \
+         fails, the rest still run and the result names each action applied or failed \
+         with its error - a partial application is the normal failure shape, with no \
+         rollback. The result is `{results: [{index, tool, summary, outcome, \
+         result|error}]}` in the listed order: `index` is 1-based, `outcome` is \
+         `applied` or `failed`, an applied action carries the same `result` its single \
+         tool returns. A failed write action's `error` usually carries its operation's \
+         outcome class in prose (\"the operation did not run: ...\" or \"the server \
+         answered but the reply could not be read; check before retrying: ...\"); a \
+         write that landed or partly landed returns a plain message naming what landed, \
+         a transport error sending a write before any step landed is wrapped \"the \
+         operation did not run\"; a transport error reading the write's own success \
+         reply is the unreadable-reply class; a transport error after a landed step \
+         keeps the plain landed message. A read the tool makes before its write \
+         keeps its own error text when the reply is unreadable; the exception is the \
+         fresh server sync a write runs just before sending to confirm the account's \
+         wrapped user key has not changed, whose failure is wrapped \
+         \"the operation did not run\". A \
+         failed read or a refused fill returns the operation's plain error text, and the \
+         class is in the prose, not a JSON key. `is_error` is true when any action \
+         failed. A declined or sent-back batch returns a plain refusal error, not a \
+         results list. Every secret is a file exactly as on the single tools, inside each \
+         action's `args`: `password_file`, `notes_file`, `totp_file`, `number_file`, \
+         `code_file` and `custom_fields_files`, plus the `generate` flag (a boolean \
+         that mints the password in process); never place a secret in an argument, a \
+         command line or your own prose - shell arguments are recorded. The card \
+         masks every secret value and carries none; it lists each action's tool, \
+         summary, item, id, field, destination, masked diff and attachment. A `get` \
+         with `fields` in a batch writes into its own private subdirectory under the \
+         vault temp directory, so two gets in one batch keep both sets of files; the \
+         next reveal (single or batch) replaces the previous plaintext. When the \
+         vault is locked, checks that need the keys (item lookups, a fill's origin) \
+         are deferred while the vault is locked and checked when the action runs; a \
+         deferred check that fails fails only that item while the rest still run. \
+         Approving a locked card unlocks only: the batch card returns under a fresh \
+         id with each row's item name and summary filled where the unlock made them \
+         readable, and its own approval runs the actions. If the session locks while \
+         that card waits, the card draws the unlock fields: an approval carrying \
+         unlock material offered on the card itself (a typed master password or a \
+         device unlock) opens the session in place and the actions run; an approval \
+         carrying no unlock material re-parks a card naming the lock and asking for \
+         the unlock again, and its retry runs the already-approved actions without \
+         another approval card. The call is held; the card \
+         is the approval for this call, so never pre-ask the same decision in chat \
+         first."
+    }
+
+    fn batch_schema() -> Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "actions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": MAX_BATCH_ACTIONS,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {
+                                "type": "string",
+                                "enum": VaultTool::ALL
+                                    .iter()
+                                    .map(|tool| tool.as_str())
+                                    .collect::<Vec<_>>(),
+                            },
+                            "args": {
+                                "type": "object",
+                                "description": "The arguments the named tool takes, validated against its own schema",
+                            },
+                        },
+                        "required": ["tool", "args"],
+                        "additionalProperties": false,
+                    },
+                },
+            },
+            "required": ["actions"],
+            "additionalProperties": false,
+        })
     }
 
     fn schema(tool: VaultTool) -> Value {
@@ -385,28 +483,7 @@ impl VaultTools {
                 reply(self.facade.create(&self.slot, &args).await)
             }
             VaultTool::Update => {
-                #[derive(serde::Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Args {
-                    id: String,
-                    #[serde(default)]
-                    patch: PatchInput,
-                    #[serde(default)]
-                    password_file: Option<String>,
-                    #[serde(default)]
-                    notes_file: Option<String>,
-                    #[serde(default)]
-                    totp_file: Option<String>,
-                    #[serde(default)]
-                    number_file: Option<String>,
-                    #[serde(default)]
-                    code_file: Option<String>,
-                    #[serde(default)]
-                    custom_fields_files: Option<Vec<CustomFieldFileInput>>,
-                    #[serde(default)]
-                    generate: bool,
-                }
-                let args = match parse::<Args>(input) {
+                let args = match parse::<UpdateArgs>(input) {
                     Ok(args) => args,
                     Err(output) => return output,
                 };
@@ -478,9 +555,6 @@ impl VaultTools {
             VaultTool::FolderList => {
                 // **A folder list takes no arguments**, so an unknown one is
                 // refused by name rather than silently ignored.
-                #[derive(serde::Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct NoArgs {}
                 if let Err(output) = parse::<NoArgs>(input) {
                     return output;
                 }
@@ -509,18 +583,83 @@ impl VaultTools {
             }
         }
     }
+
+    async fn invoke_batch(&self, input: Value) -> ToolOutput {
+        let args = match parse::<BatchArgs>(input) {
+            Ok(args) => args,
+            Err(output) => return output,
+        };
+        if args.actions.is_empty() {
+            return ToolOutput::error(
+                "invalid arguments: `actions` must contain at least one vault action",
+            );
+        }
+        if args.actions.len() > MAX_BATCH_ACTIONS {
+            return ToolOutput::error(format!(
+                "invalid arguments: a vault batch takes at most {MAX_BATCH_ACTIONS} actions; \
+                 this one has {}",
+                args.actions.len()
+            ));
+        }
+        let mut actions = Vec::with_capacity(args.actions.len());
+        for (index, raw) in args.actions.into_iter().enumerate() {
+            let position = index + 1;
+            let named = raw.get("tool").and_then(Value::as_str).map(str::to_owned);
+            let action: BatchActionArgs = match serde_json::from_value(raw) {
+                Ok(action) => action,
+                Err(error) => {
+                    let prefix = match named.as_deref() {
+                        Some(tool) => format!("action {position} ({tool})"),
+                        None => format!("action {position}"),
+                    };
+                    return ToolOutput::error(format!("{prefix}: invalid arguments: {error}"));
+                }
+            };
+            if action.tool == BATCH_TOOL {
+                return ToolOutput::error(format!(
+                    "action {position} (vault__batch): a batch cannot contain another batch"
+                ));
+            }
+            let Some(tool) = VaultTool::parse(&action.tool) else {
+                return ToolOutput::error(format!(
+                    "action {position} ({}): unknown vault tool; name one of the thirteen vault \
+                     tools",
+                    action.tool
+                ));
+            };
+            match parse_action(tool, action.args) {
+                Ok(parsed) => actions.push(parsed),
+                Err(error) => {
+                    return ToolOutput::error(format!(
+                        "action {position} ({}): {error}",
+                        tool.as_str()
+                    ));
+                }
+            }
+        }
+        match self.facade.batch(&self.slot, actions).await {
+            Ok(outcome) => reply_batch(outcome),
+            Err(error) => ToolOutput::error(error.to_string()),
+        }
+    }
 }
 
 impl ToolProvider for VaultTools {
     fn tools(&self) -> Vec<ToolSpec> {
-        VaultTool::ALL
+        let mut specs: Vec<ToolSpec> = VaultTool::ALL
             .into_iter()
             .map(|tool| ToolSpec {
                 name: tool.as_str().to_owned(),
-                description: Self::describe(tool).to_owned(),
+                description: Self::describe(tool),
                 schema: Self::schema(tool),
             })
-            .collect()
+            .collect();
+        specs.push(ToolSpec {
+            name: BATCH_TOOL.to_owned(),
+            description: Self::batch_description().to_owned(),
+            schema: Self::batch_schema(),
+        });
+        specs
     }
 
     fn call<'a>(
@@ -529,6 +668,9 @@ impl ToolProvider for VaultTools {
         input: Value,
     ) -> ProviderFuture<'a, Option<Result<ToolOutput, String>>> {
         Box::pin(async move {
+            if name == BATCH_TOOL {
+                return Some(Ok(self.invoke_batch(input).await));
+            }
             // A name this family does not own is not its call to answer.
             let tool = VaultTool::parse(name)?;
             Some(Ok(self.invoke(tool, input).await))
@@ -599,6 +741,171 @@ struct FolderUpdateArgs {
     name: String,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateArgs {
+    id: String,
+    #[serde(default)]
+    patch: PatchInput,
+    #[serde(default)]
+    password_file: Option<String>,
+    #[serde(default)]
+    notes_file: Option<String>,
+    #[serde(default)]
+    totp_file: Option<String>,
+    #[serde(default)]
+    number_file: Option<String>,
+    #[serde(default)]
+    code_file: Option<String>,
+    #[serde(default)]
+    custom_fields_files: Option<Vec<CustomFieldFileInput>>,
+    #[serde(default)]
+    generate: bool,
+}
+
+impl UpdateArgs {
+    fn into_action(self) -> VaultAction {
+        let files = WriteFiles {
+            password_file: self.password_file,
+            notes_file: self.notes_file,
+            totp_file: self.totp_file,
+            number_file: self.number_file,
+            code_file: self.code_file,
+            custom_fields_files: self.custom_fields_files,
+            generate: self.generate,
+        };
+        VaultAction::Update { id: self.id, patch: self.patch, files }
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoArgs {}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatchArgs {
+    /// Each action is parsed inside the loop so a malformed envelope still
+    /// names its position and, when the object names one, its tool.
+    actions: Vec<Value>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatchActionArgs {
+    tool: String,
+    args: Value,
+}
+
+fn invalid_arguments(error: &serde_json::Error) -> String {
+    format!("invalid arguments: {error}")
+}
+
+/// Parse one action's `args` against its own tool's closed argument struct,
+/// building the action the matching single tool would build.
+fn parse_action(tool: VaultTool, args: Value) -> Result<VaultAction, String> {
+    let invalid = |error: serde_json::Error| invalid_arguments(&error);
+    match tool {
+        VaultTool::Search => {
+            let args: SearchArgs = serde_json::from_value(args).map_err(invalid)?;
+            Ok(VaultAction::Search { query: args.query, limit: args.limit })
+        }
+        VaultTool::Get => {
+            let args: GetArgs = serde_json::from_value(args).map_err(invalid)?;
+            Ok(VaultAction::Get { id: args.id, fields: args.fields })
+        }
+        VaultTool::Create => {
+            let args: CreateInput = serde_json::from_value(args).map_err(invalid)?;
+            Ok(VaultAction::Create(args))
+        }
+        VaultTool::Update => {
+            let args: UpdateArgs = serde_json::from_value(args).map_err(invalid)?;
+            Ok(args.into_action())
+        }
+        VaultTool::Trash => {
+            let args: IdArgs = serde_json::from_value(args).map_err(invalid)?;
+            Ok(VaultAction::Trash { id: args.id })
+        }
+        VaultTool::Restore => {
+            let args: IdArgs = serde_json::from_value(args).map_err(invalid)?;
+            Ok(VaultAction::Restore { id: args.id })
+        }
+        VaultTool::Fill => {
+            let args: FillArgs = serde_json::from_value(args).map_err(invalid)?;
+            Ok(VaultAction::Fill { item_id: args.item_id, field: args.field, target: args.target })
+        }
+        VaultTool::AttachmentGet => {
+            let args: AttachmentGetArgs = serde_json::from_value(args).map_err(invalid)?;
+            Ok(VaultAction::AttachmentGet {
+                item_id: args.item_id,
+                attachment_id: args.attachment_id,
+                destination: args.destination,
+            })
+        }
+        VaultTool::AttachmentPut => {
+            let args: AttachmentPutArgs = serde_json::from_value(args).map_err(invalid)?;
+            Ok(VaultAction::AttachmentPut {
+                item_id: args.item_id,
+                path: args.path,
+                name: args.name,
+                replace_attachment_id: args.replace_attachment_id,
+            })
+        }
+        VaultTool::FolderList => {
+            let _: NoArgs = serde_json::from_value(args).map_err(invalid)?;
+            Ok(VaultAction::FolderList)
+        }
+        VaultTool::FolderCreate => {
+            let args: FolderNameArgs = serde_json::from_value(args).map_err(invalid)?;
+            Ok(VaultAction::FolderCreate { name: args.name })
+        }
+        VaultTool::FolderUpdate => {
+            let args: FolderUpdateArgs = serde_json::from_value(args).map_err(invalid)?;
+            Ok(VaultAction::FolderUpdate { id: args.id, name: args.name })
+        }
+        VaultTool::FolderDelete => {
+            let args: IdArgs = serde_json::from_value(args).map_err(invalid)?;
+            Ok(VaultAction::FolderDelete { id: args.id })
+        }
+    }
+}
+
+/// The batch tool's result: every action in listed order with its own outcome
+/// and result or error; `is_error` is set when any action failed, while the
+/// JSON body stays the per-item list.
+fn reply_batch(outcome: VaultBatchOutcome) -> ToolOutput {
+    let mut any_failed = false;
+    let rows: Vec<Value> = outcome
+        .results
+        .into_iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let mut row = serde_json::json!({
+                "index": index + 1,
+                "tool": item.tool.as_str(),
+                "summary": item.summary,
+                "outcome": if item.result.is_ok() { "applied" } else { "failed" },
+            });
+            match item.result {
+                Ok(value) => row["result"] = value,
+                Err(error) => {
+                    any_failed = true;
+                    row["error"] = serde_json::json!(error);
+                }
+            }
+            row
+        })
+        .collect();
+    match serde_json::to_string_pretty(&serde_json::json!({ "results": rows })) {
+        Ok(text) => {
+            let mut output = ToolOutput::text(text);
+            output.is_error = any_failed;
+            output
+        }
+        Err(error) => ToolOutput::error(format!("the result did not serialise: {error}")),
+    }
+}
+
 /// The schema of a custom-field file route: the name and type are not
 /// secrets, the value is read from `path`.
 fn custom_fields_files_schema() -> Value {
@@ -638,6 +945,7 @@ fn reply(result: Result<Value, VaultToolError>) -> ToolOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vault::BatchItemOutcome;
     use crate::vault::MockVaultFacade;
     use serde_json::json;
 
@@ -665,8 +973,12 @@ mod tests {
             SessionSlot::orchestrator("Default", "forge"),
         );
         let described = family.tools();
-        assert_eq!(described.len(), VaultTool::ALL.len(), "one description per tool");
-        for (tool, described) in VaultTool::ALL.into_iter().zip(described) {
+        assert_eq!(
+            described.len(),
+            VaultTool::ALL.len() + 1,
+            "one description per single tool plus the batch tool"
+        );
+        for (tool, described) in VaultTool::ALL.into_iter().zip(&described) {
             assert_eq!(described.name, tool.as_str());
             assert!(!described.description.is_empty());
             assert_eq!(
@@ -676,6 +988,13 @@ mod tests {
                 tool.as_str(),
             );
         }
+        let batch = described.last().expect("the batch tool");
+        assert_eq!(batch.name, "vault__batch");
+        assert_eq!(
+            batch.schema["additionalProperties"],
+            json!(false),
+            "vault__batch is not closed"
+        );
     }
 
     /// The tool forwards the query and returns the facade's answer.
@@ -1034,6 +1353,7 @@ mod tests {
         for tool in VaultTool::ALL {
             assert!(names.contains(&tool.as_str().to_owned()), "{} missing", tool.as_str());
         }
+        assert!(names.contains(&"vault__batch".to_owned()), "vault__batch missing");
     }
 
     /// A name the family does not own is not its call to answer, so a host
@@ -1046,5 +1366,413 @@ mod tests {
             SessionSlot::orchestrator("Default", "forge"),
         );
         assert!(family.call("agents__spawn", json!({})).await.is_none());
+    }
+
+    async fn call_batch(args: Value) -> (ToolOutput, Vec<String>) {
+        let facade = Arc::new(MockVaultFacade::new());
+        let family = VaultTools::new(
+            Arc::clone(&facade) as Arc<dyn VaultFacade>,
+            SessionSlot::orchestrator("Default", "forge"),
+        );
+        let output = family
+            .call("vault__batch", args)
+            .await
+            .expect("the family owns the batch tool")
+            .expect("the call answers");
+        (output, facade.calls())
+    }
+
+    fn output_text(output: &ToolOutput) -> String {
+        output.to_mcp_content()[0]["text"].as_str().expect("a text block").to_owned()
+    }
+
+    fn outcome(results: Vec<(VaultTool, &str, Result<Value, String>)>) -> VaultBatchOutcome {
+        VaultBatchOutcome {
+            results: results
+                .into_iter()
+                .map(|(tool, summary, result)| BatchItemOutcome {
+                    tool,
+                    summary: summary.to_owned(),
+                    result,
+                })
+                .collect(),
+        }
+    }
+
+    /// The batch tool is advertised beside the thirteen single tools, and
+    /// the wire enum itself stays the thirteen.
+    #[test]
+    fn the_batch_tool_is_advertised_alongside_the_thirteen() {
+        let facade = Arc::new(MockVaultFacade::new());
+        let family = VaultTools::new(
+            facade as Arc<dyn VaultFacade>,
+            SessionSlot::orchestrator("Default", "forge"),
+        );
+        let specs = family.tools();
+        assert_eq!(specs.len(), 14);
+        assert_eq!(specs.last().expect("the batch spec").name, "vault__batch");
+        assert_eq!(VaultTool::ALL.len(), 13, "the wire enum stays the thirteen single tools");
+    }
+
+    /// The batch schema is closed, requires `actions`, bounds the list 1..=50,
+    /// and every action names one of the thirteen wire tools plus its args.
+    #[test]
+    fn the_batch_schema_is_closed_and_bounded() {
+        let schema = VaultTools::batch_schema();
+        assert_eq!(schema["additionalProperties"], json!(false));
+        assert_eq!(schema["required"], json!(["actions"]));
+        let actions = &schema["properties"]["actions"];
+        assert_eq!(actions["type"], "array");
+        assert_eq!(actions["minItems"], 1);
+        assert_eq!(actions["maxItems"], 50);
+        let items = &actions["items"];
+        assert_eq!(items["additionalProperties"], json!(false));
+        assert_eq!(items["required"], json!(["tool", "args"]));
+        let names: Vec<&str> = items["properties"]["tool"]["enum"]
+            .as_array()
+            .expect("the tool enum")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let expected: Vec<&str> = VaultTool::ALL.iter().map(|tool| tool.as_str()).collect();
+        assert_eq!(names, expected);
+        assert_eq!(items["properties"]["args"]["type"], "object");
+        assert_eq!(
+            items["properties"]["args"]["description"],
+            "The arguments the named tool takes, validated against its own schema",
+        );
+    }
+
+    /// An empty batch and a nested batch are both refused before the facade
+    /// runs.
+    #[tokio::test]
+    async fn a_batch_refuses_nesting_and_an_empty_list() {
+        let (output, calls) = call_batch(json!({ "actions": [] })).await;
+        assert!(output.is_error);
+        assert!(
+            output_text(&output).contains("`actions` must contain at least one vault action"),
+            "{}",
+            output_text(&output)
+        );
+        assert!(calls.is_empty(), "an empty batch never reaches the facade");
+
+        let (output, calls) = call_batch(json!({
+            "actions": [{ "tool": "vault__batch", "args": { "actions": [] } }]
+        }))
+        .await;
+        assert!(output.is_error);
+        assert!(
+            output_text(&output)
+                .contains("action 1 (vault__batch): a batch cannot contain another batch"),
+            "{}",
+            output_text(&output)
+        );
+        assert!(calls.is_empty(), "a nested batch never reaches the facade");
+    }
+
+    /// More than fifty actions is refused before the facade runs.
+    #[tokio::test]
+    async fn a_batch_over_fifty_actions_is_refused() {
+        let actions: Vec<Value> =
+            (0..51).map(|_| json!({ "tool": "vault__folder_list", "args": {} })).collect();
+        let (output, calls) = call_batch(json!({ "actions": actions })).await;
+        assert!(output.is_error);
+        assert!(
+            output_text(&output)
+                .contains("a vault batch takes at most 50 actions; this one has 51"),
+            "{}",
+            output_text(&output)
+        );
+        assert!(calls.is_empty(), "an over-long batch never reaches the facade");
+    }
+
+    /// Exactly fifty actions is the batch limit and reaches the facade.
+    #[tokio::test]
+    async fn a_batch_of_exactly_fifty_actions_is_accepted() {
+        let actions: Vec<Value> =
+            (0..50).map(|_| json!({ "tool": "vault__folder_list", "args": {} })).collect();
+        let (output, calls) = call_batch(json!({ "actions": actions })).await;
+        assert!(!output.is_error, "{output:?}");
+        assert_eq!(calls.len(), 50, "all fifty actions reach the facade");
+    }
+
+    /// A valid multi-action batch hands every parsed action to the facade in
+    /// the listed order and answers the per-item rows the card approved.
+    #[tokio::test]
+    async fn a_valid_batch_hands_every_action_to_the_facade_and_answers_each_row() {
+        let facade = Arc::new(MockVaultFacade::new());
+        let family = VaultTools::new(
+            Arc::clone(&facade) as Arc<dyn VaultFacade>,
+            SessionSlot::orchestrator("Default", "forge"),
+        );
+        let output = family
+            .call(
+                "vault__batch",
+                json!({
+                    "actions": [
+                        { "tool": "vault__update", "args": { "id": "item-1", "password_file": "pw.txt" } },
+                        { "tool": "vault__get", "args": { "id": "item-1", "fields": ["password"] } },
+                        { "tool": "vault__folder_list", "args": {} }
+                    ]
+                }),
+            )
+            .await
+            .expect("the family owns the batch tool")
+            .expect("the call answers");
+        assert!(!output.is_error, "{output:?}");
+
+        let actions = facade.batch_actions();
+        assert_eq!(actions.len(), 3, "the facade received every action in order");
+        match &actions[0] {
+            VaultAction::Update { id, files, .. } => {
+                assert_eq!(id, "item-1");
+                assert_eq!(files.password_file.as_deref(), Some("pw.txt"));
+            }
+            other => panic!("action 1 is the update, got {}", other.tool().as_str()),
+        }
+        match &actions[1] {
+            VaultAction::Get { id, fields } => {
+                assert_eq!(id, "item-1");
+                assert_eq!(fields, &["password".to_owned()]);
+            }
+            other => panic!("action 2 is the get, got {}", other.tool().as_str()),
+        }
+        assert!(matches!(&actions[2], VaultAction::FolderList));
+
+        let body: Value = serde_json::from_str(&output_text(&output)).expect("the body is JSON");
+        let results = body["results"].as_array().expect("the results list");
+        assert_eq!(results.len(), 3);
+        for (index, tool) in
+            ["vault__update", "vault__get", "vault__folder_list"].into_iter().enumerate()
+        {
+            assert_eq!(results[index]["index"], index + 1, "one-based index");
+            assert_eq!(results[index]["tool"], tool);
+            assert_eq!(results[index]["outcome"], "applied");
+            assert_eq!(results[index]["result"]["tool"], tool);
+            assert!(results[index].get("error").is_none());
+        }
+    }
+
+    /// One failed item marks the batch tool output as an error while the JSON
+    /// body keeps every row, the failed one carrying its error text.
+    #[tokio::test]
+    async fn a_batch_with_a_failed_item_is_an_error_and_keeps_the_row_shape() {
+        let facade = Arc::new(MockVaultFacade::new());
+        facade.fail_batch_item(1, "the operation did not run: not found: gone");
+        let family = VaultTools::new(
+            Arc::clone(&facade) as Arc<dyn VaultFacade>,
+            SessionSlot::orchestrator("Default", "forge"),
+        );
+        let output = family
+            .invoke_batch(json!({
+                "actions": [
+                    { "tool": "vault__folder_list", "args": {} },
+                    { "tool": "vault__trash", "args": { "id": "item-1" } },
+                    { "tool": "vault__folder_list", "args": {} }
+                ]
+            }))
+            .await;
+        assert!(output.is_error, "a failed item makes the tool output an error");
+        let body: Value = serde_json::from_str(&output_text(&output)).expect("the body is JSON");
+        let results = body["results"].as_array().expect("the results list");
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0]["outcome"], "applied");
+        assert_eq!(results[1]["index"], 2);
+        assert_eq!(results[1]["tool"], "vault__trash");
+        assert_eq!(results[1]["outcome"], "failed");
+        assert_eq!(results[1]["error"], "the operation did not run: not found: gone");
+        assert!(results[1].get("result").is_none());
+        assert_eq!(results[2]["index"], 3);
+        assert_eq!(results[2]["outcome"], "applied");
+    }
+
+    /// An unknown tool name is refused naming its 1-based position.
+    #[tokio::test]
+    async fn an_unknown_tool_in_a_batch_is_refused_naming_its_index() {
+        let (output, calls) = call_batch(json!({
+            "actions": [
+                { "tool": "vault__folder_list", "args": {} },
+                { "tool": "vault__hard_delete", "args": { "id": "x" } }
+            ]
+        }))
+        .await;
+        assert!(output.is_error);
+        let text = output_text(&output);
+        assert!(text.contains("action 2 (vault__hard_delete): unknown vault tool"), "{text}");
+        assert!(calls.is_empty(), "an unknown tool never reaches the facade");
+    }
+
+    /// **A malformed action envelope names its position and tool too.** A
+    /// missing `args` or a missing `tool` is refused by the envelope parse
+    /// before any per-tool parse, and still names the action the agent must
+    /// fix; the facade never runs.
+    #[tokio::test]
+    async fn an_invalid_action_envelope_names_its_position_and_tool() {
+        let (output, calls) = call_batch(json!({
+            "actions": [
+                { "tool": "vault__folder_list", "args": {} },
+                { "tool": "vault__folder_list" }
+            ]
+        }))
+        .await;
+        assert!(output.is_error);
+        let text = output_text(&output);
+        assert!(text.contains("action 2 (vault__folder_list)"), "{text}");
+        assert!(text.contains("invalid arguments"), "{text}");
+        assert!(calls.is_empty(), "a malformed envelope never reaches the facade");
+
+        let (output, calls) =
+            call_batch(json!({ "actions": [ { "args": { "query": "a" } } ] })).await;
+        assert!(output.is_error);
+        let text = output_text(&output);
+        assert!(text.contains("action 1"), "{text}");
+        assert!(text.contains("invalid arguments"), "{text}");
+        assert!(calls.is_empty(), "an envelope with no tool never reaches the facade");
+    }
+
+    /// A malformed action refuses the whole batch naming its position and
+    /// tool, and the facade never runs.
+    #[tokio::test]
+    async fn an_invalid_action_refuses_the_whole_batch_naming_its_index_and_tool() {
+        let (output, calls) = call_batch(json!({
+            "actions": [
+                { "tool": "vault__folder_list", "args": {} },
+                { "tool": "vault__update", "args": { "id": "item-1", "patch": { "unknown": "x" } } }
+            ]
+        }))
+        .await;
+        assert!(output.is_error);
+        let text = output_text(&output);
+        assert!(text.contains("action 2 (vault__update): invalid arguments:"), "{text}");
+        assert!(
+            calls.is_empty(),
+            "an invalid action refuses the whole batch before the facade runs"
+        );
+    }
+
+    /// An inline secret inside a batch action is refused by the same closed
+    /// argument parser the single tools use, naming the action and field.
+    #[tokio::test]
+    async fn an_inline_secret_argument_inside_a_batch_is_refused() {
+        let (output, calls) = call_batch(json!({
+            "actions": [{
+                "tool": "vault__create",
+                "args": { "name": "bank", "password": "hunter2" }
+            }]
+        }))
+        .await;
+        assert!(output.is_error);
+        let text = output_text(&output);
+        assert!(text.contains("action 1 (vault__create): invalid arguments:"), "{text}");
+        assert!(text.contains("password"), "{text}");
+        assert!(calls.is_empty(), "the facade never runs for an inline secret in a batch");
+    }
+
+    /// A failed item marks the whole tool output as an error, while the body
+    /// stays the per-item results JSON.
+    #[test]
+    fn a_batch_output_is_an_error_when_any_action_failed() {
+        let output = reply_batch(outcome(vec![
+            (VaultTool::FolderList, "list folders", Ok(json!({ "folders": [] }))),
+            (
+                VaultTool::Trash,
+                "move 'bank' to the trash",
+                Err("the operation did not run: not found: gone".to_owned()),
+            ),
+        ]));
+        assert!(output.is_error, "a failed item makes the tool output an error");
+        let body: Value = serde_json::from_str(&output_text(&output)).expect("the body is JSON");
+        let results = body["results"].as_array().expect("the results list");
+        assert_eq!(results[0]["outcome"], "applied");
+        assert!(results[0].get("result").is_some());
+        assert!(results[0].get("error").is_none());
+        assert_eq!(results[1]["outcome"], "failed");
+        assert_eq!(results[1]["index"], 2);
+        assert_eq!(results[1]["tool"], "vault__trash");
+        assert_eq!(results[1]["summary"], "move 'bank' to the trash");
+        assert_eq!(results[1]["error"], "the operation did not run: not found: gone");
+        assert!(results[1].get("result").is_none());
+    }
+
+    /// All applied: the output is not an error and the body is still the
+    /// per-item results JSON.
+    #[test]
+    fn a_batch_output_is_not_an_error_when_all_succeeded() {
+        let output = reply_batch(outcome(vec![
+            (VaultTool::FolderList, "list folders", Ok(json!({ "folders": [] }))),
+            (
+                VaultTool::FolderCreate,
+                "create folder 'bank'",
+                Ok(json!({ "id": "f-1", "name": "bank" })),
+            ),
+        ]));
+        assert!(!output.is_error, "every item applied is a successful call");
+        let body: Value = serde_json::from_str(&output_text(&output)).expect("the body is JSON");
+        let results = body["results"].as_array().expect("the results list");
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().all(|row| row["outcome"] == "applied"));
+    }
+
+    /// The result keeps the agent's listed order and numbers each entry from
+    /// one.
+    #[test]
+    fn the_batch_result_keeps_the_listed_order() {
+        let output = reply_batch(outcome(vec![
+            (VaultTool::Create, "create a login 'one'", Ok(json!({ "n": 1 }))),
+            (VaultTool::Search, "search for 'two'", Ok(json!({ "n": 2 }))),
+            (VaultTool::FolderList, "list folders", Ok(json!({ "n": 3 }))),
+        ]));
+        let body: Value = serde_json::from_str(&output_text(&output)).expect("the body is JSON");
+        let results = body["results"].as_array().expect("the results list");
+        assert_eq!(results.len(), 3);
+        for (index, (tool, summary)) in [
+            (VaultTool::Create, "create a login 'one'"),
+            (VaultTool::Search, "search for 'two'"),
+            (VaultTool::FolderList, "list folders"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(results[index]["index"], index + 1);
+            assert_eq!(results[index]["tool"], tool.as_str());
+            assert_eq!(results[index]["summary"], summary);
+            assert_eq!(results[index]["outcome"], "applied");
+            assert_eq!(results[index]["result"]["n"], index + 1);
+        }
+    }
+
+    /// The batch description says the card is the approval and carries the
+    /// order, partial-failure, file-only and 50-action rules.
+    #[test]
+    fn the_batch_description_says_the_card_is_the_approval() {
+        let description = VaultTools::batch_description();
+        assert!(description.contains("the card is the approval for this call"), "{description}");
+        assert!(
+            description.contains("never pre-ask the same decision in chat first"),
+            "{description}"
+        );
+        assert!(description.contains("At most 50 actions"), "{description}");
+        assert!(description.contains("attempted in the listed order"), "{description}");
+        assert!(description.contains("applied or failed"), "{description}");
+        assert!(description.contains("never place a secret in an argument"), "{description}");
+        assert!(description.contains("525 MiB"), "the aggregate attachment cap: {description}");
+        assert!(description.contains("`is_error` is true when any action failed"), "{description}");
+        assert!(description.contains("partial application"), "{description}");
+        assert!(description.contains("inside each action's `args`"), "{description}");
+    }
+
+    /// Every single tool's description points at `vault__batch`.
+    #[test]
+    fn every_single_description_points_to_the_batch_tool() {
+        for tool in VaultTool::ALL {
+            let description = VaultTools::describe(tool);
+            assert!(
+                description.contains(
+                    "To submit several vault actions under one approval, use vault__batch."
+                ),
+                "{} must point to vault__batch: {description}",
+                tool.as_str(),
+            );
+        }
     }
 }

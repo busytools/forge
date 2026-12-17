@@ -369,6 +369,8 @@ export const HANDLERS: Record<string, Apply> = {
 
   vault_ask_pending: (held, payload) => parked(held, 'vault', payload['draft']),
 
+  vault_batch_ask_pending: (held, payload) => parked(held, 'vault_batch', payload['draft']),
+
   vault_ask_resolved: (held, payload) => {
     // The call left the core's registry - answered in another view, or its
     // asking session gone - which is the only thing on the stream that clears
@@ -755,7 +757,8 @@ function parked(held: SessionRecord, kind: string, request: unknown): SessionRec
     name === 'browser_hand_off' ||
     name === 'document_hand_off' ||
     name === 'settings_write' ||
-    name === 'vault';
+    name === 'vault' ||
+    name === 'vault_batch';
   if (!leads(kind)) {
     return { ...held, pending_asks: [...held.pending_asks, ask] };
   }
@@ -798,7 +801,7 @@ function askKey(ask: unknown): string | null {
     const id = text(request['id']);
     return id === null ? null : `settings:${id}`;
   }
-  if (kind === 'vault') {
+  if (kind === 'vault' || kind === 'vault_batch') {
     const id = text(request['id']);
     return id === null ? null : `vault:${id}`;
   }

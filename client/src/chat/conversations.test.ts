@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { Connection } from '../socket';
 import type { Anchor } from './anchor';
@@ -7,6 +7,7 @@ import {
   conversationsFor,
   releaseConversation,
   rowHeightsFor,
+  trackShown,
   turnSizesFor,
 } from './conversations';
 
@@ -102,5 +103,121 @@ describe('the per-seat row memories', () => {
     expect(turnSizesFor(connection, 'b').sizeOf('t1'), "the neighbour's memory stays").toBe(500);
     expect(rowHeightsFor(connection, 'b').get('t1:r')).toBe(500);
     expect(conversationsFor(connection).turnSizes.has('b')).toBe(true);
+  });
+});
+
+const keyAt = (n: number): string => `session:TestOrg/proj/held-${n}`;
+
+/** Seed one fake held conversation, with its own stop spy. */
+function holdSeat(connection: Connection, key: string): ReturnType<typeof vi.fn> {
+  const held = conversationsFor(connection);
+  const stop = vi.fn();
+  held.live.set(key, {
+    connection,
+    chat: {
+      evictCarry: () => ({
+        waiting: [],
+        drained: [],
+        plainDrawn: [],
+        emptied: [],
+        unturned: [],
+        rows: [],
+        released: [],
+      }),
+      evictPendingFrames: () => [],
+    } as never,
+    stop,
+  });
+  held.kept.set(key, {} as never);
+  return stop;
+}
+
+describe('the held conversation working set', () => {
+  it('holds the conversations of the eight most recently shown seats', () => {
+    const connection = {} as unknown as Connection;
+    const stops = Array.from({ length: 8 }, (_, i) => holdSeat(connection, keyAt(i)));
+    for (let i = 0; i < 8; i += 1) {
+      expect(trackShown(connection, keyAt(i))).toBe(false);
+    }
+    const held = conversationsFor(connection);
+    expect(held.live.size).toBe(8);
+    expect(held.kept.size).toBe(8);
+    for (const stop of stops) expect(stop).not.toHaveBeenCalled();
+  });
+
+  it('evicts the least recently shown conversation on the ninth seat', () => {
+    const connection = {} as unknown as Connection;
+    const stops = Array.from({ length: 9 }, (_, i) => holdSeat(connection, keyAt(i)));
+    for (let i = 0; i < 9; i += 1) {
+      expect(trackShown(connection, keyAt(i))).toBe(false);
+    }
+    const held = conversationsFor(connection);
+    expect(held.live.has(keyAt(0))).toBe(false);
+    expect(held.kept.has(keyAt(0))).toBe(false);
+    expect(stops[0]).toHaveBeenCalledOnce();
+    for (let i = 1; i < 9; i += 1) expect(stops[i]).not.toHaveBeenCalled();
+    expect(held.evicted.has(keyAt(0))).toBe(true);
+    expect(held.recent).toEqual([1, 2, 3, 4, 5, 6, 7, 8].map(keyAt));
+  });
+
+  it('a visit moves its seat to most recent', () => {
+    const connection = {} as unknown as Connection;
+    for (let i = 0; i < 8; i += 1) {
+      holdSeat(connection, keyAt(i));
+      trackShown(connection, keyAt(i));
+    }
+    expect(trackShown(connection, keyAt(0))).toBe(false);
+    holdSeat(connection, keyAt(8));
+    expect(trackShown(connection, keyAt(8))).toBe(false);
+    const held = conversationsFor(connection);
+    expect(held.live.has(keyAt(1))).toBe(false);
+    expect(held.live.has(keyAt(0))).toBe(true);
+  });
+
+  it('an evicted seat reports an evicted return once and is held again', () => {
+    const connection = {} as unknown as Connection;
+    for (let i = 0; i < 9; i += 1) {
+      holdSeat(connection, keyAt(i));
+      trackShown(connection, keyAt(i));
+    }
+    const held = conversationsFor(connection);
+    expect(held.recent).toEqual([1, 2, 3, 4, 5, 6, 7, 8].map(keyAt));
+    expect(held.evicted.has(keyAt(0))).toBe(true);
+
+    expect(trackShown(connection, keyAt(0))).toBe(true);
+    expect(held.recent).toEqual([2, 3, 4, 5, 6, 7, 8, 0].map(keyAt));
+    expect(held.evicted.has(keyAt(1))).toBe(true);
+    expect(held.evicted.has(keyAt(0))).toBe(false);
+
+    holdSeat(connection, keyAt(0));
+    expect(trackShown(connection, keyAt(0))).toBe(false);
+    expect(held.recent).toEqual([2, 3, 4, 5, 6, 7, 8, 0].map(keyAt));
+    expect(held.evicted).toEqual(new Set([keyAt(1)]));
+  });
+
+  it('releaseConversation forgets the recency entry and the evicted flag', () => {
+    const connection = {} as unknown as Connection;
+    for (let i = 0; i < 9; i += 1) {
+      holdSeat(connection, keyAt(i));
+      trackShown(connection, keyAt(i));
+    }
+    const held = conversationsFor(connection);
+    expect(held.recent, 'precondition: the released key is in the recency order').toContain(
+      keyAt(4),
+    );
+
+    releaseConversation(connection, keyAt(4));
+    expect(held.recent, 'the released key leaves the recency order').not.toContain(keyAt(4));
+    expect(held.evicted.has(keyAt(4))).toBe(false);
+    expect(held.live.size).toBe(7);
+
+    holdSeat(connection, keyAt(9));
+    trackShown(connection, keyAt(9));
+    expect(held.live.size, 'the working set still holds eight conversations').toBe(8);
+    expect(held.live.has(keyAt(1)), 'the true oldest stays held').toBe(true);
+    expect(held.recent).toEqual([1, 2, 3, 5, 6, 7, 8, 9].map(keyAt));
+
+    releaseConversation(connection, keyAt(0));
+    expect(held.evicted.has(keyAt(0)), 'a released evicted key loses its flag').toBe(false);
   });
 });

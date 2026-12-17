@@ -98,6 +98,7 @@
     "TurnError": "turn_error",
     "VaultAskPending": "vault_ask_pending",
     "VaultAskResolved": "vault_ask_resolved",
+    "VaultBatchAskPending": "vault_batch_ask_pending",
     "VaultLockChanged": "vault_lock_changed",
     "VaultRotated": "vault_rotated",
     "VoiceAudio": "voice_audio",
@@ -768,7 +769,6 @@
         "comments",
         "commit",
         "created_at",
-        "excerpt",
         "id",
         "resolution",
         "status",
@@ -1685,6 +1685,47 @@
         "key"
       ],
       "/update/vault_ask_resolved/key": [
+        "label",
+        "org",
+        "project"
+      ]
+    },
+    "VaultBatchAskPending": {
+      "": [
+        "kind",
+        "seq",
+        "span",
+        "update"
+      ],
+      "/update": [
+        "vault_batch_ask_pending"
+      ],
+      "/update/vault_batch_ask_pending": [
+        "draft",
+        "key"
+      ],
+      "/update/vault_batch_ask_pending/draft": [
+        "actions",
+        "id",
+        "needs_unlock",
+        "summary"
+      ],
+      "/update/vault_batch_ask_pending/draft/actions[]": [
+        "attachment",
+        "destination",
+        "field",
+        "item_id",
+        "item_name",
+        "masked_diff",
+        "summary",
+        "tool"
+      ],
+      "/update/vault_batch_ask_pending/draft/actions[]/attachment": [
+        "name",
+        "replaces",
+        "size"
+      ],
+      "/update/vault_batch_ask_pending/key": [
         "label",
         "org",
         "project"

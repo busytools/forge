@@ -540,15 +540,13 @@ pub mod wire;
 /// client rejects a v52 project that states no `last_activity` the same way.
 /// `baselines/socket/53/` is the record a v53 server emits.
 ///
-/// **v54 makes the seat diff a review-read field.** A seat snapshot's `diff`
-/// is `null` unless the read is the review page's own (`review: true`), and
-/// seat patches no longer carry `diff`; a review thread row carries `excerpt`,
-/// up to five hunk lines around a placed anchor, which is the window the
-/// chat's review segment draws before falling back to the captured context.
-/// A v53 client reading an ordinary record's `diff: null` draws its layers as
-/// unknown and its chat excerpt falls back to the captured context; the review
-/// page's own review-scoped read still answers, beside the skew warning.
-/// `baselines/socket/54/` is the record a v54 server emits.
+/// **v54 holds a vault batch for the reader.** `vault_batch_ask_pending`
+/// carries a `VaultBatchDraft` (the headline, the ordered actions and the
+/// live lock stamp) and the `pending_asks` record gains the `vault_batch`
+/// ask kind. A v53 client's `askFrom` returns null for an unknown kind, so
+/// it would draw no card and the agent's batch would wait on a dock nobody
+/// draws; the two halves move together. `baselines/socket/54/` is the record
+/// a v54 server emits.
 ///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it

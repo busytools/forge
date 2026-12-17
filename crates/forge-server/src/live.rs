@@ -329,6 +329,7 @@ pub fn fleet_news(update: &SessionUpdate) -> FleetNews<'_> {
         // the needs-you group while its card waits on the reader's answer
         // and back out when it resolves.
         | SessionUpdate::VaultAskPending { .. }
+        | SessionUpdate::VaultBatchAskPending { .. }
         | SessionUpdate::VaultAskResolved { .. }
         | SessionUpdate::ThreadStatusChanged { .. }
         // The seat's release has begun: its row says where it is going until

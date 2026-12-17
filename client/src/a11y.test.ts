@@ -31,6 +31,7 @@ import {
   SLOT,
   take,
   vaultAsk,
+  vaultBatchAsk,
   wire,
 } from './composer/testing';
 import Turn from './chat/Turn.svelte';
@@ -313,6 +314,18 @@ describe('axe over the rendered pages', () => {
     expect(
       await idsOf(draw(record({ pending_asks: [vaultAsk({ needs_unlock: true })] }))),
       'a locked vault call with its masked fields',
+    ).toEqual([]);
+    expect(
+      await idsOf(draw(record({ pending_asks: [vaultBatchAsk()] }))),
+      'a held vault batch',
+    ).toEqual([]);
+    expect(
+      await idsOf(draw(record({ pending_asks: [vaultBatchAsk({ needs_unlock: true })] }))),
+      'a locked vault batch with its unlock fields',
+    ).toEqual([]);
+    expect(
+      await idsOf(draw(record({ pending_asks: [vaultBatchAsk({ actions: [] })] }))),
+      'a vault batch whose actions did not narrow',
     ).toEqual([]);
     expect(
       await idsOf(

@@ -348,6 +348,7 @@ describe('what one update asks of the fleet', () => {
       { settings_write_pending: { key: ORCHESTRATOR } },
       { settings_write_resolved: { key: ORCHESTRATOR } },
       { vault_ask_pending: { key: ORCHESTRATOR } },
+      { vault_batch_ask_pending: { key: ORCHESTRATOR } },
       { vault_ask_resolved: { key: ORCHESTRATOR } },
       { thread_status_changed: {} },
       // The seat going to sleep (#1930): the row moves to the closing mark,
@@ -548,11 +549,11 @@ describe('the variant census', () => {
     ).toBe(true);
     expect(
       names.length,
-      'this count and the enum disagree, and `SessionUpdate` held 79 variants when it was last ' +
+      'this count and the enum disagree, and `SessionUpdate` held 80 variants when it was last ' +
         'set. Raise or lower it in the same edit that adds or removes one - the census below names ' +
         'the bucket an added variant belongs in - and if you moved no variant, the parse read a ' +
         'different set of names than the enum holds',
-    ).toBe(79);
+    ).toBe(80);
     expect(news.size, 'the `fleet_news` arms were not read out of live.rs at all').toBeGreaterThan(
       5,
     );

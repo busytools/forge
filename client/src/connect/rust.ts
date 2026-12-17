@@ -43,7 +43,9 @@ import {
   type Skew,
   type Subject,
 } from '../protocol';
+import { dropAsks, retireFor } from '../ask-ledger';
 import { playPacket } from '../browser/audio';
+import { journalRefusal, journalUpdate } from '../eviction-journal';
 import { observeForeground } from '../foreground';
 import { cannotPaint } from '../paint';
 import {
@@ -55,7 +57,7 @@ import {
   type Ask,
 } from '../perf';
 import { READ_BOUND_MS, ReadBounds, SLOW_RETRY_MS } from '../read-bound';
-import { refused } from '../refusals';
+import { refused, NOT_SENT } from '../refusals';
 import { StreamGate } from '../session/stream';
 import {
   ANSWERS_THROUGH_A_REPLY,
@@ -645,6 +647,9 @@ class RustConnection implements Connection {
     // page saw from one it slept through; `stateMoved` clears it once the
     // generation it belongs to is recorded.
     if (next !== 'open') {
+      // A dropped socket takes every ask answer with it, so the ledger's
+      // pending asks go with the link they were sent on.
+      dropAsks(this);
       this.transition = true;
       // **A connection's greeting dies with it.** The claim is a v40 message
       // decided by the greeting, so a reconnect must re-hold rather than
@@ -745,6 +750,9 @@ class RustConnection implements Connection {
   }
 
   private deliver(message: ServerMessage): void {
+    // Retire the ask this answers before any listener reads the token, so
+    // every Chat sees the same ownership answer for the message.
+    retireFor(this, message);
     switch (message.kind) {
       case 'greeting': {
         this.heldSettings = settingsFrom(message.settings);
@@ -780,6 +788,7 @@ class RustConnection implements Connection {
         this.streams.patch(message.subject, message.version, message.data);
         break;
       case 'update': {
+        journalUpdate(this, message.update);
         const slot = slotOf(message.update);
         if (slot !== null) this.stores.get({ session: slot })?.push(message.update);
         if (coversHome(message.update)) this.stores.get('home')?.push(message.update);
@@ -1207,7 +1216,10 @@ class RustConnection implements Connection {
     // Before anything is registered, so a command that never went leaves no
     // promise behind for a later failure to reject.
     if (this.state !== 'open') {
-      if (at !== undefined && !item) refused(at);
+      if (at !== undefined && !item) {
+        refused(at);
+        journalRefusal(this, subjectKey({ session: at }), NOT_SENT);
+      }
       throw new Error('the socket is not open');
     }
     const reply = ANSWERS_THROUGH_A_REPLY.has(variantOf(command));
@@ -1249,7 +1261,10 @@ class RustConnection implements Connection {
       // a command that did not leave is the loss the person pressed into,
       // whichever half of the connection found out. A prompt's own row is
       // that line, so it is not drawn twice.
-      if (at !== undefined && !item) refused(at);
+      if (at !== undefined && !item) {
+        refused(at);
+        journalRefusal(this, subjectKey({ session: at }), NOT_SENT);
+      }
     });
     return crossed;
   }

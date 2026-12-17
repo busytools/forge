@@ -741,6 +741,7 @@ pub enum PendingAskWire {
     DocumentHandOff(Value),
     SettingsWrite(Value),
     Vault(Value),
+    VaultBatch(Value),
 }
 
 impl From<&PendingAsk> for PendingAskWire {
@@ -769,6 +770,9 @@ impl From<&PendingAsk> for PendingAskWire {
                 Self::SettingsWrite(encode(serde_json::to_value(ask.as_ref())))
             }
             PendingAsk::Vault(draft) => Self::Vault(encode(serde_json::to_value(draft.as_ref()))),
+            PendingAsk::VaultBatch(draft) => {
+                Self::VaultBatch(encode(serde_json::to_value(draft.as_ref())))
+            }
         }
     }
 }
@@ -6382,6 +6386,40 @@ mod tests {
             encoded.contains("\"uuid\":\"p1\"") && encoded.contains("\"text\":\"hello\""),
             "and carries the row a view draws: {encoded}",
         );
+    }
+
+    /// **A held vault batch crosses under its own ask kind**, carrying the
+    /// draft's draw fields: the dock's `vaultBatchFrom` reads `kind`,
+    /// `request` and the draft's own keys.
+    #[test]
+    fn a_vault_batch_ask_encodes_with_its_own_kind() {
+        use forge_primitives::vault::{VaultBatchDraft, VaultBatchItem, VaultDraft, VaultTool};
+
+        let draft = VaultBatchDraft::new(vec![
+            VaultBatchItem::from_draft(&VaultDraft::new(
+                VaultTool::Get,
+                "read the password for 'bank'",
+            )),
+            VaultBatchItem::from_draft(&VaultDraft::new(
+                VaultTool::Trash,
+                "move 'bank' to the trash",
+            )),
+        ])
+        .with_unlock_state(true);
+        let encoded = serde_json::to_value(super::PendingAskWire::from(&PendingAsk::VaultBatch(
+            Box::new(draft.clone()),
+        )))
+        .expect("the ask encodes");
+        assert_eq!(encoded.get("kind").and_then(Value::as_str), Some("vault_batch"));
+        let request = encoded.get("request").expect("the draft rides the request");
+        let id = draft.id.to_string();
+        assert_eq!(request.get("id").and_then(Value::as_str), Some(id.as_str()));
+        assert_eq!(request.get("summary").and_then(Value::as_str), Some(draft.summary.as_str()));
+        assert_eq!(request.get("needs_unlock").and_then(Value::as_bool), Some(true));
+        let actions = request.get("actions").and_then(Value::as_array).expect("the actions");
+        assert_eq!(actions.len(), 2);
+        assert_eq!(actions[0].get("tool").and_then(Value::as_str), Some("vault__get"));
+        assert_eq!(actions[1].get("tool").and_then(Value::as_str), Some("vault__trash"));
     }
 
     /// The transcript rows one turn leaves: what the user wrote, what the
