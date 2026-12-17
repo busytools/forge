@@ -9715,7 +9715,8 @@ async fn a_worktree_move_patches_tree_reviews_without_a_whole_read() {
     }
 }
 
-/// **A branch move patches a branch review thread's placement and excerpt.**
+/// **A branch move patches a review thread anchored against the diff's default
+/// branch: its placement and excerpt.**
 /// The review rows' landing and excerpt ride the record and no frame carries
 /// them, so a `WorkChanged` re-reads the seat; the patch carries the moved
 /// placement and excerpt without a diff or a whole read.

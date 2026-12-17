@@ -614,10 +614,11 @@ pub struct SessionWire {
     /// The review page's own read is the only read that ships the hunks: an
     /// ordinary record read, an ordinary reconnect or an ordinary seat swap
     /// leaves `diff` `null` rather than handing out hunks no seat page draws.
-    /// An ordinary read still scans the content when a branch review thread
-    /// needs placement or an excerpt and the branch layer is populated, then
-    /// drops the hunks from `diff`. Its caps and flags live in `forge-env`'s
-    /// `git_diff::content`, which is where the read's shape is decided.
+    /// An ordinary read still scans the content when a review thread anchored
+    /// against the diff's default branch needs placement or an excerpt and the
+    /// branch layer is populated, then drops the hunks from `diff`. Its caps
+    /// and flags live in `forge-env`'s `git_diff::content`, which is where the
+    /// read's shape is decided.
     pub diff: Option<DiffContent>,
 }
 
@@ -3924,10 +3925,10 @@ fn reset_content_scans() {
 }
 
 /// Whether this read needs the diff content scanned: the review page's own
-/// read, or a branch review thread that has to be placed against a populated
-/// branch layer. A thread over a `Clean` or `ScanFailed` branch layer is
-/// unplaced and excerptless without the content, so an ordinary read skips
-/// the scan.
+/// read, or a review thread anchored against the diff's default branch that
+/// has to be placed against a populated branch layer. A thread over a `Clean`
+/// or `ScanFailed` branch layer is unplaced and excerptless without the
+/// content, so an ordinary read skips the scan.
 fn needs_diff_content(
     review: bool,
     threads: Option<&[ReviewThread]>,
@@ -4156,10 +4157,11 @@ async fn session(
     let reviews = surface.reviews(slot.project(), &branch);
     let reviews_read_ms = slice_ms(at);
     // The content read, bounded: taken only when this read needs it - the
-    // review page's own read, or a review thread to place against a populated
-    // branch layer - because an ordinary record read draws no diff and ships no
-    // hunks. The review read scans both layers; an ordinary read scans the
-    // branch layer alone and never the worktree.
+    // review page's own read, or a review thread anchored against the diff's
+    // default branch to place against a populated branch layer - because an
+    // ordinary record read draws no diff and ships no hunks. The review read
+    // scans both layers; an ordinary read scans the branch layer alone and
+    // never the worktree.
     let base = match &refresh {
         // The drawn diff reads the ref the refresh left: the gate's pinned
         // scan, or the local re-read at the same sha; only a refresh that
@@ -9276,7 +9278,7 @@ provider = "anthropic"
     }
 
     /// **The content scan's gate is exact**: the review page's own read, or a
-    /// branch review thread whose base is the diff's default branch over a
+    /// review thread anchored against the diff's default branch over a
     /// populated branch layer.
     #[test]
     fn needs_diff_content_says_which_reads_scan_the_content() {
@@ -9304,7 +9306,7 @@ provider = "anthropic"
         let branch = [thread("main", None)];
         assert!(
             needs_diff_content(false, Some(&branch), Some("main"), true),
-            "a branch thread against the diff's own base needs the content",
+            "a review thread anchored against the diff's default branch needs the content",
         );
         let scoped = [thread("main", Some("abc123"))];
         assert!(
@@ -9313,7 +9315,8 @@ provider = "anthropic"
         );
         assert!(
             !needs_diff_content(false, Some(&branch), Some("main"), false),
-            "a branch thread over a Clean or ScanFailed branch layer scans nothing",
+            "a thread anchored against the diff's default branch over a Clean or ScanFailed \
+             branch layer scans nothing",
         );
         assert!(
             !needs_diff_content(false, Some(&scoped), Some("main"), false),
