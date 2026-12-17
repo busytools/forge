@@ -128,8 +128,13 @@ impl State {
 
     /// Name the viewed pair under the bridge attach generation `token`. A
     /// push repeating the pair still moves the generation: a frame from the
-    /// previous attach must not commit over it.
+    /// previous attach must not commit over it. A new token starts a new
+    /// frame sequence, so a same-pair reattach after a server restart drops
+    /// the old high sequence rather than discarding the new server's frames.
     fn attach(&mut self, id: u16, tab: u16, token: u64) {
+        if self.token != Some(token) {
+            self.frame_seq = None;
+        }
         self.token = Some(token);
         self.generation = self.generation.wrapping_add(1);
         if self.id != Some(id) || self.tab != Some(tab) {
@@ -583,6 +588,47 @@ mod tests {
         let outcome = state.commit_frame(ticket, 5, 2, 4, empty_frame(5, 2));
         assert!(matches!(outcome, FrameCommit::Older), "an older frame replaced the kept one");
         assert_eq!(state.frame_seq, Some(5), "the kept sequence moved backwards");
+    }
+
+    /// **A new attach token resets the kept frame sequence.** A same-pair
+    /// reattach after the server restarts starts its frame numbers over, so
+    /// the old high sequence must not drop the new server's first frames;
+    /// a repeated push for the same attach keeps the sequence guard.
+    #[test]
+    fn a_new_attach_token_resets_the_kept_frame_sequence() {
+        let mut state = State::fresh();
+        state.attach(5, 2, 7);
+        let ticket = match state.begin_frame(5, 2) {
+            FrameStart::Decode(ticket) => ticket,
+            FrameStart::Other => panic!("the viewed tab decodes"),
+        };
+        let stored = state.commit_frame(ticket, 5, 2, 500, empty_frame(5, 2));
+        assert!(matches!(stored, FrameCommit::Stored { draw: false }), "the high frame stores");
+        assert_eq!(state.frame_seq, Some(500), "the high sequence is kept");
+
+        state.attach(5, 2, 7);
+        let ticket = match state.begin_frame(5, 2) {
+            FrameStart::Decode(ticket) => ticket,
+            FrameStart::Other => panic!("the viewed tab decodes"),
+        };
+        let outcome = state.commit_frame(ticket, 5, 2, 1, empty_frame(5, 2));
+        assert!(
+            matches!(outcome, FrameCommit::Older),
+            "a repeated push for the same attach reset the kept sequence",
+        );
+        assert_eq!(state.frame_seq, Some(500), "the repeated push moved the kept sequence");
+
+        state.attach(5, 2, 8);
+        let ticket = match state.begin_frame(5, 2) {
+            FrameStart::Decode(ticket) => ticket,
+            FrameStart::Other => panic!("the viewed tab decodes"),
+        };
+        let outcome = state.commit_frame(ticket, 5, 2, 1, empty_frame(5, 2));
+        assert!(
+            matches!(outcome, FrameCommit::Stored { draw: false }),
+            "a new attach token kept the old sequence and dropped frame 1",
+        );
+        assert_eq!(state.frame_seq, Some(1), "frame 1 is the new attach's kept sequence");
     }
 
     /// **A failure's lower leaves another tab's viewer and a newer attach's
