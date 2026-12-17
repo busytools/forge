@@ -2011,8 +2011,9 @@ function whereOf(thread: ReviewThreadRecord, placed: Placed): string {
  *
  * The server windows the placed anchor's code off the branch diff and sends
  * it as `excerpt`; the client draws that window as it arrived. A commit-scoped
- * thread (whose numbering this diff does not carry) or an unplaced one has no
- * window and falls to the captured context.
+ * thread (whose numbering this diff does not carry), an unplaced one, or a
+ * placed one whose row carries no window (`excerpt` null or empty) falls to
+ * the captured context.
  */
 function codeAround(
   thread: ReviewThreadRecord,
