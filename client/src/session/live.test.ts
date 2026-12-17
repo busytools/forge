@@ -3325,10 +3325,15 @@ describe('the record a page holds over an update stream', () => {
     expect(get(view).wire?.diff?.base, 'precondition: the diff is held').toEqual({
       state: 'local',
     });
+    expect(
+      get(view).review,
+      'precondition: the review answer marked the record as a review read',
+    ).toBe(true);
 
     clearReview(connection, ORCHESTRATOR);
 
     expect(get(view).wire?.diff, 'a stale diff outlived the review page').toBeNull();
+    expect(get(view).review, 'the cleared review read still marked the record as one').toBe(false);
     stop();
   });
 
