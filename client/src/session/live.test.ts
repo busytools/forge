@@ -6599,7 +6599,131 @@ describe('the seat sequence', () => {
     page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('five', 'u5') } }, 5));
     paint();
     expect(spoken(page), 'the anchored successor did not apply').toEqual(['five']);
-    expect(connection.ranges, 'the anchored seat opened a phantom ask').toHaveLength(ranges);
+    expect(connection.ranges.at(-1), 'the frozen frame above the answer was not asked').toEqual({
+      slot: ORCHESTRATOR,
+      epoch: 'A',
+      from: 5,
+      to: 6,
+    });
+    page.stop();
+  });
+
+  /**
+   * **Frames seen while a refused seat was unanchored are owed back once a
+   * same-epoch answer anchors it.** The refusal reset the run without knowing
+   * where the stream stands, so a numbered frame froze without advancing the
+   * record or its `seen` mark; the fresh answer names its encode point, and
+   * the stretch above that point holds numbers the seat never drew.
+   */
+  it('asks for the frames frozen while a refused seat was unanchored once anchored', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'A' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    expect(connection.ranges, 'precondition: the hole asked for its range').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'A', from: 2, to: 2 },
+    ]);
+    page.land(rangeRefusal());
+    expect(connection.refreshes, 'precondition: the refusal bought a read').toHaveLength(1);
+
+    // Frame 4 lands while the seat is unanchored: frozen, not drawn, and it
+    // does not advance the record's seen mark.
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('four', 'u4') } }, 4));
+    paint();
+    expect(spoken(page), 'a frame drew while the seat was unanchored').toEqual(['one']);
+
+    // The same-epoch fresh answer anchors at its encode point (seq 3 covers
+    // numbers below 3, carrying the row frame 1 drew); numbers 3 and 4 above
+    // it are owed back.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        {
+          conversation: {
+            turns: [{ key: 'a', messages: [spoke('one', 'u1')] }],
+            compaction_count: 0,
+          },
+          work: { branch: 'A' },
+        },
+        { epoch: 'A', seq: 3 },
+      ),
+    );
+    paint();
+    expect(connection.ranges.at(-1), 'the frozen frames above the answer were not asked').toEqual({
+      slot: ORCHESTRATOR,
+      epoch: 'A',
+      from: 3,
+      to: 4,
+    });
+    expect(spoken(page), 'the unrepaired stretch drew before its repair').toEqual(['one']);
+
+    page.land(
+      repairOf(ORCHESTRATOR, [
+        { seq: 3, update: { chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } } },
+        { seq: 4, update: { chat_appended: { key: ORCHESTRATOR, msg: spoke('four', 'u4') } } },
+      ]),
+    );
+    paint();
+    expect(spoken(page), 'the repaired frames did not draw').toEqual(['one', 'three', 'four']);
+    page.stop();
+  });
+
+  it('owes a frozen frame above the anchoring answer encode point', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    page.land(rangeRefusal());
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
+
+    // The answer says the stream stands at 5 (so it carries 1..4, including
+    // the row frame 1 drew): the frozen frame 6 sits above that point and
+    // 5..6 are asked back.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        {
+          conversation: {
+            turns: [{ key: 'a', messages: [spoke('one', 'u1')] }],
+            compaction_count: 0,
+          },
+        },
+        { epoch: 'A', seq: 5 },
+      ),
+    );
+    paint();
+    expect(connection.ranges.at(-1), 'the stretch above the encode point was not asked').toEqual({
+      slot: ORCHESTRATOR,
+      epoch: 'A',
+      from: 5,
+      to: 6,
+    });
+    page.land(
+      repairOf(ORCHESTRATOR, [
+        { seq: 5, update: { chat_appended: { key: ORCHESTRATOR, msg: spoke('five', 'u5') } } },
+        { seq: 6, update: { chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } } },
+      ]),
+    );
+    paint();
+    expect(spoken(page), 'the frozen frame never drew after its repair').toEqual([
+      'one',
+      'five',
+      'six',
+    ]);
     page.stop();
   });
 

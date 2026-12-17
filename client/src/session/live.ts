@@ -146,6 +146,16 @@ interface Seat {
    */
   unanchored: boolean;
   /**
+   * The highest number this seat saw frozen while `unanchored`, cleared on
+   * every run reset and on the anchoring answer that spends it.
+   *
+   * **A refused seat freezes numbered frames without drawing or tracking
+   * them.** Once a same-epoch fresh answer names the seat's encode point,
+   * everything above that point that was seen while unanchored is missing
+   * from the record and is owed back as a range ask.
+   */
+  unanchoredSeen: number;
+  /**
    * Take lifecycles that arrived while `wire` was stale, oldest first,
    * waiting for the fresh record to land.
    *
@@ -877,6 +887,7 @@ function createSeat(
     wire: null,
     wireStale: false,
     unanchored: false,
+    unanchoredSeen: 0,
     heldTakes: [],
     heldMoments: [],
     refused: null,
@@ -1171,6 +1182,28 @@ function createSeat(
   }
 
   /**
+   * The highest number this seat saw while an active refusal left it
+   * unanchored, spending the tracker. `null` when the seat was not unanchored
+   * or the answer names a different epoch - the frozen frames belonged to the
+   * run the seat left.
+   *
+   * `nullKeepsEpoch` follows the answer's own rule: a snapshot header naming
+   * no occupant keeps the seat's epoch, while an anchor naming none starts its
+   * own.
+   */
+  function unanchoredOwed(epoch: string | null, nullKeepsEpoch: boolean): number | null {
+    if (!seat.unanchored) return null;
+    const highest = seat.unanchoredSeen;
+    seat.unanchoredSeen = 0;
+    if (epoch !== null) {
+      if (epoch !== seat.epoch) return null;
+    } else if (!nullKeepsEpoch && seat.epoch !== null) {
+      return null;
+    }
+    return highest;
+  }
+
+  /**
    * Start a new run for the seat: bump the generation, clear the run's held,
    * owed, noted and range-ask state, and reset the count to the given
    * baseline (never a high-water `Math.max`).
@@ -1194,6 +1227,7 @@ function createSeat(
     clearHeld();
     seat.epoch = epoch;
     seat.unanchored = !anchored;
+    seat.unanchoredSeen = 0;
     seat.lastSeq = seq === null ? 0 : seq - 1;
     seat.seen = seat.lastSeq;
     if (seat.wire !== null && seat.wire.header.session_id !== epoch) {
@@ -1880,14 +1914,17 @@ function createSeat(
     // spans; ordinary chat rows record nothing. Replacement frames were
     // handled above.
     const seq = typeof frame.seq === 'number' ? frame.seq : null;
+    const span = typeof frame.span === 'number' && frame.span > 0 ? frame.span : 1;
     if (seat.wireStale || seat.unanchored) {
+      if (seat.unanchored && seq !== null) {
+        seat.unanchoredSeen = Math.max(seat.unanchoredSeen, seq + span - 1);
+      }
       if (name !== null && RECORD_BACKED.has(name)) {
         if (name === 'chat_appended' && held !== null) {
           if (seq === null) {
             noteRepositoryEvent(frame.update, held);
           } else {
-            const eventSpan = typeof frame.span === 'number' && frame.span > 0 ? frame.span : 1;
-            noteNumberedRepositoryEvent(seat, frame.update, seq, seq + eventSpan - 1, held);
+            noteNumberedRepositoryEvent(seat, frame.update, seq, seq + span - 1, held);
           }
         }
         return;
@@ -1917,7 +1954,6 @@ function createSeat(
     // and the patch is. The `patch` arm below carries either of them in; no
     // read is asked for here.
 
-    const span = typeof frame.span === 'number' && frame.span > 0 ? frame.span : 1;
     if (seq !== null) {
       // The frame stands for `span` of the seat's numbers - a run of token
       // appends crosses as the one frame they draw as - and it carries the
@@ -2055,7 +2091,9 @@ function createSeat(
           // occupant (`null` included) marked stale until the fresh record
           // lands. `asking` and `wanted` stay: a read in flight is answered by
           // the catch-up snapshot.
+          const owed = unanchoredOwed(anchor.session_id, false);
           resetRun(anchor.session_id, anchor.seq);
+          if (owed !== null && owed >= anchor.seq) owe(anchor.seq, owed);
           break;
         }
         return;
@@ -2181,16 +2219,20 @@ function createSeat(
         // stale shell answer leaves the run alone and absorbs only the four
         // read-only slices when same-epoch and not stale-wired.
         if (prov?.kind === 'handoff') {
+          const owed = unanchoredOwed(reach.epoch, false);
           resetRun(reach.epoch, reach.seq);
           clearAsking();
           answeredRead();
+          if (owed !== null && reach.seq !== null && owed >= reach.seq) owe(reach.seq, owed);
           return;
         }
         if (prov?.kind === 'replacement' || prov?.kind === 'catch_up') {
           if (prov.fresh === true) {
+            const owed = unanchoredOwed(reach.epoch, false);
             resetRun(reach.epoch, reach.seq);
             clearAsking();
             answeredRead();
+            if (owed !== null && reach.seq !== null && owed >= reach.seq) owe(reach.seq, owed);
             return;
           }
           // **A stale shell answer naming another occupant can be the swap a
@@ -2322,9 +2364,14 @@ function createSeat(
           acceptCarry();
         }
         // **The answer anchors the seat**: a refused seat sequences again
-        // from the count this answer names.
+        // from the count this answer names, and the numbered frames frozen
+        // above that encode point are owed back.
+        const highest = unanchoredOwed(reach.epoch, true);
         seat.unanchored = false;
         answeredRead();
+        if (highest !== null && reach.seq !== null && highest >= reach.seq) {
+          owe(reach.seq, highest);
+        }
         return;
       }
       // A repaired stretch, in answer to a range ask this seat made or to one

@@ -1030,6 +1030,35 @@ describe('the stream gate', () => {
     expect(asked, 'and asks nothing').toEqual([{ from: 2, to: 2 }]);
   });
 
+  it('an answer anchoring a refused seat owes the frames frozen above its count', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    gate.inbound(update(3));
+    expect(asked, 'precondition: the hole asked for its range').toEqual([{ from: 2, to: 2 }]);
+    gate.rangeAskSent(ORCHESTRATOR, 21);
+    gate.inbound(refusal(21));
+    gate.askSent(ORCHESTRATOR, 22);
+
+    // Frame 4 passes through unanchored, uncounted and unasked.
+    expect(gate.inbound(update(4))).toHaveLength(1);
+    expect(asked, 'an unanchored frame opened an ask').toEqual([{ from: 2, to: 2 }]);
+
+    // The tracked answer anchors at seq 3 and asks for 3..4 above its count.
+    expect(gate.inbound(snap('occ', 3, { ask: 22 }))).toHaveLength(1);
+    expect(asked, 'the stretch above the anchoring answer was not asked').toEqual([
+      { from: 2, to: 2 },
+      { from: 3, to: 4 },
+    ]);
+
+    // The repair drains in order for the readers.
+    const released = gate.inbound(repaired(3, 4));
+    expect(released).toHaveLength(1);
+    const batch = released[0] as { kind: string; frames: { seq: number }[] };
+    expect(batch.kind).toBe('seat_frames');
+    expect(batch.frames.map((frame) => frame.seq)).toEqual([3, 4]);
+  });
+
   it('a refusal voids the old ask marks so the next snapshot anchors freely', () => {
     const { gate, asked } = aGate();
     gate.inbound(snap('occ', 1));

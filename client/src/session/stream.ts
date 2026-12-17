@@ -158,6 +158,13 @@ interface StreamState {
   repairs: Frame[];
   /** The slot and epoch of the `seat_frames` answers the repairs came in. */
   origin: { slot: SessionSlot; epoch: string | null } | null;
+  /**
+   * The highest number passed through while a refusal left the gate
+   * unanchored, cleared on every run reset and on the anchoring answer that
+   * spends it. Everything above the anchoring answer's encode point is
+   * missing from the ordered stream and is asked back.
+   */
+  unanchoredSeen: number;
   deadline: ReturnType<typeof setTimeout> | null;
 }
 
@@ -197,6 +204,7 @@ function stateOf(streams: Map<string, StreamState>, key: string): StreamState {
       waiting: [],
       repairs: [],
       origin: null,
+      unanchoredSeen: 0,
       deadline: null,
     };
     streams.set(key, state);
@@ -293,11 +301,17 @@ export class StreamGate {
         // current read. Each resets the run to the record's epoch and seq. A
         // stale shell answer leaves the run alone.
         if (prov?.kind === 'handoff') {
+          const owed = this.unanchoredOwed(state, occupant, false);
           this.resetRun(state, occupant, seq ?? 1);
+          this.oweUnanchored(state, subject.session, seq, owed);
           return [message];
         }
         if (prov?.kind === 'replacement' || prov?.kind === 'catch_up') {
-          if (prov.fresh === true) this.resetRun(state, occupant, seq ?? 1);
+          if (prov.fresh === true) {
+            const owed = this.unanchoredOwed(state, occupant, false);
+            this.resetRun(state, occupant, seq ?? 1);
+            this.oweUnanchored(state, subject.session, seq, owed);
+          }
           return [message];
         }
         // **The answer is matched to its ask by id.** A snapshot naming no
@@ -324,10 +338,12 @@ export class StreamGate {
           return [message];
         }
         if (!state.anchored) {
+          const owed = this.unanchoredOwed(state, occupant, true);
           state.anchored = true;
           state.epoch = occupant ?? state.epoch;
           state.expecting = seq ?? 1;
           state.seenThrough = (seq ?? 1) - 1;
+          this.oweUnanchored(state, subject.session, seq, owed);
           return [message];
         }
         if (seq === null) return [message];
@@ -360,8 +376,17 @@ export class StreamGate {
         const state = stateOf(this.streams, key);
         // A seat this connection has not been told the standing of: the
         // frame is news riding a coarser watch, and ordering it would ask
-        // for a history nobody opened. Arrival order is what it gets.
-        if (!state.anchored) return [message];
+        // for a history nobody opened. Arrival order is what it gets; a
+        // seat a refusal left unanchored counts the highest number it saw
+        // so the anchoring answer can owe the stretch above its count.
+        if (!state.anchored) {
+          const numbered = typeof message.seq === 'number' ? message.seq : null;
+          if (numbered !== null) {
+            const width = typeof message.span === 'number' && message.span > 0 ? message.span : 1;
+            state.unanchoredSeen = Math.max(state.unanchoredSeen, numbered + width - 1);
+          }
+          return [message];
+        }
 
         // **A take's frame is unnumbered on its seat's counter**, so it falls
         // through the `seq === null` path below: the server leaves the family
@@ -533,6 +558,7 @@ export class StreamGate {
     state.epoch = null;
     state.expecting = 1;
     state.seenThrough = 0;
+    state.unanchoredSeen = 0;
     state.marks.length = 0;
     state.rangeAsks.clear();
   }
@@ -765,6 +791,41 @@ export class StreamGate {
     state.epoch = occupant;
     state.expecting = seq;
     state.seenThrough = seq - 1;
+    state.unanchoredSeen = 0;
+  }
+
+  /**
+   * The highest number passed through while a refusal left this seat
+   * unanchored, spending the tracker. `null` when the seat was anchored or
+   * the answer names a different epoch - the passed frames belonged to the
+   * run the seat left.
+   */
+  private unanchoredOwed(
+    state: StreamState,
+    occupant: string | null,
+    nullKeepsEpoch: boolean,
+  ): number | null {
+    if (state.anchored || state.unanchoredSeen === 0) return null;
+    const highest = state.unanchoredSeen;
+    state.unanchoredSeen = 0;
+    if (occupant !== null) {
+      if (occupant !== state.epoch) return null;
+    } else if (!nullKeepsEpoch && state.epoch !== null) {
+      return null;
+    }
+    return highest;
+  }
+
+  /** Ask for the frames a refused seat saw above its anchoring answer's count. */
+  private oweUnanchored(
+    state: StreamState,
+    slot: SessionSlot,
+    seq: number | null,
+    owed: number | null,
+  ): void {
+    if (owed === null || seq === null || owed < seq) return;
+    this.open(state, { from: seq, to: owed }, slot);
+    this.arm(state);
   }
 
   /** Clear the hold; the generation is left to `resetRun` and the caller. */
