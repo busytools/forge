@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack, type Snippet } from 'svelte';
+  import { SvelteSet } from 'svelte/reactivity';
   import { VList, type VListHandle } from 'virtua/svelte';
   import { heldReserve, seedSizes } from './row-sizes';
 
@@ -432,7 +433,7 @@
 
   $effect(() => {
     const slices: Record<string, ChatRow<HeldTurn>[]> = {};
-    const whole = new Set<string>();
+    const whole = new SvelteSet<string>();
     for (const row of rows) {
       if (row.part === null) {
         whole.add(row.turn.key);
