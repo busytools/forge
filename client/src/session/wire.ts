@@ -349,7 +349,9 @@ export interface ReviewThreadRecord {
   resolution: ReviewResolutionRecord | null;
   /** The lines around the placed anchor, read off the branch diff by the
    *  server: `null` when the anchor landed nowhere the server could window
-   *  (unplaced, commit-scoped, another base). */
+   *  (unplaced, commit-scoped, another base, or placed outside the branch
+   *  diff's hunks by the whole-file read: `excerpt_around` searches hunk
+   *  lines only). */
   excerpt: string[] | null;
 }
 
