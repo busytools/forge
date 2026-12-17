@@ -714,6 +714,186 @@ describe('the connection', () => {
   });
 
   /**
+   * **Two asks for one range in flight share one `seat_range` frame.** The
+   * ordering gate and the seat store can both ask for the identical stretch;
+   * the second request rides the first frame's answer and mints no ask of
+   * its own, and the same range goes out again once that answer lands.
+   */
+  it('coalesces an identical range ask in flight and asks again after its answer', async () => {
+    const { server, conn } = await connected();
+    const asks: AskEvent[] = [];
+    conn.onAsk((event) => asks.push(event));
+    const seen: ServerMessage[] = [];
+    conn.onMessage((message) => seen.push(message));
+    const rangeFrames = () => server.received.filter((message) => message.kind === 'seat_range');
+
+    expect(conn.seatRange(ORCHESTRATOR, 'occ', 3, 4)).toBe(true);
+    expect(
+      conn.seatRange(ORCHESTRATOR, 'occ', 3, 4),
+      'the identical range ask in flight was refused',
+    ).toBe(true);
+    await until(() => rangeFrames().length === 1, 'the range ask to arrive');
+    await quiet(ABSENCE_MS);
+    expect(rangeFrames(), 'two identical range asks in flight put two frames on the wire').toEqual([
+      { kind: 'seat_range', slot: ORCHESTRATOR, epoch: 'occ', from: 3, to: 4, ask: 2 },
+    ]);
+    expect(asks, 'the coalesced ask emitted a second ask event').toEqual([
+      { seat: ORCHESTRATOR, ask: 2, kind: 'range', state: 'sent' },
+    ]);
+
+    // An answer for a different ask on the seat settles nothing.
+    server.send({ kind: 'seat_frames', slot: ORCHESTRATOR, epoch: 'occ', frames: [], ask: 99 });
+    await until(
+      () => seen.some((message) => message.kind === 'seat_frames'),
+      'the unrelated answer to land',
+    );
+    expect(conn.seatRange(ORCHESTRATOR, 'occ', 3, 4)).toBe(true);
+    await quiet(ABSENCE_MS);
+    expect(rangeFrames(), 'an answer for another ask cleared the in-flight range').toHaveLength(1);
+
+    // The matching answer settles the ask, so the range goes out again.
+    server.send({ kind: 'seat_frames', slot: ORCHESTRATOR, epoch: 'occ', frames: [], ask: 2 });
+    await until(
+      () => seen.filter((message) => message.kind === 'seat_frames').length === 2,
+      'the matching answer to land',
+    );
+    expect(conn.seatRange(ORCHESTRATOR, 'occ', 3, 4)).toBe(true);
+    await until(() => rangeFrames().length === 2, 'the range to be asked again');
+    expect(rangeFrames()[1]).toEqual({
+      kind: 'seat_range',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      from: 3,
+      to: 4,
+      ask: 3,
+    });
+  });
+
+  /**
+   * **The gate's repair ask and the seat store's ask for the same stretch
+   * share one frame.** Both layers ask the connection for the range the
+   * hole opened at; the second call rides the gate's in-flight frame and
+   * emits no ask event of its own.
+   */
+  it('coalesces the gate and a direct range ask for the same stretch', async () => {
+    const { server, conn } = await connected();
+    const subject: Subject = { session: ORCHESTRATOR };
+    const asks: AskEvent[] = [];
+    conn.onAsk((event) => asks.push(event));
+    const chat = (seq: number): ServerMessage => ({
+      kind: 'update',
+      seq,
+      span: 1,
+      update: {
+        chat_appended: {
+          key: ORCHESTRATOR,
+          msg: { type: 'user', uuid: `u${seq}`, message: { role: 'user', content: `m${seq}` } },
+        },
+      },
+    });
+    conn.subscribe(subject); // ask 2
+    await until(() => server.received.length === 1, 'the subscribe to arrive');
+    server.send({
+      kind: 'snapshot',
+      subject,
+      ask: 2,
+      data: { header: { session_id: 'occ', seq: 1 } },
+    });
+    server.send(chat(1));
+    server.send(chat(3));
+    await until(
+      () => server.received.some((message) => message.kind === 'seat_range'),
+      'the gate range ask to arrive',
+    );
+    const gateAsk = {
+      kind: 'seat_range',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      from: 2,
+      to: 2,
+      ask: 3,
+    };
+    expect(
+      server.received.filter((message) => message.kind === 'seat_range'),
+      'the gate ask did not go out as expected',
+    ).toEqual([gateAsk]);
+
+    // The seat store's own ask for the identical stretch, while the gate's
+    // is in flight: it rides the gate's frame instead of sending a second.
+    expect(conn.seatRange(ORCHESTRATOR, 'occ', 2, 2)).toBe(true);
+    await quiet(ABSENCE_MS);
+    expect(
+      server.received.filter((message) => message.kind === 'seat_range'),
+      'the same range went out a second time while the first was in flight',
+    ).toEqual([gateAsk]);
+    expect(
+      asks.filter((event) => event.kind === 'range'),
+      'the coalesced ask was reported as sent',
+    ).toEqual([{ seat: ORCHESTRATOR, ask: 3, kind: 'range', state: 'sent' }]);
+  });
+
+  /**
+   * **A refused or dropped range ask stops coalescing.** A `seat_range`
+   * error or a socket drop spends the in-flight entry, so a later ask for
+   * the same stretch goes out on the wire again.
+   */
+  it('clears a coalesced range ask when the repair is refused or the socket drops', async () => {
+    const { server, conn } = await connected();
+    const seen: ServerMessage[] = [];
+    conn.onMessage((message) => seen.push(message));
+    const statuses: ConnectionStatus[] = [];
+    conn.onStatus((status) => statuses.push(status));
+    const rangeFrames = () => server.received.filter((message) => message.kind === 'seat_range');
+
+    expect(conn.seatRange(ORCHESTRATOR, 'occ', 3, 4)).toBe(true);
+    await until(() => rangeFrames().length === 1, 'the first range ask');
+    expect(rangeFrames()[0]).toEqual({
+      kind: 'seat_range',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      from: 3,
+      to: 4,
+      ask: 2,
+    });
+    server.send({
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed since those numbers were minted",
+      seat: ORCHESTRATOR,
+      ask: 2,
+    });
+    await until(
+      () => seen.some((message) => message.kind === 'error' && message.what === 'seat_range'),
+      'the refusal to land',
+    );
+    expect(conn.seatRange(ORCHESTRATOR, 'occ', 3, 4)).toBe(true);
+    await until(() => rangeFrames().length === 2, 'the range ask after the refusal');
+    expect(rangeFrames()[1]).toEqual({
+      kind: 'seat_range',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      from: 3,
+      to: 4,
+      ask: 3,
+    });
+
+    // The second ask is still in flight when the socket drops: the entry
+    // goes with the socket, so the reconnect may ask the range again.
+    server.drop();
+    await until(() => statuses.includes('connecting'), 'the drop to be reported');
+    await until(() => statuses.at(-1) === 'open', 'the socket to reconnect');
+    expect(conn.seatRange(ORCHESTRATOR, 'occ', 3, 4)).toBe(true);
+    await until(() => rangeFrames().length === 3, 'the range ask after the reconnect');
+    expect(rangeFrames()[2]).toMatchObject({
+      kind: 'seat_range',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      from: 3,
+      to: 4,
+    });
+  });
+
+  /**
    * The app's first move: `connect` returns before the socket is up, so a
    * subscribe made in that window reached no server and has to be replayed
    * when one answers. Recording it only once open would drop it entirely.

@@ -1515,6 +1515,104 @@ describe('frames from the bridge', () => {
   });
 
   /**
+   * **Two asks for one range in flight share one shell invoke.** The gate
+   * and the seat store can both ask for the identical stretch; the second
+   * request rides the first ask's answer and reports no ask of its own, and
+   * the same range goes to the shell again once that answer lands.
+   */
+  it('coalesces an identical range ask in flight and asks again after its answer', async () => {
+    const connection = await opened();
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const events: AskEvent[] = [];
+    connection.onAsk((event) => events.push(event));
+    const rangeCalls = (): unknown[] =>
+      invoke.mock.calls.filter(([command]) => command === 'client_seat_range');
+
+    expect(connection.seatRange(slot, 'occ', 3, 4)).toBe(true);
+    expect(
+      connection.seatRange(slot, 'occ', 3, 4),
+      'the identical range ask in flight was refused',
+    ).toBe(true);
+    expect(rangeCalls(), 'two identical range asks in flight invoked the shell twice').toEqual([
+      ['client_seat_range', { slot, epoch: 'occ', from: 3, to: 4 }],
+    ]);
+    // The shell reports the ask only once the frame is on the wire; the
+    // page hears the single ask the coalesced pair shares.
+    fire('client://ask', { seat: slot, ask: 2, kind: 'range' });
+    expect(events, 'the coalesced ask was reported as sent').toEqual([
+      { seat: slot, ask: 2, kind: 'range', state: 'sent' },
+    ]);
+
+    // An answer for a different ask on the seat settles nothing.
+    fire('client://inbound', { kind: 'seat_frames', slot, epoch: 'occ', frames: [], ask: 99 });
+    expect(connection.seatRange(slot, 'occ', 3, 4)).toBe(true);
+    expect(rangeCalls(), 'an answer for another ask cleared the in-flight range').toHaveLength(1);
+
+    // The matching answer settles the ask, so the range goes out again.
+    fire('client://inbound', { kind: 'seat_frames', slot, epoch: 'occ', frames: [], ask: 2 });
+    expect(connection.seatRange(slot, 'occ', 3, 4)).toBe(true);
+    expect(rangeCalls(), 'the range was not asked again after its answer').toHaveLength(2);
+  });
+
+  /**
+   * **A refused or lost range ask stops coalescing.** A `seat_range` error
+   * or an ask reported lost spends the in-flight entry, so a later ask for
+   * the same stretch reaches the shell again.
+   */
+  it('clears a coalesced range ask when the repair is refused or lost', async () => {
+    const connection = await opened();
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const rangeCalls = (): unknown[] =>
+      invoke.mock.calls.filter(([command]) => command === 'client_seat_range');
+
+    expect(connection.seatRange(slot, 'occ', 3, 4)).toBe(true);
+    fire('client://ask', { seat: slot, ask: 2, kind: 'range' });
+    fire('client://inbound', {
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed since those numbers were minted",
+      seat: slot,
+      ask: 2,
+    });
+    expect(rangeCalls()).toHaveLength(1);
+    expect(connection.seatRange(slot, 'occ', 3, 4)).toBe(true);
+    expect(rangeCalls(), 'the refused range ask was still treated as in flight').toHaveLength(2);
+
+    fire('client://ask', { seat: slot, ask: 3, kind: 'range' });
+    fire('client://ask_lost', { seat: slot, ask: 3, kind: 'range' });
+    expect(connection.seatRange(slot, 'occ', 3, 4)).toBe(true);
+    expect(rangeCalls(), 'a lost range ask was still treated as in flight').toHaveLength(3);
+  });
+
+  /**
+   * **A socket drop stops coalescing.** The in-flight range ask went with
+   * the socket that carried it, so the reconnect may ask the same range
+   * again.
+   */
+  it('clears a coalesced range ask when the connection drops', async () => {
+    const state: State = { status: 'open', generation: 1, connection: 1, greeting: null };
+    const connection = await opened(state);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const rangeCalls = (): unknown[] =>
+      invoke.mock.calls.filter(([command]) => command === 'client_seat_range');
+
+    expect(connection.seatRange(slot, 'occ', 3, 4)).toBe(true);
+    fire('client://ask', { seat: slot, ask: 2, kind: 'range' });
+    expect(rangeCalls()).toHaveLength(1);
+
+    state.status = 'connecting';
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('connecting'));
+    state.status = 'open';
+    state.generation = 2;
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+
+    expect(connection.seatRange(slot, 'occ', 3, 4)).toBe(true);
+    expect(rangeCalls(), 'the drop left the range ask coalescing').toHaveLength(2);
+  });
+
+  /**
    * **A desktop socket drop clears the seat's marks and range asks.** The
    * live seat drops its mark queue and range-ask entries on a non-open
    * status, the gate drops its own, and a latched wanted read is served after

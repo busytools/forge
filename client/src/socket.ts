@@ -236,6 +236,12 @@ export interface Connection {
    * not open and no answer is coming - which costs nothing, because the frames
    * a reconnect's snapshot carries are the whole record and say where the
    * stream stands.
+   *
+   * **An identical ask already in flight is not sent twice.** The ordering
+   * gate and the seat store can both ask for the same stretch on one answer;
+   * while a `seat_range` frame naming that seat, epoch and range is
+   * unanswered, a second request for it rides the first frame's answer and
+   * puts nothing on the wire, reporting no ask of its own.
    */
   seatRange(slot: SessionSlot, epoch: string | null, from: number, to: number): boolean;
   /**
@@ -520,6 +526,16 @@ function variantOf(command: Command): string {
     throw new Error(`a command is one variant, and this one has ${names.length}`);
   }
   return only;
+}
+
+/** One range ask's identity: the seat, epoch and both bounds it names. */
+function rangeKey(slot: SessionSlot, epoch: string | null, from: number, to: number): string {
+  return JSON.stringify([slot.org, slot.project, slot.label, epoch, from, to]);
+}
+
+/** Whether two slots name the same seat. */
+function sameSeat(a: SessionSlot, b: SessionSlot): boolean {
+  return a.org === b.org && a.project === b.project && a.label === b.label;
 }
 
 /** The kind tag a browser frame carries, which is the wire's own. */
@@ -825,6 +841,16 @@ export function connect(
    * ask's own answer names it and removes exactly it.
    */
   const awaiting = new Map<number, { key: string; what: Subject }>();
+  /**
+   * The range asks in flight, keyed by the seat, epoch and bounds asked, with
+   * the wire ask id each went out under.
+   *
+   * **One range, one frame.** The ordering gate and the seat store can both
+   * ask for the identical stretch on the same answer; a second request rides
+   * the frame already out instead of sending another. An entry leaves when
+   * its answer or refusal lands, and with the socket that carried it.
+   */
+  const rangeAsks = new Map<string, { slot: SessionSlot; ask: number }>();
   /** The next wire ask id this connection mints; unique and monotonic from 1. */
   let nextAsk = 1;
   /** The page's watchers of ask lifecycle (`onAsk`). */
@@ -1124,15 +1150,55 @@ export function connect(
   /**
    * Send one `seat_range` frame with the next ask id, telling the gate and
    * the page's ask listeners that the ask went out.
+   *
+   * A request for the identical range while one is still unanswered reports
+   * true without a second frame or a second ask event: the answer already on
+   * its way serves both askers.
    */
   function sendRange(slot: SessionSlot, epoch: string | null, from: number, to: number): boolean {
     if (!isOpen()) return false;
+    const key = rangeKey(slot, epoch, from, to);
+    if (rangeAsks.has(key)) return true;
     const ask = nextAsk;
     nextAsk += 1;
-    sendNow({ kind: 'seat_range', slot, epoch, from, to, ask });
+    const entry = { slot, ask };
+    rangeAsks.set(key, entry);
+    try {
+      sendNow({ kind: 'seat_range', slot, epoch, from, to, ask });
+    } catch (why) {
+      if (rangeAsks.get(key) === entry) rangeAsks.delete(key);
+      throw why;
+    }
     gate?.rangeAskSent(slot, ask);
     emitAsk({ seat: slot, ask, kind: 'range', state: 'sent' });
     return true;
+  }
+
+  /**
+   * Clear the in-flight range ask a `seat_frames` answer or a `seat_range`
+   * refusal settles.
+   *
+   * The answer names the ask it answers, so only that range ask is spent; an
+   * error that names no ask cannot be matched to one range and spends every
+   * range ask on the seat it names (or every range ask, naming no seat).
+   */
+  function settleRange(message: ServerMessage): void {
+    if (message.kind === 'seat_frames') {
+      if (typeof message.ask !== 'number' || message.ask <= 0) return;
+      const ask = message.ask;
+      for (const [key, entry] of [...rangeAsks]) {
+        if (entry.ask === ask) rangeAsks.delete(key);
+      }
+      return;
+    }
+    if (message.kind !== 'error' || message.what !== 'seat_range') return;
+    const ask = typeof message.ask === 'number' && message.ask > 0 ? message.ask : null;
+    const seat = message.seat ?? null;
+    for (const [key, entry] of [...rangeAsks]) {
+      if (ask !== null ? entry.ask === ask : seat === null || sameSeat(entry.slot, seat)) {
+        rangeAsks.delete(key);
+      }
+    }
   }
 
   function handle(message: ServerMessage): (() => void) | void {
@@ -1579,7 +1645,12 @@ export function connect(
       // so the ordering lives here rather than in any one of them: a hole
       // holds the frames above it until its repair lands, and every reader
       // sees the same sequence (`session/stream`).
-      for (const ordered of opened.inbound(message)) {
+      const delivered = opened.inbound(message);
+      // **The raw answer settles a coalesced range ask before its frames are
+      // delivered**: the gate consumes a `seat_frames` answer into the frames
+      // it repairs, so the ask it answers is named on this message only.
+      settleRange(message);
+      for (const ordered of delivered) {
         deliver(ordered);
       }
     };
@@ -1619,6 +1690,8 @@ export function connect(
         if (seat !== null) emitAsk({ seat, ask, kind: 'subscribe', state: 'lost' });
       }
       awaiting.clear();
+      // The range asks in flight went with the asks they were minted for.
+      rangeAsks.clear();
       gate?.asksLost();
       if (status === 'closed') return;
       move('connecting');
@@ -2114,6 +2187,7 @@ export function connect(
       // A closed connection has nothing to ask on: no pending ask mark can
       // receive its snapshot.
       gate?.asksLost();
+      rangeAsks.clear();
       bounds.stop();
       if (retry !== null) clearTimeout(retry);
       retry = null;

@@ -99,6 +99,16 @@ function variantOf(command: Command): string {
   return only;
 }
 
+/** One range ask's identity: the seat, epoch and both bounds it names. */
+function rangeKey(slot: SessionSlot, epoch: string | null, from: number, to: number): string {
+  return JSON.stringify([slot.org, slot.project, slot.label, epoch, from, to]);
+}
+
+/** Whether two slots name the same seat. */
+function sameSeat(a: SessionSlot, b: SessionSlot): boolean {
+  return a.org === b.org && a.project === b.project && a.label === b.label;
+}
+
 /** What the Rust half's `client_state` answers. */
 interface DesktopState {
   status: ConnectionStatus;
@@ -375,6 +385,19 @@ class RustConnection implements Connection {
    */
   private connectionEpoch = 0;
   private readonly sentAsks = new Map<number, TrackedAsk>();
+  /**
+   * The range asks in flight, keyed by the seat, epoch and bounds asked, with
+   * the wire ask id each went out under once the shell reports it.
+   *
+   * **One range, one frame.** The ordering gate and the seat store can both
+   * ask for the identical stretch on the same answer; a second request rides
+   * the frame already out instead of invoking the shell again. The shell
+   * mints the ask id asynchronously and reports it on `client://ask`, so the
+   * entry holds `null` until that event arrives. An entry leaves when its
+   * answer or refusal lands, its ask is reported lost, the shell declines or
+   * fails the invoke, and with the connection that carried it.
+   */
+  private readonly rangeAsks = new Map<string, { seat: SessionSlot; ask: number | null }>();
   /**
    * Ask ids already reported lost to the page's ask listeners.
    *
@@ -905,6 +928,8 @@ class RustConnection implements Connection {
       // would answer true for a seat nothing will ask again, and the shown
       // seat would never re-subscribe (#3002).
       this.loseSeatWants();
+      // A range ask in flight went with the socket that carried it.
+      this.rangeAsks.clear();
     }
     // A closed connection's holds die with it: the reconnect's answer is the
     // whole record, and the numbers start wherever it says.
@@ -949,6 +974,7 @@ class RustConnection implements Connection {
     const lost = (): void => {
       if (ask === null || seat === null) return;
       this.sentAsks.delete(ask);
+      this.clearRangeAsk(ask);
       this.reportAskLost(seat, ask, 'subscribe');
     };
     const store = this.stores.byKey(payload.key);
@@ -995,13 +1021,65 @@ class RustConnection implements Connection {
     if (kind !== 'subscribe' && kind !== 'range') return;
     if (state === 'sent') {
       this.sentAsks.set(ask, { seat, epoch: this.connectionEpoch, kind });
-      if (kind === 'subscribe') this.gate.askSent(seat, ask);
-      else this.gate.rangeAskSent(seat, ask);
+      if (kind === 'subscribe') {
+        this.gate.askSent(seat, ask);
+      } else {
+        this.gate.rangeAskSent(seat, ask);
+        this.bindRangeAsk(seat, ask);
+      }
       this.emitAsk({ seat, ask, kind, state });
       return;
     }
     this.sentAsks.delete(ask);
+    if (kind === 'range') this.clearRangeAsk(ask);
     this.reportAskLost(seat, ask, kind);
+  }
+
+  /**
+   * Bind the wire ask id the shell reported for a range ask to the in-flight
+   * request that made it.
+   *
+   * The shell mints the id when it writes the frame, in the order it took the
+   * asks, so the oldest unbound request for the seat is the one this ask
+   * answers.
+   */
+  private bindRangeAsk(seat: SessionSlot, ask: number): void {
+    for (const entry of this.rangeAsks.values()) {
+      if (entry.ask !== null || !sameSeat(entry.seat, seat)) continue;
+      entry.ask = ask;
+      return;
+    }
+  }
+
+  /** Forget the in-flight range ask whose wire ask id this is. */
+  private clearRangeAsk(ask: number): void {
+    for (const [key, entry] of [...this.rangeAsks]) {
+      if (entry.ask === ask) this.rangeAsks.delete(key);
+    }
+  }
+
+  /**
+   * Clear the in-flight range ask a `seat_frames` answer or a `seat_range`
+   * refusal settles.
+   *
+   * The answer names the ask it answers, so only that range ask is spent; an
+   * error that names no ask cannot be matched to one range and spends every
+   * range ask on the seat it names (or every range ask, naming no seat).
+   */
+  private settleRange(message: ServerMessage): void {
+    if (message.kind === 'seat_frames') {
+      if (typeof message.ask === 'number' && message.ask > 0) this.clearRangeAsk(message.ask);
+      return;
+    }
+    if (message.kind !== 'error' || message.what !== 'seat_range') return;
+    if (typeof message.ask === 'number' && message.ask > 0) {
+      this.clearRangeAsk(message.ask);
+      return;
+    }
+    const seat = message.seat ?? null;
+    for (const [key, entry] of [...this.rangeAsks]) {
+      if (seat === null || sameSeat(entry.seat, seat)) this.rangeAsks.delete(key);
+    }
   }
 
   /** Tell the page's ask listeners one event; one throwing must not silence the rest. */
@@ -1037,7 +1115,12 @@ class RustConnection implements Connection {
   });
 
   private heard(message: ServerMessage): void {
-    for (const ordered of this.gate.inbound(message)) this.deliver(ordered);
+    const delivered = this.gate.inbound(message);
+    // **The raw answer settles a coalesced range ask before its frames are
+    // delivered**: the gate consumes a `seat_frames` answer into the frames
+    // it repairs, so the ask it answers is named on this message only.
+    this.settleRange(message);
+    for (const ordered of delivered) this.deliver(ordered);
   }
 
   private deliver(message: ServerMessage): void {
@@ -1600,13 +1683,32 @@ class RustConnection implements Connection {
     return true;
   }
 
+  /**
+   * Ask a seat for the frames its stream emitted between two numbers.
+   *
+   * A request for the identical range while one is still unanswered reports
+   * true without invoking the shell again or reporting an ask of its own:
+   * the answer already on its way serves both askers.
+   */
   seatRange(slot: SessionSlot, epoch: string | null, from: number, to: number): boolean {
     if (this.state !== 'open') return false;
+    const key = rangeKey(slot, epoch, from, to);
+    if (this.rangeAsks.has(key)) return true;
+    const entry: { seat: SessionSlot; ask: number | null } = { seat: slot, ask: null };
+    this.rangeAsks.set(key, entry);
     // The ask id arrives through `client://ask` once the shell has written
     // the frame; the gate and the page's listeners learn of it there.
-    void invoke('client_seat_range', { slot, epoch, from, to }).catch((why: unknown) => {
-      report('a repair ask could not reach the shell', why);
-    });
+    void invoke('client_seat_range', { slot, epoch, from, to }).then(
+      (issued: unknown) => {
+        // A shell that answered false took no socket, so no ask event or
+        // answer is coming for the entry.
+        if (issued === false && this.rangeAsks.get(key) === entry) this.rangeAsks.delete(key);
+      },
+      (why: unknown) => {
+        if (this.rangeAsks.get(key) === entry) this.rangeAsks.delete(key);
+        report('a repair ask could not reach the shell', why);
+      },
+    );
     return true;
   }
 
