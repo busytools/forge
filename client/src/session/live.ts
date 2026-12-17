@@ -1583,8 +1583,8 @@ function createSeat(
           // everything a frame carries**, so a stale answer of the SAME
           // occupant is dropped rather than asked for again: one more encode
           // would be outrun too, and a whole read is 2.4-3.7 MB on a slow
-          // link (#1472, #2563). Its four read-only slices have no frame and
-          // are taken anyway (#2563).
+          // link (#1472, #2563). Its three live-patched slices and, while a
+          // review ask is the page's own, its diff are taken anyway (#2563).
           //
           // **A swap's answer is the exception, and taking it is the fix.**
           // The wipe restarts the count WITHOUT clearing the record, so the

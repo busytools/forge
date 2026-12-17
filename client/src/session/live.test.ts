@@ -3150,9 +3150,9 @@ describe('the record a page holds over an update stream', () => {
   });
 
   /**
-   * **The tree half arrives as a patch too.** It is one of the four slices no
-   * frame carries, and the server re-reads and patches it - the fold must
-   * take the field rather than wait for a whole read.
+   * **The tree half arrives as a patch too.** It is one of the three
+   * live-patched slices no frame carries, and the server re-reads and patches
+   * it - the fold must take the field rather than wait for a whole read.
    */
   it('draws the tree reviews a patch carries, and asks no read', () => {
     const connection = drivable();
@@ -4273,8 +4273,8 @@ describe('the read, and the answer a frame has outrun', () => {
    * **An answer the frames have outrun is dropped, and asks for nothing.**
    * Everything a frame can carry is in the record the frames carried forward -
    * one more encode would be outrun too (#1472) - so asking for it again is a
-   * whole server encode apiece; the four slices no frame carries are taken
-   * from the answer itself (#2563).
+   * whole server encode apiece; the answer's three live-patched slices plus
+   * the review-read diff are taken from the answer itself (#2563).
    */
   it('drops an answer the frames have outrun without asking again', () => {
     const connection = drivable();
