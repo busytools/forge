@@ -398,20 +398,21 @@ fn keeps_kept(kept: Option<&serde_json::Value>, id: u16, tab: u16) -> bool {
     field("profile") == Some(u64::from(id)) && field("tab") == Some(u64::from(tab))
 }
 
-/// The server named the viewed profile's wire id and tab.
-pub fn attached(app: &tauri::AppHandle, id: u16, tab: u16) {
+/// The server named the viewed profile's wire id and tab under the bridge
+/// attach generation `token`.
+pub fn attached(app: &tauri::AppHandle, id: u16, tab: u16, token: u64) {
     // **The page's sound is this pair's**, on the platform where the page
     // plays it; another tab's packet is not this surface's to hear.
     *VIEWED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((id, tab));
     #[cfg(target_os = "macos")]
     {
         if let Some(viewer) = app.try_state::<std::sync::Arc<Viewer>>() {
-            viewer.attached(id, tab);
+            viewer.attached(id, tab, token);
         }
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = app;
+        let _ = (app, token);
         // **A new attach drops the previous tab's kept frame.** The canvas
         // mounts before the new `browser_view` lands, so without this it
         // could paint the last tab's picture under this one's name.
@@ -436,6 +437,23 @@ pub fn lost(app: &tauri::AppHandle) {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = app;
+    }
+}
+
+/// The viewed profile's browser stopped, pinned to the attach generation
+/// `token`: **a later attach's viewer is never cleared by an earlier
+/// refusal**. The pin lives in the viewer's own state, so a newer attach
+/// that installed after the bridge guard was released survives the lower.
+pub fn lost_if(app: &tauri::AppHandle, token: u64) {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(viewer) = app.try_state::<std::sync::Arc<Viewer>>() {
+            viewer.lost_if(token);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, token);
     }
 }
 

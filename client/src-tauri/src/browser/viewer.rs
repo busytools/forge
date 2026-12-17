@@ -44,6 +44,52 @@ struct State {
     /// The newest frame, kept so a re-lay (a resize, a re-show) can draw
     /// before the next one arrives.
     frame: Option<Arc<super::cef::surface::Frame>>,
+    /// The bridge attach generation this viewer belongs to, or `None` when
+    /// no attach has named it. A lower pinned to an older token leaves a
+    /// newer attach's viewer alone.
+    token: Option<u64>,
+}
+
+impl State {
+    fn fresh() -> Self {
+        Self {
+            id: None,
+            tab: None,
+            rect: None,
+            viewport: None,
+            shown: false,
+            frame: None,
+            token: None,
+        }
+    }
+
+    /// Clear the viewed picture and its attach token.
+    fn clear(&mut self) {
+        self.shown = false;
+        self.id = None;
+        self.tab = None;
+        self.frame = None;
+        self.token = None;
+    }
+
+    /// Clear only when no newer attach owns the viewer: an earlier refusal's
+    /// lower must not take down a later attach that installed after it.
+    fn clear_if_token(&mut self, token: u64) -> bool {
+        if newer_than(self.token, token) {
+            return false;
+        }
+        self.clear();
+        true
+    }
+}
+
+/// Whether `held` is an attach token strictly newer than `token` (the
+/// generations wrap at the width of a `u64`).
+fn newer_than(held: Option<u64>, token: u64) -> bool {
+    held.is_some_and(|held| {
+        let ahead = held.wrapping_sub(token);
+        ahead != 0 && ahead < (1 << 63)
+    })
 }
 
 /// The desktop's browser viewer, managed by the app.
@@ -54,24 +100,15 @@ pub struct Viewer {
 
 impl Viewer {
     pub fn new(app: tauri::AppHandle) -> Arc<Self> {
-        Arc::new(Self {
-            state: Mutex::new(State {
-                id: None,
-                tab: None,
-                rect: None,
-                viewport: None,
-                shown: false,
-                frame: None,
-            }),
-            app,
-        })
+        Arc::new(Self { state: Mutex::new(State::fresh()), app })
     }
 
     /// The server named the tab this page is viewing: frames for that
     /// `(profile, tab)` are this surface's, and any other's are not. A new
     /// tab drops the old picture rather than showing another page.
-    pub fn attached(&self, id: u16, tab: u16) {
+    pub fn attached(&self, id: u16, tab: u16, token: u64) {
         let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.token = Some(token);
         if state.id != Some(id) || state.tab != Some(tab) {
             state.id = Some(id);
             state.tab = Some(tab);
@@ -99,10 +136,19 @@ impl Viewer {
     /// the page draws its own failure sentence.
     pub fn lost(&self) {
         let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.shown = false;
-        state.id = None;
-        state.tab = None;
-        state.frame = None;
+        state.clear();
+        super::cef::surface::detach(&self.app);
+    }
+
+    /// A lower pinned to the attach generation `token`: **a later attach's
+    /// viewer is never cleared by an earlier refusal**. The check and the
+    /// clear sit under the viewer-state lock, so no attach can install
+    /// between them.
+    pub fn lost_if(&self, token: u64) {
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !state.clear_if_token(token) {
+            return;
+        }
         super::cef::surface::detach(&self.app);
     }
 
@@ -288,7 +334,30 @@ pub fn browser_surface_focus(viewer: tauri::State<'_, Arc<Viewer>>, holder: Stri
 
 #[cfg(test)]
 mod tests {
-    use super::{Belonging, KeyboardHolder, belongs, pane_of};
+    use super::{Belonging, KeyboardHolder, State, belongs, pane_of};
+
+    /// **An earlier refusal's lower never clears a later attach's viewer.**
+    /// The bridge releases its guard before lowering, so the pin lives in the
+    /// viewer's own state: a viewer whose token is newer than the refusal's
+    /// belongs to an attach that started after it.
+    #[test]
+    fn a_stale_lower_leaves_a_newer_attachs_viewer_alone() {
+        let mut state = State::fresh();
+        state.token = Some(4);
+        state.id = Some(5);
+        state.tab = Some(2);
+        assert!(!state.clear_if_token(3), "an older refusal cleared a newer attach's viewer");
+        assert_eq!((state.id, state.tab, state.token), (Some(5), Some(2), Some(4)));
+
+        assert!(state.clear_if_token(4), "the attach's own refusal lowers its viewer");
+        assert_eq!((state.id, state.tab, state.token), (None, None, None));
+
+        state.token = Some(5);
+        state.id = Some(5);
+        state.tab = Some(2);
+        assert!(!state.clear_if_token(4), "a stale refusal cleared an attach that landed after it");
+        assert_eq!((state.id, state.tab, state.token), (Some(5), Some(2), Some(5)));
+    }
 
     /// **The two holder strings name the panes they say.** The page sends
     /// `bar` for the webview and `page` for the picture, and a swapped pair

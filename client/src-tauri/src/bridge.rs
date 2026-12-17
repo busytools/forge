@@ -369,6 +369,14 @@ enum AttachOp {
     Reattach,
 }
 
+/// Which viewer lower a bridge failure path asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ViewerLower {
+    /// Lower unless a newer attach already installed its viewer, pinned to
+    /// the attach token the refusal started under.
+    IfToken(u64),
+}
+
 struct State {
     records: Records,
     held: HashMap<String, Watch>,
@@ -667,6 +675,10 @@ pub struct Bridge {
     /// re-acquiring.
     #[cfg(test)]
     locks: AtomicU64,
+    /// The viewer lowers this bridge asked for, in order, so a test can pin
+    /// the token each failure path passes to the viewer's own check.
+    #[cfg(test)]
+    lowers: Mutex<Vec<ViewerLower>>,
 }
 
 /// Clears the picker flag however the picker ends, a panic included.
@@ -761,6 +773,8 @@ impl Bridge {
             refusal_logged: Mutex::new(None),
             #[cfg(test)]
             locks: AtomicU64::new(0),
+            #[cfg(test)]
+            lowers: Mutex::new(Vec::new()),
         })
     }
 
@@ -917,10 +931,10 @@ impl Bridge {
     /// reaches nothing - the surface now belongs to that later owner. The
     /// socket and token check, the cleared attachment and the
     /// `browser_surface_failed` frame share one guard; the lower
-    /// (`browser::lost`) runs after it, only while that token is still
-    /// current, so the viewer's decode and draw never sit under the bridge
-    /// lock. No shell event is emitted on this path and no message is
-    /// forwarded.
+    /// (`browser::lost_if`) runs after it and is pinned to the same token in
+    /// the viewer's own state, so a newer attach that installed after the
+    /// guard was released is neither cleared nor stalled behind it. No shell
+    /// event is emitted on this path and no message is forwarded.
     fn drop_attach(&self, socket_id: u64, token: u64, why: &str) {
         {
             let mut state = self.lock();
@@ -934,19 +948,23 @@ impl Bridge {
                 "reason": why,
             })));
         }
-        // **The lower runs off the bridge guard.** `browser::lost` takes the
-        // viewer's state lock (a frame decode) and the overlay lock (a
-        // main-thread draw), and a refused attach holding the bridge guard
-        // across either would stall every bridge user behind it. It is pinned
-        // to the token the refusal claimed: a newer attach or lower has
-        // already moved the token, so a superseded refusal lowers nothing.
+        // **The lower runs off the bridge guard.** `browser::lost_if` takes
+        // the viewer's state lock and the overlay lock, and a refused attach
+        // holding the bridge guard across either would stall every bridge
+        // user behind it. The viewer checks the attach token under its own
+        // lock, so a newer attach that installed in the gap keeps its viewer.
+        self.lower_viewer(ViewerLower::IfToken(token));
+    }
+
+    /// Ask the viewer to lower, outside the bridge guard. **The pin lives in
+    /// the viewer's own state**: a newer attach's viewer survives an earlier
+    /// refusal's lower even when it installed after the guard was released.
+    fn lower_viewer(&self, lower: ViewerLower) {
+        #[cfg(test)]
+        self.lowers.lock().unwrap_or_else(PoisonError::into_inner).push(lower);
         let Some(app) = &self.app else { return };
-        let current = {
-            let state = self.lock();
-            state.socket_id == socket_id && state.attach_generation == token
-        };
-        if current {
-            crate::browser::lost(app);
+        match lower {
+            ViewerLower::IfToken(token) => crate::browser::lost_if(app, token),
         }
     }
 
@@ -3124,10 +3142,11 @@ impl Bridge {
                 if let Some(profile) = profile {
                     state.view_profile = Some(profile);
                 }
+                let token = state.attach_generation;
                 if let Some((id, tab)) = attached
                     && let Some(app) = &self.app
                 {
-                    crate::browser::attached(app, id, tab);
+                    crate::browser::attached(app, id, tab, token);
                 }
                 self.shell("browser_view", shell);
                 self.forward_locked(&mut state, message, None);
@@ -12439,6 +12458,37 @@ mod tests {
         assert_eq!(frames.len(), 1, "the refusal reaches the page once: {frames:?}");
         assert_eq!(frames[0]["kind"], json!("browser_surface_failed"));
         assert_eq!(frames[0]["reason"], json!("tab 2 is not open"));
+    }
+
+    /// **A refused attach pins its lower to its own token in the viewer's
+    /// state.** The bridge releases its guard before lowering, so the token
+    /// travels to the viewer's own check; a newer attach's viewer is never
+    /// cleared by an earlier refusal.
+    #[test]
+    fn a_refused_attach_pins_its_lower_to_its_own_token() {
+        let (bridge, _rx) = bridge();
+        {
+            let mut state = bridge.lock();
+            state.socket_id = 7;
+            state.attach = Some(Attach { seat: seat(), tab: Some(2), page: None });
+            state.attach_generation = 3;
+            state.attach_in_flight = Some(AttachOp::Attach);
+        }
+        bridge.drop_attach(7, 3, "tab 2 is not open");
+        assert_eq!(
+            *bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner),
+            vec![ViewerLower::IfToken(3)],
+            "the refusal asks the viewer to lower pinned to its own token",
+        );
+
+        // A superseded refusal reaches the viewer no further.
+        bridge.lock().attach_generation = 4;
+        bridge.drop_attach(7, 3, "tab 2 is not open");
+        assert_eq!(
+            bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner).len(),
+            1,
+            "a superseded refusal asked the viewer to lower",
+        );
     }
 
     /// **A lowered takeover stays lowered across a reconnect.** The re-attach
