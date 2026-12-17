@@ -890,10 +890,11 @@ fn excerpt_around(anchor: &ReviewAnchor, files: &[FileContent], line: u32) -> Op
     None
 }
 
-/// Every thread with its landing against `content` - the same content the
-/// record ships, so a page draws a thread where this answer says - and the
-/// hunk excerpt around a placed line. `content` is `None` on a read that
-/// skipped the scan, which leaves every thread unplaced and excerptless.
+/// Every thread with its landing against the scanned `content` - the review
+/// read ships that content as `diff`, while an ordinary read scans it only to
+/// place branch threads and drops the hunks from `diff` - and the hunk
+/// excerpt around a placed line. `content` is `None` on a read that skipped
+/// the scan, which leaves every thread unplaced and excerptless.
 ///
 /// **Only a thread numbered against this diff's own base is placed.** A
 /// whole-diff anchor records the base it was written against, and a
