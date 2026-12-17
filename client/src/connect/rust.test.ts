@@ -58,7 +58,20 @@ import type { StreamGate } from '../session/stream';
 import { SILENCE_MS, silenceOf } from '../silence';
 import { ANSWERS_THROUGH_A_REPLY, type BrowserFrame, type Connection } from '../socket';
 import { DEFAULT_SETTINGS, type SessionSlot } from '../wire/types';
-import { connectRust } from './rust';
+import { connectRust as connectRustForTest } from './rust';
+
+/**
+ * Connections a case started, closed when it ends so no read bound or beat
+ * outlives it and fires into the next case.
+ */
+const started = new Set<Connection>();
+
+/** The desktop connection to `url`, remembered for the case's teardown. */
+function connectRust(url: string, boundMs?: number): Connection {
+  const connection = connectRustForTest(url, boundMs);
+  started.add(connection);
+  return connection;
+}
 
 const slot: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 const subject = { session: slot };
@@ -132,6 +145,8 @@ async function listening(): Promise<void> {
 }
 
 afterEach(() => {
+  for (const connection of started) connection.close();
+  started.clear();
   invoke.mockReset();
   handlers.clear();
   listen.mockClear();
