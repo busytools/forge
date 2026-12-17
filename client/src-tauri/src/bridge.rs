@@ -100,6 +100,11 @@ const FRESH_MS: u64 = 15_000;
 /// a page would still be meeting.
 const PARKED_RING: usize = 1024;
 
+/// How many answered or refused ask ids stay retired, so a duplicate Ask
+/// event for one cannot re-add a ledger entry while the bookkeeping stays
+/// bounded across a long connection.
+const RETIRED_ASKS: usize = 64;
+
 /// The most a seat's catch-up conversation may weigh before the hand-off
 /// becomes a read instead.
 ///
@@ -278,6 +283,15 @@ fn oldest_ask(asks: &HashMap<u64, WireAsk>, key: &str) -> Option<u64> {
 /// judged against, and recording it before the socket task writes the frame
 /// lets back-to-back reads (a REPLACES burst, a page ask racing a catch-up)
 /// see the ask in flight.
+/// Remember an ask id whose answer or refusal landed, keeping the retired
+/// window bounded to [`RETIRED_ASKS`].
+fn retire_ask(retired: &mut VecDeque<u64>, ask: u64) {
+    if retired.len() >= RETIRED_ASKS {
+        retired.pop_front();
+    }
+    retired.push_back(ask);
+}
+
 fn record_ask(state: &mut State, ask: u64, key: &str, origin: AskOrigin) {
     let run = state.runs.get(key).copied().unwrap_or(0);
     let folds = state.records.moved(key);
@@ -442,13 +456,18 @@ struct State {
     /// read is fresh or stale, and which page mark a refusal or a released
     /// sentence is about.
     asks: HashMap<u64, WireAsk>,
-    /// Every ask id this socket has already recorded, whether its record is
-    /// still outstanding or its answer has landed: the socket's own ask
-    /// event at write time inserts only ids not recorded here (a reconnect
-    /// re-ask or a subscribe issued without a socket), so an answer that
-    /// landed before the write's event was processed cannot be re-added.
-    /// Cleared with the asks when a connection's asks die.
+    /// Every ask id currently in `asks`: what stops the socket's own ask
+    /// event at write time from re-recording an id the bridge already
+    /// recorded at issue (a page ask) and overwriting its recorded run and
+    /// fold count. The id is pruned from both maps when its answer or refusal
+    /// lands - the socket emits the ask event before it can read any answer,
+    /// so a late event cannot race the removal - and cleared with the asks
+    /// when a connection's asks die.
     known: HashSet<u64>,
+    /// The most recently answered or refused ask ids, bounded to
+    /// [`RETIRED_ASKS`]: a duplicate Ask event for one must not re-add a
+    /// ledger entry for an ask whose answer already landed.
+    retired: VecDeque<u64>,
     /// Per-seat run generation, bumped when the shell folds a numbered
     /// `connected` / `session_replaced` seal, when it emits resume anchors
     /// for the seat, and when a fresh snapshot changes the occupant or
@@ -662,6 +681,7 @@ impl Bridge {
                 catch_up_interval: CATCH_UP_READ_INTERVAL,
                 asks: HashMap::new(),
                 known: HashSet::new(),
+                retired: VecDeque::new(),
                 runs: HashMap::new(),
                 behind: HashSet::new(),
                 attach: None,
@@ -1188,6 +1208,7 @@ impl Bridge {
             // new socket's own writes mint fresh ids and report them.
             state.asks.clear();
             state.known.clear();
+            state.retired.clear();
             let mut wanted = Vec::with_capacity(state.order.len());
             let mut spent = Vec::new();
             // The order is copied out so each watch can be spent or marked
@@ -2245,7 +2266,14 @@ impl Bridge {
                 // ledger**; only a write it did not issue (a reconnect
                 // re-ask, or a subscribe made with no socket) is added here.
                 if state.known.insert(ask) {
-                    state.asks.insert(ask, WireAsk { key: key.clone(), origin, run, folds });
+                    if state.retired.contains(&ask) {
+                        // **A duplicate Ask event for an ask whose answer or
+                        // refusal already landed** is dropped rather than
+                        // re-adding a ledger entry nothing will answer.
+                        state.known.remove(&ask);
+                    } else {
+                        state.asks.insert(ask, WireAsk { key: key.clone(), origin, run, folds });
+                    }
                 }
                 // **Only a page-origin seat ask is a page mark.** The shell's
                 // own reads are stamped by provenance, not by a page mark.
@@ -2275,7 +2303,11 @@ impl Bridge {
                 // The socket always names its ask - the error's echoed id, or
                 // the oldest written ask still waiting when a `client_message`
                 // carried none - so the ledger lookup is by that id alone.
+                // **The ask leaves both maps with its refusal**, and its id
+                // is retired so a duplicate Ask event cannot re-add it.
+                state.known.remove(&ask);
                 let wire = state.asks.remove(&ask);
+                retire_ask(&mut state.retired, ask);
                 let origin = wire.as_ref().map(|wire| wire.origin.clone());
                 // **The released-before-answer sentence is socket
                 // bookkeeping, never the seat's refusal.** A refresh's own
@@ -2442,12 +2474,14 @@ impl Bridge {
                 // carries and reports each as an ask event after this open.
                 state.asks.clear();
                 state.known.clear();
+                state.retired.clear();
             } else {
                 // **The wire's asks died with it.** Every ask written to the
                 // connection that just went is gone, and the socket task's
                 // re-ask loop mints fresh ids when the next dial opens.
                 state.asks.clear();
                 state.known.clear();
+                state.retired.clear();
             }
             // A drop keeps the records: the reconnect's snapshots replace
             // them whole, and nothing else on this side has to move (a take
@@ -2558,7 +2592,14 @@ impl Bridge {
                 // answer. A seat snapshot with no ledger record is shape
                 // skew (an answer to an ask this half never saw), and no
                 // provenance-less seat snapshot is forwarded.
-                let wire = ask_id.and_then(|ask| state.asks.remove(&ask));
+                let wire = ask_id.and_then(|ask| {
+                    // **The ask leaves both maps with its answer**, and its
+                    // id is retired so a duplicate Ask event cannot re-add it.
+                    state.known.remove(&ask);
+                    let wire = state.asks.remove(&ask);
+                    retire_ask(&mut state.retired, ask);
+                    wire
+                });
                 let origin = match &wire {
                     Some(wire) => wire.origin.clone(),
                     None if is_seat => {
@@ -6916,6 +6957,68 @@ mod tests {
         };
         assert_eq!(why, "not running");
         assert_eq!(ask, Some(page_ask), "a page refusal carries its ask mark");
+    }
+
+    /// **`known` shrinks with the ledger.** A duplicate Ask event for an
+    /// outstanding ask cannot re-record or replace its ledger entry, and once
+    /// the ask is answered or refused its id leaves both maps.
+    #[tokio::test]
+    async fn an_answered_ask_leaves_known_and_a_replayed_ask_cannot_re_add_it() {
+        let (bridge, _rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        let key = records::subject_key(&seat());
+        let ask = wait_for_ask(&bridge, &key).await;
+        assert!(bridge.lock().known.contains(&ask), "the ask is recorded at issue");
+        {
+            let mut state = bridge.lock();
+            state.runs.insert(key.clone(), 7);
+        }
+        // A replayed Ask event for the recorded ask cannot replace its entry.
+        let id = bridge.lock().socket_id;
+        bridge
+            .socket_event(id, SocketEvent::Ask { key: key.clone(), ask, origin: AskOrigin::Page });
+        {
+            let state = bridge.lock();
+            assert_eq!(state.asks.len(), 1, "the replayed ask added a ledger entry");
+            assert_eq!(
+                state.asks.get(&ask).map(|wire| wire.run),
+                Some(0),
+                "the replayed ask replaced the recorded entry",
+            );
+        }
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } }))).await;
+        {
+            let state = bridge.lock();
+            assert!(!state.asks.contains_key(&ask), "the answer took the ask off the ledger");
+            assert!(!state.known.contains(&ask), "the answered ask stayed in known");
+        }
+        // A duplicate Ask event for the answered ask cannot re-add it.
+        bridge
+            .socket_event(id, SocketEvent::Ask { key: key.clone(), ask, origin: AskOrigin::Page });
+        {
+            let state = bridge.lock();
+            assert!(state.asks.is_empty(), "the replayed ask re-added a ledger entry");
+            assert!(!state.known.contains(&ask), "the replay left the id in known");
+        }
+
+        // A refusal prunes both maps the same way.
+        bridge.subscribe(seat(), true, false);
+        let refused = wait_for_ask(&bridge, &key).await;
+        assert_ne!(refused, ask);
+        bridge.socket_event(
+            id,
+            SocketEvent::Refused { key: key.clone(), why: "not running".to_owned(), ask: refused },
+        );
+        bridge.socket_event(
+            id,
+            SocketEvent::Ask { key: key.clone(), ask: refused, origin: AskOrigin::Page },
+        );
+        let state = bridge.lock();
+        assert!(!state.asks.contains_key(&refused), "the refusal took the ask off the ledger");
+        assert!(!state.known.contains(&refused), "the refused ask stayed in known");
     }
 
     /// **A stale heartbeat reconciles the DRAWN seat even with NOTHING
