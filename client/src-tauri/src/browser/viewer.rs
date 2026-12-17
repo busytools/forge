@@ -44,10 +44,37 @@ struct State {
     /// The newest frame, kept so a re-lay (a resize, a re-show) can draw
     /// before the next one arrives.
     frame: Option<Arc<super::cef::surface::Frame>>,
+    /// The sequence of the kept frame, so an older frame from a racing
+    /// producer does not overwrite it.
+    frame_seq: Option<u32>,
     /// The bridge attach generation this viewer belongs to, or `None` when
     /// no attach has named it. A lower pinned to an older token leaves a
     /// newer attach's viewer alone.
     token: Option<u64>,
+    /// Bumped whenever an attach, show or lower moves what the viewer holds,
+    /// so a frame decoding across one can tell its snapshot is stale.
+    generation: u64,
+}
+
+/// What a relayed frame's first check found.
+enum FrameStart {
+    /// Its tab is this viewer's; decode outside the lock and commit with
+    /// this generation ticket.
+    Decode(u64),
+    /// Another tab's page.
+    Other,
+}
+
+/// What a relayed frame's commit decided.
+enum FrameCommit {
+    /// Stored as the viewer's newest frame; `draw` is whether the overlay is up.
+    Stored { draw: bool },
+    /// An attach, show or lower moved the viewer while the frame decoded.
+    Stale,
+    /// The tab is not this viewer's.
+    Other,
+    /// A frame older than the one already kept.
+    Older,
 }
 
 impl State {
@@ -59,7 +86,9 @@ impl State {
             viewport: None,
             shown: false,
             frame: None,
+            frame_seq: None,
             token: None,
+            generation: 0,
         }
     }
 
@@ -69,7 +98,9 @@ impl State {
         self.id = None;
         self.tab = None;
         self.frame = None;
+        self.frame_seq = None;
         self.token = None;
+        self.generation = self.generation.wrapping_add(1);
     }
 
     /// Clear only when no newer attach owns the viewer: an earlier refusal's
@@ -81,6 +112,78 @@ impl State {
         self.clear();
         true
     }
+
+    /// Name the viewed pair under the bridge attach generation `token`. A
+    /// push repeating the pair still moves the generation: a frame from the
+    /// previous attach must not commit over it.
+    fn attach(&mut self, id: u16, tab: u16, token: u64) {
+        self.token = Some(token);
+        self.generation = self.generation.wrapping_add(1);
+        if self.id != Some(id) || self.tab != Some(tab) {
+            self.id = Some(id);
+            self.tab = Some(tab);
+            self.frame = None;
+            self.frame_seq = None;
+        }
+    }
+
+    /// Take a first frame's pair as this viewer's.
+    fn adopt(&mut self, profile: u16, tab: u16) {
+        self.id = Some(profile);
+        self.tab = Some(tab);
+        self.frame = None;
+        self.frame_seq = None;
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// Show or lower the overlay, moving the generation so a frame decoding
+    /// across the change is dropped at commit.
+    fn set_shown(&mut self, on: bool) {
+        self.shown = on;
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// The first half of a relayed frame: check its tab under the lock and
+    /// take the generation ticket the commit re-checks. **The first picture
+    /// may beat the attach's own push**, so an unnamed viewer adopts it.
+    fn begin_frame(&mut self, profile: u16, tab: u16) -> FrameStart {
+        match belongs(self.id, self.tab, profile, tab) {
+            Belonging::Adopt => self.adopt(profile, tab),
+            Belonging::Mine => {}
+            Belonging::Other => return FrameStart::Other,
+        }
+        FrameStart::Decode(self.generation)
+    }
+
+    /// The second half of a relayed frame, after the pixels decoded outside
+    /// the lock: store it only while the viewer still belongs to the
+    /// generation the frame started in and the frame is not older than the
+    /// one kept. An untouched `Adopt` is allowed only because the generation
+    /// still matches the state the frame started in; a lower that cleared
+    /// the viewer moved the generation and drops the frame.
+    fn commit_frame(
+        &mut self,
+        ticket: u64,
+        profile: u16,
+        tab: u16,
+        seq: u32,
+        frame: Arc<super::cef::surface::Frame>,
+    ) -> FrameCommit {
+        if self.generation != ticket {
+            return FrameCommit::Stale;
+        }
+        match belongs(self.id, self.tab, profile, tab) {
+            Belonging::Mine => {}
+            Belonging::Adopt => self.adopt(profile, tab),
+            Belonging::Other => return FrameCommit::Other,
+        }
+        if self.frame_seq.is_some_and(|kept| seq_before(seq, kept)) {
+            return FrameCommit::Older;
+        }
+        self.frame = Some(frame);
+        self.frame_seq = Some(seq);
+        FrameCommit::Stored { draw: self.shown }
+    }
 }
 
 /// Whether `held` is an attach token strictly newer than `token` (the
@@ -90,6 +193,12 @@ fn newer_than(held: Option<u64>, token: u64) -> bool {
         let ahead = held.wrapping_sub(token);
         ahead != 0 && ahead < (1 << 63)
     })
+}
+
+/// Whether `seq` is strictly behind `kept` in the frame sequence.
+fn seq_before(seq: u32, kept: u32) -> bool {
+    let behind = kept.wrapping_sub(seq);
+    behind != 0 && behind < (1 << 31)
 }
 
 /// The desktop's browser viewer, managed by the app.
@@ -108,12 +217,7 @@ impl Viewer {
     /// tab drops the old picture rather than showing another page.
     pub fn attached(&self, id: u16, tab: u16, token: u64) {
         let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.token = Some(token);
-        if state.id != Some(id) || state.tab != Some(tab) {
-            state.id = Some(id);
-            state.tab = Some(tab);
-            state.frame = None;
-        }
+        state.attach(id, tab, token);
     }
 
     /// Whether a sound packet belongs to the tab this viewer shows. A packet
@@ -123,8 +227,7 @@ impl Viewer {
         let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         match belongs(state.id, state.tab, profile, tab) {
             Belonging::Adopt => {
-                state.id = Some(profile);
-                state.tab = Some(tab);
+                state.adopt(profile, tab);
                 true
             }
             Belonging::Mine => true,
@@ -175,7 +278,7 @@ impl Viewer {
     /// page's first layout.
     pub fn show(&self, on: bool) {
         let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.shown = on;
+        state.set_shown(on);
         if on {
             if let (Some(rect), Some(viewport)) = (state.rect, state.viewport) {
                 super::cef::surface::attach(&self.app, rect, viewport);
@@ -213,28 +316,20 @@ impl Viewer {
             short_frame(bytes.len());
             return;
         };
-        let (profile, tab, width, height) = (frame.profile, frame.tab, frame.width, frame.height);
+        let (profile, tab, seq, width, height) =
+            (frame.profile, frame.tab, frame.seq, frame.width, frame.height);
         let page = (u32::from(frame.page_width), u32::from(frame.page_height));
         let payload = frame.encoded;
-        {
+        let ticket = {
             let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            match belongs(state.id, state.tab, profile, tab) {
-                // **The first picture may beat the attach's own frame.** The
-                // text frame naming the tab and the binary frames race on the
-                // socket, and the server relays only the tab this connection
-                // attached to - so the first frame IS that tab's, and dropping
-                // it left a still page dark for ever.
-                Belonging::Adopt => {
-                    state.id = Some(profile);
-                    state.tab = Some(tab);
-                }
-                Belonging::Mine => {}
-                Belonging::Other => {
+            match state.begin_frame(profile, tab) {
+                FrameStart::Decode(ticket) => ticket,
+                FrameStart::Other => {
                     other_tab_frame(state.id, state.tab, profile, tab);
                     return;
                 }
             }
-        }
+        };
         // **The decode runs outside the viewer-state lock.** A WebP decode is
         // this type's longest hold, and a refused attach's lower takes the
         // same guard (`browser::lost`), so decoding under it stalls the
@@ -251,23 +346,30 @@ impl Viewer {
             return;
         };
         let frame = Arc::new(frame);
-        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        // **An attach or lower that landed while the frame decoded owns the
-        // viewer now**: a frame for another tab is dropped rather than stored
-        // or drawn over it.
-        match belongs(state.id, state.tab, profile, tab) {
-            Belonging::Adopt => {
-                state.id = Some(profile);
-                state.tab = Some(tab);
+        let draw = {
+            let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // **An attach, show or lower that landed while the frame decoded
+            // owns the viewer now**: its generation moved, so this frame is
+            // from before it and is dropped rather than stored or drawn over
+            // it (and a cleared viewer is never re-adopted).
+            let commitment = state.commit_frame(ticket, profile, tab, seq, Arc::clone(&frame));
+            match commitment {
+                FrameCommit::Stored { draw } => draw,
+                FrameCommit::Stale => {
+                    stale_frame(profile, tab, seq);
+                    return;
+                }
+                FrameCommit::Older => {
+                    older_frame(profile, tab, seq);
+                    return;
+                }
+                FrameCommit::Other => {
+                    other_tab_frame(state.id, state.tab, profile, tab);
+                    return;
+                }
             }
-            Belonging::Mine => {}
-            Belonging::Other => {
-                other_tab_frame(state.id, state.tab, profile, tab);
-                return;
-            }
-        }
-        state.frame = Some(Arc::clone(&frame));
-        if state.shown {
+        };
+        if draw {
             super::cef::surface::draw(&self.app, &frame);
         }
     }
@@ -278,6 +380,22 @@ fn other_tab_frame(viewing: Option<u16>, viewed_tab: Option<u16>, profile: u16, 
     tauri_plugin_log::log::debug!(
         "a frame for another tab was dropped (event_name client_browser_frame_other_tab, \
          profile {profile}, tab {tab}, viewing {viewing:?}/{viewed_tab:?})"
+    );
+}
+
+/// Say a relayed frame whose viewer moved while it decoded.
+fn stale_frame(profile: u16, tab: u16, seq: u32) {
+    tauri_plugin_log::log::debug!(
+        "a relayed frame from a superseded viewer generation was dropped (event_name \
+         client_browser_frame_stale, profile {profile}, tab {tab}, seq {seq})"
+    );
+}
+
+/// Say a relayed frame older than the one the viewer already kept.
+fn older_frame(profile: u16, tab: u16, seq: u32) {
+    tauri_plugin_log::log::debug!(
+        "a relayed frame older than the kept one was dropped (event_name \
+         client_browser_frame_older, profile {profile}, tab {tab}, seq {seq})"
     );
 }
 
@@ -334,7 +452,84 @@ pub fn browser_surface_focus(viewer: tauri::State<'_, Arc<Viewer>>, holder: Stri
 
 #[cfg(test)]
 mod tests {
-    use super::{Belonging, KeyboardHolder, State, belongs, pane_of};
+    use std::sync::Arc;
+
+    use crate::browser::cef::surface::Frame;
+
+    use super::{Belonging, FrameCommit, FrameStart, KeyboardHolder, State, belongs, pane_of};
+
+    fn empty_frame(profile: u16, tab: u16) -> Arc<Frame> {
+        Arc::new(Frame {
+            profile,
+            tab,
+            width: 1,
+            height: 1,
+            page_width: 1,
+            page_height: 1,
+            pixels: vec![0; 4],
+            alpha: true,
+        })
+    }
+
+    /// **A lower during a frame's decode drops the frame and leaves the
+    /// viewer cleared.** The pixels decode outside the lock, so a lower can
+    /// land between the tab check and the store; the generation ticket makes
+    /// the commit notice, and a cleared viewer is not re-adopted as a "first"
+    /// frame.
+    #[test]
+    fn a_frame_decoding_across_a_lower_is_dropped() {
+        // The first frame adopts an unnamed viewer, then a lower clears it
+        // while the pixels decode.
+        let mut state = State::fresh();
+        let ticket = match state.begin_frame(5, 2) {
+            FrameStart::Decode(ticket) => ticket,
+            FrameStart::Other => panic!("the first frame is adopted"),
+        };
+        assert_eq!((state.id, state.tab), (Some(5), Some(2)));
+        state.clear();
+        let outcome = state.commit_frame(ticket, 5, 2, 1, empty_frame(5, 2));
+        assert!(matches!(outcome, FrameCommit::Stale), "a stale frame was stored");
+        assert_eq!(
+            (state.id, state.tab),
+            (None, None),
+            "the stale frame re-adopted the lowered viewer"
+        );
+        assert!(state.frame.is_none(), "the stale frame was kept after the lower");
+
+        // An attached viewer's frame is just as stale when a show or lower
+        // moves the generation while it decodes.
+        state.attach(5, 2, 7);
+        let ticket = match state.begin_frame(5, 2) {
+            FrameStart::Decode(ticket) => ticket,
+            FrameStart::Other => panic!("the viewed tab decodes"),
+        };
+        state.set_shown(false);
+        let outcome = state.commit_frame(ticket, 5, 2, 1, empty_frame(5, 2));
+        assert!(matches!(outcome, FrameCommit::Stale), "a show mid-decode kept the frame");
+        assert!(state.frame.is_none());
+    }
+
+    /// **A frame older than the one already kept does not replace it.**
+    /// Concurrent producers can deliver two frames whose decodes finish out
+    /// of sequence; the kept picture only moves forward.
+    #[test]
+    fn an_older_frame_does_not_replace_the_kept_frame() {
+        let mut state = State::fresh();
+        state.attach(5, 2, 7);
+        let ticket = match state.begin_frame(5, 2) {
+            FrameStart::Decode(ticket) => ticket,
+            FrameStart::Other => panic!("the viewed tab decodes"),
+        };
+        let stored = state.commit_frame(ticket, 5, 2, 5, empty_frame(5, 2));
+        assert!(matches!(stored, FrameCommit::Stored { draw: false }), "the newer frame stores");
+        let ticket = match state.begin_frame(5, 2) {
+            FrameStart::Decode(ticket) => ticket,
+            FrameStart::Other => panic!("the viewed tab decodes"),
+        };
+        let outcome = state.commit_frame(ticket, 5, 2, 4, empty_frame(5, 2));
+        assert!(matches!(outcome, FrameCommit::Older), "an older frame replaced the kept one");
+        assert_eq!(state.frame_seq, Some(5), "the kept sequence moved backwards");
+    }
 
     /// **An earlier refusal's lower never clears a later attach's viewer.**
     /// The bridge releases its guard before lowering, so the pin lives in the
