@@ -973,10 +973,9 @@ type WholeFiles = std::collections::HashMap<(String, ReviewSide), Arc<WholeFile>
 
 /// One whole-file read's outcome, with the ceiling it was taken at and the
 /// tick it was last stored or hit at.
-#[derive(Clone)]
 struct WholeFileRead {
     ceiling: u64,
-    file: Option<Arc<WholeFile>>,
+    file: Arc<WholeFile>,
     last_used: u64,
 }
 
@@ -990,8 +989,9 @@ const WHOLE_FILE_CACHE_MAX_BYTES: usize = MAX_TOTAL_BYTES;
 const WHOLE_FILE_CACHE_MAX_ENTRIES: usize = 16;
 
 /// Whole-file resolution remembered beside a cached branch scan: each
-/// old-side base's merge-base resolve and each `(rev, path)` file read,
-/// including a failed attempt so a failure is not re-spawned on every encode.
+/// old-side base's resolved merge-base and each successful `(rev, path)`
+/// file read. A failed attempt is not cached, so a transient failure retries
+/// on the next encode.
 ///
 /// **Bounded per seat's cached scan**: at most `WHOLE_FILE_CACHE_MAX_ENTRIES`
 /// reads holding `WHOLE_FILE_CACHE_MAX_BYTES` of whole-file content between
@@ -1000,7 +1000,7 @@ const WHOLE_FILE_CACHE_MAX_ENTRIES: usize = 16;
 /// encode that took it still receives it.
 #[derive(Default)]
 struct WholeFileCache {
-    merge_bases: HashMap<String, Option<String>>,
+    merge_bases: HashMap<String, String>,
     reads: HashMap<(String, String), WholeFileRead>,
     bytes: usize,
     tick: u64,
@@ -1008,9 +1008,9 @@ struct WholeFileCache {
 
 impl WholeFileCache {
     /// The cached read for `key` taken at `ceiling`, refreshing the entry's
-    /// recency. `Some(None)` is a remembered failed attempt. The file is an
-    /// `Arc` clone taken under the caller's brief lock.
-    fn cached(&mut self, key: &(String, String), ceiling: u64) -> Option<Option<Arc<WholeFile>>> {
+    /// recency. The file is an `Arc` clone taken under the caller's brief
+    /// lock.
+    fn cached(&mut self, key: &(String, String), ceiling: u64) -> Option<Arc<WholeFile>> {
         let held = self.reads.get_mut(key)?;
         if held.ceiling != ceiling {
             return None;
@@ -1018,19 +1018,16 @@ impl WholeFileCache {
         let tick = self.tick.saturating_add(1);
         self.tick = tick;
         held.last_used = tick;
-        Some(held.file.clone())
+        Some(Arc::clone(&held.file))
     }
 
     /// Remember `file` for `key` at `ceiling`, keeping the cache within its
     /// entry and byte bounds. A read whose file exceeds the byte bound on
     /// its own is not retained; otherwise least-recently-used entries are
     /// evicted until the new entry fits.
-    fn store(&mut self, key: (String, String), ceiling: u64, file: Option<Arc<WholeFile>>) {
-        let bytes = file.as_ref().map_or(0, |held| held.byte_len());
-        let previous = self
-            .reads
-            .remove(&key)
-            .map_or(0, |held| held.file.as_ref().map_or(0, |held| held.byte_len()));
+    fn store(&mut self, key: (String, String), ceiling: u64, file: Arc<WholeFile>) {
+        let bytes = file.byte_len();
+        let previous = self.reads.remove(&key).map_or(0, |held| held.file.byte_len());
         self.bytes = self.bytes.saturating_sub(previous);
         if bytes > WHOLE_FILE_CACHE_MAX_BYTES {
             return;
@@ -1047,10 +1044,7 @@ impl WholeFileCache {
             let Some(oldest) = oldest else {
                 break;
             };
-            let evicted = self
-                .reads
-                .remove(&oldest)
-                .map_or(0, |held| held.file.as_ref().map_or(0, |held| held.byte_len()));
+            let evicted = self.reads.remove(&oldest).map_or(0, |held| held.file.byte_len());
             self.bytes = self.bytes.saturating_sub(evicted);
         }
         let tick = self.tick.saturating_add(1);
@@ -1100,10 +1094,10 @@ fn line_carried(anchor: &ReviewAnchor, files: &[FileContent]) -> bool {
 /// the resolver's answer. A read that fails leaves the anchor to the bounded
 /// content, as before. `branch_files` is `None` on a read that skipped the
 /// scan or found no populated branch layer, which needs no whole-file read
-/// either. A cached branch-scan `entry` remembers each merge-base and each
-/// `(rev, path)` read (a failed attempt included), so an ordinary cache hit
-/// spawns no git subprocess for a file it already read and the cache still
-/// holds.
+/// either. A cached branch-scan `entry` remembers each resolved merge-base
+/// and each successful `(rev, path)` read, so an ordinary cache hit spawns no
+/// git subprocess for a file it already read and the cache still holds; a
+/// failed attempt is not remembered and retries on the next encode.
 async fn whole_files_for(
     cwd: &std::path::Path,
     ceiling: u64,
@@ -1125,9 +1119,11 @@ async fn whole_files_for(
     };
     let mut whole = WholeFiles::new();
     // Resolved once per encode, and only if an old-side anchor asks for it.
-    // **The ATTEMPT is remembered, not only its success**: a base whose
-    // merge-base cannot be resolved must not cost one resolve per anchor,
-    // and the read bound below never sees those attempts.
+    // **The attempt is remembered for the rest of this encode, not only its
+    // success**: a base whose merge-base cannot be resolved must not cost one
+    // resolve per anchor, and the read bound below never sees those attempts.
+    // Only a resolved sha is cached, so a transient failure retries on the
+    // next encode.
     let mut old_rev: Option<Option<String>> = None;
     let mut reads = 0_usize;
     let mut attempted: HashSet<(String, ReviewSide)> = HashSet::new();
@@ -1159,17 +1155,17 @@ async fn whole_files_for(
                         cache.merge_bases.get(base).cloned()
                     });
                     old_rev = Some(if let Some(found) = cached {
-                        found
+                        Some(found)
                     } else {
                         note_whole_file_work();
                         let found = merge_base(cwd, base).await;
-                        if let Some(entry) = entry {
+                        if let (Some(entry), Some(found_sha)) = (entry, found.as_ref()) {
                             entry
                                 .whole
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                                 .merge_bases
-                                .insert(base.to_owned(), found.clone());
+                                .insert(base.to_owned(), found_sha.clone());
                         }
                         found
                     });
@@ -1183,24 +1179,24 @@ async fn whole_files_for(
         attempted.insert(key.clone());
         reads += 1;
         let read_key = (rev, path);
-        let cached: Option<Option<Arc<WholeFile>>> = entry.and_then(|entry| {
+        let cached: Option<Arc<WholeFile>> = entry.and_then(|entry| {
             let mut cache = entry.whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             cache.cached(&read_key, ceiling)
         });
-        let read = if let Some(file) = cached {
-            file
-        } else {
-            note_whole_file_work();
-            let file = read_file_lines(cwd, &read_key.0, &read_key.1, ceiling)
-                .await
-                .ok()
-                .map(|read| Arc::new(WholeFile { lines: read.lines, truncated: read.truncated }));
-            if let Some(entry) = entry {
-                let mut cache =
-                    entry.whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                cache.store(read_key, ceiling, file.clone());
+        let read = match cached {
+            Some(file) => Some(file),
+            None => {
+                note_whole_file_work();
+                let file = read_file_lines(cwd, &read_key.0, &read_key.1, ceiling).await.ok().map(
+                    |read| Arc::new(WholeFile { lines: read.lines, truncated: read.truncated }),
+                );
+                if let (Some(entry), Some(file)) = (entry, file.as_ref()) {
+                    let mut cache =
+                        entry.whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    cache.store(read_key, ceiling, Arc::clone(file));
+                }
+                file
             }
-            file
         };
         if let Some(file) = read {
             whole.insert(key, file);
@@ -10567,7 +10563,7 @@ provider = "anthropic"
             lines: vec!["x".repeat(WHOLE_FILE_CACHE_MAX_BYTES + 1)],
             truncated: false,
         });
-        cache.store(key.clone(), 1 << 20, Some(over));
+        cache.store(key.clone(), 1 << 20, over);
         assert!(cache.cached(&key, 1 << 20).is_none(), "an over-budget read is not retained");
         assert_eq!(cache.bytes, 0, "and its bytes are not counted");
     }
@@ -10582,7 +10578,7 @@ provider = "anthropic"
         let file =
             |n: usize| Arc::new(WholeFile { lines: vec![format!("file {n}")], truncated: false });
         for n in 0..WHOLE_FILE_CACHE_MAX_ENTRIES {
-            cache.store(key(n), 1 << 20, Some(file(n)));
+            cache.store(key(n), 1 << 20, file(n));
         }
         assert_eq!(
             cache.reads.len(),
@@ -10590,11 +10586,7 @@ provider = "anthropic"
             "the cache fills to its entry bound",
         );
         assert!(cache.cached(&key(0), 1 << 20).is_some(), "the oldest read is still held");
-        cache.store(
-            key(WHOLE_FILE_CACHE_MAX_ENTRIES),
-            1 << 20,
-            Some(file(WHOLE_FILE_CACHE_MAX_ENTRIES)),
-        );
+        cache.store(key(WHOLE_FILE_CACHE_MAX_ENTRIES), 1 << 20, file(WHOLE_FILE_CACHE_MAX_ENTRIES));
         assert_eq!(
             cache.reads.len(),
             WHOLE_FILE_CACHE_MAX_ENTRIES,
@@ -10621,8 +10613,8 @@ provider = "anthropic"
         let file = |n: usize| {
             Arc::new(WholeFile { lines: vec![format!("{n}").repeat(half)], truncated: false })
         };
-        cache.store(key(0), 1 << 20, Some(file(0)));
-        cache.store(key(1), 1 << 20, Some(file(1)));
+        cache.store(key(0), 1 << 20, file(0));
+        cache.store(key(1), 1 << 20, file(1));
         assert!(
             cache.cached(&key(0), 1 << 20).is_none(),
             "the older read was evicted so the new one fits",
@@ -10639,8 +10631,8 @@ provider = "anthropic"
         let mut cache = WholeFileCache::default();
         let key = ("HEAD".to_owned(), "wide.txt".to_owned());
         let file = Arc::new(WholeFile { lines: vec!["wide 1".to_owned()], truncated: false });
-        cache.store(key.clone(), 1 << 20, Some(Arc::clone(&file)));
-        let hit = cache.cached(&key, 1 << 20).flatten().expect("the read hits");
+        cache.store(key.clone(), 1 << 20, Arc::clone(&file));
+        let hit = cache.cached(&key, 1 << 20).expect("the read hits");
         assert!(Arc::ptr_eq(&hit, &file), "a hit shares the cached allocation");
     }
 
@@ -11646,6 +11638,119 @@ provider = "anthropic"
         let cache = entry.whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         assert!(cache.reads.is_empty(), "but the over-budget read is not cached");
         assert_eq!(cache.bytes, 0, "and holds no cached bytes");
+    }
+
+    /// **A failed whole-file attempt is not remembered across encodes**: a
+    /// read or merge-base that fails is retried on the next encode instead
+    /// of being served as a miss until the branch identity moves.
+    #[tokio::test]
+    async fn a_failed_whole_file_attempt_is_not_cached_and_retries() {
+        let repo = tempfile::tempdir().expect("a repository directory");
+        init_repo(repo.path());
+        std::fs::write(repo.path().join("present.txt"), "one\ntwo\nthree\n").expect("write");
+        git_in(repo.path(), &["add", "-A"]);
+        git_in(repo.path(), &["commit", "-qm", "base"]);
+        let files = vec![FileContent {
+            path: "missing.txt".to_owned(),
+            old_path: None,
+            status: forge_workspace::env::git_diff::hunks::FileStatus::Modified,
+            binary: false,
+            submodule: false,
+            truncated: false,
+            hunks: vec![forge_workspace::env::git_diff::hunks::Hunk {
+                old_start: 3,
+                old_count: 1,
+                new_start: 3,
+                new_count: 1,
+                lines: vec![forge_workspace::env::git_diff::hunks::DiffLine {
+                    kind: forge_workspace::env::git_diff::hunks::DiffLineKind::Context,
+                    text: "three".to_owned(),
+                    old_line: Some(3),
+                    new_line: Some(3),
+                }],
+            }],
+        }];
+        let thread = |side| ReviewThread {
+            id: "failed".to_owned(),
+            anchor: ReviewAnchor {
+                path: "missing.txt".to_owned(),
+                side,
+                line: 2,
+                content_hash: forge_workspace::env::git_diff::resolver::anchor_hash("two"),
+                context: vec!["one".to_owned(), "three".to_owned()],
+                base_ref: "main".to_owned(),
+            },
+            comments: Vec::new(),
+            status: forge_primitives::review::ReviewStatus::Open,
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+            updated_at: "2026-01-01T00:00:00Z".to_owned(),
+            commit: None,
+        };
+        let entry = BranchScanEntry {
+            key: BranchScanKey::of(&scan_snapshot(repo.path(), BranchLayerKey::Clean), None),
+            layer: Arc::new(LayerState::Clean),
+            whole: std::sync::Mutex::new(WholeFileCache::default()),
+        };
+
+        reset_whole_file_work();
+        let first = whole_files_for(
+            repo.path(),
+            1 << 20,
+            &[thread(ReviewSide::New)],
+            Some(&files),
+            Some("main"),
+            Some("main"),
+            Some(&entry),
+        )
+        .await;
+        assert!(first.is_empty(), "the missing file leaves the anchor unread");
+        assert_eq!(whole_file_work(), 1, "one read was attempted");
+        {
+            let cache = entry.whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(cache.reads.is_empty(), "the failed read is not remembered");
+        }
+        let second = whole_files_for(
+            repo.path(),
+            1 << 20,
+            &[thread(ReviewSide::New)],
+            Some(&files),
+            Some("main"),
+            Some("main"),
+            Some(&entry),
+        )
+        .await;
+        assert!(second.is_empty(), "the retry still finds no file");
+        assert_eq!(whole_file_work(), 2, "the next encode retries the failed read");
+
+        reset_whole_file_work();
+        let third = whole_files_for(
+            repo.path(),
+            1 << 20,
+            &[thread(ReviewSide::Old)],
+            Some(&files),
+            Some("main"),
+            Some("no-such-ref"),
+            Some(&entry),
+        )
+        .await;
+        assert!(third.is_empty(), "an unresolvable base leaves the anchor unread");
+        assert_eq!(whole_file_work(), 1, "one merge-base resolve was attempted");
+        {
+            let cache = entry.whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(cache.merge_bases.is_empty(), "the failed merge-base is not remembered");
+        }
+        let fourth = whole_files_for(
+            repo.path(),
+            1 << 20,
+            &[thread(ReviewSide::Old)],
+            Some(&files),
+            Some("main"),
+            Some("no-such-ref"),
+            Some(&entry),
+        )
+        .await;
+        assert!(fourth.is_empty(), "the retry still finds no base");
+        assert_eq!(whole_file_work(), 2, "the next encode retries the merge-base resolve");
     }
 
     /// A read cut before the anchored line cannot answer: the record carries
