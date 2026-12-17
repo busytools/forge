@@ -5124,6 +5124,44 @@ mod tests {
         );
     }
 
+    /// **A seq-less seal resets nothing.** A parked seal crosses unnumbered
+    /// and resets the run through the anchors and the hand-off; an unnumbered
+    /// seal delivered live leaves the seat's run generation alone.
+    #[tokio::test]
+    async fn a_seq_less_seal_does_not_bump_the_run() {
+        let (bridge, _rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.heartbeat(Some(true));
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ-a", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        let key = records::subject_key(&seat());
+        let _ = heard_quiet(&mut server).await;
+        let before = bridge.lock().runs.get(&key).copied().unwrap_or(0);
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "update": { "session_replaced": { "key": slot(), "session_id": "occ-b" } },
+            }),
+        )
+        .await;
+        assert_eq!(
+            bridge.lock().runs.get(&key).copied().unwrap_or(0),
+            before,
+            "a seq-less seal bumped the run",
+        );
+    }
+
     /// **The forward half runs under a state guard the caller holds.** The
     /// update arm folds the record and forwards the frame under one lock, so
     /// no visible beat can emit anchors between them; this pins the helper
