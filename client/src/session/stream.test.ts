@@ -431,6 +431,19 @@ describe('the stream gate', () => {
     expect(gate.inbound(update(10)), 'the live ask adopted its answer').toHaveLength(1);
   });
 
+  it('askLost drops a lost range ask so its refusal is spent', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    gate.rangeAskSent(ORCHESTRATOR, 21);
+    gate.askLost(ORCHESTRATOR, 21);
+    const before = gate.generation(ORCHESTRATOR);
+    gate.inbound(refusal(21));
+    expect(gate.generation(ORCHESTRATOR), 'the lost range ask is spent').toBe(before);
+    expect(gate.inbound(update(2)), 'the seat stayed anchored').toHaveLength(1);
+    expect(asked, 'the lost ask opened no ask').toEqual([]);
+  });
+
   it('a new ask does not clear an older pre-reset mark judgment', () => {
     // C2: marks queue per ask id; a newer ask never makes an older mark look
     // current.

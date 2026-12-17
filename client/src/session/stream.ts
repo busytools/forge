@@ -545,17 +545,20 @@ export class StreamGate {
   }
 
   /**
-   * Drop the pending mark for a seat whose ask will get no snapshot: a
-   * refused subscribe, a failed send, or an ask replaced by a newer one.
+   * Drop the pending mark and range-ask entry for a seat whose ask will get
+   * no answer: a refused subscribe, a failed send, or a cancelled ask.
    *
-   * **An orphan mark would misjudge nothing by id, but it would grow the
-   * queue.** No state is created for a seat this gate has never seen.
+   * **An orphan mark would grow the queue, and an orphan range-ask entry
+   * would make a later refusal for the cancelled ask look active.** Ask ids
+   * are unique across subscribe and range asks, so one call clears both. No
+   * state is created for a seat this gate has never seen.
    */
   askLost(slot: SessionSlot, ask: number): void {
     const state = this.streams.get(subjectKey({ session: slot }));
     if (state === undefined) return;
     const at = state.marks.findIndex((mark) => mark.ask === ask);
     if (at >= 0) state.marks.splice(at, 1);
+    state.rangeAsks.delete(ask);
   }
 
   /**
