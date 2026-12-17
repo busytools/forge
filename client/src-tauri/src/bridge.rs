@@ -1605,26 +1605,34 @@ impl Bridge {
         {
             return false;
         }
-        Self::refresh_in(&mut state, what, review);
-        true
+        Self::refresh_in(&mut state, what, review)
     }
 
     /// Ask again for a subject the page already holds: the core answers with
     /// a snapshot, which replaces the record whole. **The declaration is the
     /// held one**: a refresh with flags of its own would escalate a seat
     /// watched without them, and the core parks turns on whatever answered.
-    pub fn refresh(&self, what: &Value, review: Option<bool>) {
+    ///
+    /// Answers whether a refresh ask went: false for an unkeyable subject or
+    /// with no socket to carry it.
+    pub fn refresh(&self, what: &Value, review: Option<bool>) -> bool {
         let mut state = self.lock();
-        Self::refresh_in(&mut state, what, review);
+        Self::refresh_in(&mut state, what, review)
     }
 
-    fn refresh_in(state: &mut State, what: &Value, review: Option<bool>) {
+    fn refresh_in(state: &mut State, what: &Value, review: Option<bool>) -> bool {
         let key = records::subject_key(what);
         // **A malformed subject must not mint a wire ask**: the socket drops
         // its frame, so an ask recorded here would never be answered, and
-        // the map would grow for a subscription nothing holds.
+        // the map would grow for a subscription nothing holds. Answering
+        // false lets the page stop re-arming its read bound on it, and the
+        // WARN names the subject so the caller that sent it is findable.
         if key.is_empty() {
-            return;
+            tauri_plugin_log::log::warn!(
+                "a refresh for a subject with no key was dropped (event_name \
+                 bridge_refresh_empty_key, subject {what}): no ask can be keyed or answered"
+            );
+            return false;
         }
         // **A refresh that states no scope keeps the held one.** The page's
         // own re-ask says which read it wants; a bound's retry for a store
@@ -1639,10 +1647,10 @@ impl Bridge {
             .held
             .get(&key)
             .map_or((false, review.unwrap_or(false)), |watch| (watch.answering, watch.review));
-        if let Some(socket) = state.socket.clone() {
-            let ask = records::refresh(&socket, what, answering, held_review, AskOrigin::Page);
-            record_ask(state, ask, &key, AskOrigin::Page);
-        }
+        let Some(socket) = state.socket.clone() else { return false };
+        let ask = records::refresh(&socket, what, answering, held_review, AskOrigin::Page);
+        record_ask(state, ask, &key, AskOrigin::Page);
+        true
     }
 
     /// Probe the link now, on the page's return from the background.
@@ -9173,9 +9181,12 @@ mod tests {
         assert_eq!(again["answering"], false, "with the declaration it was held under");
     }
 
-    /// **A refresh for an unkeyable subject is dropped whole.** A malformed
-    /// subject keys empty, and minting an ask for a frame the socket will drop
-    /// would leave a ledger entry nothing ever answers.
+    /// **A refresh for an unkeyable subject is dropped whole and answers
+    /// false.** A malformed subject keys empty, and minting an ask for a
+    /// frame the socket will drop would leave a ledger entry nothing ever
+    /// answers; the false return lets the page stop re-arming its read bound,
+    /// and the WARN names the dropped subject. A keyed refresh still answers
+    /// true and records its ask.
     #[tokio::test]
     async fn an_empty_key_refresh_records_no_ask() {
         let mut server = stub().await;
@@ -9186,15 +9197,32 @@ mod tests {
             let state = bridge.lock();
             (state.asks.len(), state.known.len())
         };
-        bridge.refresh(&json!(""), None);
-        bridge.refresh(&json!({}), None);
+        let logged: Vec<String> = {
+            let _held = crate::log_capture::capture();
+            assert!(!bridge.refresh(&json!(""), None), "an empty-key refresh reported an ask went");
+            assert!(!bridge.refresh(&json!({}), None), "a keyless refresh reported an ask went");
+            crate::log_capture::lines()
+                .into_iter()
+                .filter(|line| line.contains("event_name bridge_refresh_empty_key"))
+                .collect()
+        };
         let after = {
             let state = bridge.lock();
             (state.asks.len(), state.known.len())
         };
         assert_eq!(after, before, "an empty-key refresh grew the ask ledger");
+        assert_eq!(logged.len(), 2, "each dropped refresh logged once: {logged:?}");
+        assert!(
+            logged.iter().all(|line| line.contains("subject")),
+            "the warning names the subject: {logged:?}",
+        );
         let heard = heard_quiet(&mut server).await;
         assert!(heard.is_empty(), "an empty-key refresh crossed the wire: {heard:?}");
+        assert!(bridge.refresh(&seat(), None), "a keyed refresh reported its ask went");
+        assert!(
+            bridge.lock().asks.values().any(|wire| wire.key == records::subject_key(&seat())),
+            "a keyed refresh recorded its ask",
+        );
     }
 
     /// **An ask frame is answered by the home patch, not by a whole roster

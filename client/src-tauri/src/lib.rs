@@ -232,12 +232,14 @@ mod commands {
         what: Value,
         review: Option<bool>,
         instance: Option<u64>,
-    ) {
-        if !bridge.refresh_if(instance, &what, review) {
+    ) -> bool {
+        let refreshed = bridge.refresh_if(instance, &what, review);
+        if !refreshed {
             tauri_plugin_log::log::debug!(
                 "client_refresh_stale (event_name client_refresh_stale, instance {instance:?})"
             );
         }
+        refreshed
     }
 
     /// Probe the link now: the page's half of a return from the background,
