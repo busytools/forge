@@ -3334,6 +3334,18 @@ describe('the record a page holds over an update stream', () => {
 
     expect(get(view).wire?.diff, 'a stale diff outlived the review page').toBeNull();
     expect(get(view).review, 'the cleared review read still marked the record as one').toBe(false);
+    expect(get(view).outran, 'the cleared seat still carried an outrun mark').toBe(false);
+    stop();
+  });
+
+  it('publishes no review mark for a refusal while a review ask is in flight', () => {
+    const connection = drivable();
+    const view = watchSession(connection, ORCHESTRATOR, true, { review: true });
+    const stop = view.subscribe(() => {});
+    refuseSeat(connection);
+    expect(get(view).refused, 'precondition: the seat was refused').toBe(NO_SESSION);
+    expect(get(view).review, 'a refusal marked itself a review read').toBe(false);
+    expect(get(view).outran, 'a refusal marked itself an outrun answer').toBe(false);
     stop();
   });
 
