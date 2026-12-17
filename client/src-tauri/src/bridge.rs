@@ -2546,20 +2546,6 @@ impl Bridge {
         }
     }
 
-    /// Whether a browser message is for the tab this connection views. **A
-    /// chooser or a save belongs to its tab**: a viewer watching another tab
-    /// neither picks nor saves for it. A message with no tab, or a connection
-    /// with no attach, is not this check's to refuse.
-    fn for_viewed_tab(&self, message: &Value) -> bool {
-        let tab =
-            message.get("tab").and_then(Value::as_u64).and_then(|tab| u16::try_from(tab).ok());
-        let viewed = self.lock().attach.as_ref().and_then(|attach| attach.tab);
-        match (tab, viewed) {
-            (Some(tab), Some(viewed)) => tab == viewed,
-            _ => true,
-        }
-    }
-
     fn message(self: &Arc<Self>, socket_id: u64, message: Value, bytes: usize, parse_ms: f64) {
         let kind = message.get("kind").and_then(Value::as_str).unwrap_or_default();
         match kind {
@@ -2850,14 +2836,12 @@ impl Bridge {
             // the frame as itself. Its controller and this connection's own
             // viewer number go to the page's bar as an event.
             "browser_view" => {
-                {
-                    let mut state = self.lock();
-                    if state.socket_id != socket_id {
-                        return;
-                    }
-                    if let Some(profile) = message.get("profile").and_then(Value::as_str) {
-                        state.view_profile = Some(profile.to_owned());
-                    }
+                let mut state = self.lock();
+                if state.socket_id != socket_id {
+                    return;
+                }
+                if let Some(profile) = message.get("profile").and_then(Value::as_str) {
+                    state.view_profile = Some(profile.to_owned());
                 }
                 if let Some(app) = &self.app {
                     if let (Some(id), Some(tab)) = (
@@ -2869,50 +2853,54 @@ impl Bridge {
                     }
                     let _ = app.emit("browser_view", message.clone());
                 }
-                self.forward(socket_id, message, None);
+                self.forward_locked(&mut state, message, None);
             }
             // **The strip follows the pushed tab list**: the page listens for
             // this as a shell event, and every change the connection asked
             // for arrives here rather than by polling.
             "browser_tabs" => {
-                if self.lock().socket_id != socket_id {
+                let mut state = self.lock();
+                if state.socket_id != socket_id {
                     return;
                 }
                 if let Some(app) = &self.app {
                     let _ = app.emit("browser_tabs", message.clone());
                 }
-                self.forward(socket_id, message, None);
+                self.forward_locked(&mut state, message, None);
             }
             // **The terminal's attach snapshot reaches the page as its own
             // event**, the same way the browser's view does: the page's link
             // listens for `terminal_view`, and `client://inbound` alone would
             // leave the raised surface dark.
             "terminal_view" => {
-                if self.lock().socket_id != socket_id {
+                let mut state = self.lock();
+                if state.socket_id != socket_id {
                     return;
                 }
                 if let Some(app) = &self.app {
                     let _ = app.emit("terminal_view", message.clone());
                 }
-                self.forward(socket_id, message, None);
+                self.forward_locked(&mut state, message, None);
             }
             // **A controller change reaches every bar as its own event**, the
             // way the attach snapshot does: the page's surface store listens
             // for `terminal_control`.
             "terminal_control" => {
-                if self.lock().socket_id != socket_id {
+                let mut state = self.lock();
+                if state.socket_id != socket_id {
                     return;
                 }
                 if let Some(app) = &self.app {
                     let _ = app.emit("terminal_control", message.clone());
                 }
-                self.forward(socket_id, message, None);
+                self.forward_locked(&mut state, message, None);
             }
             // The page's surface store listens for these as shell events:
             // the history is the browser's, not something a frame reader
             // folds, and the bar draws it under the native layer.
             "browser_nav_state" => {
-                if self.lock().socket_id != socket_id {
+                let mut state = self.lock();
+                if state.socket_id != socket_id {
                     return;
                 }
                 if let Some(app) = &self.app {
@@ -2924,20 +2912,21 @@ impl Bridge {
                         }),
                     );
                 }
-                self.forward(socket_id, message, None);
+                self.forward_locked(&mut state, message, None);
             }
             // **A finished download is the shell's save door.** The bytes
             // come from the server's temp file; the person chooses where
             // they land here, and a refusal is said rather than saved.
             "browser_download" => {
-                if self.lock().socket_id != socket_id {
+                let mut state = self.lock();
+                if state.socket_id != socket_id {
                     return;
                 }
                 // **A save is the tab's.** The server already filters by the
                 // attachment; this is the shell's own guard on a stale or
                 // retargeted connection.
-                if !self.for_viewed_tab(&message) {
-                    self.forward(socket_id, message, None);
+                if !viewed_tab_allows(&state, &message) {
+                    self.forward_locked(&mut state, message, None);
                     return;
                 }
                 let name =
@@ -2952,20 +2941,21 @@ impl Bridge {
                         save_download(&app, name, data, error, dropped, lost).await;
                     });
                 }
-                self.forward(socket_id, message, None);
+                self.forward_locked(&mut state, message, None);
             }
             // **A page's file chooser is the shell's own panel.** The host
             // is a windowless process on the server; the person is here, so
             // the picker opens on this machine and the bytes go back under
             // the dialog's id.
             "browser_file_dialog" => {
-                if self.lock().socket_id != socket_id {
+                let mut state = self.lock();
+                if state.socket_id != socket_id {
                     return;
                 }
                 // **A picker is the tab's.** A dialog raised on a tab this
                 // viewer is not watching is never opened here.
-                if !self.for_viewed_tab(&message) {
-                    self.forward(socket_id, message, None);
+                if !viewed_tab_allows(&state, &message) {
+                    self.forward_locked(&mut state, message, None);
                     return;
                 }
                 let id = message.get("id").and_then(Value::as_u64);
@@ -2990,14 +2980,15 @@ impl Bridge {
                         );
                     }
                 }
-                self.forward(socket_id, message, None);
+                self.forward_locked(&mut state, message, None);
             }
             // **A refused attach is a failed surface, not a dark one.** The
             // server answers an unattachable `browser_view` with an `error`,
             // and a page that ignored it would sit under its bar with no
             // picture and no reason.
             "error" => {
-                if self.lock().socket_id != socket_id {
+                let mut state = self.lock();
+                if state.socket_id != socket_id {
                     return;
                 }
                 // **A refusal is in this client's own log.** The shell already
@@ -3032,7 +3023,7 @@ impl Bridge {
                     );
                     crate::browser::lost(app);
                 }
-                self.forward(socket_id, message, None);
+                self.forward_locked(&mut state, message, None);
             }
             // The browser stopped: the overlay comes down at once rather than
             // leaving the last frame standing over a dead page, and the
@@ -3040,7 +3031,8 @@ impl Bridge {
             // travels with it**, so a late failure for a superseded attach
             // neither lowers nor fails the surface now up.
             "browser_surface_failed" => {
-                if self.lock().socket_id != socket_id {
+                let mut state = self.lock();
+                if state.socket_id != socket_id {
                     return;
                 }
                 if let Some(app) = &self.app {
@@ -3062,7 +3054,7 @@ impl Bridge {
                     );
                     crate::browser::lost_for(app, id, tab);
                 }
-                self.forward(socket_id, message, None);
+                self.forward_locked(&mut state, message, None);
             }
             // **A history page is a whole read of its own** (row 193d9eac):
             // a trimmed seat's `more` answer is ~1 MB parsed here, and it was
@@ -3682,6 +3674,17 @@ impl ParkedDrops {
 
 /// Take the takeover's attachment, if one is held. The answer says whether a
 /// detach is the server's to hear.
+/// Whether a browser message is for the tab this connection views, read
+/// against a state guard the caller already holds.
+fn viewed_tab_allows(state: &State, message: &Value) -> bool {
+    let tab = message.get("tab").and_then(Value::as_u64).and_then(|tab| u16::try_from(tab).ok());
+    let viewed = state.attach.as_ref().and_then(|attach| attach.tab);
+    match (tab, viewed) {
+        (Some(tab), Some(viewed)) => tab == viewed,
+        _ => true,
+    }
+}
+
 fn take_attach(state: &mut State) -> Option<Attach> {
     state.attach.take()
 }
@@ -9597,6 +9600,77 @@ mod tests {
         }
     }
 
+    /// **A superseded socket's browser and terminal arms leave no trace.** An
+    /// old connection's late frame cannot write the view profile, reach the
+    /// page, or run a shell effect against the fresh connection.
+    #[tokio::test]
+    async fn a_superseded_sockets_browser_arms_leave_no_trace() {
+        let first = stub().await;
+        let second = stub().await;
+        let (bridge, mut rx) = bridge();
+        let old = bridge.connect(first.url.clone());
+        connected(&bridge).await;
+        let live = bridge.connect(second.url.clone());
+        connected(&bridge).await;
+        assert_ne!(old, live, "precondition: the connect replaced the socket");
+        bridge.lock().view_profile = Some("busy".to_owned());
+        drain(&mut rx);
+        for message in [
+            json!({ "kind": "browser_view", "id": 1, "tab": 2, "profile": "other" }),
+            json!({ "kind": "browser_tabs", "tabs": [] }),
+            json!({ "kind": "terminal_view", "id": 1 }),
+            json!({ "kind": "terminal_control", "id": 1, "take": true }),
+            json!({ "kind": "browser_nav_state", "can_back": true }),
+            json!({ "kind": "browser_download", "name": "a", "tab": 2 }),
+            json!({ "kind": "browser_file_dialog", "id": 9, "tab": 2 }),
+            json!({ "kind": "error", "what": "browser_view", "why": "no" }),
+            json!({ "kind": "browser_surface_failed", "id": 1, "tab": 2, "reason": "stopped" }),
+        ] {
+            bridge.message(old, message, 0, 0.0);
+        }
+        assert!(inbound_frames(&mut rx).is_empty(), "a superseded socket's arm reached the page");
+        assert_eq!(
+            bridge.lock().view_profile.as_deref(),
+            Some("busy"),
+            "a superseded frame wrote the live view profile",
+        );
+    }
+
+    /// **Each browser and terminal arm gates, takes its shell effect and
+    /// forwards under one state guard.** A dropped guard between the gate and
+    /// the effect is the window a connect swap can land in; the per-bridge
+    /// acquisition counter pins that the whole arm takes the lock once.
+    #[test]
+    fn the_browser_arms_gate_effect_and_forward_under_one_guard() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        let id = bridge.lock().socket_id;
+        drain(&mut rx);
+        let cases = [
+            json!({ "kind": "browser_view", "id": 1, "tab": 2, "profile": "p" }),
+            json!({ "kind": "browser_tabs", "tabs": [] }),
+            json!({ "kind": "terminal_view", "id": 1 }),
+            json!({ "kind": "terminal_control", "id": 1, "take": true }),
+            json!({ "kind": "browser_nav_state", "can_back": true, "can_forward": false }),
+            json!({ "kind": "browser_download", "name": "a" }),
+            json!({ "kind": "browser_file_dialog", "id": 9 }),
+            json!({ "kind": "error", "what": "browser_view", "why": "no" }),
+            json!({ "kind": "browser_surface_failed", "id": 1, "tab": 2, "reason": "stopped" }),
+        ];
+        for message in &cases {
+            let before = bridge.locks.load(Ordering::Relaxed);
+            bridge.message(id, message.clone(), 0, 0.0);
+            assert_eq!(
+                bridge.locks.load(Ordering::Relaxed) - before,
+                1,
+                "the {} arm took more than one guard",
+                message["kind"],
+            );
+        }
+        let inbound = inbound_frames(&mut rx);
+        assert_eq!(inbound.len(), cases.len(), "each arm forwards its frame: {inbound:?}");
+    }
+
     /// **Ask ids advance across sockets and are never reused.** The bridge
     /// holds one counter for its life, so a new connection's first ask does
     /// not restart at one and can never alias a page mark from the last one.
@@ -10366,12 +10440,21 @@ mod tests {
     fn a_message_for_another_tab_is_not_the_viewed_pages() {
         let (bridge, _rx) = bridge();
         bridge.lock().attach = Some(Attach { seat: seat(), tab: Some(2), page: None });
-        assert!(bridge.for_viewed_tab(&json!({ "tab": 2 })), "the viewed tab's message");
-        assert!(!bridge.for_viewed_tab(&json!({ "tab": 3 })), "another tab's is not the page's");
-        assert!(bridge.for_viewed_tab(&json!({})), "a message that names no tab is not filtered");
+        assert!(
+            viewed_tab_allows(&bridge.lock(), &json!({ "tab": 2 })),
+            "the viewed tab's message",
+        );
+        assert!(
+            !viewed_tab_allows(&bridge.lock(), &json!({ "tab": 3 })),
+            "another tab's is not the page's",
+        );
+        assert!(
+            viewed_tab_allows(&bridge.lock(), &json!({})),
+            "a message that names no tab is not filtered",
+        );
         bridge.lock().attach = Some(Attach { seat: seat(), tab: None, page: None });
         assert!(
-            bridge.for_viewed_tab(&json!({ "tab": 3 })),
+            viewed_tab_allows(&bridge.lock(), &json!({ "tab": 3 })),
             "before an attach names its tab, nothing is another tab's",
         );
     }
