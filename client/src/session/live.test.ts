@@ -11664,6 +11664,76 @@ describe('the seat sequence', () => {
   });
 
   /**
+   * **A stale page answer retargets the asking wait the same way.** It
+   * consumes its own mark and moves the wait to the newest pending mark, so
+   * a pre-reset answer to that mark ends the wait and serves the latched want.
+   */
+  it('a stale page answer retargets the asking wait to the pending mark', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'start' } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    connection.emitAsk({ seat: ORCHESTRATOR, ask: 10, kind: 'subscribe', state: 'sent' });
+    connection.emitAsk({ seat: ORCHESTRATOR, ask: 11, kind: 'subscribe', state: 'sent' });
+    const refresh = connection.refresh.bind(connection);
+    let suppress = true;
+    connection.refresh = (what, options) => {
+      if (suppress) {
+        suppress = false;
+        return true;
+      }
+      return refresh(what, options);
+    };
+    const refreshes = connection.refreshes.length;
+    rereadSeat(connection, ORCHESTRATOR);
+    expect(connection.refreshes, 'precondition: the read waits for its ask').toHaveLength(
+      refreshes,
+    );
+    rereadSeat(connection, ORCHESTRATOR, { review: true });
+    expect(connection.refreshes, 'precondition: the review want latched').toHaveLength(refreshes);
+
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'stale' } },
+        { epoch: 'occ', seq: 2 },
+        { ask: 10, provenance: { kind: 'page', fresh: false } },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the stale answer was adopted').toBe('start');
+    expect(connection.refreshes, 'the stale answer served the want early').toHaveLength(refreshes);
+
+    page.land({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 5 }],
+    });
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'pre-reset' } },
+        { epoch: 'occ', seq: 6 },
+        { ask: 11 },
+      ),
+    );
+    paint();
+    expect(
+      connection.refreshes,
+      'the stale-page retarget did not serve the latched want',
+    ).toHaveLength(refreshes + 1);
+    expect(connection.refreshes.at(-1), 'the served want lost its scope').toEqual({
+      review: true,
+      ask: 'reread',
+    });
+    page.stop();
+  });
+
+  /**
    * **A range ask from before the anchor is spent.** The anchor reset the run
    * and cleared its range-ask entries, so the refusal answering the pre-anchor
    * ask is ignored and buys no read. The echoed `epoch` is the anchor's own
