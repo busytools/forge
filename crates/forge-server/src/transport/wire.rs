@@ -4295,8 +4295,9 @@ async fn session(
         // resolved no sha reads by name. Either way the state the fetch found
         // is this diff's state.
         Some(refresh) => Some(refresh.state),
-        // An ordinary read has not checked the base. Saying so is what keeps a
-        // cached record from drawing its diff as current.
+        // A review read with a populated branch layer and no resolved default
+        // branch has no refresh to state a base, so the state says the base
+        // went unchecked.
         None if held.diff.branch_ahead.is_populated() => {
             Some(forge_primitives::git_diff::BaseState::Unverified)
         }
