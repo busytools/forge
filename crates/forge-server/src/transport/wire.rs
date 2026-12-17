@@ -957,11 +957,13 @@ struct WholeFile {
 /// The whole files an anchor needed, one per `(path, side)`.
 type WholeFiles = std::collections::HashMap<(String, ReviewSide), WholeFile>;
 
-/// At most this many whole-file reads per record encode. An ordinary record
-/// reads none - every anchor sits in its hunks - and a review with more
-/// comments outside its hunks than this answers the rest from the bounded
-/// content rather than running an unbounded pile of git subprocesses on
-/// every seat encode.
+/// At most this many whole-file reads per record encode. An ordinary read
+/// that skips the scan reads none; one that scans the branch layer may read
+/// whole files for review threads anchored against the diff's default branch
+/// outside its hunks. A read with more comments outside its hunks than this
+/// answers the rest from the bounded content rather than running an
+/// unbounded pile of git subprocesses on every seat encode. Zero reads when
+/// every anchor sits inside its hunks or no content was scanned.
 const WHOLE_FILE_READS_PER_RECORD: usize = 8;
 
 /// Whether any hunk of `files` carries `anchor.line` on the anchor's side.
@@ -4350,10 +4352,11 @@ async fn session(
         .pr_fetched_at
         .and_then(|at| std::time::SystemTime::now().duration_since(at).ok())
         .map(|age| age.as_secs_f64());
-    // The whole files for anchors the bounded content cannot place: read
-    // only for a comment this record's own diff carries the file of, and
-    // zero reads when every anchor sits inside its hunks or no content was
-    // scanned.
+    // The whole files for anchors the bounded content cannot place: a read
+    // that skipped the scan reads none, while one that scanned the branch
+    // layer may read whole files for review threads anchored against the
+    // diff's default branch outside its hunks. Zero reads when every anchor
+    // sits inside its hunks or no content was scanned.
     let at = std::time::Instant::now();
     let whole = match &reviews.threads {
         Ok(threads) => {
