@@ -3722,6 +3722,10 @@ impl ParkedDrops {
 
 /// Take the takeover's attachment, if one is held. The answer says whether a
 /// detach is the server's to hear.
+fn take_attach(state: &mut State) -> Option<Attach> {
+    state.attach.take()
+}
+
 /// Whether a browser message is for the tab this connection views, read
 /// against a state guard the caller already holds.
 fn viewed_tab_allows(state: &State, message: &Value) -> bool {
@@ -3731,10 +3735,6 @@ fn viewed_tab_allows(state: &State, message: &Value) -> bool {
         (Some(tab), Some(viewed)) => tab == viewed,
         _ => true,
     }
-}
-
-fn take_attach(state: &mut State) -> Option<Attach> {
-    state.attach.take()
 }
 
 /// The perf mark a gesture leaves, or `None` where it is not a step.
