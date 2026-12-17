@@ -24,15 +24,23 @@ export const records: Handed[] = [];
  */
 export const keptMounted: string[] = [];
 
+/** One list mount's cache seed: the per-row sizes and the default size. */
+export interface CacheSeed {
+  /** Sizes in row order, `-1` where the row was never measured; null for no cache. */
+  sizes: number[] | null;
+  /** The estimate unmeasured rows are seeded with; null when no cache was handed. */
+  defaultSize: number | null;
+}
+
 /**
  * The cache seed each list mount was handed, by the order it mounted.
  *
- * **`null` for a mount handed no cache.** The real list reads `cache` once at
- * mount (virtua's `createListLayout(data.length, itemSize, cache)`), so what a
- * mount was given is the whole of the seed it lays out with; the array is the
- * sizes in row order with `-1` where the row was never measured.
+ * **`null` fields for a mount handed no cache.** The real list reads `cache`
+ * once at mount (virtua's `createListLayout(data.length, itemSize, cache)`),
+ * so what a mount was given is the whole of the seed it lays out with: the
+ * sizes array in row order and the default size beside it.
  */
-export const caches: (number[] | null)[] = [];
+export const caches: CacheSeed[] = [];
 
 /**
  * Every replacement cache seed a mounted list was handed after its mount seed.

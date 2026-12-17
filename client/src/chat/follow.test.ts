@@ -6033,7 +6033,7 @@ describe('the remembered row heights and the composer reserve', () => {
     server.page([spoken('a1'), spoken('a2'), spoken('a3')], ORCHESTRATOR);
     await settle();
     expect(caches.length, 'the first list mount recorded its cache seed').toBe(1);
-    expect(caches[0], 'nothing measured yet, every row is unknown').toEqual([-1, -1, -1]);
+    expect(caches[0]?.sizes, 'nothing measured yet, every row is unknown').toEqual([-1, -1, -1]);
 
     // Two rows measure at distinct heights; the third stays unmeasured.
     resized(140, (node) => node.getAttribute('data-t') !== 'a1');
@@ -6053,9 +6053,13 @@ describe('the remembered row heights and the composer reserve', () => {
 
     expect(caches.length, 'the returning seat mounted its own list').toBe(1);
     expect(
-      caches[0],
+      caches[0]?.sizes,
       "A's measured heights land at their row indices and the unmeasured row stays -1",
     ).toEqual([140, 260, -1]);
+    expect(
+      caches[0]?.defaultSize,
+      'the returning mount got ROW_ESTIMATE_PX (120) as its defaultSize',
+    ).toBe(120);
     expect(pinned(), 'with the cache seeded the first placement lands at the foot').toEqual([PIN]);
     expect(element.offset, 'and the reader is there').toBe(FOOT);
   });
@@ -6096,7 +6100,7 @@ describe('the remembered row heights and the composer reserve', () => {
     await settle();
 
     expect(caches.length, 'the returning mount seeded its list').toBeGreaterThanOrEqual(1);
-    expect(caches[0], 'the remembered heights survive the remount').toEqual([140, 260, -1]);
+    expect(caches[0]?.sizes, 'the remembered heights survive the remount').toEqual([140, 260, -1]);
     expect(
       conversationsFor(server.connection).turnSizes.get(key)?.sizeOf('a1'),
       'the turn sizes survive the remount as well',
@@ -6148,7 +6152,10 @@ describe('the remembered row heights and the composer reserve', () => {
     flushSync();
     await settle();
     expect(caches.length, 'the remount recorded its seed').toBeGreaterThanOrEqual(1);
-    expect(caches[0]?.[0], 'the head part is seeded unmeasured, not at the whole height').toBe(-1);
+    expect(
+      caches[0]?.sizes?.[0],
+      'the head part is seeded unmeasured, not at the whole height',
+    ).toBe(-1);
   });
 
   it('builds the list cache seed once per mount, not on every publish', async () => {
@@ -6239,7 +6246,7 @@ describe('the remembered row heights and the composer reserve', () => {
     await settle();
 
     expect(caches.length, 'the returning seat mounted its own list').toBe(1);
-    expect(caches[0], 'each part lands at its own height in row order').toEqual(heights);
+    expect(caches[0]?.sizes, 'each part lands at its own height in row order').toEqual(heights);
   });
 
   it('keeps a parked reader on their place through a switch and back', async () => {

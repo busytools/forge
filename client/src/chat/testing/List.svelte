@@ -90,7 +90,10 @@
   // The real list reads its cache once at mount (virtua's `createListLayout`),
   // so this records exactly the seed this mount laid out with.
   onMount(() => {
-    caches.push(cache?.[0] ?? null);
+    caches.push({
+      sizes: cache?.[0] ?? null,
+      defaultSize: cache?.[1] ?? null,
+    });
   });
 
   // A replacement seed a parent hands after mount. Reading `cache` in an
