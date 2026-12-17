@@ -199,7 +199,9 @@
   let listEpoch = $state(0);
   /**
    * The seat the held conversation belongs to, which the list's key and the
-   * per-seat stores read instead of the `seat` prop.
+   * row-height stores (`rowSizes`, `rowHeights`) read instead of the `seat`
+   * prop. The composer reserve reads the prop on purpose, matching the page's
+   * `--composer-rest` attribute for the seat being shown.
    *
    * **Not the prop itself**: a prop change renders the template before the
    * seat effect hands the arriving conversation over, so reading the prop
