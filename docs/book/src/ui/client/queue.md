@@ -48,7 +48,11 @@ opposite of what the pile is for. The pile overlays the bottom of the
 conversation column above the composer's whole live box - every transient
 lane included, with the resting height as fallback - and its right edge
 stops at the scrollbar's 8px gutter so the column's scrollbar stays clear;
-it never resizes the list, and the conversation sits under it.
+it never resizes the list, and the conversation sits under it. Its head and
+its ending line each sit on their own content-hugging opaque pill ground,
+so the conversation rows behind the overlay never show through their words,
+and the follow circle lifts above the pile's extent while a pile or ending
+line is drawn.
 
 **The source chip names where a prompt came from**, in its own colour:
 you, `cron`, `gotify`, `slack`, `board` for the task board's chase, and

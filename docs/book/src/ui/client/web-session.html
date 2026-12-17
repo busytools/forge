@@ -173,9 +173,10 @@
      instead of moving it. The composer is its own stacking context above
      the conversation column's (.conv-body is layout-contained), so its own
      chrome covers the follow button and the queue pile; the queue pile sits
-     inside the column above the follow button, and the composer stays above
-     both. Its right padding clears the 8px scrollbar gutter so it never
-     paints over or intercepts the column's scrollbar. */
+     inside the column, and while a pile or ending line is drawn the follow
+     button lifts above the pile's extent so the pile never covers it; the
+     composer stays above both. Its right padding clears the 8px scrollbar
+     gutter so it never paints over or intercepts the column's scrollbar. */
   .session-page { display: grid; grid-template-columns: minmax(0,1fr);
     grid-template-rows: minmax(0, 1fr);
     --composer-rest: 83px; --composer-live: 83px;
@@ -563,9 +564,10 @@
     font-family: var(--mono); font-size: var(--fs-label); white-space: nowrap; }
   /* The way back to the foot while the reader is parked: a 44px circle on every
      client, carrying the turns that landed since they stopped. It floats
-     above the resting composer surface (--composer-rest) and sits below both
-     the queue pile (z-index 7) and the composer's stacking context, so a
-     taller draft or transient composer chrome stays on top of it. */
+     above the resting composer surface (--composer-rest) and sits below the
+     composer's stacking context, so a taller draft or transient composer
+     chrome stays on top of it; while a queue pile is drawn the conversation
+     lifts it above the pile's extent. */
   .follow { position: absolute; right: 18px; bottom: calc(var(--composer-rest, 0px) + 14px); z-index: 6;
     width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center;
     background: var(--s2); border: 1px solid var(--ctl); color: var(--muted);

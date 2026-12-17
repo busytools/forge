@@ -58,12 +58,14 @@
   .ring { display: inline-block; width: 9px; height: 9px; border-radius: 50%;
     border: 2px solid var(--accent); border-right-color: transparent; }
 
-  .qcount { display: flex; align-items: baseline; gap: 9px;
+  .qcount { display: flex; align-items: baseline; gap: 9px; width: fit-content; max-width: 100%;
+    padding: 3px 13px; border-radius: var(--r); background: var(--s2);
     font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); margin-bottom: 5px; }
   .qcount b { color: var(--muted); font-weight: 400; }
   /* The header's pieces sit together: a right-pinned hint is a step in this
      tile and a canyon in the real column, so the shipped rule clusters them
-     (#1705). */
+     (#1705). Like the ending line, it carries a content-hugging opaque pill
+     ground so the rows behind the overlay never show through it. */
 
   .qstack { position: relative; }
   .qcard { position: absolute; left: 0; right: 0; bottom: 0;
@@ -102,9 +104,13 @@
   .dock .op { display: flex; gap: 16px; font-size: var(--fs-data); color: var(--muted); }
   .dock .op .cur { color: var(--text); }
   .dock .fo { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); }
-  /* The line a dock leaves behind, in its lane. */
-  .ended { padding: 10px 14px; font-family: var(--mono); font-size: var(--fs-label);
-    color: var(--dim); display: flex; align-items: baseline; gap: 10px; }
+  /* The ending line rides the pile's overlay over the conversation, so it
+     carries its own content-hugging opaque pill ground from the theme - the
+     rows behind it never show through its words. */
+  .ended { width: fit-content; max-width: 100%; padding: 3px 13px;
+    border-radius: var(--r); background: var(--s2); font-family: var(--mono);
+    font-size: var(--fs-label); color: var(--dim); display: flex;
+    align-items: baseline; gap: 8px; }
   .ended b { color: var(--muted); font-weight: 400; }
 
   .steps { font-size: var(--fs-data); color: var(--muted); margin: 6px 0; }
@@ -185,7 +191,7 @@ function foot(tile, spec) {
   el.className = 'tile';
   el.innerHTML =
     `<div class="tcap">${spec.cap}</div>
-     <div class="qwrap"><div class="qcount"></div><div class="qstack"></div></div>
+     <div class="qwrap"><div class="qcount"></div><div class="qstack"></div><div class="qend"></div></div>
      <div class="surf">
        <div class="live-row"><span class="live-fig"><span class="ring"></span><span>12s</span><span class="sep">&#183;</span>
          <span>1.2k&#8593; 340&#8595;</span><span class="sep">&#183;</span><span>91% cached</span></span></div>
@@ -222,14 +228,15 @@ function foot(tile, spec) {
       ? `queued <b>${n}</b><span class="k"><b>&#8593;&#8595;</b> walk &middot; <b>&#9003;</b> cancel</span>`
       : `queued <b>${n}</b><span class="k"><b>&#8593;&#8595;</b> walk</span>`;
   }
+  if (spec.ended) {
+    el.querySelector('.qend').innerHTML = `<div class="ended">${spec.ended}</div>`;
+  }
   const slot = el.querySelector('.mslot');
   if (spec.dock) {
     slot.innerHTML = `<div class="dock"><div class="q"><span class="qm">?</span>
       <span style="font-size:var(--fs-prose);color:var(--text)">Deploy where?</span></div>
       <div class="op"><span class="cur">&#9656; Staging</span><span>Production</span></div>
       <div class="fo">&#9166; answer &#183; esc cancel - the turn is parked until this is answered</div></div>`;
-  } else if (spec.ended) {
-    slot.innerHTML = `<div class="ended">${spec.ended}</div>`;
   } else {
     slot.innerHTML = `<div class="mbox ${cur >= 0 ? 'hushed' : 'focus'}">
       <div class="mtxt">Type a message...</div>
@@ -281,8 +288,8 @@ const tiles = {
     { cap: 'A question is parked; the pile keeps growing', items: many(6), cur: -1, dock: true,
       note: 'every prompt arriving is queued and stays - measured, 2-4ms after the write' },
     { cap: 'The answer lands - the whole pile drains in one cascade', items: many(6), cur: -1, cascade: 6,
-      dock: false, ended: '<span>Deploy where?</span><b>Staging</b><span style="margin-left:auto">answered - all six went together</span>',
-      note: 'all of them go started in the same instant and ride the request that carries the answer' },
+      dock: false,
+      note: 'all of them go started in the same instant and ride the request that carries the answer; the dock leaves and the composer box returns' },
   ],
   g5: [
     { cap: 'A background seat with a queue (not settled)', items: [],
