@@ -7820,6 +7820,215 @@ mod tests {
         );
     }
 
+    /// **A released sentence names the ask it is for, not the oldest out.**
+    /// Two page asks are out; the NEWER one is released, and only its mark is
+    /// lost while the older ask stays outstanding. A real refusal naming a
+    /// newer ask removes only that ask too.
+    #[tokio::test]
+    async fn a_released_sentence_spends_only_the_newer_ask() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+
+        bridge.subscribe(seat(), true, false);
+        bridge.subscribe(seat(), true, false);
+        let key = records::subject_key(&seat());
+        let mut asks: Vec<u64> = bridge
+            .lock()
+            .asks
+            .iter()
+            .filter(|(_, wire)| wire.key == key && matches!(wire.origin, AskOrigin::Page))
+            .map(|(ask, _)| *ask)
+            .collect();
+        asks.sort_unstable();
+        assert_eq!(asks.len(), 2, "precondition: two page asks are out");
+        let (older, newer) = (asks[0], asks[1]);
+        let _ = heard_quiet(&mut server).await;
+        drain(&mut rx);
+
+        let id = bridge.lock().socket_id;
+        bridge.socket_event(
+            id,
+            SocketEvent::Refused {
+                key: key.clone(),
+                why: RELEASED_BEFORE_ANSWER.to_owned(),
+                ask: newer,
+            },
+        );
+        let mut lost = Vec::new();
+        let mut refused = false;
+        while let Ok(tagged) = rx.try_recv() {
+            match tagged.event {
+                ClientEvent::AskLost { ask, kind, .. } => lost.push((ask, kind)),
+                ClientEvent::Refused { .. } => refused = true,
+                _ => {}
+            }
+        }
+        assert!(!refused, "the released sentence draws no refusal on the page");
+        assert_eq!(lost, vec![(newer, "subscribe")], "only the newer ask is lost");
+        {
+            let state = bridge.lock();
+            assert!(state.asks.contains_key(&older), "the older page ask stays outstanding");
+            assert!(!state.asks.contains_key(&newer), "the newer ask left the ledger");
+        }
+
+        // A real refusal naming a newer ask removes only that ask too.
+        bridge.subscribe(seat(), true, false);
+        let latest = bridge
+            .lock()
+            .asks
+            .iter()
+            .filter(|(_, wire)| wire.key == key && matches!(wire.origin, AskOrigin::Page))
+            .map(|(ask, _)| *ask)
+            .max()
+            .expect("the new page ask is in the ledger");
+        assert_ne!(latest, older, "precondition: the refusal names the new ask");
+        let _ = heard_quiet(&mut server).await;
+        drain(&mut rx);
+        bridge.socket_event(
+            id,
+            SocketEvent::Refused { key: key.clone(), why: "no".to_owned(), ask: latest },
+        );
+        let ClientEvent::Refused { ask, why, .. } =
+            event(&mut rx, |event| matches!(event, ClientEvent::Refused { .. })).await
+        else {
+            unreachable!("filtered to refused");
+        };
+        assert_eq!(why, "no");
+        assert_eq!(ask, Some(latest), "the refusal names the newer ask");
+        let state = bridge.lock();
+        assert!(state.asks.contains_key(&older), "the older page ask stays after the refusal");
+        assert!(!state.asks.contains_key(&latest), "the refused ask left the ledger");
+    }
+
+    /// **A released Replacement read leaves `replace_owed` standing, and the
+    /// owed read goes when the next answer for the key lands.** A REPLACES
+    /// frame for a different occupant arrives while a replacement read is in
+    /// flight; its released sentence touches no other ask, and a later page
+    /// answer asks the owed occupant.
+    #[tokio::test]
+    async fn a_released_replacement_read_keeps_replace_owed() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        let key = records::subject_key(&seat());
+
+        // A numbered seal issues the shell's replacement read for occ-1.
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 2,
+                "span": 1,
+                "update": { "session_replaced": { "key": slot(), "session_id": "occ-1" } },
+            }),
+        )
+        .await;
+        let in_flight = wait_for_ask(&bridge, &key).await;
+        let _ = heard_quiet(&mut server).await;
+        // A REPLACES frame for another occupant is owed behind it.
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "update": { "session_replaced": { "key": slot(), "session_id": "occ-2" } },
+            }),
+        )
+        .await;
+        let extra = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&extra, &seat()), 0, "the owed read waited: {extra:?}");
+        assert_eq!(
+            bridge.lock().held.get(&key).and_then(|watch| watch.replace_owed.clone()),
+            Some(Some("occ-2".to_owned())),
+            "precondition: the replacement is owed",
+        );
+        drain(&mut rx);
+
+        // The in-flight read is released: the owed replacement survives.
+        let id = bridge.lock().socket_id;
+        bridge.socket_event(
+            id,
+            SocketEvent::Refused {
+                key: key.clone(),
+                why: RELEASED_BEFORE_ANSWER.to_owned(),
+                ask: in_flight,
+            },
+        );
+        let mut refused = false;
+        while let Ok(tagged) = rx.try_recv() {
+            refused |= matches!(tagged.event, ClientEvent::Refused { .. });
+        }
+        assert!(!refused, "the released sentence draws no refusal on the page");
+        {
+            let state = bridge.lock();
+            assert!(!state.asks.contains_key(&in_flight), "the released ask left the ledger");
+            assert_eq!(
+                state.held.get(&key).and_then(|watch| watch.replace_owed.clone()),
+                Some(Some("occ-2".to_owned())),
+                "the owed replacement survives the released sentence",
+            );
+        }
+
+        // The next answer for the key asks the owed replacement.
+        bridge.subscribe(seat(), true, false);
+        let page_ask = wait_for_ask(&bridge, &key).await;
+        let _ = heard_quiet(&mut server).await;
+        drain(&mut rx);
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 2 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        let ClientEvent::Inbound(answer) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(answer["ask"], json!(page_ask), "the page's answer landed first");
+        let after = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&after, &seat()), 1, "the owed replacement read went: {after:?}");
+        let state = bridge.lock();
+        assert!(
+            matches!(
+                state.asks.values().find(|wire| wire.key == key).map(|wire| &wire.origin),
+                Some(AskOrigin::Replacement { occupant }) if occupant.as_deref() == Some("occ-2")
+            ),
+            "the owed read names its occupant",
+        );
+        assert_eq!(
+            state.held.get(&key).and_then(|watch| watch.replace_owed.clone()),
+            None,
+            "the owed replacement was asked",
+        );
+    }
+
     /// **A non-seat snapshot still parks.** Home, board and unheld subjects
     /// are not rebuilt by a held seat record, so a snapshot for one keeps
     /// ringing for the return.
