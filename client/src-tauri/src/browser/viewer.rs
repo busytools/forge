@@ -170,29 +170,29 @@ impl Viewer {
         let (profile, tab, width, height) = (frame.profile, frame.tab, frame.width, frame.height);
         let page = (u32::from(frame.page_width), u32::from(frame.page_height));
         let payload = frame.encoded;
-        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        match belongs(state.id, state.tab, profile, tab) {
-            // **The first picture may beat the attach's own frame.** The
-            // text frame naming the tab and the binary frames race on the
-            // socket, and the server relays only the tab this connection
-            // attached to - so the first frame IS that tab's, and dropping
-            // it left a still page dark for ever.
-            Belonging::Adopt => {
-                state.id = Some(profile);
-                state.tab = Some(tab);
-            }
-            Belonging::Mine => {}
-            Belonging::Other => {
-                tauri_plugin_log::log::debug!(
-                    "a frame for another tab was dropped (event_name \
-                     client_browser_frame_other_tab, profile {profile}, tab {tab}, viewing \
-                     {:?}/{:?})",
-                    state.id,
-                    state.tab
-                );
-                return;
+        {
+            let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            match belongs(state.id, state.tab, profile, tab) {
+                // **The first picture may beat the attach's own frame.** The
+                // text frame naming the tab and the binary frames race on the
+                // socket, and the server relays only the tab this connection
+                // attached to - so the first frame IS that tab's, and dropping
+                // it left a still page dark for ever.
+                Belonging::Adopt => {
+                    state.id = Some(profile);
+                    state.tab = Some(tab);
+                }
+                Belonging::Mine => {}
+                Belonging::Other => {
+                    other_tab_frame(state.id, state.tab, profile, tab);
+                    return;
+                }
             }
         }
+        // **The decode runs outside the viewer-state lock.** A WebP decode is
+        // this type's longest hold, and a refused attach's lower takes the
+        // same guard (`browser::lost`), so decoding under it stalls the
+        // lower and every bridge user waiting on it.
         let Some(frame) = super::cef::surface::decode(
             profile,
             tab,
@@ -205,11 +205,34 @@ impl Viewer {
             return;
         };
         let frame = Arc::new(frame);
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // **An attach or lower that landed while the frame decoded owns the
+        // viewer now**: a frame for another tab is dropped rather than stored
+        // or drawn over it.
+        match belongs(state.id, state.tab, profile, tab) {
+            Belonging::Adopt => {
+                state.id = Some(profile);
+                state.tab = Some(tab);
+            }
+            Belonging::Mine => {}
+            Belonging::Other => {
+                other_tab_frame(state.id, state.tab, profile, tab);
+                return;
+            }
+        }
         state.frame = Some(Arc::clone(&frame));
         if state.shown {
             super::cef::surface::draw(&self.app, &frame);
         }
     }
+}
+
+/// Say a relayed frame for a tab this viewer is not showing.
+fn other_tab_frame(viewing: Option<u16>, viewed_tab: Option<u16>, profile: u16, tab: u16) {
+    tauri_plugin_log::log::debug!(
+        "a frame for another tab was dropped (event_name client_browser_frame_other_tab, \
+         profile {profile}, tab {tab}, viewing {viewing:?}/{viewed_tab:?})"
+    );
 }
 
 /// Say a relayed frame that did not fit its own header.

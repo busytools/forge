@@ -892,16 +892,32 @@ impl Bridge {
     /// later owner. The check, the drop, the lower, the failure frame and
     /// the forward share one guard.
     fn drop_attach(&self, socket_id: u64, token: u64, why: &str) {
-        let mut state = self.lock();
-        if state.socket_id != socket_id || state.attach_generation != token {
-            return;
+        {
+            let mut state = self.lock();
+            if state.socket_id != socket_id || state.attach_generation != token {
+                return;
+            }
+            state.attach = None;
+            state.attach_in_flight = None;
+            self.emit(ClientEvent::Inbound(json!({
+                "kind": "browser_surface_failed",
+                "reason": why,
+            })));
         }
-        state.attach = None;
-        state.attach_in_flight = None;
-        if let Some(app) = &self.app {
+        // **The lower runs off the bridge guard.** `browser::lost` takes the
+        // viewer's state lock (a frame decode) and the overlay lock (a
+        // main-thread draw), and a refused attach holding the bridge guard
+        // across either would stall every bridge user behind it. It is pinned
+        // to the token the refusal claimed: a newer attach or lower has
+        // already moved the token, so a superseded refusal lowers nothing.
+        let Some(app) = &self.app else { return };
+        let current = {
+            let state = self.lock();
+            state.socket_id == socket_id && state.attach_generation == token
+        };
+        if current {
             crate::browser::lost(app);
         }
-        self.emit(ClientEvent::Inbound(json!({ "kind": "browser_surface_failed", "reason": why })));
     }
 
     /// One surface failure under the caller's state guard: the page's shell
@@ -12262,6 +12278,39 @@ mod tests {
             inbound_frames(&mut rx).is_empty(),
             "a superseded socket's refusal reached the page",
         );
+    }
+
+    /// **A refused attach clears the attach and fails the surface under one
+    /// guard; the lower sits outside it.** The state change and the failure
+    /// frame share the guard, while the viewer's decode and the main-thread
+    /// draw the lower waits on are never held under the bridge lock.
+    #[test]
+    fn a_refused_attach_clears_and_fails_under_one_guard() {
+        let (bridge, mut rx) = bridge();
+        {
+            let mut state = bridge.lock();
+            state.socket_id = 7;
+            state.attach = Some(Attach { seat: seat(), tab: Some(2), page: None });
+            state.attach_generation = 3;
+            state.attach_in_flight = Some(AttachOp::Attach);
+        }
+        let before = bridge.locks.load(Ordering::Relaxed);
+        bridge.drop_attach(7, 3, "tab 2 is not open");
+        assert_eq!(
+            bridge.locks.load(Ordering::Relaxed) - before,
+            1,
+            "the refusal's state change takes one guard; the lower is not behind a second",
+        );
+        {
+            let state = bridge.lock();
+            assert!(state.attach.is_none(), "the refused attach was kept");
+            assert!(state.attach_in_flight.is_none(), "the refused attach stayed in flight");
+            assert_eq!(state.attach_generation, 3, "the refusal moved its own token");
+        }
+        let frames = inbound_frames(&mut rx);
+        assert_eq!(frames.len(), 1, "the refusal reaches the page once: {frames:?}");
+        assert_eq!(frames[0]["kind"], json!("browser_surface_failed"));
+        assert_eq!(frames[0]["reason"], json!("tab 2 is not open"));
     }
 
     /// **A lowered takeover stays lowered across a reconnect.** The re-attach
