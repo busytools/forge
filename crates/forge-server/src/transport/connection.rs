@@ -18861,6 +18861,7 @@ mod tests {
         )
         .expect("the fold thread starts");
         let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
+        subscribed_home(&to_server, &written).await;
         {
             let frames = written.lock().expect("the frame log");
             let snapshot =
@@ -18879,6 +18880,28 @@ mod tests {
             );
         }
 
+        // **A second watched subject moves in the same burst.** The one
+        // `PatchAnswer` covers every ask of the cycle and its reads are
+        // applied as a unit, so the home patch arriving proves the cycle for
+        // this `WorkChanged` finished - a ping only proves the loop ran its
+        // turns, while the off-loop cycle could land its answer after it.
+        fleet.workspace().seed_test_usage(
+            "Acct",
+            forge_primitives::usage::UsageSnapshot {
+                source: forge_primitives::usage::UsageSourceKind::Oauth,
+                fetched_at: std::time::SystemTime::now(),
+                five_hour: None,
+                seven_day: None,
+                seven_day_opus: None,
+                seven_day_sonnet: None,
+                extra_usage: None,
+                spend: None,
+                balance: Some(12.5),
+            },
+        );
+        fleet.emit(SessionUpdate::AccountsChanged {
+            accounts: fleet.workspace().account_pool_view(),
+        });
         fleet.emit(SessionUpdate::WorkChanged {
             key: seat.clone(),
             work: crate::work::WorkState { branch: None, changed: Some(1), ..Default::default() },
@@ -18895,12 +18918,16 @@ mod tests {
             closes: Vec::new(),
         });
 
-        // Past the coalesce window, with a ping/pong fence proving the loop
-        // ran its turns: the patch cycle has had its chance to stage.
-        tokio::time::sleep(PATCH_COALESCE + Duration::from_millis(250)).await;
+        // The home patch proves the shared cycle was applied; the ping after
+        // it orders the loop's writes past every frame that answer carried.
+        until(
+            || !patches_of(&written, &Subject::Home).is_empty(),
+            "the home patch the shared cycle owed",
+        )
+        .await;
         let pongs = pongs_in(&written);
         send_ping(&to_server);
-        until(|| pongs_in(&written) == pongs + 1, "the pong after the coalesce window").await;
+        until(|| pongs_in(&written) == pongs + 1, "the pong after the applied answer").await;
 
         let patches = patches_of(&written, &Subject::Session(seat.clone()));
         for (_, data) in &patches {

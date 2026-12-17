@@ -398,20 +398,90 @@ async fn await_work_changed(socket: &mut Client, seat: &SessionSlot) {
     }
 }
 
-/// Wait out the seat patch coalesce, fence the loop with a Ping, and assert
-/// no seat patch carries a `diff` key and no whole seat read arrives.
-/// Answers how many seat patches crossed.
-async fn settle_without_diff_patch(socket: &mut Client, seat: &SessionSlot) -> usize {
-    // The patch coalesce is 150 ms; leave room for it and the encode.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    send(socket, ClientMessage::Ping).await;
+/// Subscribe the home on this connection and wait for its snapshot, so the
+/// seat patch fence below diffs against a base it holds.
+async fn subscribe_home(socket: &mut Client) {
+    send(
+        socket,
+        ClientMessage::Subscribe { what: Subject::Home, answering: false, review: false },
+    )
+    .await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let left_ms = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
+        let Some(frame) = next_server_within(socket, left_ms).await else {
+            panic!("the home's snapshot never crossed");
+        };
+        if matches!(frame, ServerMessage::Snapshot { subject: Subject::Home, .. }) {
+            return;
+        }
+    }
+}
+
+/// Wait for the seat's patch cycle to finish and assert no seat patch
+/// carries a `diff` key and no whole seat read arrives. Answers how many
+/// seat patches crossed.
+///
+/// **The fence is the cycle's own answer, not a Ping/Pong.** `WorkChanged`
+/// marks the seat dirty and the connection re-encodes it off the loop; a
+/// ping only orders the loop's own turns and can pass before the off-loop
+/// cycle's answer lands. A second watched subject (the home, subscribed
+/// before the burst) moves with `balance`: one `PatchAnswer` covers every
+/// ask of the cycle and its reads are applied as a unit, so the home patch
+/// arriving proves the seat's cycle finished - and any diff-bearing seat
+/// patch would have been written with it.
+async fn settle_without_diff_patch(
+    socket: &mut Client,
+    fleet: &Fleet,
+    seat: &SessionSlot,
+    balance: f64,
+) -> usize {
+    fleet.workspace().seed_test_usage(
+        "Acct",
+        forge_primitives::usage::UsageSnapshot {
+            source: forge_primitives::usage::UsageSourceKind::Oauth,
+            fetched_at: std::time::SystemTime::now(),
+            five_hour: None,
+            seven_day: None,
+            seven_day_opus: None,
+            seven_day_sonnet: None,
+            extra_usage: None,
+            spend: None,
+            balance: Some(balance),
+        },
+    );
+    fleet.emit(SessionUpdate::AccountsChanged {
+        accounts: fleet.workspace().account_pool_view(),
+    });
+
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut patches = 0usize;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         let left_ms = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
         let Some(frame) = next_server_within(socket, left_ms).await else {
-            panic!("the ping after the patch window never answered");
+            panic!("the home patch the shared cycle owed never arrived");
+        };
+        match frame {
+            ServerMessage::Patch { subject: Subject::Home, .. } => break,
+            ServerMessage::Patch { subject: Subject::Session(got), data, .. } if got == *seat => {
+                patches += 1;
+                assert!(data.get("diff").is_none(), "a seat patch carried a diff: {data}");
+            }
+            ServerMessage::Snapshot { subject: Subject::Session(ref read), .. } if read == seat => {
+                panic!("a whole seat read arrived where no read was owed: {frame:?}");
+            }
+            _ => {}
+        }
+    }
+    // Order the loop's writes past every frame the applied answer carried.
+    send(socket, ClientMessage::Ping).await;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let left_ms = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
+        let Some(frame) = next_server_within(socket, left_ms).await else {
+            panic!("the ping after the applied answer never answered");
         };
         match frame {
             ServerMessage::Pong => break,
@@ -9186,6 +9256,7 @@ async fn a_branch_move_patches_no_diff_without_a_whole_read() {
         matches!(plain["diff"]["branch_ahead"], serde_json::Value::Object(_)),
         "precondition: the review read draws a branch layer: {plain}",
     );
+    subscribe_home(&mut conn).await;
 
     // The branch the seat measures moves under it, and the watch stores and
     // announces the row that move produced.
@@ -9197,7 +9268,7 @@ async fn a_branch_move_patches_no_diff_without_a_whole_read() {
     fleet.workspace().store_work_snapshot(&orchestrator_seat(), moved);
 
     await_work_changed(&mut conn, &orchestrator_seat()).await;
-    let patches = settle_without_diff_patch(&mut conn, &orchestrator_seat()).await;
+    let patches = settle_without_diff_patch(&mut conn, &fleet, &orchestrator_seat(), 1.0).await;
     assert_eq!(patches, 0, "a branch move with no review rows patched nothing");
 }
 
@@ -9513,10 +9584,11 @@ async fn a_branch_move_leaves_a_review_subscribers_diff_to_its_own_read() {
         plain["diff"]["base"], "local",
         "precondition: the review read checked a local base: {plain}",
     );
+    subscribe_home(&mut conn).await;
 
     // Two moves, each announced by a WorkChanged frame: the seat is re-read
     // for its review rows and placements, and no diff patch crosses.
-    for (name, ahead) in [("W more", 2u32), ("V more", 3)] {
+    for (index, (name, ahead)) in [("W more", 2u32), ("V more", 3)].into_iter().enumerate() {
         std::fs::write(repo.join(format!("{name}.txt")), format!("{name}\n")).expect("write");
         git_at(&repo, &["add", "-A"]);
         git_at(&repo, &["commit", "-qm", name]);
@@ -9542,7 +9614,8 @@ async fn a_branch_move_leaves_a_review_subscribers_diff_to_its_own_read() {
             closes: Vec::new(),
         });
         await_work_changed(&mut conn, &orchestrator_seat()).await;
-        settle_without_diff_patch(&mut conn, &orchestrator_seat()).await;
+        let balance = 1.0 + index as f64;
+        settle_without_diff_patch(&mut conn, &fleet, &orchestrator_seat(), balance).await;
     }
 
     // A second review-scoped read draws the moved chain and the checked base.
