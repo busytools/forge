@@ -55,6 +55,7 @@ mod fetch;
 mod gates;
 pub mod host;
 pub mod normalize;
+mod repetition;
 #[cfg(all(test, unix))]
 mod staging;
 #[cfg(test)]

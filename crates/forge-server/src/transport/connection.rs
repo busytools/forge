@@ -36,7 +36,7 @@ use super::wire::{
     CopyEpoch, FileContentWire, NotReady, OpenTimings, ReviewedThreadWire, SettledRead,
     SettledSnapshot, StreamVersion, cap_message_record, cap_tool_records, carry_checked_base,
     catch_up, conversation_for, copy_epoch_state, encode_subject, encode_subject_timed,
-    floor_cursor, page_within, patch_for_record, patch_projection, placement_wire,
+    floor_cursor, page_within, patch_for_record, patch_projection, placement_wire, project_patch,
 };
 use super::{PROTOCOL_VERSION, TransportState, WRITE_BOUND, WriteStalled, write_within};
 use crate::live::Live;
@@ -98,13 +98,31 @@ struct Watching {
     /// off-loop read encodes the record before its answer seeds the base, so
     /// a patch fired while it runs is diffed against the OLD base and then
     /// the stale answer reverts it - the reverted field stays reverted. These
-    /// subjects are marked dirty like any other and `emit_patches` defers
+    /// subjects are marked dirty like any other and the patch cycle defers
     /// them: the mark survives the seed, and the diff against the seeded base
     /// is what crosses. `finish_read` clears the entry whatever the outcome.
     reading: HashSet<Subject>,
     /// When the dirty set is re-read. Set by the first mark of a burst, so a
     /// stream that never goes quiet still patches at a bounded rate.
     patches_due: Option<Instant>,
+    /// Subjects whose patch cycle is encoding them off the loop right now.
+    ///
+    /// **A seat's notice-spend marks stay conservative during a flight**: the
+    /// flight's record was read before the mark and may carry a notice the
+    /// base projection lacks, so a prompt or dock answer spending one still
+    /// marks the seat.
+    patching: HashSet<Subject>,
+    /// The last seed epoch minted. Starts at 0 (nothing seeded); every
+    /// [`Self::seed`] takes the next value.
+    next_epoch: u64,
+    /// Automatic retries spent on each subject since its last successful patch
+    /// read, capped by [`MAX_PATCH_RETRIES`].
+    ///
+    /// **A successful read resets the budget.** A subject whose encode panics
+    /// or times out on a repeatable fault stops being re-asked at the coalesce
+    /// cadence once the budget is spent, until a new mark arrives or a read
+    /// succeeds.
+    patch_retries: HashMap<Subject, u32>,
 }
 
 /// One watched subject as this connection last served it.
@@ -127,6 +145,11 @@ struct StreamRecord {
     /// patch coalesce. `None` for a subject whose record is not a seat's, and
     /// for a seat whose read is still in flight.
     stamp: Option<BranchStamp>,
+    /// The seed this base came from: minted by [`Watching::seed`], never
+    /// reset (a release drops the stream; a re-subscribe mints a new epoch).
+    /// **A patch cycle is checked against the epoch it was spawned under**,
+    /// because a re-subscribe after an unsubscribe restarts `version` at 1.
+    epoch: u64,
 }
 
 /// The tree identity a seat's record states: what its `diff` and review
@@ -197,11 +220,19 @@ impl BranchStamp {
 /// this rate rather than once per frame.
 const PATCH_COALESCE: Duration = Duration::from_millis(150);
 
+/// How many automatic retries one subject gets after a failed patch cycle.
+///
+/// **One automatic retry per failure episode**: a subject whose encode panics
+/// or runs past its bound once is asked again at the next coalesce, and a
+/// repeatable fault then stops being re-asked at that cadence until a new mark
+/// arrives or a read succeeds. A successful read resets the budget.
+const MAX_PATCH_RETRIES: u32 = 1;
+
 impl Watching {
     /// Note that this subject's record may have moved.
     ///
     /// **A subject with a base is marked, and a subject with a read in flight
-    /// is marked too** - `emit_patches` holds its patch until the read's
+    /// is marked too** - the patch cycle holds its patch until the read's
     /// answer has seeded the base. A subject with neither is dropped: there
     /// is no base to diff against and no answer coming that would make one.
     fn mark_dirty(&mut self, subject: Subject, at: Instant) {
@@ -226,7 +257,12 @@ impl Watching {
         );
         let projection = patch_projection(subject, data);
         let stamp = matches!(subject, Subject::Session(_)).then(|| BranchStamp::of_record(data));
-        self.streams.insert(subject.clone(), StreamRecord { version, projection, stamp });
+        self.next_epoch = self.next_epoch.saturating_add(1);
+        let epoch = self.next_epoch;
+        self.streams.insert(subject.clone(), StreamRecord { version, projection, stamp, epoch });
+        // **A successful whole read starts a new failure episode**: any retry
+        // budget spent before the seed no longer counts against this base.
+        self.patch_retries.remove(subject);
         version
     }
 }
@@ -1496,6 +1532,9 @@ enum Answer {
     Reply(Box<ServerMessage>),
     /// The record, or the refusal, of a subscribe read served off the loop.
     Read(Box<ReadAnswer>),
+    /// The fresh records, or their failures, of a patch cycle served off the
+    /// loop, each with the seed epoch it was read against.
+    Patches(Box<PatchAnswer>),
     /// An answer to one of the client's id-less reads, held until every
     /// earlier such ask has been written.
     ///
@@ -1960,6 +1999,142 @@ impl Drop for ReadAnswerGuard {
     }
 }
 
+/// One subject a patch cycle is encoding, with the seed epoch the loop
+/// captured for it at spawn.
+#[derive(Clone)]
+struct PatchAsk {
+    subject: Subject,
+    epoch: u64,
+}
+
+/// One patch read's outcome, as the cycle answers it.
+struct PatchRead {
+    subject: Subject,
+    epoch: u64,
+    /// The outcome of the encode; on `Ok` the value is already the
+    /// projection a patch can carry, projected before the cycle answered.
+    outcome: anyhow::Result<serde_json::Value>,
+    /// True when the encode ran for this subject; false when a panicking
+    /// cycle padded this ask without ever encoding it.
+    attempted: bool,
+    /// True when the failure is retryable: a cycle that ended in a panic
+    /// without an answer for this subject, or an encode past its bound.
+    /// Ordinary failures wait for the next update as before.
+    retry: bool,
+    /// True when the failure was the encode running past [`READ_BOUND`],
+    /// which retries under the per-subject budget and logs its own WARN.
+    timed_out: bool,
+}
+
+/// One patch cycle's answers, sent by the task that encoded them.
+struct PatchAnswer {
+    reads: Vec<PatchRead>,
+}
+
+/// The patch cycle a connection has in flight off its loop.
+struct PatchFlight {
+    /// Held for its drop: dropping the flight aborts the task, which is what
+    /// the end of the connection does.
+    _task: AbortOnDrop,
+}
+
+/// Answers the loop if the patch cycle ends without doing so: a panic in an
+/// encode must not leave the flight set, or no later mark would ever be
+/// patched. Mirrors [`ReadAnswerGuard`]'s contract.
+struct PatchAnswerGuard {
+    reply: mpsc::UnboundedSender<Answer>,
+    asks: Vec<PatchAsk>,
+    reads: Vec<PatchRead>,
+    /// True while the next ask in `asks` is being encoded, so a panic pads
+    /// that ask as attempted and every later one as never attempted.
+    in_progress: bool,
+    answered: bool,
+}
+
+impl PatchAnswerGuard {
+    fn new(reply: mpsc::UnboundedSender<Answer>, asks: Vec<PatchAsk>) -> Self {
+        let reads = Vec::with_capacity(asks.len());
+        Self { reply, asks, reads, in_progress: false, answered: false }
+    }
+
+    /// Mark the next ask as being encoded.
+    fn begin(&mut self) {
+        self.in_progress = true;
+    }
+
+    fn record(&mut self, read: PatchRead) {
+        self.in_progress = false;
+        self.reads.push(read);
+    }
+
+    fn answer(&mut self) {
+        self.answered = true;
+        let reads = std::mem::take(&mut self.reads);
+        let _ = self.reply.send(Answer::Patches(Box::new(PatchAnswer { reads })));
+    }
+}
+
+impl Drop for PatchAnswerGuard {
+    fn drop(&mut self) {
+        // A cancellation is the connection's end: only a panic needs an answer
+        // from here, as [`ReadAnswerGuard`] does.
+        if self.answered || !std::thread::panicking() {
+            return;
+        }
+        let why = "the patch read ended without an answer";
+        // **Only the ask in progress when the panic hit was attempted**: the
+        // asks behind it were never encoded, so their budget must not be
+        // spent and their WARN must not name a panic that skipped them.
+        let mut attempted = self.in_progress;
+        while self.reads.len() < self.asks.len() {
+            let ask = &self.asks[self.reads.len()];
+            self.reads.push(PatchRead {
+                subject: ask.subject.clone(),
+                epoch: ask.epoch,
+                outcome: Err(anyhow::anyhow!(why)),
+                attempted,
+                retry: true,
+                timed_out: false,
+            });
+            attempted = false;
+        }
+        self.answer();
+    }
+}
+
+/// Spawn one patch cycle's encodes off the loop, with its answer guard armed
+/// INSIDE the task: a panic in an encode must still answer the loop, or the
+/// flight stays set and no later mark is patched.
+fn spawn_patch_cycle(
+    reply: mpsc::UnboundedSender<Answer>,
+    state: Arc<TransportState>,
+    asks: Vec<PatchAsk>,
+) -> AbortOnDrop {
+    let asked = asks.clone();
+    AbortOnDrop(tokio::spawn(async move {
+        let mut guard = PatchAnswerGuard::new(reply, asked);
+        for ask in asks {
+            guard.begin();
+            let (outcome, retry, timed_out) = if let Ok(outcome) =
+                tokio::time::timeout(READ_BOUND, encode_subject(&state, &ask.subject)).await
+            {
+                (outcome.map(|record| project_patch(&ask.subject, record)), false, false)
+            } else {
+                (Err(anyhow::anyhow!("the patch read did not finish inside its bound")), true, true)
+            };
+            guard.record(PatchRead {
+                subject: ask.subject,
+                epoch: ask.epoch,
+                outcome,
+                attempted: true,
+                retry,
+                timed_out,
+            });
+        }
+        guard.answer();
+    }))
+}
+
 /// A task that is aborted when its handle drops, so a read nobody will answer
 /// does not outlive the subscription or the socket that asked for it.
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
@@ -2272,6 +2447,14 @@ where
     // The tracked flush that marks a seal's write, while it is still owed;
     // see the update branch for why a take waits on it.
     let mut seal_pending: Option<oneshot::Receiver<()>> = None;
+    // The patch cycle in flight off the loop: one at a time, and every answer
+    // names the subjects and the seed epochs it was read against.
+    let mut patch_flight: Option<PatchFlight> = None;
+    // The raw answer a finished flight sent, staged until the update lane has
+    // drained so it can be applied against the base and written in one step.
+    // Held raw rather than as frames: a re-subscribe or release handled while
+    // it waited is seen by `apply_patch_answer` at send time.
+    let mut patch_answer: Option<PatchAnswer> = None;
     // The settled-turn deltas building off this loop and the updates held
     // behind them.
     let (settle_results, mut settle_outcomes) = mpsc::unbounded_channel::<SettleOutcome>();
@@ -2434,6 +2617,15 @@ where
                                 }
                             }
                         }
+                    }
+                    Answer::Patches(answer) => {
+                        // The answer only stages here; the flight stays set
+                        // and the branch below the update lane applies and
+                        // writes it in one step, so a re-subscribe or release
+                        // handled meanwhile is seen by `apply_patch_answer` and
+                        // a stale patch can never be written after a newer
+                        // snapshot.
+                        patch_answer = Some(*answer);
                     }
                 }
             }
@@ -2691,6 +2883,22 @@ where
                         outcome,
                     )
                     .await?;
+                }
+            }
+            // **A finished cycle's answer waits below the update lane, then
+            // applies and writes in one step.** Every update already queued
+            // is heard first and the held frames flush ahead of the patch;
+            // applying here revalidates the base at send time, so a
+            // re-subscribe or release handled meanwhile is seen by
+            // `apply_patch_answer` (stream presence, epoch, `reading`) and a
+            // stale patch can never be written after a newer snapshot.
+            () = std::future::ready(()), if patch_answer.is_some() => {
+                batch::flush(socket, held.take()).await?;
+                patch_flight = None;
+                if let Some(answer) = patch_answer.take() {
+                    for frame in apply_patch_answer(watching, caller, &settles, answer) {
+                        send(socket, frame)?;
+                    }
                 }
             }
             // **The viewed profile's frames and state, raced as one future**
@@ -2984,10 +3192,11 @@ where
             // caused it. Same disabled-while-none shape as the batch's own
             // deadline: an idle connection waits on nothing and sends nothing.
             () = tokio::time::sleep_until(patches_due.unwrap_or_else(Instant::now).into()),
-                if patches_due.is_some() =>
+                if patches_due.is_some() && patch_flight.is_none() =>
             {
                 batch::flush(socket, held.take()).await?;
-                emit_patches(socket, state, watching).await?;
+                patch_flight =
+                    start_patch_cycle(state, watching, &reads.reply, caller, &settles);
             }
         }
     }
@@ -3138,7 +3347,7 @@ where
     // same subject crosses as the next number, and the client adopts the
     // answer's version with the record it replaces. The base is the
     // projection a patch can carry. A mark taken while this read was in
-    // flight is still in `dirty`, and `emit_patches` sends it against this
+    // flight is still in `dirty`, and the patch cycle sends it against this
     // seed once `finish_read` has cleared the subject from `reading`.
     let version = watching.seed(&subject, &data);
     // **The label is taken before the subject moves into the frame**: the log
@@ -4823,6 +5032,7 @@ where
                 if !watching.subjects.iter().any(|held| held == &what) {
                     watching.streams.remove(&what);
                     watching.reading.remove(&what);
+                    watching.patch_retries.remove(&what);
                     if watching.dirty.remove(&what) && watching.dirty.is_empty() {
                         watching.patches_due = None;
                     }
@@ -5283,8 +5493,9 @@ fn mark_patches(
         let dirty = match &subject {
             Subject::Dictate => false,
             Subject::Session(seat) => {
+                let patching = watching.patching.contains(&subject);
                 let held = watching.streams.get_mut(&subject);
-                seat_slices_moved(surface, seat, held, update)
+                seat_slices_moved(surface, seat, held, patching, update)
             }
             Subject::Home if home_forwards_only(update) => false,
             subject => subject.covers(update),
@@ -5311,6 +5522,7 @@ fn seat_slices_moved(
     surface: &ViewSurface,
     seat: &SessionSlot,
     held: Option<&mut StreamRecord>,
+    patching: bool,
     update: &SessionUpdate,
 ) -> bool {
     match update {
@@ -5339,15 +5551,15 @@ fn seat_slices_moved(
             source: Some(forge_workspace::PromptSource::You),
             ..
         } if key == seat => match held {
-            Some(record) => notice_stands(&record.projection, None),
-            None => true,
+            Some(record) if !patching => notice_stands(&record.projection, None),
+            _ => true,
         },
         SessionUpdate::PendingInteractionResolved { key, answered_with: Some(words), .. }
             if key == seat =>
         {
             match held {
-                Some(record) => notice_stands(&record.projection, Some(words)),
-                None => true,
+                Some(record) if !patching => notice_stands(&record.projection, Some(words)),
+                _ => true,
             }
         }
         // The review rows: a turn's tally lands on the seat that owns the
@@ -5443,51 +5655,247 @@ fn notice_stands(projection: &serde_json::Value, words: Option<&str>) -> bool {
     words.is_none_or(|words| notice.get("text").and_then(serde_json::Value::as_str) == Some(words))
 }
 
-/// Re-read each dirty subject once, and send the fields that moved.
+/// Whether `subject` is a seat whose settled-turn delta is still building, or
+/// whose later updates are held behind it in `settles.pending`.
 ///
-/// **Nothing is sent for a subject that did not move**, and its number does
-/// not advance: an unchanged subject is silent, which is what the deleted
-/// beats used to fill. A read that fails puts the base back and sends
-/// nothing; the next frame tries again.
-async fn emit_patches<S>(
-    socket: &mut ClientSocket<S>,
+/// **A seat in this state must not be patched yet**: the patch would overtake
+/// the delta and the buffered updates it holds back, breaking the
+/// update-before-patch order and letting older held updates replay over a
+/// newer patch. Every other subject is unaffected.
+fn settle_holds_subject(settles: &Settles, subject: &Subject) -> bool {
+    match subject {
+        Subject::Session(seat) => {
+            settles.in_flight.contains(seat) || settles.pending.contains_key(seat)
+        }
+        _ => false,
+    }
+}
+
+/// Start one patch cycle off the loop: drain the dirty subjects, keep the
+/// ones whose read is in flight or whose settled-turn delta holds them for the
+/// next coalesce, capture each remaining seed epoch, and hand the encodes to a
+/// task. `None` when nothing could be encoded: the deferred and settle-held
+/// marks arm the next coalesce on their own.
+///
+/// **One cycle in flight per connection.** The base stays in
+/// `watching.streams` while the cycle runs, so `mark_dirty` still records a
+/// mark landing during it, and the cycle's answer decides whether each record
+/// still fits the seed it was read against.
+fn start_patch_cycle(
     state: &Arc<TransportState>,
     watching: &mut Watching,
-) -> anyhow::Result<()>
-where
-    S: futures_util::Sink<Message, Error = axum::Error> + Unpin,
-{
+    reply: &mpsc::UnboundedSender<Answer>,
+    caller: Caller,
+    settles: &Settles,
+) -> Option<PatchFlight> {
     watching.patches_due = None;
     let dirty: Vec<Subject> = watching.dirty.drain().collect();
     let mut deferred = false;
+    let mut asks = Vec::new();
     for subject in dirty {
         // **A subject with a read in flight waits for its base.** Sending now
         // would diff against the OLD base and the read's stale answer would
         // revert it; the mark is kept and crosses once the seed has landed.
-        if watching.reading.contains(&subject) {
+        // **A seat whose settled-turn delta is building, or whose later
+        // updates are held behind it, waits too**: its patch must not overtake
+        // the delta or the buffered updates, so its mark is kept for the cycle
+        // after the delta drains.
+        if watching.reading.contains(&subject) || settle_holds_subject(settles, &subject) {
             watching.dirty.insert(subject);
             deferred = true;
             continue;
         }
-        let Some(held) = watching.streams.remove(&subject) else { continue };
-        let new = match encode_subject(state, &subject).await {
-            Ok(new) => new,
-            Err(error) => {
+        let Some(held) = watching.streams.get(&subject) else { continue };
+        asks.push(PatchAsk { subject, epoch: held.epoch });
+    }
+    if asks.is_empty() {
+        if deferred {
+            watching.patches_due.get_or_insert(Instant::now() + PATCH_COALESCE);
+        }
+        return None;
+    }
+    let subjects: Vec<String> = asks.iter().map(|ask| subject_label(&ask.subject)).collect();
+    tracing::debug!(
+        target: "forge_server::transport",
+        event_name = "patch_cycle_started",
+        client = caller.id,
+        peer = %caller.peer,
+        subjects = %subjects.join(","),
+        "a patch cycle started in a task, so the loop keeps reading the socket and answering \
+         the keepalive"
+    );
+    watching.patching = asks.iter().map(|ask| ask.subject.clone()).collect();
+    let task = spawn_patch_cycle(mpsc::UnboundedSender::clone(reply), Arc::clone(state), asks);
+    Some(PatchFlight { _task: task })
+}
+
+/// Apply one patch cycle's answers: diff each fresh record still wanted and
+/// still on the seed it was read against, answer the frames that moved, and
+/// keep every mark that landed while the cycle ran for the next coalesce.
+///
+/// **Nothing is sent for a subject that did not move**, and its number does
+/// not advance. A failed read logs and sends nothing, leaving the base. A
+/// subject released during the cycle has no base and is skipped; a subject
+/// with a read in flight is deferred to the cycle after the seed; a subject
+/// whose seed epoch moved (a re-subscribe seeded while the cycle ran) drops
+/// this answer without re-marking it, because its record was read before the
+/// newer seed; a seat whose seed epoch still matches and whose settled-turn
+/// delta is in flight, or whose later updates are held behind it, drops this
+/// answer and keeps its mark for the cycle after the delta drains.
+/// The epoch is checked, not the version: a release then re-subscribe restarts
+/// version at 1.
+fn apply_patch_answer(
+    watching: &mut Watching,
+    caller: Caller,
+    settles: &Settles,
+    answer: PatchAnswer,
+) -> Vec<ServerMessage> {
+    watching.patching.clear();
+    let mut frames = Vec::new();
+    for PatchRead { subject, epoch, outcome, attempted, retry, timed_out } in answer.reads {
+        let Some(held) = watching.streams.get(&subject) else { continue };
+        let deferred = watching.reading.contains(&subject);
+        let stale = held.epoch != epoch;
+        let settle_held = settle_holds_subject(settles, &subject);
+        // **A successful encode resets the retry budget even when its answer
+        // is dropped below** by a read in flight, a settled-turn delta or a
+        // newer seed: the subject's read succeeded, so a later failure episode
+        // gets its one automatic retry again.
+        if outcome.is_ok() {
+            watching.patch_retries.remove(&subject);
+        }
+        if let Err(error) = &outcome {
+            if attempted {
                 tracing::debug!(
                     event_name = "subject_patch_read_failed",
+                    client = caller.id,
+                    peer = %caller.peer,
                     subject = %subject_label(&subject),
                     %error,
                     "a dirty subject could not be re-read, so no patch was sent",
                 );
-                watching.streams.insert(subject, held);
-                continue;
             }
-        };
+            if retry && !timed_out && !attempted {
+                // **A padded subject never had its encode run**: the cycle
+                // ended in another subject's panic. Report the disposition at
+                // debug; its retry budget is untouched and a non-deferred,
+                // non-stale, non-settle-held mark is kept for the next cycle.
+                let message = if deferred {
+                    "a patch cycle ended before this subject's encode; its mark waits for the \
+                     read's seed"
+                } else if stale {
+                    "a patch cycle ended before this subject's encode; the stale outcome is dropped"
+                } else if settle_held {
+                    "a patch cycle ended before this subject's encode; its mark waits for the \
+                     settled-turn delta"
+                } else {
+                    "a patch cycle ended before this subject's encode, so it is marked for \
+                     the next cycle"
+                };
+                tracing::debug!(
+                    event_name = "subject_patch_read_not_attempted",
+                    client = caller.id,
+                    peer = %caller.peer,
+                    subject = %subject_label(&subject),
+                    deferred = deferred,
+                    stale = stale,
+                    settle_held = settle_held,
+                    "{message}",
+                );
+                if !deferred && !stale && !settle_held {
+                    watching.dirty.insert(subject.clone());
+                }
+            } else if retry {
+                let attempt = watching.patch_retries.get(&subject).copied().unwrap_or(0);
+                // **A deferred, stale or settle-held answer is reported but
+                // never retried from here**: a deferred subject keeps its mark
+                // for the seeded base, a stale answer must not spend the newer
+                // base's budget or arm its dirty set, and a settle-held seat
+                // keeps its mark for the cycle after its settled-turn delta.
+                let retried = !deferred && !stale && !settle_held && attempt < MAX_PATCH_RETRIES;
+                if retried {
+                    watching.patch_retries.insert(subject.clone(), attempt + 1);
+                    watching.dirty.insert(subject.clone());
+                }
+                let attempt = attempt + 1;
+                let label = subject_label(&subject);
+                let message = if timed_out {
+                    if retried {
+                        "a patch cycle's encode ran past its bound and its subject is retried \
+                         once at the next coalesce"
+                    } else if deferred || stale || settle_held {
+                        "a patch cycle's encode ran past its bound while its subject was being \
+                         re-read, re-seeded or held behind a settled-turn delta; no automatic \
+                         retry is armed"
+                    } else {
+                        "a patch cycle's encode ran past its bound and its subject is not \
+                         retried until a new update"
+                    }
+                } else if retried {
+                    "a patch cycle ended in a panic and its subject is retried once at the \
+                     next coalesce"
+                } else if deferred || stale || settle_held {
+                    "a patch cycle ended in a panic while its subject was being re-read, \
+                     re-seeded or held behind a settled-turn delta; no automatic retry is \
+                     armed"
+                } else {
+                    "a patch cycle ended in a panic and its subject is not retried until a \
+                     new update"
+                };
+                if timed_out {
+                    tracing::warn!(
+                        target: "forge_server::transport",
+                        event_name = "patch_cycle_unfinished",
+                        client = caller.id,
+                        peer = %caller.peer,
+                        subject = %label,
+                        bound_seconds = READ_BOUND.as_secs(),
+                        attempt = attempt,
+                        retried = retried,
+                        deferred = deferred,
+                        stale = stale,
+                        settle_held = settle_held,
+                        "{message}",
+                    );
+                } else {
+                    tracing::warn!(
+                        target: "forge_server::transport",
+                        event_name = "patch_cycle_panicked",
+                        client = caller.id,
+                        peer = %caller.peer,
+                        subject = %label,
+                        attempt = attempt,
+                        retried = retried,
+                        deferred = deferred,
+                        stale = stale,
+                        settle_held = settle_held,
+                        "{message}",
+                    );
+                }
+            }
+        }
+        if deferred {
+            watching.dirty.insert(subject);
+            continue;
+        }
+        if stale {
+            continue;
+        }
+        if settle_held {
+            watching.dirty.insert(subject);
+            continue;
+        }
+        let Ok(new) = outcome else { continue };
+        // **The base moves out for the diff**; this runs in one synchronous
+        // block on the loop (the staged answer branch), so no mark can land
+        // between the remove and the insert.
+        let Some(held) = watching.streams.remove(&subject) else { continue };
+        let version = held.version;
         // Both sides of the diff are projections: the base was stored as one,
-        // and the fresh record is one too. A field outside the projection can
-        // never be patched, so diffing it would only produce a frame the
-        // client could not use.
-        let mut projected = patch_projection(&subject, &new);
+        // and the cycle projected the fresh record before answering. A field
+        // outside the projection can never be patched, so diffing it would
+        // only produce a frame the client could not use.
+        let mut projected = new;
         // **The re-read did not check the base**, so it may not restate one:
         // the pair the connection already holds came from a read that did.
         carry_checked_base(&subject, &held.projection, &mut projected);
@@ -5495,29 +5903,39 @@ where
             watching.streams.insert(subject, held);
             continue;
         };
-        let version = StreamVersion(held.version.0.saturating_add(1));
+        let next = StreamVersion(version.0.saturating_add(1));
         // **A seat's patch carries no number.** Its stream is numbered by its
         // own frames, and this is a whole-field replacement applied as it
         // arrives rather than a place in that sequence.
         let seat = matches!(subject, Subject::Session(_));
         // The stamp rides through: it is the frame's own statement about a
         // branch, which a record re-read may predate, and dropping it would
-        // make the next `WorkChanged` read as a move it is not.
-        let stamp = held.stamp;
-        watching
-            .streams
-            .insert(subject.clone(), StreamRecord { version, projection: projected, stamp });
-        send(
-            socket,
-            ServerMessage::Patch { subject, version: (!seat).then_some(version), data: patch },
-        )?;
+        // make the next `WorkChanged` read as a move it is not. The stream's
+        // CURRENT stamp is what rides: a frame during the flight updated it.
+        watching.streams.insert(
+            subject.clone(),
+            StreamRecord {
+                version: next,
+                projection: projected,
+                stamp: held.stamp,
+                epoch: held.epoch,
+            },
+        );
+        frames.push(ServerMessage::Patch {
+            subject,
+            version: (!seat).then_some(next),
+            data: patch,
+        });
     }
-    if deferred {
-        // The read has not landed yet, so the deferred marks try again at the
-        // next coalesce - and their diff then runs against the seeded base.
-        watching.patches_due.get_or_insert(Instant::now() + PATCH_COALESCE);
+    if !watching.dirty.is_empty() {
+        // Deferred, settle-held or in-flight marks try again at the next
+        // coalesce - and their diff then runs against the seeded base. The
+        // window is measured from when the loop can run the next cycle, not
+        // from the mark: a deadline set during a >150 ms flight is already in
+        // the past.
+        watching.patches_due = Some(Instant::now() + PATCH_COALESCE);
     }
-    Ok(())
+    frames
 }
 
 /// Where one binary message went, decided without touching a take.
@@ -8606,6 +9024,7 @@ mod tests {
                 &surface,
                 &seat,
                 None,
+                false,
                 &ended(
                     &seat,
                     DictateOutcome::Landed { text: "spoken words".to_owned(), truncated: false },
@@ -8621,7 +9040,7 @@ mod tests {
             DictateOutcome::NoAudio { peak_db: -90.0, seconds: 3 },
         ] {
             assert!(
-                !seat_slices_moved(&surface, &seat, None, &ended(&seat, quiet)),
+                !seat_slices_moved(&surface, &seat, None, false, &ended(&seat, quiet)),
                 "a take that wrote no words moves nothing on the record",
             );
         }
@@ -8630,6 +9049,7 @@ mod tests {
                 &surface,
                 &seat,
                 None,
+                false,
                 &ended(
                     &SessionSlot::orchestrator("TestOrg", "other"),
                     DictateOutcome::Landed { text: "elsewhere".to_owned(), truncated: false },
@@ -8683,6 +9103,7 @@ mod tests {
             version: StreamVersion(1),
             projection: serde_json::json!({ "composer": { "notice": notice } }),
             stamp: None,
+            epoch: 0,
         };
         let mut carrying = record(notice);
         let mut spent = record(serde_json::Value::Null);
@@ -8701,6 +9122,7 @@ mod tests {
                 &surface,
                 &seat,
                 Some(&mut carrying),
+                false,
                 &prompt(Some(forge_workspace::PromptSource::You)),
             ),
             "a person's send spends the notice, and every page draws it from this record",
@@ -8710,13 +9132,25 @@ mod tests {
                 &surface,
                 &seat,
                 Some(&mut spent),
+                false,
                 &prompt(Some(forge_workspace::PromptSource::You)),
             ),
             "a seat with no notice has nothing for the send to move",
         );
+        assert!(
+            seat_slices_moved(
+                &surface,
+                &seat,
+                Some(&mut spent),
+                true,
+                &prompt(Some(forge_workspace::PromptSource::You)),
+            ),
+            "a seat being encoded for a patch keeps the conservative mark: its flight may carry \
+             a notice the base lacks",
+        );
         for quiet in [None, Some(forge_workspace::PromptSource::Forge)] {
             assert!(
-                !seat_slices_moved(&surface, &seat, Some(&mut carrying), &prompt(quiet)),
+                !seat_slices_moved(&surface, &seat, Some(&mut carrying), false, &prompt(quiet)),
                 "a tool result and forge's own machinery are user rows too: {quiet:?}",
             );
         }
@@ -8728,12 +9162,17 @@ mod tests {
             answered_with: Some(words.to_owned()),
         };
         assert!(
-            seat_slices_moved(&surface, &seat, Some(&mut carrying), &answer("spoken words")),
+            seat_slices_moved(&surface, &seat, Some(&mut carrying), false, &answer("spoken words")),
             "a dock answer carrying the landed words spends them, so its seat moves",
         );
         assert!(
-            !seat_slices_moved(&surface, &seat, Some(&mut carrying), &answer("other words")),
+            !seat_slices_moved(&surface, &seat, Some(&mut carrying), false, &answer("other words")),
             "and an answer about something else leaves the words standing",
+        );
+        assert!(
+            seat_slices_moved(&surface, &seat, Some(&mut spent), true, &answer("spoken words")),
+            "a dock answer during a seat patch flight keeps the conservative mark: its flight \
+             may carry the notice the base lacks",
         );
     }
 
@@ -14968,7 +15407,11 @@ mod tests {
         // The frames are recorded rather than dropped, so a test can wait on
         // the answer a message actually produces.
         tokio::spawn(async move {
-            while let Some(Message::Text(text)) = from_server.recv().await {
+            while let Some(message) = from_server.recv().await {
+                // Keepalive pings are control frames, not server messages; a
+                // paused test advances past a beat, so skip them rather than
+                // ending the frame log on the first one.
+                let Message::Text(text) = message else { continue };
                 if let Ok(message) = serde_json::from_str::<ServerMessage>(&text) {
                     seen.lock().expect("the frame log").push(message);
                 }
@@ -15007,6 +15450,25 @@ mod tests {
         tokio::time::advance(by).await;
         for _ in 0..10 {
             tokio::task::yield_now().await;
+        }
+    }
+
+    /// Advance the paused clock in bounded hops until `condition` holds, or
+    /// fail the test with `why`. **A coalesce deadline is taken from the std
+    /// clock**, so its distance from the paused clock depends on how much real
+    /// time the test already spent; one hop may land short of it, so the hop
+    /// repeats while the condition is still false.
+    async fn advance_until(condition: impl Fn() -> bool, why: &str) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !condition() {
+            advance_and_settle(PATCH_COALESCE + Duration::from_millis(150)).await;
+            for _ in 0..50 {
+                if condition() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            assert!(std::time::Instant::now() < deadline, "{why}");
         }
     }
 
@@ -16744,6 +17206,1855 @@ mod tests {
         let _ = driven.await;
     }
 
+    /// A caller identified for a record's client/peer fields in unit tests.
+    fn who() -> Caller {
+        Caller { id: 1, peer: "127.0.0.1:1".parse().expect("a peer") }
+    }
+
+    /// A quiet settled-turn state: no seat in flight and no buffered updates.
+    fn quiet_settles() -> Settles {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        Settles::new(tx, 1)
+    }
+
+    /// Wait for a test hold to announce that a parked encode arrived.
+    async fn wait_hold_entered(hold: &Arc<crate::transport::conversation::PageHold>) {
+        tokio::time::timeout(Duration::from_secs(5), hold.entered.notified())
+            .await
+            .expect("the encode parked at the hold");
+    }
+
+    /// **The connection loop stays free while a patch cycle encodes Home.**
+    /// Regression (row 1742ac18): a Home patch encode awaited on the loop held
+    /// a seat subscribe's answer 0.8-1.65 s; the task serving the read was
+    /// done and its answer sat unread behind the encode. With the encode
+    /// parked at its completion point, the seat snapshot and a pong must both
+    /// be served, and the home patch must cross only after release, behind
+    /// the seat's snapshot.
+    #[tokio::test]
+    async fn a_seat_subscribe_is_served_while_a_home_patch_encode_is_parked() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed_home(&to_server, &written).await;
+
+        let hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_the_encode(&Subject::Home, Arc::clone(&hold));
+        fleet.add_task("TestOrg", "proj", "a row", "w1", None).expect("the task is seeded");
+        fleet.emit(SessionUpdate::TasksChanged { key: orchestrator(), tasks: Vec::new() });
+        wait_hold_entered(&hold).await;
+
+        subscribed(&to_server, &orchestrator());
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the message goes");
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let mut served = false;
+        while std::time::Instant::now() < deadline {
+            if seat_read(&written)
+                && written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .any(|frame| matches!(frame, ServerMessage::Pong))
+            {
+                served = true;
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        // Release before asserting so a failed run still ends the parked wait.
+        hold.release.add_permits(1);
+        assert!(
+            served,
+            "the seat snapshot and the pong were not served while the home patch encode was parked",
+        );
+
+        until(|| !patches_of(&written, &Subject::Home).is_empty(), "the home patch").await;
+        let home = patches_of(&written, &Subject::Home);
+        assert_eq!(home[0].0, Some(2), "the patch advances the version");
+        assert_eq!(home[0].1["fleet"][0]["record"]["rows"], 1, "the patch carries the row");
+        {
+            let frames = written.lock().expect("the frame log");
+            let seat_at = frames.iter().position(|frame| {
+                matches!(frame, ServerMessage::Snapshot { subject: Subject::Session(_), .. })
+            });
+            let patch_at = frames.iter().position(|frame| {
+                matches!(frame, ServerMessage::Patch { subject: Subject::Home, .. })
+            });
+            assert!(
+                seat_at.is_some() && seat_at < patch_at,
+                "the seat snapshot must be written before the home patch: {seat_at:?} {patch_at:?}",
+            );
+        }
+
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **One patch cycle in flight; a mark during it drives the next cycle.**
+    #[tokio::test]
+    async fn a_mark_during_a_patch_flight_drives_the_next_patch() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed_home(&to_server, &written).await;
+
+        let hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_the_encode(&Subject::Home, Arc::clone(&hold));
+        fleet.add_task("TestOrg", "proj", "first row", "w1", None).expect("the first task");
+        fleet.emit(SessionUpdate::TasksChanged { key: orchestrator(), tasks: Vec::new() });
+        wait_hold_entered(&hold).await;
+
+        fleet.add_task("TestOrg", "proj", "second row", "w2", None).expect("the second task");
+        fleet.emit(SessionUpdate::TasksChanged { key: orchestrator(), tasks: Vec::new() });
+        tokio::time::sleep(PATCH_COALESCE + Duration::from_millis(150)).await;
+        assert!(
+            patches_of(&written, &Subject::Home).is_empty(),
+            "a second cycle ran while the first was in flight",
+        );
+        assert_eq!(home_snapshots(&written), 1, "no whole home record was sent");
+
+        hold.release.add_permits(1);
+        until(|| patches_of(&written, &Subject::Home).len() == 2, "the two home patches").await;
+        let home = patches_of(&written, &Subject::Home);
+        assert_eq!(home[0].0, Some(2), "the first patch's version");
+        assert_eq!(home[0].1["fleet"][0]["record"]["rows"], 1, "the first change only");
+        assert_eq!(home[1].0, Some(3), "the next cycle's version");
+        assert_eq!(home[1].1["fleet"][0]["record"]["rows"], 2, "the second change carried");
+        assert_eq!(home_snapshots(&written), 1, "no whole home record followed");
+
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A mark landing while the first Home read is in flight is deferred to
+    /// its seed's patch.** While the read is parked no cycle may patch
+    /// against a base that does not exist yet; once the read seeds the base
+    /// the deferred mark crosses as the next patch instead of being dropped.
+    #[tokio::test]
+    async fn a_mark_while_the_first_home_read_is_in_flight_is_deferred_to_its_patch() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+
+        let hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_the_encode(&Subject::Home, Arc::clone(&hold));
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Home,
+                    answering: false,
+                    review: false,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the message goes");
+        wait_hold_entered(&hold).await;
+
+        fleet.add_task("TestOrg", "proj", "a row", "w1", None).expect("the task is seeded");
+        fleet.emit(SessionUpdate::TasksChanged { key: orchestrator(), tasks: Vec::new() });
+        tokio::time::sleep(PATCH_COALESCE + Duration::from_millis(150)).await;
+        assert_eq!(home_snapshots(&written), 0, "the read answered while its encode was parked");
+        assert!(
+            patches_of(&written, &Subject::Home).is_empty(),
+            "a patch ran while the first read was in flight",
+        );
+
+        hold.release.add_permits(1);
+        until(|| home_snapshots(&written) == 1, "the first home read").await;
+        until(|| !patches_of(&written, &Subject::Home).is_empty(), "the deferred patch").await;
+        let home = patches_of(&written, &Subject::Home);
+        assert_eq!(home[0].0, Some(2), "the deferred patch advances the seeded version");
+        assert_eq!(home[0].1["fleet"][0]["record"]["rows"], 1, "and carries the row");
+        assert_eq!(home_snapshots(&written), 1, "no whole home record followed");
+
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A flight's answer that lands while a re-subscribe read is in flight
+    /// is deferred to the seeded base**: it neither patches nor moves the
+    /// base, keeps its mark, and crosses once the seed lands.
+    #[tokio::test]
+    async fn a_patch_answer_deferred_by_a_read_in_flight_waits_for_the_seed() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed_home(&to_server, &written).await;
+
+        let first_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_the_encode(&Subject::Home, Arc::clone(&first_hold));
+        fleet.add_task("TestOrg", "proj", "first row", "w1", None).expect("the first task");
+        fleet.emit(SessionUpdate::TasksChanged { key: orchestrator(), tasks: Vec::new() });
+        wait_hold_entered(&first_hold).await;
+
+        // A re-subscribe while the flight is parked starts another read; its
+        // hold parks it after its record is read, so `reading` holds Home.
+        let second_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_the_encode(&Subject::Home, Arc::clone(&second_hold));
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Home,
+                    answering: false,
+                    review: false,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the message goes");
+        wait_hold_entered(&second_hold).await;
+
+        // A second change marks Home dirty while the subscribe read is in
+        // flight; the active flight gates a new patch cycle.
+        fleet.add_task("TestOrg", "proj", "second row", "w2", None).expect("the second task");
+        fleet.emit(SessionUpdate::TasksChanged { key: orchestrator(), tasks: Vec::new() });
+
+        // Release the flight's encode: its Ok answer lands while `reading`
+        // still holds Home, so the deferral must keep the mark and send no
+        // patch until the seed lands.
+        first_hold.release.add_permits(1);
+        tokio::time::sleep(PATCH_COALESCE + Duration::from_millis(150)).await;
+        assert!(
+            patches_of(&written, &Subject::Home).is_empty(),
+            "a patch landed while a re-subscribe read was in flight: {:?}",
+            patches_of(&written, &Subject::Home),
+        );
+        assert_eq!(home_snapshots(&written), 1, "the subscribe read's snapshot is parked");
+
+        // Release the subscribe read: its snapshot seeds the base, and the
+        // deferred mark crosses as the next version carrying both rows.
+        second_hold.release.add_permits(1);
+        until(|| home_snapshots(&written) == 2, "the re-subscribe's home record").await;
+        until(|| !patches_of(&written, &Subject::Home).is_empty(), "the deferred patch").await;
+        let reseeded =
+            written.lock().expect("the frame log").iter().rev().find_map(|frame| match frame {
+                ServerMessage::Snapshot { subject: Subject::Home, data, .. } => {
+                    Some(data["fleet"][0]["rows"].clone())
+                }
+                _ => None,
+            });
+        assert_eq!(
+            reseeded,
+            Some(serde_json::json!(1)),
+            "the re-subscribe's snapshot carries the record it captured before the second row",
+        );
+        let home = patches_of(&written, &Subject::Home);
+        assert_eq!(home.len(), 1, "only the deferred patch crosses: {home:?}");
+        assert_eq!(home[0].0, Some(3), "the deferred patch advances the seeded version");
+        assert_eq!(
+            home[0].1["fleet"][0]["record"]["rows"], 2,
+            "the deferred patch carries both rows",
+        );
+        assert_eq!(home_snapshots(&written), 2, "no whole home record followed");
+
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A cycle's answer never lands over a base seeded while it ran.**
+    #[tokio::test]
+    async fn a_patch_answer_does_not_land_over_a_seeded_base() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed_home(&to_server, &written).await;
+
+        let hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_the_encode(&Subject::Home, Arc::clone(&hold));
+        fleet.add_task("TestOrg", "proj", "a row", "w1", None).expect("the task is seeded");
+        fleet.emit(SessionUpdate::TasksChanged { key: orchestrator(), tasks: Vec::new() });
+        wait_hold_entered(&hold).await;
+
+        // A second change lands while the flight is parked, so the
+        // re-subscribe below seeds a base the stale answer would revert.
+        fleet.add_task("TestOrg", "proj", "a second row", "w2", None).expect("the second task");
+        fleet.emit(SessionUpdate::TasksChanged { key: orchestrator(), tasks: Vec::new() });
+
+        // Re-subscribing Home while the flight is parked seeds a newer base
+        // (the hold is one-shot, so this read passes through it).
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Home,
+                    answering: false,
+                    review: false,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the message goes");
+        until(|| home_snapshots(&written) == 2, "the re-subscribe's home record").await;
+        let reseeded_rows =
+            written.lock().expect("the frame log").iter().rev().find_map(|frame| match frame {
+                ServerMessage::Snapshot { subject: Subject::Home, data, .. } => {
+                    Some(data["fleet"][0]["rows"].clone())
+                }
+                _ => None,
+            });
+        assert_eq!(
+            reseeded_rows,
+            Some(serde_json::json!(2)),
+            "the re-subscribe's record carries both rows",
+        );
+
+        hold.release.add_permits(1);
+        // A third change is the barrier: the first Home patch it drives must
+        // diff from the re-seeded base (version 3, three rows), where a stale
+        // answer would have landed first as version 3 carrying one row.
+        fleet.add_task("TestOrg", "proj", "a third row", "w3", None).expect("the third task");
+        fleet.emit(SessionUpdate::TasksChanged { key: orchestrator(), tasks: Vec::new() });
+        until(|| !patches_of(&written, &Subject::Home).is_empty(), "the home patch").await;
+        let home = patches_of(&written, &Subject::Home);
+        assert_eq!(home[0].0, Some(3), "the first patch advances from the re-seeded base");
+        assert_eq!(
+            home[0].1["fleet"][0]["record"]["rows"], 3,
+            "the first patch carries all three rows, not the stale answer's one",
+        );
+        assert_eq!(home_snapshots(&written), 2, "the re-subscribe's record moved");
+
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A release then re-subscribe resets the version to 1, so the cycle's
+    /// epoch guard, not version equality, drops its stale answer.**
+    #[tokio::test]
+    async fn a_patch_answer_does_not_land_over_a_released_and_reseeded_base() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed_home(&to_server, &written).await;
+
+        let hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_the_encode(&Subject::Home, Arc::clone(&hold));
+        fleet.add_task("TestOrg", "proj", "first row", "w1", None).expect("the first task");
+        fleet.emit(SessionUpdate::TasksChanged { key: orchestrator(), tasks: Vec::new() });
+        wait_hold_entered(&hold).await;
+
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Unsubscribe { what: Subject::Home })
+                    .expect("the unsubscribe encodes")
+                    .into(),
+            ))
+            .expect("the message goes");
+        fleet.add_task("TestOrg", "proj", "second row", "w2", None).expect("the second task");
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Home,
+                    answering: false,
+                    review: false,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the message goes");
+        until(|| home_snapshots(&written) == 2, "the re-subscribe's home record").await;
+
+        hold.release.add_permits(1);
+        // A third change after the re-subscribe is the barrier: the first
+        // Home patch it drives must diff from the re-seeded base (version 2,
+        // three rows), where a stale answer would have landed first as
+        // version 2 carrying one row.
+        fleet.add_task("TestOrg", "proj", "third row", "w3", None).expect("the third task");
+        fleet.emit(SessionUpdate::TasksChanged { key: orchestrator(), tasks: Vec::new() });
+        until(|| !patches_of(&written, &Subject::Home).is_empty(), "the home patch").await;
+        let home = patches_of(&written, &Subject::Home);
+        assert_eq!(home[0].0, Some(2), "the first patch advances the re-seeded version");
+        assert_eq!(
+            home[0].1["fleet"][0]["record"]["rows"], 3,
+            "the first patch carries all three rows, not the stale answer's one",
+        );
+        let rows =
+            written.lock().expect("the frame log").iter().rev().find_map(|frame| match frame {
+                ServerMessage::Snapshot { subject: Subject::Home, data, .. } => {
+                    Some(data["fleet"][0]["rows"].clone())
+                }
+                _ => None,
+            });
+        assert_eq!(rows, Some(serde_json::json!(2)), "the re-seeded record carries both rows");
+
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A subject released during flight is not patched.**
+    #[tokio::test]
+    async fn a_subject_released_during_a_patch_flight_is_not_patched() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed_home(&to_server, &written).await;
+
+        let hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_the_encode(&Subject::Home, Arc::clone(&hold));
+        fleet.add_task("TestOrg", "proj", "a row", "w1", None).expect("the task is seeded");
+        fleet.emit(SessionUpdate::TasksChanged { key: orchestrator(), tasks: Vec::new() });
+        wait_hold_entered(&hold).await;
+
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Unsubscribe { what: Subject::Home })
+                    .expect("the unsubscribe encodes")
+                    .into(),
+            ))
+            .expect("the message goes");
+        hold.release.add_permits(1);
+        // Subscribing again is the barrier: the socket is handled in order,
+        // so no patch from the stale answer can follow the barrier's record.
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Home,
+                    answering: false,
+                    review: false,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the message goes");
+        until(|| home_snapshots(&written) == 2, "the barrier home record").await;
+
+        assert!(
+            patches_of(&written, &Subject::Home).is_empty(),
+            "a released subject was patched: {:?}",
+            patches_of(&written, &Subject::Home),
+        );
+        assert_eq!(
+            home_snapshots(&written),
+            2,
+            "the release sent no record; the barrier's read is the second",
+        );
+
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A frame queued during a patch flight is written before the patch.**
+    #[tokio::test]
+    async fn a_frame_queued_during_a_patch_flight_is_written_before_the_patch() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed_home(&to_server, &written).await;
+        let seat = orchestrator();
+        subscribed(&to_server, &seat);
+        until(|| seat_read(&written), "the seat's snapshot").await;
+
+        let hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_the_encode(&Subject::Home, Arc::clone(&hold));
+        fleet.add_task("TestOrg", "proj", "a row", "w1", None).expect("the task is seeded");
+        fleet.emit(SessionUpdate::TasksChanged { key: seat.clone(), tasks: Vec::new() });
+        wait_hold_entered(&hold).await;
+
+        // The update is queued and the answer released at once, so the
+        // held-batch flush and the staged-answer branch are what order the
+        // frame ahead of the patch; the test waits for neither first.
+        fleet.emit(SessionUpdate::TurnCancelled { key: seat.clone() });
+        hold.release.add_permits(1);
+        until(|| !patches_of(&written, &Subject::Home).is_empty(), "the home patch").await;
+        let (frame_at, patch_at) = {
+            let frames = written.lock().expect("the frame log");
+            let frame_at = frames.iter().position(|frame| {
+                matches!(frame, ServerMessage::Update { update, .. }
+                    if matches!(&**update, SessionUpdate::TurnCancelled { key } if *key == seat))
+            });
+            let patch_at = frames.iter().position(|frame| {
+                matches!(frame, ServerMessage::Patch { subject: Subject::Home, .. })
+            });
+            (frame_at, patch_at)
+        };
+        assert!(
+            frame_at.is_some() && patch_at.is_some() && frame_at < patch_at,
+            "the frame must be written before the patch: {frame_at:?} {patch_at:?}",
+        );
+
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A panic in a patch cycle answers the loop; a cancellation does not;
+    /// and the loop frees the flight so the next mark's patch crosses.**
+    #[tokio::test]
+    async fn a_panicking_patch_cycle_answers_the_loop_and_frees_the_next_cycle() {
+        let asks = vec![super::PatchAsk { subject: Subject::Home, epoch: 1 }];
+        let (reply, mut answers) = mpsc::unbounded_channel();
+        let mut guard = super::PatchAnswerGuard::new(reply, asks.clone());
+        guard.begin();
+        let _task = tokio::spawn(async move {
+            let _guard = guard;
+            panic!("the encode broke");
+        });
+        let answer = tokio::time::timeout(Duration::from_secs(5), answers.recv())
+            .await
+            .expect("the panic answered the loop")
+            .expect("the channel is open");
+        let Answer::Patches(answer) = answer else { panic!("a patch answer, not another kind") };
+        assert_eq!(answer.reads.len(), 1, "one answer per asked subject");
+        assert_eq!(answer.reads[0].subject, Subject::Home);
+        assert!(answer.reads[0].attempted, "the ask in progress when the panic hit was attempted");
+        assert!(answer.reads[0].retry, "a panicked read is retried by the next coalesce");
+        assert!(!answer.reads[0].timed_out, "a panicked read is not a timeout");
+        assert!(
+            answer.reads[0]
+                .outcome
+                .as_ref()
+                .err()
+                .is_some_and(|why| why.to_string().contains("without an answer")),
+            "the refusal names what happened",
+        );
+
+        let (reply, mut answers) = mpsc::unbounded_channel();
+        let cancelled = super::PatchAnswerGuard::new(reply, asks);
+        drop(cancelled);
+        assert!(answers.try_recv().is_err(), "a cancelled patch cycle answered twice");
+
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed_home(&to_server, &written).await;
+        state.conversations.arm_panicking_encode(&Subject::Home);
+        fleet.add_task("TestOrg", "proj", "a row", "w1", None).expect("the task is seeded");
+        fleet.emit(SessionUpdate::TasksChanged { key: orchestrator(), tasks: Vec::new() });
+        until(|| !patches_of(&written, &Subject::Home).is_empty(), "the retried patch").await;
+        let home = patches_of(&written, &Subject::Home);
+        assert_eq!(home[0].0, Some(2), "the retried patch advances the version");
+        assert_eq!(home[0].1["fleet"][0]["record"]["rows"], 1, "and carries the row");
+
+        fleet.add_task("TestOrg", "proj", "another row", "w2", None).expect("the second task");
+        fleet.emit(SessionUpdate::TasksChanged { key: orchestrator(), tasks: Vec::new() });
+        until(|| patches_of(&written, &Subject::Home).len() == 2, "the next cycle's patch").await;
+        let home = patches_of(&written, &Subject::Home);
+        assert_eq!(home[1].0, Some(3), "the next cycle's patch advances the version");
+        assert_eq!(home[1].1["fleet"][0]["record"]["rows"], 2, "and carries both rows");
+
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A panicking cycle pads only its in-progress ask as attempted**: the
+    /// completed reads keep their outcomes and every ask behind the one that
+    /// panicked is padded as never attempted.
+    #[tokio::test]
+    async fn a_panicking_patch_cycle_pads_the_unattempted_asks() {
+        let asks = vec![
+            super::PatchAsk { subject: Subject::Home, epoch: 1 },
+            super::PatchAsk {
+                subject: Subject::Board { org: "TestOrg".to_owned(), name: "proj".to_owned() },
+                epoch: 1,
+            },
+            super::PatchAsk {
+                subject: Subject::Board { org: "TestOrg".to_owned(), name: "other".to_owned() },
+                epoch: 1,
+            },
+        ];
+        let (reply, mut answers) = mpsc::unbounded_channel();
+        let mut guard = super::PatchAnswerGuard::new(reply, asks.clone());
+        guard.begin();
+        guard.record(super::PatchRead {
+            subject: asks[0].subject.clone(),
+            epoch: asks[0].epoch,
+            outcome: Ok(serde_json::json!({})),
+            attempted: true,
+            retry: false,
+            timed_out: false,
+        });
+        guard.begin();
+        let _task = tokio::spawn(async move {
+            let _guard = guard;
+            panic!("the second encode broke");
+        });
+        let answer = tokio::time::timeout(Duration::from_secs(5), answers.recv())
+            .await
+            .expect("the panic answered the loop")
+            .expect("the channel is open");
+        let Answer::Patches(answer) = answer else { panic!("a patch answer, not another kind") };
+        assert_eq!(answer.reads.len(), 3, "one answer per asked subject");
+        assert!(answer.reads[0].outcome.is_ok(), "the first read kept its Ok outcome");
+        assert!(answer.reads[0].attempted, "the first read was attempted");
+        assert_eq!(answer.reads[1].subject, asks[1].subject);
+        assert!(answer.reads[1].outcome.is_err(), "the in-progress read failed");
+        assert!(answer.reads[1].attempted, "the in-progress ask was attempted");
+        assert!(
+            answer.reads[1].retry && !answer.reads[1].timed_out,
+            "the in-progress ask is a retryable panic",
+        );
+        assert_eq!(answer.reads[2].subject, asks[2].subject);
+        assert!(answer.reads[2].outcome.is_err(), "the padded read failed");
+        assert!(!answer.reads[2].attempted, "the ask after the panic was never attempted");
+        assert!(
+            answer.reads[2].retry && !answer.reads[2].timed_out,
+            "the padded ask is still retryable",
+        );
+    }
+
+    /// **A panicking patch cycle retries its subject once, then stops until a
+    /// new mark or a successful read.** A repeatable fault must not be re-asked
+    /// at the coalesce cadence forever, and the panic WARN states whether the
+    /// subject was retried.
+    #[test]
+    fn a_panicking_patch_cycle_retries_once_under_its_budget() {
+        let (captured, _guard) = catch_records();
+        let mut watching = Watching::default();
+        let subject = Subject::Home;
+        let record_value = serde_json::json!({ "fleet": [], "agents": [], "projects": [] });
+        watching.seed(&subject, &record_value);
+        let epoch = watching.streams.get(&subject).expect("seeded").epoch;
+        let panic_read = || super::PatchAnswer {
+            reads: vec![super::PatchRead {
+                subject: subject.clone(),
+                epoch,
+                outcome: Err(anyhow::anyhow!("the patch read ended without an answer")),
+                attempted: true,
+                retry: true,
+                timed_out: false,
+            }],
+        };
+
+        let frames =
+            super::apply_patch_answer(&mut watching, who(), &quiet_settles(), panic_read());
+        assert!(frames.is_empty(), "a panicked read answered a patch: {frames:?}");
+        assert!(watching.dirty.contains(&subject), "the first panic re-marks its subject");
+        assert!(watching.patches_due.is_some(), "the retry is armed at the next coalesce");
+        assert_eq!(
+            watching.patch_retries.get(&subject).copied(),
+            Some(1),
+            "the first panic spends the subject's only automatic retry",
+        );
+        let lines = records(&captured, "patch_cycle_panicked");
+        assert_eq!(lines.len(), 1, "one warn per panicked subject: {lines:?}");
+        let first = &lines[0];
+        assert_eq!(first["level"], "WARN", "a panic is a forge warning: {first}");
+        assert_eq!(first["client"], 1, "the record names the connection: {first}");
+        assert_eq!(first["peer"], "127.0.0.1:1", "the record names the peer: {first}");
+        assert_eq!(first["subject"], "home", "the record names the subject: {first}");
+        assert_eq!(first["attempt"], 1, "the first failure is attempt 1: {first}");
+        assert_eq!(first["retried"], true, "the record states the retry: {first}");
+
+        // The next cycle drains the mark, then panics again: the budget is
+        // spent, so the subject is not re-marked and the record says so.
+        watching.dirty.clear();
+        watching.patches_due = None;
+        let frames =
+            super::apply_patch_answer(&mut watching, who(), &quiet_settles(), panic_read());
+        assert!(frames.is_empty(), "a panicked read answered a patch: {frames:?}");
+        assert!(watching.dirty.is_empty(), "the spent budget must not re-mark the subject");
+        assert!(watching.patches_due.is_none(), "the spent budget must not arm a retry");
+        assert_eq!(
+            watching.patch_retries.get(&subject).copied(),
+            Some(1),
+            "the retry count stays at the cap",
+        );
+        let lines = records(&captured, "patch_cycle_panicked");
+        assert_eq!(lines.len(), 2, "the second panic logs its own warn: {lines:?}");
+        assert_eq!(lines[1]["attempt"], 2, "the second failure is attempt 2: {}", lines[1]);
+        assert_eq!(lines[1]["retried"], false, "the record states the cap: {}", lines[1]);
+
+        // A successful read resets the budget for a later failure episode.
+        let frames = super::apply_patch_answer(
+            &mut watching,
+            who(),
+            &quiet_settles(),
+            super::PatchAnswer {
+                reads: vec![super::PatchRead {
+                    subject: subject.clone(),
+                    epoch,
+                    outcome: Ok(record_value),
+                    attempted: true,
+                    retry: false,
+                    timed_out: false,
+                }],
+            },
+        );
+        assert!(frames.is_empty(), "an unchanged record sent a patch: {frames:?}");
+        assert!(
+            !watching.patch_retries.contains_key(&subject),
+            "a successful read resets the retry budget",
+        );
+    }
+
+    /// **A patch encode past its bound answers as a failure, retries once at
+    /// the next coalesce, and frees the flight.** A seat or extensions read
+    /// parked in a blocking await would otherwise hold the one flight for the
+    /// connection's life, keeping `patches_due` gated and `patching` set with
+    /// no later mark patched. The one-shot encode hold is consumed by the
+    /// timed-out read, so the retried cycle's encode succeeds and patches.
+    #[tokio::test(start_paused = true)]
+    async fn a_patch_encode_past_its_bound_answers_and_frees_the_flight() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        let (captured, _guard) = catch_records();
+        subscribed_home(&to_server, &written).await;
+
+        let hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_the_encode(&Subject::Home, Arc::clone(&hold));
+        fleet.add_task("TestOrg", "proj", "a row", "w1", None).expect("the task is seeded");
+        fleet.emit(SessionUpdate::TasksChanged { key: orchestrator(), tasks: Vec::new() });
+        advance_and_settle(PATCH_COALESCE + Duration::from_millis(150)).await;
+        tokio::time::timeout(Duration::from_secs(5), hold.entered.notified())
+            .await
+            .expect("the patch cycle parked at its encode hold");
+
+        // **Advance the bound in 30 s hops with a client ping in each**, so
+        // the connection's keepalive and watchdog see a live peer and writes
+        // while the parked encode's READ_BOUND runs out on the paused clock.
+        let target = READ_BOUND + Duration::from_secs(1);
+        let mut advanced = Duration::ZERO;
+        while advanced < target {
+            let step = Duration::from_secs(30).min(target.saturating_sub(advanced));
+            to_server
+                .send(Message::Text(
+                    serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+                ))
+                .expect("the ping goes");
+            for _ in 0..5 {
+                tokio::task::yield_now().await;
+            }
+            advance_and_settle(step).await;
+            advanced += step;
+        }
+        advance_and_settle(PATCH_COALESCE + Duration::from_millis(200)).await;
+        until(|| !patches_of(&written, &Subject::Home).is_empty(), "the retried home patch").await;
+        let home = patches_of(&written, &Subject::Home);
+        assert_eq!(home[0].0, Some(2), "the retry patches once the flight is freed");
+        assert_eq!(home[0].1["fleet"][0]["record"]["rows"], 1, "the retry carries the row");
+
+        let line = record(&captured, "patch_cycle_unfinished");
+        assert_eq!(line["level"], "WARN", "an unfinished encode is a forge warning: {line}");
+        assert_eq!(line["client"], 1, "the record names the connection: {line}");
+        assert_eq!(line["peer"], attached_from().to_string(), "the record names the peer: {line}");
+        assert_eq!(line["subject"], "home", "the record names the subject: {line}");
+        assert_eq!(
+            line["bound_seconds"],
+            READ_BOUND.as_secs(),
+            "the record names the bound: {line}",
+        );
+        assert_eq!(line["attempt"], 1, "the first failure is attempt 1: {line}");
+        assert_eq!(line["retried"], true, "the record states the retry: {line}");
+
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A re-seeded base starts a fresh retry-budget episode.** A subject
+    /// whose retry budget was spent by repeated panics, then released and
+    /// re-subscribed, must get its one automatic retry again on the next
+    /// failure episode rather than staying capped from the old base.
+    #[tokio::test(start_paused = true)]
+    async fn a_reseeded_patch_subject_gets_its_retry_budget_back() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        let (captured, _guard) = catch_records();
+        subscribed_home(&to_server, &written).await;
+
+        // The first mark panics its encode attempt 1; a hold parks the
+        // retried attempt so the test can arm its panic (attempt 2, no retry)
+        // after the budget is spent. Two one-shot holds because the first is
+        // consumed by the attempt that panics.
+        let first_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        let second_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_the_encode(&Subject::Home, Arc::clone(&first_hold));
+        state.conversations.arm_panicking_encode(&Subject::Home);
+        fleet.add_task("TestOrg", "proj", "first row", "w1", None).expect("the first task");
+        fleet.emit(SessionUpdate::TasksChanged { key: orchestrator(), tasks: Vec::new() });
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        advance_and_settle(PATCH_COALESCE + Duration::from_millis(150)).await;
+        wait_hold_entered(&first_hold).await;
+
+        // Arm the retry's hold before releasing the first attempt, so the
+        // retried cycle parks before its panic check and the test controls
+        // when the second panic fires.
+        state.conversations.hold_the_encode(&Subject::Home, Arc::clone(&second_hold));
+        first_hold.release.add_permits(1);
+        advance_and_settle(PATCH_COALESCE + Duration::from_millis(150)).await;
+        wait_hold_entered(&second_hold).await;
+        let lines = records(&captured, "patch_cycle_panicked");
+        assert_eq!(lines.len(), 1, "the first panic logged its warn: {lines:?}");
+        assert_eq!(lines[0]["attempt"], 1, "the first panic is attempt 1: {}", lines[0]);
+        assert_eq!(lines[0]["retried"], true, "the first panic arms its retry: {}", lines[0]);
+
+        // The retried cycle is parked before its panic check: arm the second
+        // panic and let it run, spending the budget with no further retry.
+        state.conversations.arm_panicking_encode(&Subject::Home);
+        second_hold.release.add_permits(1);
+        until(|| records(&captured, "patch_cycle_panicked").len() == 2, "the second panic warn")
+            .await;
+        let lines = records(&captured, "patch_cycle_panicked");
+        assert_eq!(lines[1]["attempt"], 2, "the second panic is attempt 2: {}", lines[1]);
+        assert_eq!(lines[1]["retried"], false, "the spent budget arms no retry: {}", lines[1]);
+        assert!(patches_of(&written, &Subject::Home).is_empty(), "no patch crossed a panic");
+
+        // Release the last hold and subscribe again: the re-seed starts a new
+        // base and a new failure episode.
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Unsubscribe { what: Subject::Home })
+                    .expect("the unsubscribe encodes")
+                    .into(),
+            ))
+            .expect("the message goes");
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Home,
+                    answering: false,
+                    review: false,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the message goes");
+        until(|| home_snapshots(&written) == 2, "the re-subscribe's home record").await;
+
+        // A repeatable panic after the re-seed is attempt 1 again and retries
+        // once; the retry succeeds and the patch lands against the new base.
+        state.conversations.arm_panicking_encode(&Subject::Home);
+        fleet.add_task("TestOrg", "proj", "another row", "w2", None).expect("the second task");
+        fleet.emit(SessionUpdate::TasksChanged { key: orchestrator(), tasks: Vec::new() });
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        advance_until(
+            || records(&captured, "patch_cycle_panicked").len() == 3,
+            "the post-resubscribe panic warn",
+        )
+        .await;
+        let lines = records(&captured, "patch_cycle_panicked");
+        let third = &lines[2];
+        assert_eq!(third["attempt"], 1, "the re-seeded episode starts at attempt 1: {third}");
+        assert_eq!(third["retried"], true, "the re-seeded subject retries once: {third}");
+
+        advance_until(|| !patches_of(&written, &Subject::Home).is_empty(), "the retried patch")
+            .await;
+        let home = patches_of(&written, &Subject::Home);
+        assert_eq!(home[0].0, Some(2), "the retried patch advances the re-seeded version");
+        assert_eq!(home[0].1["fleet"][0]["record"]["rows"], 2, "and carries both rows");
+
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A timed-out patch read retries its subject once, then stops until a
+    /// new mark or a successful read.** The timeout WARN states the cap the
+    /// same way the panic WARN does.
+    #[test]
+    fn a_timed_out_patch_retries_once_under_its_budget() {
+        let (captured, _guard) = catch_records();
+        let mut watching = Watching::default();
+        let subject = Subject::Home;
+        let record_value = serde_json::json!({ "fleet": [], "agents": [], "projects": [] });
+        watching.seed(&subject, &record_value);
+        let epoch = watching.streams.get(&subject).expect("seeded").epoch;
+        let timed_out_read = || super::PatchAnswer {
+            reads: vec![super::PatchRead {
+                subject: subject.clone(),
+                epoch,
+                outcome: Err(anyhow::anyhow!("the patch read did not finish inside its bound")),
+                attempted: true,
+                retry: true,
+                timed_out: true,
+            }],
+        };
+
+        let frames =
+            super::apply_patch_answer(&mut watching, who(), &quiet_settles(), timed_out_read());
+        assert!(frames.is_empty(), "a timed-out read answered a patch: {frames:?}");
+        assert!(watching.dirty.contains(&subject), "the first timeout re-marks its subject");
+        assert!(watching.patches_due.is_some(), "the retry is armed at the next coalesce");
+        assert_eq!(
+            watching.patch_retries.get(&subject).copied(),
+            Some(1),
+            "the first timeout spends the subject's only automatic retry",
+        );
+        let lines = records(&captured, "patch_cycle_unfinished");
+        assert_eq!(lines.len(), 1, "one warn per timed-out subject: {lines:?}");
+        let first = &lines[0];
+        assert_eq!(first["level"], "WARN", "a timed-out encode is a forge warning: {first}");
+        assert_eq!(first["client"], 1, "the record names the connection: {first}");
+        assert_eq!(first["peer"], "127.0.0.1:1", "the record names the peer: {first}");
+        assert_eq!(first["subject"], "home", "the record names the subject: {first}");
+        assert_eq!(
+            first["bound_seconds"],
+            READ_BOUND.as_secs(),
+            "the record names the bound: {first}",
+        );
+        assert_eq!(first["attempt"], 1, "the first failure is attempt 1: {first}");
+        assert_eq!(first["retried"], true, "the record states the retry: {first}");
+
+        watching.dirty.clear();
+        watching.patches_due = None;
+        let frames =
+            super::apply_patch_answer(&mut watching, who(), &quiet_settles(), timed_out_read());
+        assert!(frames.is_empty(), "a timed-out read answered a patch: {frames:?}");
+        assert!(watching.dirty.is_empty(), "the spent budget must not re-mark the subject");
+        assert!(watching.patches_due.is_none(), "the spent budget must not arm a retry");
+        assert_eq!(
+            watching.patch_retries.get(&subject).copied(),
+            Some(1),
+            "the retry count stays at the cap",
+        );
+        let lines = records(&captured, "patch_cycle_unfinished");
+        assert_eq!(lines.len(), 2, "the second timeout logs its own warn: {lines:?}");
+        assert_eq!(lines[1]["attempt"], 2, "the second failure is attempt 2: {}", lines[1]);
+        assert_eq!(lines[1]["retried"], false, "the record states the cap: {}", lines[1]);
+    }
+
+    /// **A succeeded encode resets the retry budget even when its answer is
+    /// dropped by a read in flight.** The budget must not stay spent against
+    /// a subject whose patch read just succeeded.
+    #[test]
+    fn an_ok_answer_dropped_by_a_read_in_flight_still_resets_its_budget() {
+        let (captured, _guard) = catch_records();
+        let mut watching = Watching::default();
+        let subject = Subject::Home;
+        let record_value = serde_json::json!({ "fleet": [], "agents": [], "projects": [] });
+        watching.seed(&subject, &record_value);
+        watching.patch_retries.insert(subject.clone(), 1);
+        watching.reading.insert(subject.clone());
+        let epoch = watching.streams.get(&subject).expect("seeded").epoch;
+        let frames = super::apply_patch_answer(
+            &mut watching,
+            who(),
+            &quiet_settles(),
+            super::PatchAnswer {
+                reads: vec![super::PatchRead {
+                    subject: subject.clone(),
+                    epoch,
+                    outcome: Ok(record_value),
+                    attempted: true,
+                    retry: false,
+                    timed_out: false,
+                }],
+            },
+        );
+        assert!(frames.is_empty(), "a deferred read answered a patch: {frames:?}");
+        assert!(
+            !watching.patch_retries.contains_key(&subject),
+            "the successful encode cleared the retry budget",
+        );
+        assert!(watching.dirty.contains(&subject), "the deferred subject stays dirty");
+        assert!(
+            records(&captured, "patch_cycle_panicked").is_empty(),
+            "an Ok answer logs no panic warn",
+        );
+        assert!(
+            records(&captured, "patch_cycle_unfinished").is_empty(),
+            "an Ok answer logs no timeout warn",
+        );
+    }
+
+    /// **A succeeded encode dropped by a stale epoch resets its budget and
+    /// adds no dirty mark.**
+    #[test]
+    fn an_ok_answer_dropped_by_a_stale_epoch_resets_its_budget() {
+        let mut watching = Watching::default();
+        let subject = Subject::Home;
+        let record_value = serde_json::json!({ "fleet": [], "agents": [], "projects": [] });
+        watching.seed(&subject, &record_value);
+        let old_epoch = watching.streams.get(&subject).expect("seeded").epoch;
+        // A re-seed moves the base past the epoch the cycle was spawned on.
+        watching.seed(&subject, &record_value);
+        watching.patch_retries.insert(subject.clone(), 1);
+        watching.dirty.clear();
+        watching.patches_due = None;
+        let frames = super::apply_patch_answer(
+            &mut watching,
+            who(),
+            &quiet_settles(),
+            super::PatchAnswer {
+                reads: vec![super::PatchRead {
+                    subject: subject.clone(),
+                    epoch: old_epoch,
+                    outcome: Ok(record_value),
+                    attempted: true,
+                    retry: false,
+                    timed_out: false,
+                }],
+            },
+        );
+        assert!(frames.is_empty(), "a stale read answered a patch: {frames:?}");
+        assert!(
+            !watching.patch_retries.contains_key(&subject),
+            "the successful encode cleared the retry budget",
+        );
+        assert!(watching.dirty.is_empty(), "a stale answer adds no dirty mark");
+        assert!(watching.patches_due.is_none(), "a stale answer arms no coalesce");
+    }
+
+    /// **A timed-out patch read deferred by a read in flight still logs its
+    /// WARN, spending no budget and keeping the deferred mark.**
+    #[test]
+    fn a_deferred_timed_out_patch_still_warns_and_spends_no_budget() {
+        let (captured, _guard) = catch_records();
+        let mut watching = Watching::default();
+        let subject = Subject::Home;
+        let record_value = serde_json::json!({ "fleet": [], "agents": [], "projects": [] });
+        watching.seed(&subject, &record_value);
+        let epoch = watching.streams.get(&subject).expect("seeded").epoch;
+        watching.reading.insert(subject.clone());
+        let frames = super::apply_patch_answer(
+            &mut watching,
+            who(),
+            &quiet_settles(),
+            super::PatchAnswer {
+                reads: vec![super::PatchRead {
+                    subject: subject.clone(),
+                    epoch,
+                    outcome: Err(anyhow::anyhow!("the patch read did not finish inside its bound")),
+                    attempted: true,
+                    retry: true,
+                    timed_out: true,
+                }],
+            },
+        );
+        assert!(frames.is_empty(), "a deferred timed-out read answered a patch: {frames:?}");
+        assert!(watching.dirty.contains(&subject), "the deferred subject stays dirty");
+        assert!(watching.patch_retries.is_empty(), "a deferred failure spends no budget");
+        let lines = records(&captured, "patch_cycle_unfinished");
+        assert_eq!(lines.len(), 1, "the deferred timeout is still reported: {lines:?}");
+        let line = &lines[0];
+        assert_eq!(line["level"], "WARN", "a deferred timeout is a forge warning: {line}");
+        assert_eq!(line["client"], 1, "the record names the connection: {line}");
+        assert_eq!(line["peer"], "127.0.0.1:1", "the record names the peer: {line}");
+        assert_eq!(line["subject"], "home", "the record names the subject: {line}");
+        assert_eq!(line["deferred"], true, "the record states the deferral: {line}");
+        assert_eq!(line["stale"], false, "the record states the epoch: {line}");
+        assert_eq!(line["retried"], false, "no automatic retry is armed: {line}");
+        assert_eq!(line["attempt"], 1, "the failure is attempt 1: {line}");
+        assert_eq!(
+            line["bound_seconds"],
+            READ_BOUND.as_secs(),
+            "the record names the bound: {line}",
+        );
+        let failed = records(&captured, "subject_patch_read_failed");
+        assert_eq!(failed.len(), 1, "the failed read is still recorded: {failed:?}");
+        assert_eq!(failed[0]["level"], "DEBUG", "the failed read is debug: {}", failed[0]);
+        assert_eq!(failed[0]["client"], 1, "the record names the connection: {}", failed[0]);
+        assert_eq!(failed[0]["peer"], "127.0.0.1:1", "the record names the peer: {}", failed[0]);
+        assert_eq!(failed[0]["subject"], "home", "the record names the subject: {}", failed[0]);
+    }
+
+    /// **A seat patch answer dropped while its settled-turn delta is in
+    /// flight keeps its mark for the cycle after the delta drains.** The base
+    /// stays where it was and the retry budget is untouched.
+    #[test]
+    fn a_settle_held_patch_answer_keeps_its_mark() {
+        let mut watching = Watching::default();
+        let seat = orchestrator();
+        let subject = Subject::Session(seat.clone());
+        let record_value = serde_json::json!({ "composer": null });
+        watching.seed(&subject, &record_value);
+        let epoch = watching.streams.get(&subject).expect("seeded").epoch;
+        let version = watching.streams.get(&subject).expect("seeded").version;
+        let projection = watching.streams.get(&subject).expect("seeded").projection.clone();
+        watching.dirty.clear();
+        watching.patches_due = None;
+        let mut settles = quiet_settles();
+        settles.in_flight.insert(seat);
+        let frames = super::apply_patch_answer(
+            &mut watching,
+            who(),
+            &settles,
+            super::PatchAnswer {
+                reads: vec![super::PatchRead {
+                    subject: subject.clone(),
+                    epoch,
+                    outcome: Ok(serde_json::json!({
+                        "composer": { "machine": { "kind": "compacting" } }
+                    })),
+                    attempted: true,
+                    retry: false,
+                    timed_out: false,
+                }],
+            },
+        );
+        assert!(frames.is_empty(), "a settle-held seat answered a patch: {frames:?}");
+        assert!(watching.dirty.contains(&subject), "the settle-held subject keeps its mark");
+        assert!(watching.patches_due.is_some(), "the kept mark arms the next coalesce");
+        assert!(watching.patch_retries.is_empty(), "the answer spends no retry budget");
+        let held = watching.streams.get(&subject).expect("the base stays");
+        assert_eq!(held.version, version, "the base's version moved");
+        assert_eq!(held.projection, projection, "the base's projection moved");
+    }
+
+    /// **A settle-held retryable patch failure warns with its disposition,
+    /// keeps its mark, spends no budget and still records the failed read.**
+    #[test]
+    fn a_settle_held_warn_reports_its_disposition() {
+        let (captured, _guard) = catch_records();
+        let mut watching = Watching::default();
+        let seat = orchestrator();
+        let subject = Subject::Session(seat.clone());
+        let record_value = serde_json::json!({ "composer": null });
+        watching.seed(&subject, &record_value);
+        let epoch = watching.streams.get(&subject).expect("seeded").epoch;
+        let mut settles = quiet_settles();
+        settles.in_flight.insert(seat);
+        let frames = super::apply_patch_answer(
+            &mut watching,
+            who(),
+            &settles,
+            super::PatchAnswer {
+                reads: vec![super::PatchRead {
+                    subject: subject.clone(),
+                    epoch,
+                    outcome: Err(anyhow::anyhow!("the patch read did not finish inside its bound")),
+                    attempted: true,
+                    retry: true,
+                    timed_out: true,
+                }],
+            },
+        );
+        assert!(frames.is_empty(), "a settle-held timed-out read answered a patch: {frames:?}");
+        assert!(watching.dirty.contains(&subject), "the settle-held subject keeps its mark");
+        assert!(watching.patch_retries.is_empty(), "a settle-held failure spends no budget");
+        let lines = records(&captured, "patch_cycle_unfinished");
+        assert_eq!(lines.len(), 1, "one warn per settle-held timeout: {lines:?}");
+        let line = &lines[0];
+        assert_eq!(line["level"], "WARN", "a settle-held timeout is a forge warning: {line}");
+        assert_eq!(line["client"], 1, "the record names the connection: {line}");
+        assert_eq!(line["peer"], "127.0.0.1:1", "the record names the peer: {line}");
+        assert_eq!(
+            line["subject"],
+            subject_label(&subject),
+            "the record names the subject: {line}",
+        );
+        assert_eq!(line["attempt"], 1, "the failure is attempt 1: {line}");
+        assert_eq!(line["retried"], false, "no automatic retry is armed: {line}");
+        assert_eq!(line["deferred"], false, "the record states the deferral: {line}");
+        assert_eq!(line["stale"], false, "the record states the epoch: {line}");
+        assert_eq!(line["settle_held"], true, "the record states the settle hold: {line}");
+        assert_eq!(
+            line["bound_seconds"],
+            READ_BOUND.as_secs(),
+            "the record names the bound: {line}",
+        );
+        let failed = records(&captured, "subject_patch_read_failed");
+        assert_eq!(failed.len(), 1, "the failed read is still recorded: {failed:?}");
+        assert_eq!(failed[0]["level"], "DEBUG", "the failed read is debug: {}", failed[0]);
+        assert_eq!(failed[0]["client"], 1, "the record names the connection: {}", failed[0]);
+        assert_eq!(failed[0]["peer"], "127.0.0.1:1", "the record names the peer: {}", failed[0]);
+        assert_eq!(
+            failed[0]["subject"],
+            subject_label(&subject),
+            "the record names the subject: {}",
+            failed[0],
+        );
+    }
+
+    /// **A panicked patch read dropped by a stale epoch still logs its WARN,
+    /// spending no budget and adding no dirty mark.**
+    #[test]
+    fn a_stale_panicked_patch_still_warns_and_spends_no_budget() {
+        let (captured, _guard) = catch_records();
+        let mut watching = Watching::default();
+        let subject = Subject::Home;
+        let record_value = serde_json::json!({ "fleet": [], "agents": [], "projects": [] });
+        watching.seed(&subject, &record_value);
+        let old_epoch = watching.streams.get(&subject).expect("seeded").epoch;
+        watching.seed(&subject, &record_value);
+        watching.dirty.clear();
+        watching.patches_due = None;
+        let frames = super::apply_patch_answer(
+            &mut watching,
+            who(),
+            &quiet_settles(),
+            super::PatchAnswer {
+                reads: vec![super::PatchRead {
+                    subject: subject.clone(),
+                    epoch: old_epoch,
+                    outcome: Err(anyhow::anyhow!("the patch read ended without an answer")),
+                    attempted: true,
+                    retry: true,
+                    timed_out: false,
+                }],
+            },
+        );
+        assert!(frames.is_empty(), "a stale panicked read answered a patch: {frames:?}");
+        assert!(watching.dirty.is_empty(), "a stale answer adds no dirty mark");
+        assert!(watching.patch_retries.is_empty(), "a stale failure spends no budget");
+        let lines = records(&captured, "patch_cycle_panicked");
+        assert_eq!(lines.len(), 1, "the stale panic is still reported: {lines:?}");
+        let line = &lines[0];
+        assert_eq!(line["level"], "WARN", "a stale panic is a forge warning: {line}");
+        assert_eq!(line["client"], 1, "the record names the connection: {line}");
+        assert_eq!(line["peer"], "127.0.0.1:1", "the record names the peer: {line}");
+        assert_eq!(line["subject"], "home", "the record names the subject: {line}");
+        assert_eq!(line["stale"], true, "the record states the epoch: {line}");
+        assert_eq!(line["deferred"], false, "the record states the deferral: {line}");
+        assert_eq!(line["retried"], false, "no automatic retry is armed: {line}");
+        assert_eq!(line["attempt"], 1, "the failure is attempt 1: {line}");
+        let failed = records(&captured, "subject_patch_read_failed");
+        assert_eq!(failed.len(), 1, "the failed read is still recorded: {failed:?}");
+        assert_eq!(failed[0]["level"], "DEBUG", "the failed read is debug: {}", failed[0]);
+        assert_eq!(failed[0]["client"], 1, "the record names the connection: {}", failed[0]);
+        assert_eq!(failed[0]["peer"], "127.0.0.1:1", "the record names the peer: {}", failed[0]);
+        assert_eq!(failed[0]["subject"], "home", "the record names the subject: {}", failed[0]);
+    }
+
+    /// **A panicked patch read deferred by a read in flight still logs its
+    /// WARN, with the deferred disposition and no retry budget spent.**
+    #[test]
+    fn a_deferred_panicked_patch_warns_with_its_disposition() {
+        let (captured, _guard) = catch_records();
+        let mut watching = Watching::default();
+        let subject = Subject::Home;
+        let record_value = serde_json::json!({ "fleet": [], "agents": [], "projects": [] });
+        watching.seed(&subject, &record_value);
+        let epoch = watching.streams.get(&subject).expect("seeded").epoch;
+        watching.reading.insert(subject.clone());
+        let frames = super::apply_patch_answer(
+            &mut watching,
+            who(),
+            &quiet_settles(),
+            super::PatchAnswer {
+                reads: vec![super::PatchRead {
+                    subject: subject.clone(),
+                    epoch,
+                    outcome: Err(anyhow::anyhow!("the patch read ended without an answer")),
+                    attempted: true,
+                    retry: true,
+                    timed_out: false,
+                }],
+            },
+        );
+        assert!(frames.is_empty(), "a deferred panicked read answered a patch: {frames:?}");
+        assert!(watching.dirty.contains(&subject), "the deferred subject stays dirty");
+        assert!(watching.patch_retries.is_empty(), "a deferred failure spends no budget");
+        let lines = records(&captured, "patch_cycle_panicked");
+        assert_eq!(lines.len(), 1, "the deferred panic is still reported: {lines:?}");
+        let line = &lines[0];
+        assert_eq!(line["level"], "WARN", "a deferred panic is a forge warning: {line}");
+        assert_eq!(line["client"], 1, "the record names the connection: {line}");
+        assert_eq!(line["peer"], "127.0.0.1:1", "the record names the peer: {line}");
+        assert_eq!(line["subject"], "home", "the record names the subject: {line}");
+        assert_eq!(line["attempt"], 1, "the failure is attempt 1: {line}");
+        assert_eq!(line["retried"], false, "no automatic retry is armed: {line}");
+        assert_eq!(line["deferred"], true, "the record states the deferral: {line}");
+        assert_eq!(line["stale"], false, "the record states the epoch: {line}");
+        let failed = records(&captured, "subject_patch_read_failed");
+        assert_eq!(failed.len(), 1, "the failed read is still recorded: {failed:?}");
+        assert_eq!(failed[0]["level"], "DEBUG", "the failed read is debug: {}", failed[0]);
+        assert_eq!(failed[0]["client"], 1, "the record names the connection: {}", failed[0]);
+        assert_eq!(failed[0]["peer"], "127.0.0.1:1", "the record names the peer: {}", failed[0]);
+        assert_eq!(failed[0]["subject"], "home", "the record names the subject: {}", failed[0]);
+    }
+
+    /// **A timed-out patch read dropped by a stale epoch still logs its WARN,
+    /// with the stale disposition and no retry budget spent.**
+    #[test]
+    fn a_stale_timed_out_patch_warns_with_its_disposition() {
+        let (captured, _guard) = catch_records();
+        let mut watching = Watching::default();
+        let subject = Subject::Home;
+        let record_value = serde_json::json!({ "fleet": [], "agents": [], "projects": [] });
+        watching.seed(&subject, &record_value);
+        let old_epoch = watching.streams.get(&subject).expect("seeded").epoch;
+        watching.seed(&subject, &record_value);
+        watching.dirty.clear();
+        watching.patches_due = None;
+        let frames = super::apply_patch_answer(
+            &mut watching,
+            who(),
+            &quiet_settles(),
+            super::PatchAnswer {
+                reads: vec![super::PatchRead {
+                    subject: subject.clone(),
+                    epoch: old_epoch,
+                    outcome: Err(anyhow::anyhow!("the patch read did not finish inside its bound")),
+                    attempted: true,
+                    retry: true,
+                    timed_out: true,
+                }],
+            },
+        );
+        assert!(frames.is_empty(), "a stale timed-out read answered a patch: {frames:?}");
+        assert!(watching.dirty.is_empty(), "a stale answer adds no dirty mark");
+        assert!(watching.patch_retries.is_empty(), "a stale failure spends no budget");
+        let lines = records(&captured, "patch_cycle_unfinished");
+        assert_eq!(lines.len(), 1, "the stale timeout is still reported: {lines:?}");
+        let line = &lines[0];
+        assert_eq!(line["level"], "WARN", "a stale timeout is a forge warning: {line}");
+        assert_eq!(line["client"], 1, "the record names the connection: {line}");
+        assert_eq!(line["peer"], "127.0.0.1:1", "the record names the peer: {line}");
+        assert_eq!(line["subject"], "home", "the record names the subject: {line}");
+        assert_eq!(line["attempt"], 1, "the failure is attempt 1: {line}");
+        assert_eq!(line["retried"], false, "no automatic retry is armed: {line}");
+        assert_eq!(line["deferred"], false, "the record states the deferral: {line}");
+        assert_eq!(line["stale"], true, "the record states the epoch: {line}");
+        assert_eq!(
+            line["bound_seconds"],
+            READ_BOUND.as_secs(),
+            "the record names the bound: {line}",
+        );
+        let failed = records(&captured, "subject_patch_read_failed");
+        assert_eq!(failed.len(), 1, "the failed read is still recorded: {failed:?}");
+        assert_eq!(failed[0]["level"], "DEBUG", "the failed read is debug: {}", failed[0]);
+        assert_eq!(failed[0]["client"], 1, "the record names the connection: {}", failed[0]);
+        assert_eq!(failed[0]["peer"], "127.0.0.1:1", "the record names the peer: {}", failed[0]);
+        assert_eq!(failed[0]["subject"], "home", "the record names the subject: {}", failed[0]);
+    }
+
+    /// **A successful whole read clears a subject's spent retry budget.**
+    #[test]
+    fn a_seed_clears_a_spent_patch_retry_budget() {
+        let mut watching = Watching::default();
+        let subject = Subject::Home;
+        let record_value = serde_json::json!({ "fleet": [], "agents": [], "projects": [] });
+        watching.seed(&subject, &record_value);
+        watching.patch_retries.insert(subject.clone(), 1);
+        watching.seed(&subject, &record_value);
+        assert!(
+            !watching.patch_retries.contains_key(&subject),
+            "a successful whole read starts a new failure episode",
+        );
+    }
+
+    /// **One panic in a multi-subject answer names only the subject whose
+    /// encode ran**: the subjects padded behind it are marked for the next
+    /// cycle at debug and spend no retry budget or panic WARN.
+    #[test]
+    fn a_padded_patch_subject_is_not_named_as_the_panicking_one() {
+        let (captured, _guard) = catch_records();
+        let mut watching = Watching::default();
+        let home = Subject::Home;
+        let board = Subject::Board { org: "TestOrg".to_owned(), name: "proj".to_owned() };
+        watching.seed(&home, &serde_json::json!({ "fleet": [], "agents": [], "projects": [] }));
+        watching.seed(&board, &serde_json::json!({ "rows": [] }));
+        let home_epoch = watching.streams.get(&home).expect("seeded").epoch;
+        let board_epoch = watching.streams.get(&board).expect("seeded").epoch;
+        let frames = super::apply_patch_answer(
+            &mut watching,
+            who(),
+            &quiet_settles(),
+            super::PatchAnswer {
+                reads: vec![
+                    super::PatchRead {
+                        subject: home.clone(),
+                        epoch: home_epoch,
+                        outcome: Err(anyhow::anyhow!("the patch read ended without an answer")),
+                        attempted: true,
+                        retry: true,
+                        timed_out: false,
+                    },
+                    super::PatchRead {
+                        subject: board.clone(),
+                        epoch: board_epoch,
+                        outcome: Err(anyhow::anyhow!("the patch read ended without an answer")),
+                        attempted: false,
+                        retry: true,
+                        timed_out: false,
+                    },
+                ],
+            },
+        );
+        assert!(frames.is_empty(), "a panicked answer sent a patch: {frames:?}");
+        assert!(watching.dirty.contains(&home), "the panicked subject is re-marked for its retry");
+        assert_eq!(
+            watching.patch_retries.get(&home).copied(),
+            Some(1),
+            "the panicked subject spends its automatic retry",
+        );
+        assert!(watching.dirty.contains(&board), "the padded subject is marked for the next cycle");
+        assert!(
+            !watching.patch_retries.contains_key(&board),
+            "the padded subject spends no retry budget",
+        );
+        let lines = records(&captured, "patch_cycle_panicked");
+        assert_eq!(lines.len(), 1, "one panic warn for the panicking subject: {lines:?}");
+        assert_eq!(
+            lines[0]["subject"], "home",
+            "the warn names the panicked subject: {}",
+            lines[0]
+        );
+        assert_eq!(lines[0]["attempt"], 1, "the panic is attempt 1: {}", lines[0]);
+        assert_eq!(lines[0]["retried"], true, "the panic retries once: {}", lines[0]);
+        let board_label = subject_label(&board);
+        assert!(
+            !lines.iter().any(|line| line["subject"] == board_label.as_str()),
+            "no panic warn names the padded subject: {lines:?}",
+        );
+        let padded = records(&captured, "subject_patch_read_not_attempted");
+        assert_eq!(padded.len(), 1, "one not-attempted record for the padded subject: {padded:?}");
+        assert_eq!(padded[0]["level"], "DEBUG", "the padded record is debug: {}", padded[0]);
+        assert_eq!(padded[0]["client"], 1, "the record names the connection: {}", padded[0]);
+        assert_eq!(padded[0]["peer"], "127.0.0.1:1", "the record names the peer: {}", padded[0]);
+        assert_eq!(
+            padded[0]["subject"],
+            board_label.as_str(),
+            "the record names the padded subject: {}",
+            padded[0]
+        );
+        assert_eq!(padded[0]["deferred"], false, "the record states the deferral: {}", padded[0]);
+        assert_eq!(padded[0]["stale"], false, "the record states the epoch: {}", padded[0]);
+        assert_eq!(
+            padded[0]["message"],
+            "a patch cycle ended before this subject's encode, so it is marked for the next \
+             cycle",
+            "the record states the outcome: {}",
+            padded[0],
+        );
+        let failed = records(&captured, "subject_patch_read_failed");
+        assert_eq!(failed.len(), 1, "only the attempted panic logs a failed read: {failed:?}");
+        assert_eq!(
+            failed[0]["subject"], "home",
+            "the failed record names the panicked subject: {}",
+            failed[0]
+        );
+        assert!(
+            !failed.iter().any(|line| line["subject"] == board_label.as_str()),
+            "no failed-read record names the padded subject: {failed:?}",
+        );
+    }
+
+    /// **A padded stale patch answer reports its stale disposition and adds
+    /// no dirty mark.** The cycle ended before this subject's encode while a
+    /// newer seed replaced its base, so the outcome is dropped.
+    #[test]
+    fn a_padded_stale_patch_subject_reports_stale_and_adds_no_mark() {
+        let (captured, _guard) = catch_records();
+        let mut watching = Watching::default();
+        let subject = Subject::Home;
+        let record_value = serde_json::json!({ "fleet": [], "agents": [], "projects": [] });
+        watching.seed(&subject, &record_value);
+        let old_epoch = watching.streams.get(&subject).expect("seeded").epoch;
+        watching.seed(&subject, &record_value);
+        watching.dirty.clear();
+        watching.patches_due = None;
+        let frames = super::apply_patch_answer(
+            &mut watching,
+            who(),
+            &quiet_settles(),
+            super::PatchAnswer {
+                reads: vec![super::PatchRead {
+                    subject: subject.clone(),
+                    epoch: old_epoch,
+                    outcome: Err(anyhow::anyhow!("the patch read ended without an answer")),
+                    attempted: false,
+                    retry: true,
+                    timed_out: false,
+                }],
+            },
+        );
+        assert!(frames.is_empty(), "a padded stale answer sent a patch: {frames:?}");
+        assert!(watching.dirty.is_empty(), "a padded stale answer adds no dirty mark");
+        assert!(watching.patch_retries.is_empty(), "a padded stale answer spends no budget");
+        let padded = records(&captured, "subject_patch_read_not_attempted");
+        assert_eq!(padded.len(), 1, "one not-attempted record for the padded subject: {padded:?}");
+        assert_eq!(padded[0]["level"], "DEBUG", "the padded record is debug: {}", padded[0]);
+        assert_eq!(padded[0]["client"], 1, "the record names the connection: {}", padded[0]);
+        assert_eq!(padded[0]["peer"], "127.0.0.1:1", "the record names the peer: {}", padded[0]);
+        assert_eq!(padded[0]["subject"], "home", "the record names the subject: {}", padded[0]);
+        assert_eq!(padded[0]["deferred"], false, "the record states the deferral: {}", padded[0]);
+        assert_eq!(padded[0]["stale"], true, "the record states the epoch: {}", padded[0]);
+        assert_eq!(
+            padded[0]["message"],
+            "a patch cycle ended before this subject's encode; the stale outcome is dropped",
+            "the record states the outcome: {}",
+            padded[0],
+        );
+        assert!(
+            records(&captured, "subject_patch_read_failed").is_empty(),
+            "a padded stale answer logs no failed read",
+        );
+        assert!(
+            records(&captured, "patch_cycle_panicked").is_empty(),
+            "a padded stale answer logs no panic warn",
+        );
+    }
+
+    /// **A padded deferred patch answer reports that its mark waits for the
+    /// read's seed and keeps the dirty mark.**
+    #[test]
+    fn a_padded_deferred_patch_subject_waits_for_its_read_seed() {
+        let (captured, _guard) = catch_records();
+        let mut watching = Watching::default();
+        let subject = Subject::Home;
+        let record_value = serde_json::json!({ "fleet": [], "agents": [], "projects": [] });
+        watching.seed(&subject, &record_value);
+        let epoch = watching.streams.get(&subject).expect("seeded").epoch;
+        watching.reading.insert(subject.clone());
+        watching.dirty.clear();
+        watching.patches_due = None;
+        let frames = super::apply_patch_answer(
+            &mut watching,
+            who(),
+            &quiet_settles(),
+            super::PatchAnswer {
+                reads: vec![super::PatchRead {
+                    subject: subject.clone(),
+                    epoch,
+                    outcome: Err(anyhow::anyhow!("the patch read ended without an answer")),
+                    attempted: false,
+                    retry: true,
+                    timed_out: false,
+                }],
+            },
+        );
+        assert!(frames.is_empty(), "a padded deferred answer sent a patch: {frames:?}");
+        assert!(watching.dirty.contains(&subject), "the deferred padded subject keeps its mark");
+        assert!(watching.patch_retries.is_empty(), "a padded deferred answer spends no budget");
+        let padded = records(&captured, "subject_patch_read_not_attempted");
+        assert_eq!(padded.len(), 1, "one not-attempted record for the padded subject: {padded:?}");
+        assert_eq!(padded[0]["level"], "DEBUG", "the padded record is debug: {}", padded[0]);
+        assert_eq!(padded[0]["client"], 1, "the record names the connection: {}", padded[0]);
+        assert_eq!(padded[0]["peer"], "127.0.0.1:1", "the record names the peer: {}", padded[0]);
+        assert_eq!(padded[0]["subject"], "home", "the record names the subject: {}", padded[0]);
+        assert_eq!(padded[0]["deferred"], true, "the record states the deferral: {}", padded[0]);
+        assert_eq!(padded[0]["stale"], false, "the record states the epoch: {}", padded[0]);
+        assert_eq!(
+            padded[0]["message"],
+            "a patch cycle ended before this subject's encode; its mark waits for the read's \
+             seed",
+            "the record states the outcome: {}",
+            padded[0],
+        );
+        assert!(
+            records(&captured, "subject_patch_read_failed").is_empty(),
+            "a padded deferred answer logs no failed read",
+        );
+        assert!(
+            records(&captured, "patch_cycle_panicked").is_empty(),
+            "a padded deferred answer logs no panic warn",
+        );
+    }
+
+    /// **A padded subject that is both deferred and stale reports the
+    /// deferral, not the stale drop**: the deferred mark is kept for its read's
+    /// seed.
+    #[test]
+    fn a_padded_deferred_stale_patch_subject_reports_the_deferral() {
+        let (captured, _guard) = catch_records();
+        let mut watching = Watching::default();
+        let subject = Subject::Home;
+        let record_value = serde_json::json!({ "fleet": [], "agents": [], "projects": [] });
+        watching.seed(&subject, &record_value);
+        let old_epoch = watching.streams.get(&subject).expect("seeded").epoch;
+        watching.seed(&subject, &record_value);
+        watching.reading.insert(subject.clone());
+        watching.dirty.clear();
+        watching.patches_due = None;
+        let frames = super::apply_patch_answer(
+            &mut watching,
+            who(),
+            &quiet_settles(),
+            super::PatchAnswer {
+                reads: vec![super::PatchRead {
+                    subject: subject.clone(),
+                    epoch: old_epoch,
+                    outcome: Err(anyhow::anyhow!("the patch read ended without an answer")),
+                    attempted: false,
+                    retry: true,
+                    timed_out: false,
+                }],
+            },
+        );
+        assert!(frames.is_empty(), "a padded deferred stale answer sent a patch: {frames:?}");
+        assert!(watching.dirty.contains(&subject), "the deferred mark is kept for the read's seed");
+        assert!(
+            watching.patch_retries.is_empty(),
+            "a padded deferred stale answer spends no budget",
+        );
+        let padded = records(&captured, "subject_patch_read_not_attempted");
+        assert_eq!(padded.len(), 1, "one not-attempted record for the padded subject: {padded:?}");
+        assert_eq!(padded[0]["level"], "DEBUG", "the padded record is debug: {}", padded[0]);
+        assert_eq!(padded[0]["client"], 1, "the record names the connection: {}", padded[0]);
+        assert_eq!(padded[0]["peer"], "127.0.0.1:1", "the record names the peer: {}", padded[0]);
+        assert_eq!(padded[0]["subject"], "home", "the record names the subject: {}", padded[0]);
+        assert_eq!(padded[0]["deferred"], true, "the record states the deferral: {}", padded[0]);
+        assert_eq!(padded[0]["stale"], true, "the record states the epoch: {}", padded[0]);
+        assert_eq!(
+            padded[0]["message"],
+            "a patch cycle ended before this subject's encode; its mark waits for the read's \
+             seed",
+            "the record reports the deferral ahead of the stale drop: {}",
+            padded[0],
+        );
+        assert!(
+            records(&captured, "subject_patch_read_failed").is_empty(),
+            "a padded deferred stale answer logs no failed read",
+        );
+        assert!(
+            records(&captured, "patch_cycle_panicked").is_empty(),
+            "a padded deferred stale answer logs no panic warn",
+        );
+    }
+
+    /// **The cycle answers a projection, not the whole seat record**: a real
+    /// session encode crosses the answer with only the fields a patch can
+    /// name.
+    #[tokio::test]
+    async fn a_patch_cycle_answers_the_projected_seat_record() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let subject = Subject::Session(orchestrator());
+        let (reply, mut answers) = mpsc::unbounded_channel();
+        let _task = super::spawn_patch_cycle(
+            reply,
+            Arc::clone(&state),
+            vec![super::PatchAsk { subject: subject.clone(), epoch: 1 }],
+        );
+        let answer = tokio::time::timeout(Duration::from_secs(5), answers.recv())
+            .await
+            .expect("the patch cycle answered")
+            .expect("the channel is open");
+        let Answer::Patches(answer) = answer else { panic!("a patch answer, not another kind") };
+        let value = answer.reads[0].outcome.as_ref().expect("the seat encodes");
+        let fields = value.as_object().expect("a seat's projection is an object");
+        let carried = ["composer", "reviews", "tree_reviews", "resume_sessions", "diff"];
+        for field in fields.keys() {
+            assert!(
+                carried.contains(&field.as_str()),
+                "the answer carries {field}, which no patch can name",
+            );
+        }
+        assert!(
+            fields.contains_key("composer"),
+            "the answer carries the projection's fields: {value}",
+        );
+    }
+
+    /// **A failed patch read logs and sends nothing, leaving the base.**
+    #[test]
+    fn a_failed_patch_encode_logs_and_sends_nothing() {
+        let (captured, _guard) = catch_records();
+        let mut watching = Watching::default();
+        let record_value = serde_json::json!({ "fleet": [], "agents": [], "projects": [] });
+        let subject = Subject::Home;
+        watching.seed(&subject, &record_value);
+        let epoch = watching.streams.get(&subject).expect("seeded").epoch;
+        let before = watching.streams.get(&subject).expect("seeded").projection.clone();
+        let version = watching.streams.get(&subject).expect("seeded").version;
+        let answer = super::PatchAnswer {
+            reads: vec![super::PatchRead {
+                subject,
+                epoch,
+                outcome: Err(anyhow::anyhow!("the home could not be read")),
+                attempted: true,
+                retry: false,
+                timed_out: false,
+            }],
+        };
+        let frames = super::apply_patch_answer(&mut watching, who(), &quiet_settles(), answer);
+        assert!(frames.is_empty(), "a failed read answered a patch: {frames:?}");
+        assert!(watching.dirty.is_empty(), "an ordinary failure must not re-mark the subject");
+        assert!(watching.patches_due.is_none(), "an ordinary failure must not arm a retry");
+        assert!(watching.patch_retries.is_empty(), "an ordinary failure spends no retry budget");
+        let held = watching.streams.get(&Subject::Home).expect("the base stays");
+        assert_eq!(held.version, version, "the base's version moved");
+        assert_eq!(held.projection, before, "the base's projection moved");
+        let line = record(&captured, "subject_patch_read_failed");
+        assert_eq!(line["level"], "DEBUG", "a failed read is debug: {line}");
+        assert_eq!(line["subject"], "home", "the record names the subject: {line}");
+        assert_eq!(line["client"], 1, "the record names the connection: {line}");
+        assert_eq!(line["peer"], "127.0.0.1:1", "the record names the peer: {line}");
+        assert!(
+            line["error"].as_str().is_some_and(|why| why.contains("the home could not be read")),
+            "the record carries the refusal: {line}",
+        );
+    }
+
+    /// **An ordinary patch encode failure waits for the next update.** The
+    /// cycle records it as non-retryable, and applying it neither re-marks the
+    /// subject, arms a coalesce deadline nor spends its retry budget.
+    #[tokio::test]
+    async fn an_ordinary_patch_encode_failure_is_not_retried() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let (captured, _guard) = catch_records();
+        let subject = Subject::Session(SessionSlot::orchestrator("TestOrg", "missing"));
+        let mut watching = Watching::default();
+        watching.seed(&subject, &serde_json::json!({}));
+        let epoch = watching.streams.get(&subject).expect("seeded").epoch;
+        let (reply, mut answers) = mpsc::unbounded_channel();
+        let _task = super::spawn_patch_cycle(
+            reply,
+            Arc::clone(&state),
+            vec![super::PatchAsk { subject: subject.clone(), epoch }],
+        );
+        let answer = tokio::time::timeout(Duration::from_secs(5), answers.recv())
+            .await
+            .expect("the patch cycle answered")
+            .expect("the channel is open");
+        let Answer::Patches(answer) = answer else {
+            panic!("a patch answer, not another kind");
+        };
+        assert_eq!(answer.reads.len(), 1, "one answer per asked subject");
+        assert!(!answer.reads[0].retry, "an ordinary encode failure is not retryable");
+        assert!(!answer.reads[0].timed_out, "an ordinary encode failure is not a timeout");
+        assert!(
+            answer.reads[0]
+                .outcome
+                .as_ref()
+                .err()
+                .is_some_and(|why| why.to_string().contains("holds no session")),
+            "the failure names the missing session",
+        );
+        let frames = super::apply_patch_answer(&mut watching, who(), &quiet_settles(), *answer);
+        assert!(frames.is_empty(), "a failed read answered a patch: {frames:?}");
+        assert!(watching.dirty.is_empty(), "an ordinary failure must not re-mark the subject");
+        assert!(watching.patches_due.is_none(), "an ordinary failure must not arm a retry");
+        assert!(watching.patch_retries.is_empty(), "an ordinary failure spends no retry budget");
+        assert!(
+            records(&captured, "patch_cycle_panicked").is_empty(),
+            "an ordinary failure is not a panic",
+        );
+        assert!(
+            records(&captured, "patch_cycle_unfinished").is_empty(),
+            "an ordinary failure is not a timeout",
+        );
+        let line = record(&captured, "subject_patch_read_failed");
+        assert_eq!(line["level"], "DEBUG", "an ordinary failure is debug: {line}");
+        assert_eq!(
+            line["subject"],
+            subject_label(&subject),
+            "the record names the subject: {line}"
+        );
+    }
+
+    /// **A patch cycle sets `patching` on its subjects and clears it when the
+    /// answer is applied.** The flag keeps `seat_slices_moved`'s notice arms
+    /// conservative while a flight holds the base; a cycle that never marked
+    /// or never cleared would drop marks or keep them forever.
+    #[tokio::test]
+    async fn a_patch_cycle_marks_and_clears_the_patching_set() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let (captured, _guard) = catch_records();
+        let mut watching = Watching::default();
+        watching.seed(&Subject::Home, &serde_json::json!({}));
+        let epoch = watching.streams.get(&Subject::Home).expect("seeded").epoch;
+        watching.dirty.insert(Subject::Home);
+        let (reply, _answers) = mpsc::unbounded_channel();
+        let flight =
+            super::start_patch_cycle(&state, &mut watching, &reply, who(), &quiet_settles())
+                .expect("a cycle starts");
+        let line = record(&captured, "patch_cycle_started");
+        assert_eq!(line["level"], "DEBUG", "a started cycle is debug: {line}");
+        assert_eq!(line["client"], 1, "the record names the connection: {line}");
+        assert_eq!(line["peer"], "127.0.0.1:1", "the record names the peer: {line}");
+        assert_eq!(line["subjects"], "home", "the record names the subjects: {line}");
+        assert!(
+            watching.patching.contains(&Subject::Home),
+            "the flight marks the subject it is encoding",
+        );
+        drop(flight);
+        super::apply_patch_answer(
+            &mut watching,
+            who(),
+            &quiet_settles(),
+            super::PatchAnswer {
+                reads: vec![super::PatchRead {
+                    subject: Subject::Home,
+                    epoch,
+                    outcome: Ok(serde_json::json!({})),
+                    attempted: true,
+                    retry: false,
+                    timed_out: false,
+                }],
+            },
+        );
+        assert!(
+            !watching.patching.contains(&Subject::Home),
+            "the applied answer clears the patching mark",
+        );
+    }
+
+    /// **A WorkChanged frame during a seat's patch flight updates the stamp
+    /// the cycle keeps.** The base stays in `streams` during the flight, so
+    /// the frame's statement lands on the stream record and the answer
+    /// carries it through instead of restoring the stamp it read against.
+    #[test]
+    fn a_work_changed_during_a_seat_patch_flight_keeps_its_stamp() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let surface = fleet.surface();
+        let seat = orchestrator();
+        let subject = Subject::Session(seat.clone());
+        let mut watching = Watching::default();
+        watching.subjects.push(subject.clone());
+        let record_value = serde_json::json!({ "composer": { "machine": null } });
+        watching.seed(&subject, &record_value);
+        let epoch = watching.streams.get(&subject).expect("seeded").epoch;
+        watching.patching.insert(subject.clone());
+        let stamp = BranchStamp {
+            branch: Some("feat".to_owned()),
+            default_branch: Some("origin/main".to_owned()),
+            ahead: None,
+            worktree: None,
+            base: None,
+            base_error: None,
+        };
+        mark_patches(
+            &surface,
+            &mut watching,
+            &SessionUpdate::WorkChanged {
+                key: seat.clone(),
+                work: crate::work::WorkState {
+                    branch: Some("feat".to_owned()),
+                    ..Default::default()
+                },
+                git: forge_primitives::git_diff::GitWorkView {
+                    default_branch: Some("origin/main".to_owned()),
+                    ..Default::default()
+                },
+                pr: None,
+                closes: Vec::new(),
+            },
+            Instant::now(),
+        );
+        assert!(
+            watching.streams.get(&subject).and_then(|held| held.stamp.as_ref()) == Some(&stamp),
+            "the frame's stamp landed on the stream record during the flight",
+        );
+        let frames = super::apply_patch_answer(
+            &mut watching,
+            who(),
+            &quiet_settles(),
+            super::PatchAnswer {
+                reads: vec![super::PatchRead {
+                    subject: subject.clone(),
+                    epoch,
+                    outcome: Ok(serde_json::json!({
+                        "composer": { "machine": { "kind": "handoff" } }
+                    })),
+                    attempted: true,
+                    retry: false,
+                    timed_out: false,
+                }],
+            },
+        );
+        assert_eq!(frames.len(), 1, "the moved composer slice crosses as a patch");
+        assert!(
+            watching.streams.get(&subject).and_then(|held| held.stamp.as_ref()) == Some(&stamp),
+            "the answer kept the frame's stamp",
+        );
+    }
+
     /// **A usage probe settlement moves the account figures, and that
     /// crosses as a patch** - not a re-read and not a queued whole record.
     #[tokio::test]
@@ -16787,6 +19098,101 @@ mod tests {
         assert_eq!(usage[0]["display_name"], "Acct");
         assert_eq!(usage[0]["snapshot"]["balance"], 12.5, "the settled figure did not cross");
         assert_eq!(home_snapshots(&written), 1, "a whole home record followed the probe");
+
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// A pool move patches a home project with only the fields that moved. A
+    /// hidden page stays subscribed, so it still receives the patches; before
+    /// this fix a moved home project entry re-sent its whole record, catalog
+    /// included, on each flip of the account pool's cooldown/cooling state
+    /// (governed by the gateway rotation; 233 KB per flip).
+    #[tokio::test]
+    async fn a_home_project_patch_carries_only_the_fields_the_account_pool_moved() {
+        let fleet = crate::testing::Fleet::new_with_project_model(
+            &[("TestOrg", &["proj", "next"])],
+            "claude-sonnet-5",
+        )
+        .expect("the fleet builds");
+        fleet.workspace().seed_test_ready_account("Acct");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed_home(&to_server, &written).await;
+
+        // **Loading, not Bailed**: selection skips a loading account, so both the
+        // binding answer and the chip move; a bailed account stays selectable as
+        // the degraded last resort and `would_bind` would not move.
+        fleet.workspace().seed_test_account_state("Acct", forge_gateway::LoadingState::Loading);
+        fleet.emit(SessionUpdate::AccountsChanged {
+            accounts: fleet.workspace().account_pool_view(),
+        });
+
+        until(
+            || {
+                patches_of(&written, &Subject::Home)
+                    .iter()
+                    .any(|(_, patch)| patch["projects"].is_array())
+            },
+            "the projects patch",
+        )
+        .await;
+        let patches = patches_of(&written, &Subject::Home);
+        let patch = &patches[0].1;
+        let entries = patch["projects"].as_array().expect("the project entries");
+        assert_eq!(entries.len(), 1, "only the modelled project moved: {patch}");
+        let entry = &entries[0];
+        assert_eq!(entry["op"], "set");
+        assert_eq!(
+            entry["id"],
+            serde_json::json!({ "org": "TestOrg", "name": "proj" }),
+            "the modelled project is the one that crossed",
+        );
+        assert!(
+            entries.iter().all(|held| held["id"]["name"] != "next"),
+            "the unmodelled sibling did not move and must not cross: {patch}",
+        );
+        let record = entry["record"].as_object().expect("a partial project record");
+        assert_eq!(
+            record.get("chip"),
+            Some(&serde_json::Value::Null),
+            "the cleared chip crosses as a present null: {entry}",
+        );
+        assert_eq!(
+            record.get("would_bind"),
+            Some(&serde_json::json!(false)),
+            "the moved binding answer crosses: {entry}",
+        );
+        assert!(!record.contains_key("project"), "an unchanged project view crossed: {entry}");
+        assert!(!record.contains_key("work"), "an unchanged tree crossed: {entry}");
+        let projects_bytes =
+            serde_json::to_vec(&patch["projects"]).expect("projects serialize").len();
+        assert!(
+            projects_bytes < 1_000,
+            "the projects patch is {projects_bytes} bytes, not a whole entry: {patch}"
+        );
+        let total_bytes = serde_json::to_vec(patch).expect("patch serializes").len();
+        assert!(
+            total_bytes < 6_000,
+            "the home patch is {total_bytes} bytes, not the old ~233 KB: {patch}"
+        );
+        // The barrier's own record is the fixture's proof: both projects
+        // were on the roster, so the one-entry patch above is a claim that
+        // could have failed.
+        let barrier = subscribed_home_again(&to_server, &written).await;
+        let projects = barrier["projects"].as_array().expect("the barrier's projects");
+        assert_eq!(
+            projects.len(),
+            2,
+            "precondition: both projects were on the roster: {projects:?}",
+        );
+        for name in ["proj", "next"] {
+            assert!(
+                projects.iter().any(|row| row["project"]["name"] == name),
+                "precondition: {name} was on the roster: {projects:?}",
+            );
+        }
+        assert_eq!(home_snapshots(&written), 2, "only the barrier's own read followed the patch");
 
         drop(to_server);
         let _ = driven.await;
@@ -16919,6 +19325,7 @@ mod tests {
                 version: StreamVersion(1),
                 projection: serde_json::Value::Null,
                 stamp: Some(stamp),
+                epoch: 0,
             },
         );
 
@@ -17013,6 +19420,7 @@ mod tests {
                     version: StreamVersion(1),
                     projection: serde_json::Value::Null,
                     stamp: None,
+                    epoch: 0,
                 },
             );
         }
@@ -17067,6 +19475,7 @@ mod tests {
                 version: StreamVersion(1),
                 projection: serde_json::Value::Null,
                 stamp: None,
+                epoch: 0,
             },
         );
 
@@ -17104,7 +19513,7 @@ mod tests {
     /// **A mark taken while a read is in flight is kept, and a mark with
     /// neither a base nor a read is dropped.** The off-loop answer replaces
     /// the base, so a patch fired now would be reverted by it; the mark waits
-    /// in `dirty` while `reading` holds `emit_patches` back, and it crosses
+    /// in `dirty` while `reading` holds the patch cycle back, and it crosses
     /// once the seed has landed.
     #[test]
     fn a_mark_during_a_read_is_kept_for_the_seed() {
@@ -17499,6 +19908,140 @@ mod tests {
             "a turn end with no new rows sends no settled delta",
         );
         assert_eq!(settled_rereads_in(&written), 0, "nor a reread cue");
+        drop(to_server);
+        let _ = driven.await;
+        drop(fold);
+    }
+
+    /// **A seat's patch waits behind its in-flight settled-turn delta and the
+    /// updates held behind that delta.** A later update for the seat both
+    /// marks it dirty and buffers in `settles.pending`; while the delta is
+    /// held, no patch for the seat may cross, and once released the wire
+    /// order is turn end, settled delta, buffered update, then the seat patch.
+    #[tokio::test]
+    async fn a_seat_patch_waits_behind_its_settled_turn_delta_and_held_updates() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(live_frames(1), 0, 0));
+        let fold = crate::transport::spawn_fold_thread(
+            Arc::clone(&state),
+            state.surface.subscribe_mirror(),
+        )
+        .expect("the fold thread starts");
+        let (to_server, written, driven) = subscribe_session_seat(&state, &seat).await;
+        let hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_the_settled_delta(Arc::clone(&hold));
+
+        fleet.emit(a_chat_update(&seat, turn_row(1)));
+        fleet.emit(a_chat_update(&seat, a_said_row("a-1", "reply 1")));
+        fleet.emit(a_chat_update(&seat, result_frame(1)));
+        fleet.emit(SessionUpdate::TurnComplete { key: seat.clone(), terminal_reason: None });
+        tokio::time::timeout(Duration::from_secs(10), hold.entered.notified())
+            .await
+            .expect("the settled delta's build reached its hold");
+        until(
+            || turn_complete_at(&written.lock().expect("the frame log"), &seat).is_some(),
+            "the turn end crossed before its delta released",
+        )
+        .await;
+
+        // The seat's record moves (a compaction the CLI announced) so the
+        // patch this mark buys carries a real diff: without the hold, the
+        // cycle writes it while the delta is still building.
+        let compacting: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "session_id": "s1",
+            "subtype": "status",
+            "status": "compacting",
+        }))
+        .expect("a status frame");
+        Live::lock(&state.live).apply(&SessionUpdate::ChatAppended {
+            key: seat.clone(),
+            msg: compacting,
+            source: None,
+        });
+        // A later update for the same seat: it marks the seat dirty for a
+        // patch and buffers behind the in-flight delta.
+        fleet.emit(SessionUpdate::MachineTurn {
+            key: seat.clone(),
+            machine: Some(forge_primitives::runtime::MachineTurn::Compacting),
+        });
+
+        // Past the coalesce window, with a ping/pong fence proving the loop
+        // ran its turns: the patch cycle has had its chance to stage.
+        tokio::time::sleep(PATCH_COALESCE + Duration::from_millis(250)).await;
+        let pongs = pongs_in(&written);
+        send_ping(&to_server);
+        until(|| pongs_in(&written) == pongs + 1, "the pong after the coalesce window").await;
+        assert!(
+            patches_of(&written, &Subject::Session(seat.clone())).is_empty(),
+            "a seat patch crossed while its settled-turn delta was in flight: {:?}",
+            patches_of(&written, &Subject::Session(seat.clone())),
+        );
+
+        hold.release.add_permits(1);
+        until(
+            || {
+                let frames = written.lock().expect("the frame log");
+                frames.iter().any(|frame| matches!(frame, ServerMessage::SettledTurns { .. }))
+                    && frames.iter().any(|frame| {
+                        matches!(
+                            frame,
+                            ServerMessage::Update { update, .. }
+                                if matches!(&**update, SessionUpdate::MachineTurn { key, .. } if key == &seat)
+                        )
+                    })
+                    && frames.iter().any(|frame| {
+                        matches!(
+                            frame,
+                            ServerMessage::Patch { subject: Subject::Session(patched), .. }
+                                if patched == &seat
+                        )
+                    })
+            },
+            "the settled delta, the buffered seat update and the seat patch all crossed",
+        )
+        .await;
+
+        {
+            let frames = written.lock().expect("the frame log");
+            let turn_end = turn_complete_at(&frames, &seat).expect("the turn-end update crossed");
+            let settled = frames
+                .iter()
+                .position(|frame| matches!(frame, ServerMessage::SettledTurns { .. }))
+                .expect("the settled delta crossed");
+            let buffered = seat_update_at(&frames, &seat, |update| {
+                matches!(update, SessionUpdate::MachineTurn { .. })
+            })
+            .expect("the buffered update crossed");
+            let patch = frames
+                .iter()
+                .position(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Patch { subject: Subject::Session(patched), .. }
+                            if patched == &seat
+                    )
+                })
+                .expect("the seat patch crossed");
+            assert!(
+                turn_end < settled,
+                "the settled delta precedes its turn-end update: {frames:?}",
+            );
+            assert!(
+                settled < buffered,
+                "the buffered update overtook the settled delta: {frames:?}",
+            );
+            assert!(
+                buffered < patch,
+                "the seat patch overtook the buffered update that caused it: {frames:?}",
+            );
+        }
+
         drop(to_server);
         let _ = driven.await;
         drop(fold);

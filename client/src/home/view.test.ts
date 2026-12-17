@@ -258,7 +258,7 @@ function project(org: string, name: string, over: Partial<ProjectWire> = {}): Pr
       accounts: ['Acct'],
       fallback_accounts: [],
       has_model: true,
-      sessions: [],
+      last_activity: null,
     },
     work: { branch: null, changed: null, gate: 'in_repo' },
     would_bind: true,
@@ -268,11 +268,12 @@ function project(org: string, name: string, over: Partial<ProjectWire> = {}): Pr
 }
 
 /**
- * One project row whose catalog remembers a session: the age a seatless
- * project keeps, once no live seat is left to read.
+ * One project row whose catalog remembers a session: the project's newest
+ * `last_activity`, the age a seatless project keeps once no live seat is left
+ * to read.
  */
-function withSessions(row: ProjectWire, at: WireTime): ProjectWire {
-  return { ...row, project: { ...row.project, sessions: [{ last_activity: at }] } };
+function withCatalogActivity(row: ProjectWire, at: WireTime): ProjectWire {
+  return { ...row, project: { ...row.project, last_activity: at } };
 }
 
 /** One task, held by a project's orchestrator. */
@@ -546,6 +547,13 @@ describe('the fleet the snapshot describes', () => {
         // Never written: not a zero, an absence.
         agent('Busytools', 'notes', 'orchestrator', 'Sleeping'),
         { ...agent('Personal', 'dotfiles', 'orchestrator', 'Idle'), last_activity: at(2_000) },
+        // A seat newer than the catalog its project remembers.
+        { ...agent('Busytools', 'seats-newer', 'orchestrator', 'Idle'), last_activity: at(5_000) },
+        // A catalog entry newer than the seat its project holds.
+        {
+          ...agent('Busytools', 'catalog-newer', 'orchestrator', 'Idle'),
+          last_activity: at(1_500),
+        },
       ],
       // A project with no seat left holds its age in its own catalog: a seat
       // exists only while a session does, so the seats alone would word
@@ -553,9 +561,12 @@ describe('the fleet the snapshot describes', () => {
       // project the boot left shut is, after a restart.
       projects: [
         project('Busytools', 'forge'),
-        withSessions(project('Busytools', 'notes'), at(2_500)),
-        withSessions(project('Personal', 'dotfiles'), at(2_000)),
+        withCatalogActivity(project('Busytools', 'notes'), at(2_500)),
+        withCatalogActivity(project('Personal', 'dotfiles'), at(2_000)),
+        withCatalogActivity(project('Busytools', 'seats-newer'), at(2_500)),
+        withCatalogActivity(project('Busytools', 'catalog-newer'), at(4_000)),
       ],
+      fleet: [...FLEET.fleet, fleetRow('seats-newer', 1), fleetRow('catalog-newer', 1)],
     };
 
     const rows = fleetRows(wire);
@@ -569,6 +580,14 @@ describe('the fleet the snapshot describes', () => {
       row('notes')?.lastActivity?.secs_since_epoch,
       'a seatless project lost the age its own sessions remember',
     ).toBe(2_500);
+    expect(
+      row('seats-newer')?.lastActivity?.secs_since_epoch,
+      'a seat newer than its project entry wins',
+    ).toBe(5_000);
+    expect(
+      row('catalog-newer')?.lastActivity?.secs_since_epoch,
+      "a project entry's catalog session newer than its seat wins",
+    ).toBe(4_000);
 
     // And the words the row draws from it, against the page's clock: the
     // elapsed age, `now` for a live seat with nothing written yet, and
@@ -621,7 +640,7 @@ describe('the fleet the snapshot describes', () => {
       agents: [],
       projects: [
         project('Busytools', 'forge'),
-        withSessions(project('Busytools', 'notes'), {
+        withCatalogActivity(project('Busytools', 'notes'), {
           secs_since_epoch: 2_500,
           nanos_since_epoch: 0,
         }),
@@ -660,7 +679,7 @@ describe('the fleet the snapshot describes', () => {
         },
       ],
       projects: [
-        withSessions(project('Busytools', 'notes'), {
+        withCatalogActivity(project('Busytools', 'notes'), {
           secs_since_epoch: 2_500,
           nanos_since_epoch: 0,
         }),
@@ -976,23 +995,24 @@ describe('a row over the fleet', () => {
   });
 
   it('draws a project nothing has ever run in as never-started rather than asleep', () => {
-    const withSessions = (sessions: { last_activity: WireTime | null }[]): HomeWire => ({
+    const withCatalogActivity = (last_activity: WireTime | null): HomeWire => ({
       ...homeWire,
       agents: [],
-      projects: [{ ...PROJECT, project: { ...PROJECT.project, sessions } }],
+      projects: [{ ...PROJECT, project: { ...PROJECT.project, last_activity } }],
     });
 
-    const orchestrator = orchestratorOf(withSessions([]));
+    const orchestrator = orchestratorOf(withCatalogActivity(null));
     expect(orchestrator.state).toEqual({ kind: 'never-started' });
     expect(whenOf(orchestrator)).toBe('never');
 
     // The same project with a session behind it is asleep instead: a forge
     // restart leaves every project in that case, so reading the lifecycle
     // alone would call the whole fleet new.
-    expect(
-      rowsOf(withSessions([{ last_activity: { secs_since_epoch: 0, nanos_since_epoch: 0 } }]))
-        .orchestrator.state,
-    ).toEqual({ kind: 'lifecycle', lifecycle: 'Sleeping' });
+    const stamp = { secs_since_epoch: 2_500, nanos_since_epoch: 0 };
+    const asleep = orchestratorOf(withCatalogActivity(stamp));
+    expect(asleep.state).toEqual({ kind: 'lifecycle', lifecycle: 'Sleeping' });
+    expect(asleep.lastActivity).toEqual(stamp);
+    expect(whenOf(asleep)).toEqual(stamp);
   });
 
   it('promotes a backgrounded task to running, and leaves idle alone without one', () => {

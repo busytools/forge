@@ -15,6 +15,7 @@
 //! pruning the oldest by directory name after each write.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
@@ -83,8 +84,10 @@ pub(crate) struct TakeRecord<'a> {
     pub(crate) normalization: Option<&'a NormalizationSummary>,
     /// `transcript`, `empty` or `recognition_error`.
     pub(crate) outcome: &'a str,
-    /// The window whose recognition failed and the error text, when
-    /// the take ended in a recognition error.
+    /// The window whose recognition failed and the error text. It records
+    /// the first fatal or finalizing recognition error, or the first
+    /// recovered sub-piece error on a transcript or empty outcome; a fatal
+    /// error takes precedence over any earlier recovered one.
     pub(crate) recognition_error: Option<(usize, String)>,
 }
 
@@ -103,11 +106,32 @@ const RETAINED_TAKES: usize = 100;
 /// `take-<13 digits>`: sortable, and 13 digits holds until the year
 /// 2286 so lexicographic order never lies about recency.
 ///
-/// Two takes stamped in one millisecond share a name and `claim_take_dir`
-/// advances one until it is free; the fallback warning logs the requested
-/// stamp, so it can then name the neighbouring directory (#3294).
+/// A process-wide monotonic counter keeps two takes stamped in the same
+/// millisecond from sharing a name: each call returns the later of the
+/// current clock and one millisecond past the previous stamp. The name
+/// can still already exist from another process or an earlier run, so
+/// `claim_take_dir` advances one until it is free; the fallback warning
+/// logs the requested stamp, so it can then name the neighbouring
+/// directory (#3294).
+static LAST_TAKE_STAMP: AtomicU64 = AtomicU64::new(0);
+
 pub(crate) fn take_stamp() -> u128 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    let mut last = LAST_TAKE_STAMP.load(Ordering::Relaxed);
+    loop {
+        let next = now.max(last.saturating_add(1));
+        match LAST_TAKE_STAMP.compare_exchange_weak(
+            last,
+            next,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => return u128::from(next),
+            Err(seen) => last = seen,
+        }
+    }
 }
 
 /// Claim `dir/take-<stamp>/`, advancing a millisecond per name already taken,
@@ -477,6 +501,43 @@ mod tests {
             "a taken name advances by one millisecond"
         );
         assert!(first_path.is_dir() && second_path.is_dir());
+    }
+
+    /// Two takes stamped back to back get distinct process-unique stamps,
+    /// so their diagnostics directories cannot collide; the directories
+    /// carry the same stamps the live logs name.
+    #[test]
+    fn rapid_take_stamps_are_distinct_and_name_their_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let audio = vec![0.5; 16];
+        let stages = Stages::default();
+        let models = stub_models(None, None);
+        let first = take_stamp();
+        let second = take_stamp();
+        assert!(
+            second > first,
+            "two rapid stamps must be distinct and increasing: {first} then {second}"
+        );
+        capture_take(
+            dir.path(),
+            first,
+            &take_record(&models, &audio, &[], "", "", &stages),
+            &CancelToken::new(),
+        );
+        capture_take(
+            dir.path(),
+            second,
+            &take_record(&models, &audio, &[], "", "", &stages),
+            &CancelToken::new(),
+        );
+        assert!(
+            dir.path().join(format!("take-{first:013}")).is_dir(),
+            "the first stamp names its diagnostics directory"
+        );
+        assert!(
+            dir.path().join(format!("take-{second:013}")).is_dir(),
+            "the second stamp names its own diagnostics directory"
+        );
     }
 
     /// A take cancelled before its write starts still leaves no directory

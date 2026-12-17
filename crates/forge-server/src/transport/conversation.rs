@@ -52,6 +52,8 @@ use forge_workspace::{TurnLiveness, liveness_of};
 
 use crate::SessionUpdate;
 use crate::transcript::Rendered;
+#[cfg(any(test, feature = "testing"))]
+use crate::transport::envelope::Subject;
 
 /// Where one turn-end frame's settled span sits, in the conversation's own
 /// message numbering (`dropped + index`).
@@ -1273,6 +1275,16 @@ pub struct Conversations {
     /// answering. One-shot: the read that finds it takes it.
     #[cfg(any(test, feature = "testing"))]
     read_hold: Mutex<Option<Arc<PageHold>>>,
+    /// A test's hold on the next record encode, so a patch cycle's encode can
+    /// be parked after its record is read. One-shot, keyed by the subject it
+    /// was armed for: another subject's encode passes through it.
+    #[cfg(any(test, feature = "testing"))]
+    encode_hold: Mutex<Option<(Subject, Arc<PageHold>)>>,
+    /// A test's armed panic for the next record encode of one subject:
+    /// one-shot, taken when it matches. Drives the patch cycle's panic guard
+    /// without a production fault.
+    #[cfg(any(test, feature = "testing"))]
+    panic_encode: Mutex<Option<Subject>>,
     /// A test's hold on the next settled-turn build, so a connection can be
     /// caught with one delta in flight and its loop proved still answering.
     /// One-shot: the build that finds it takes it.
@@ -1891,6 +1903,31 @@ impl Conversations {
         }
     }
 
+    /// Hold the next encode of `subject` at its completion point: say it has
+    /// arrived, then wait to be let go. Test-only.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn hold_the_encode(&self, subject: &Subject, hold: Arc<PageHold>) {
+        *self.encode_hold.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((subject.clone(), hold));
+    }
+
+    /// Park at a test's encode hold when one was armed for `subject`: one-shot,
+    /// so a later encode of the same subject passes through.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn pass_the_encode_hold(&self, subject: &Subject) {
+        let hold = {
+            let mut held = self.encode_hold.lock().unwrap_or_else(PoisonError::into_inner);
+            match held.as_ref() {
+                Some((armed, _)) if armed == subject => held.take().map(|(_, hold)| hold),
+                _ => None,
+            }
+        };
+        if let Some(hold) = hold {
+            hold.entered.notify_one();
+            let _release = hold.release.acquire().await;
+        }
+    }
+
     /// Hold the next settled-turn delta build before its catch-up and fold,
     /// so a test can catch a connection with one delta in flight.
     #[cfg(any(test, feature = "testing"))]
@@ -1906,6 +1943,26 @@ impl Conversations {
         if let Some(hold) = hold {
             hold.entered.notify_one();
             let _release = hold.release.acquire().await;
+        }
+    }
+
+    /// Arm a one-shot panic in the next encode of `subject`. Test-only.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn arm_panicking_encode(&self, subject: &Subject) {
+        *self.panic_encode.lock().unwrap_or_else(PoisonError::into_inner) = Some(subject.clone());
+    }
+
+    /// Panic when a test armed it for `subject`. Test-only; the injected unwind
+    /// is the recovery path under test, so the production ban on `panic!` does
+    /// not apply here.
+    #[cfg(any(test, feature = "testing"))]
+    #[allow(clippy::panic)]
+    pub fn panic_encode_if_armed(&self, subject: &Subject) {
+        let mut armed = self.panic_encode.lock().unwrap_or_else(PoisonError::into_inner);
+        if armed.as_ref() == Some(subject) {
+            *armed = None;
+            drop(armed);
+            panic!("injected encode panic");
         }
     }
 

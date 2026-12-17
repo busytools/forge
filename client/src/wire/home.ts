@@ -528,11 +528,12 @@ export interface ProjectView {
   fallback_accounts: string[];
   has_model: boolean;
   /**
-   * The project's catalog transcripts. Only `last_activity` is read here,
-   * which is what tells a project nothing has ever run in from one whose
-   * session has gone.
+   * The newest catalog session's `last_activity`: the transcript's
+   * last-modified instant the catalog scan records, or `null` when the
+   * project has none. It is what tells a project nothing has ever run in
+   * from one whose session has gone.
    */
-  sessions: { last_activity: WireTime | null }[];
+  last_activity: WireTime | null;
 }
 
 /**
@@ -1006,16 +1007,8 @@ function attestedFrom(raw: unknown): { evidence: string; at: WireTime } | null {
   return { evidence: held.evidence, at: held.at as WireTime };
 }
 
-/**
- * A row's wait, with `parked` defaulted: a server older than the field sends
- * none, and "not parked" is what its silence meant. `kind`, `detail` and
- * `question` are narrowed here, at the boundary: a kind this client is
- * older than reads as null and draws the chip chain's plain `waiting`
- * fallback, and a field that is not a string reads as none - never as a
- * value a renderer would throw on.
- */
 /** A wire time the payload states readably, else none. */
-function timeAt(raw: unknown): WireTime | null {
+export function timeAt(raw: unknown): WireTime | null {
   if (typeof raw !== 'object' || raw === null) return null;
   const held = raw as Record<string, unknown>;
   const secs = held['secs_since_epoch'];
@@ -1054,6 +1047,14 @@ function snoozeFrom(raw: unknown): SnoozeWire | null {
   return at === null ? null : { until: { at }, since };
 }
 
+/**
+ * A row's wait, with `parked` defaulted: a server older than the field sends
+ * none, and "not parked" is what its silence meant. `kind`, `detail` and
+ * `question` are narrowed here, at the boundary: a kind this client is
+ * older than reads as null and draws the chip chain's plain `waiting`
+ * fallback, and a field that is not a string reads as none - never as a
+ * value a renderer would throw on.
+ */
 function waitingFrom(raw: unknown): WaitingWire | null {
   if (raw === null || raw === undefined) return null;
   const held = raw as WaitingWire;

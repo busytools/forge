@@ -142,7 +142,7 @@ describe('the fleet row a task frame carries', () => {
         accounts: [],
         fallback_accounts: [],
         has_model: false,
-        sessions: [],
+        last_activity: null,
       },
       work: { branch: null, changed: null, gate: 'in_repo' },
       would_bind: false,
