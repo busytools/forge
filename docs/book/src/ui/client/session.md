@@ -519,7 +519,7 @@ on their row while the seat is one of the eight most recently shown seats,
 whose folded conversations the connection holds; a seat opened again on another
 connection does the same. A seat shown again after its folded conversation was
 released (outside those eight) keeps its subscription live and its record
-current - header, strip, file index and diff - and starts from the newest
+current - header, strip and file index - and starts from the newest
 conversation page the client already holds. It asks one newest-page read to
 catch up what arrived while it was not folding; when that starting page
 carries at most one drawn row (whatever its state) and a cursor for older
@@ -650,7 +650,7 @@ a prompt turn and a continuation below it. Merging a turn's pieces into one
 row is owed on this page, and until it lands the seam is stated rather than
 hidden. The connection holds the folded conversations of the eight
 most recently shown seats; a seat beyond that keeps its subscription live and
-its record current - header, strip, file index and diff - while its folded
+its record current - header, strip and file index - while its folded
 conversation is released, so a show of it starts from the newest conversation
 page the client already holds, asks one newest-page read (first asking the
 page above when that starting page carries at most one drawn row and has a
