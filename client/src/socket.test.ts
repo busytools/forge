@@ -2405,6 +2405,77 @@ describe('ask identity and the awaiting ledger', () => {
   });
 
   /**
+   * **A released error for the newer ask leaves the older ask outstanding.**
+   * Releasing by position would pop the oldest entry instead: that would
+   * report the wrong ask lost, leave the older store unaccounted for its own
+   * answer, and let an ask-less `client_message` fallback land on the newer
+   * store.
+   */
+  it('releases the newer ask by its id, leaving the older ask outstanding', async () => {
+    const { server, conn } = await connected();
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const seat: Subject = { session: ORCHESTRATOR };
+      const other: Subject = { session: { org: 'TestOrg', project: 'proj', label: 'w1' } };
+      const events: AskEvent[] = [];
+      conn.onAsk((event) => events.push(event));
+      const first = conn.subscribe(seat); // ask 2
+      const second = conn.subscribe(other); // ask 3
+      await until(() => server.received.length === 2, 'both subscribes');
+
+      server.send({
+        kind: 'error',
+        what: 'subscribe',
+        why: RELEASED_BEFORE_ANSWER,
+        ask: 3,
+      });
+      await until(
+        () => events.some((event) => event.state === 'lost'),
+        'the released ask to be marked lost',
+      );
+      expect(events.filter((event) => event.state === 'lost')).toEqual([
+        {
+          seat: { org: 'TestOrg', project: 'proj', label: 'w1' },
+          ask: 3,
+          kind: 'subscribe',
+          state: 'lost',
+        },
+      ]);
+      expect(second.state(), 'the released newer ask refused its store').toEqual({
+        kind: 'loading',
+      });
+      expect(first.state(), 'the older ask was disturbed').toEqual({ kind: 'loading' });
+
+      // The older ask is still in the ledger: its own answer lands, accounted.
+      server.send({ kind: 'snapshot', subject: seat, ask: 2, data: { who: 'seat' } });
+      await until(() => first.state().kind === 'ready', 'the older answer to land');
+      expect(first.snapshot()).toEqual({ who: 'seat' });
+      expect(
+        warned.mock.calls.some((call) => String(call[0]).includes('cannot account')),
+        'the older ask was no longer tracked',
+      ).toBe(false);
+      expect(second.state(), 'the released store was disturbed').toEqual({ kind: 'loading' });
+
+      // The released ask is gone from the ledger too: an ask-less
+      // client_message fallback finds nothing left and refuses nothing.
+      server.send({
+        kind: 'error',
+        what: 'client_message',
+        why: 'that is not a message this server knows',
+      });
+      await until(
+        () => warned.mock.calls.some((call) => String(call[0]).includes('cannot account')),
+        'the ask-less refusal to find no awaiting ask',
+      );
+      expect(second.state(), 'the ask-less refusal popped the released ask').toEqual({
+        kind: 'loading',
+      });
+    } finally {
+      warned.mockRestore();
+    }
+  });
+
+  /**
    * **A snapshot names the ask it answers.** One carrying an unknown ask is
    * reported and pops no awaiting entry: the oldest ask still falls back to
    * the next ask-less `client_message` error.
