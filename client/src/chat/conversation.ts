@@ -173,8 +173,10 @@ function caughtUp(message: Extract<ServerMessage, { kind: 'snapshot' }>): boolea
  * occupant a parked page missed: the folded record handed over after a park
  * (`handoff`), the shell's over-bound catch-up read (`catch_up`, fresh or
  * stale), or a replacement read answering a `session_replaced` frame
- * (`replacement`). The web build carries no provenance, and a plain page
- * answer naming another occupant is a stale answer the gate drops.
+ * (`replacement`). The web build carries no provenance, so a plain page
+ * answer naming another occupant is not this chat's swap: the ordering gate
+ * still resets its run on the occupant change and returns the message, and it
+ * is this predicate's false return that keeps the chat from moving to it.
  */
 function shellAnswer(message: Extract<ServerMessage, { kind: 'snapshot' }>): boolean {
   const kind = message.provenance?.kind;
