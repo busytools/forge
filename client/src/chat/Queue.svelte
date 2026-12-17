@@ -566,7 +566,9 @@
   /* The header's pieces sit together: a right-pinned hint is a step in the
      mock's tile and a canyon in the real column (#1705). It carries the same
      opaque pill ground as the ending line, so the rows behind the overlay
-     never show through it. */
+     never show through it. **The pill meets the card stack with no gap**: the
+     margin that used to sit here was a transparent slit the conversation prose
+     peeked through between the header and the top card. */
   .qcount {
     display: flex;
     align-items: baseline;
@@ -579,7 +581,7 @@
     font-family: var(--mono);
     font-size: var(--fs-label);
     color: var(--dim);
-    margin-bottom: 5px;
+    margin-bottom: 0;
   }
   .qcount b {
     color: var(--muted);

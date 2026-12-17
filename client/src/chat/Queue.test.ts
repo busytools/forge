@@ -361,6 +361,11 @@ describe('the queue pile', () => {
       // Grounded on --s2: --dim on --s3 is below AA contrast.
       expect(background, `${selector} grounds on --s2`).toBe('var(--s2)');
     }
+    // The header pill meets the card stack with no gap: a margin here is a
+    // transparent slit the conversation prose behind the overlay shows through.
+    expect(ruleOf('.qcount'), 'no slit between the header pill and the stack').toContain(
+      'margin-bottom: 0',
+    );
   });
 
   it('walks from the newest to the oldest and back into the box', () => {
