@@ -278,10 +278,9 @@ describe('the queue pile', () => {
     expect(host.querySelector('.pile')).toBeNull();
   });
 
-  it('sits at the conversation foot with no seam above it', () => {
-    // The gap between the last chat row and the pile's top read as a row of
-    // its own (the maintainer, 2026-11-03). The pile keeps its own height and its gap
-    // below, and takes none above: the header meets the last row.
+  it('overlays the column above the resting composer and never resizes the list', () => {
+    // The pile hangs absolutely above the resting composer surface: it never
+    // takes flow height, so its appearing or leaving cannot resize the list.
     const { connection } = recording();
     draw(rows('one'), connection);
 
@@ -293,20 +292,50 @@ describe('the queue pile', () => {
     const markup = host.innerHTML;
     const css = `${SHEET}\n${QUEUE_STYLE}`;
     const rule = /\.pile\s*\{[^}]*\}/.exec(css)?.[0] ?? '';
-    expect(rule, 'the pile rule is in one of the sheets').toContain('margin-top: 0');
+    expect(rule, 'the pile rule is in one of the sheets').toContain('position: absolute');
+    expect(rule, 'it hangs above the resting composer reserve').toContain(
+      'bottom: calc(var(--composer-rest, 0px) + 8px)',
+    );
+    expect(rule, 'it sits over the conversation column').toContain('z-index: 2');
+    expect(rule, 'no seam above the pile').toContain('margin-top: 0');
+    expect(rule, 'no margin below it either').toContain('margin-bottom: 0');
     const dom = new JSDOM(
-      `<!doctype html><html><head><style>${rule}</style></head><body><div class="conv">${markup}</div></body></html>`,
+      `<!doctype html><html><head><style>${rule}</style></head><body><div class="conv-body">${markup}</div></body></html>`,
       { pretendToBeVisual: true },
     );
     const held = dom.window.document.querySelector('.pile');
     if (held === null) throw new Error('the pile did not draw');
     const style = dom.window.getComputedStyle(held);
+    expect(style.position, 'the pile is out of flow').toBe('absolute');
     expect(Number.parseFloat(style.marginTop), 'no seam above the pile').toBe(0);
-    expect(Number.parseFloat(style.marginBottom), 'the gap below it to the box stays').toBe(8);
-    expect(
-      ['', 'static'],
-      'the pile stays in flow, so it cannot paint over the row above',
-    ).toContain(style.position);
+    expect(Number.parseFloat(style.marginBottom), 'no margin below it').toBe(0);
+  });
+
+  it('draws the ending-only line in the same overlay', () => {
+    // The queue is empty and a card left with a word: that line must ride the
+    // absolute overlay too, or its appearing resizes the conversation list.
+    const { connection } = recording();
+    mount(Queue, {
+      target: host,
+      props: {
+        rows: [],
+        ended: {
+          text: 'the lost one',
+          state: 'not_sent',
+          reason: 'the session ended before this prompt ran',
+          source: 'you',
+        },
+        slot: SLOT,
+        connection,
+      },
+    });
+    flushSync();
+
+    const held = host.querySelector('.pile.endings');
+    expect(held, 'the ending-only branch draws inside the pile overlay').not.toBeNull();
+    expect(held?.querySelector('.ended')?.textContent, 'and the ending line is in it').toContain(
+      'not sent',
+    );
   });
 
   it('walks from the newest to the oldest and back into the box', () => {

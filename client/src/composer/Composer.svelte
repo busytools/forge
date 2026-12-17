@@ -29,6 +29,7 @@
   import Field from './Field.svelte';
   import Hold from './Hold.svelte';
   import LiveRow from './LiveRow.svelte';
+  import { composerRest, restingHeight } from './rest.svelte';
   import TakeoverBar from './TakeoverBar.svelte';
   import { LIST_ID, offer, rowId, type Sources } from './autocomplete';
   import { axesFor, deviceFor, rememberAxes, rememberDevice } from './dictation';
@@ -411,6 +412,49 @@
    * box, which stands down while the record shows a take.
    */
   const silentLine = $derived(takeSilenceLine(dictate, slot)?.text ?? null);
+
+  /**
+   * The resting composer height, published per seat for the conversation
+   * scroller's bottom reserve: the live row wrapper plus the field row while
+   * no take runs, plus the surface chrome. A take card, dock ask, notice or
+   * paste row is transient chrome and never enters the reserve.
+   */
+  let liveHeight = $state(0);
+  let lineRest = $state(0);
+  /** The element the live row is wrapped in, measured here. */
+  let liveMeasure = $state<HTMLElement | null>(null);
+  const restKey = $derived(subjectKey({ session: slot }));
+  $effect(() => {
+    const el = liveMeasure;
+    if (el === null) return;
+    const read = (): void => {
+      const height = el.clientHeight;
+      if (height > 0) liveHeight = height;
+    };
+    read();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(read);
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
+  $effect(() => {
+    if (rowPhase !== null) return;
+    const el = inputBox;
+    if (el === null) return;
+    const read = (): void => {
+      const height = el.clientHeight;
+      if (height > 0) lineRest = height;
+    };
+    read();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(read);
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
+  $effect(() => {
+    const rest = restingHeight(liveHeight, lineRest);
+    if (rest > 0) composerRest.set(restKey, rest);
+  });
 
   /** Whether the dock has its own box open, which is what makes it a destination. */
   let dockOpen = $state(false);
@@ -2517,15 +2561,17 @@
          The seat's figures and its segments stay on screen while a prompt, a
          take or a blocked line holds the slot below, so the context is never
          something the reader has to press for. -->
-    <LiveRow
-      info={pinnedRow.of(seatKey)}
-      {slot}
-      sessionless={refused !== null}
-      ask={askChip}
-      draft={draftChip}
-      onask={swapToAsk}
-      ondraft={swapToDraft}
-    />
+    <div class="live-measure" bind:this={liveMeasure}>
+      <LiveRow
+        info={pinnedRow.of(seatKey)}
+        {slot}
+        sessionless={refused !== null}
+        ask={askChip}
+        draft={draftChip}
+        onask={swapToAsk}
+        ondraft={swapToDraft}
+      />
+    </div>
     <div class="slot">
       {#if blocker !== null}
         <!-- Keyed on the live-region line so crossing into an announced hold

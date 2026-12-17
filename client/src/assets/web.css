@@ -1512,6 +1512,7 @@ details[open] > summary .arw { transform: rotate(90deg); }
    to `vh` is taller than the window it is in whenever the bar is showing. */
 .session-page {
   display: grid; grid-template-columns: minmax(0,1fr);
+  grid-template-rows: minmax(0, 1fr);
   gap: var(--ins);
   padding: calc(var(--ins) + var(--safe-top)) calc(var(--ins) + var(--safe-right))
     calc(var(--ins) + var(--safe-bottom)) calc(var(--ins) + var(--safe-left));
@@ -1541,13 +1542,20 @@ details[open] > summary .arw { transform: rotate(90deg); }
   transform: none; visibility: visible; transition: none;
   grid-column: 1; grid-row: 1 / -1;
 }
-.session-page.rail-static main.chat { grid-column: 2; }
-.session-page.rail-static .composer { grid-column: 2; }
+.session-page.rail-static main.chat { grid-column: 2; grid-row: 1; }
 .scrim { position: fixed; inset: 0; z-index: 50; background: rgba(4,5,10,.55);
   backdrop-filter: blur(2px); opacity: 0; pointer-events: none;
   transition: opacity .18s ease; }
 .session-page.rail-open:not(.rail-peek) .scrim { opacity: 1; pointer-events: auto; }
-.session-page main.chat { grid-column: 1; }
+/* One cell for the conversation and the composer: the chat fills the column
+   and the composer sits over its bottom edge at its own content height, so
+   composer chrome changes never resize the conversation viewport. The
+   scroller reserves only the resting composer height (--composer-rest). */
+.session-page main.chat { grid-column: 1; grid-row: 1; }
+.session-page .composer { grid-column: 1; grid-row: 1; align-self: end;
+  pointer-events: none; padding: 0 0 2px; }
+.session-page.rail-static .composer { grid-column: 2; }
+.comp { pointer-events: auto; }
 
 /* ---------- the command palette ---------- */
 
@@ -1841,7 +1849,7 @@ main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; 
    so the rails, the home and the composer keep the leading they were drawn
    with. */
 .conv { display: flex; flex-direction: column; overflow-y: auto; flex: 1;
-  padding: 2px 8px 0 0; scrollbar-gutter: stable; line-height: 1.35; }
+  padding: 2px 8px var(--composer-rest, 0px) 0; scrollbar-gutter: stable; line-height: 1.35; }
 /* The conversation sits at its column's foot: an auto top margin on the first
    child - the virtualiser's own content box, or a state's line - takes the
    slack, so a short conversation hugs the composer instead of leaving a void
@@ -3190,13 +3198,14 @@ details.leaf.nrow details.raw pre { margin: 4px 0 2px; padding: 6px 9px; border:
    rather than two looping copies of one shape, so the track does not
    animate. */
 
-/* The composer's own slot at the foot of the chat column. Its padding is
-   the only thing keeping the box off the column's bottom edge, and its margin
-   cancels the app grid's row gap for this row alone: `row-gap: 0` on the app
-   draws the same today and would leave any row added later unspaced too.
-   No top padding: the last row's own trailing space is the whole of the
-   foot's gap, so the end reads like the middle. */
-.composer { padding: 0 0 2px; margin-top: calc(-1 * var(--ins)); }
+/* The composer's own slot at the foot of the chat column, in the same grid
+   cell as the conversation: the surface is anchored at the cell's end and
+   overlays the conversation, so transient chrome never resizes the viewport.
+   Its padding is the only thing keeping the box off the column's bottom edge,
+   and the scroller reserves only the resting height (`.conv`'s bottom padding
+   reads `--composer-rest`). No top padding: the last row's own trailing space
+   is the whole of the foot's gap, so the end reads like the middle. */
+.composer { padding: 0 0 2px; }
 .comp { position: relative; display: flex; flex-direction: column; gap: 2px; }
 /* The one surface: the strip lane, the prompt lane and the composer lane are
    children of this box and split by hairlines. Its ring is the box's state -
@@ -3671,12 +3680,12 @@ button.chip:hover { border-color: var(--ctl); color: var(--text); }
 /* The page puts the composer beside the region its stream swaps rather
    than inside it, so a morph of the columns cannot reach the field being
    typed into. Both wrappers dissolve, so the composer is still a grid item
-   of the app and still sits under the chat column. */
+   of the app and still sits over the chat column's foot. */
 #session-body, #composer-slot { display: contents; }
-/* The chat takes the first row of everything left, the composer's own row
-   beneath it - the only column there is, now the rail is summoned. */
-.session-page { grid-template-rows: minmax(0, 1fr) auto; }
-.composer { grid-column: 1; grid-row: 2; }
+/* One row: the chat fills the only column there is, and the composer is
+   anchored to the same cell's end over it. */
+.session-page { grid-template-rows: minmax(0, 1fr); }
+.composer { grid-column: 1; grid-row: 1; align-self: end; }
 
 /* The flat token rather than a tint, so --dim on the marked row is one
    measured number (4.65:1) instead of an alpha layer no check can name. */

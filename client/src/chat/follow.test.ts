@@ -39,6 +39,7 @@ vi.mock('../perf', async (importOriginal) => {
 });
 
 const {
+  caches,
   clear,
   element,
   layout,
@@ -56,8 +57,10 @@ const { conversationsFor, places, releaseConversation } = await import('./conver
 const { echoes } = await import('./echoes.svelte');
 const { noteScrollMove } = await import('../perf');
 const { subjectKey } = await import('../protocol');
+const { composerRest } = await import('../composer/rest.svelte');
 const { default: Chat } = await import('./Chat.svelte');
 const { default: Seats } = await import('./testing/Seats.svelte');
+const { default: SeatSwitch } = await import('./testing/seat-switch.svelte');
 
 const { clearObservers, installResizeObserver, resized } = await import('./testing/viewport');
 
@@ -2131,11 +2134,11 @@ describe('whether the column follows the newest end', () => {
   });
 
   it('lands a kept seat at its foot after the reader parked on another', async () => {
-    // **The list survives the switch, so the entry's own arm is the only
-    // thing that can put the reader at the foot.** Visited seats are kept,
-    // and the list is not re-created for a seat change - so returning to one
-    // runs no mount reset, and a reader parked on the seat they are leaving
-    // would otherwise open the kept conversation wherever that number falls.
+    // **Each seat mounts its own list, so the entry's own arm is what puts
+    // the reader at the foot.** Visited seats are kept, and a switch back
+    // mounts a fresh list for the returning seat - a reader parked on the
+    // seat they are leaving would otherwise open the kept conversation at the
+    // new element's start.
     const seat = writable(ORCHESTRATOR);
     const server = stub();
     clear();
@@ -2219,8 +2222,8 @@ describe('whether the column follows the newest end', () => {
     // the element while the list measures them a pass later, so the pin after
     // the entry must write the element's foot again rather than hold at the
     // model's short one and walk the reader down as the measurement lands.
-    // The entry tests above see only the first pin, which the switch's own
-    // clear already explains; this is the pass after it.
+    // The entry tests above see only the first pin, which the fresh mount's
+    // own clear already explains; this is the pass after it.
     const seat = writable(ORCHESTRATOR);
     const server = stub();
     clear();
@@ -2423,9 +2426,9 @@ describe('whether the column follows the newest end', () => {
     ).toEqual([]);
 
     // **And a seat left AT its foot still re-pins on the way back.** This leg
-    // is that path's own regression guard: the conversation's follow is
-    // already on, so the re-arm writes the same record, and the arriving
-    // record's publish is what re-runs the pass.
+    // is that path's own regression guard: the returning seat mounts its own
+    // list open following, and the arriving record's publish is what runs the
+    // pass that pins its foot.
     await settle();
     clear();
     readerAt(FOOT);
@@ -2447,12 +2450,12 @@ describe('whether the column follows the newest end', () => {
   });
 
   it('stands the scroll handler aside while a return is placing its reader', async () => {
-    // **A return's own scroll events are not the reader's.** The list reports
-    // its position as the kept conversation is swapped in, before its rows
-    // measure - and a short element reads as the foot. Without the guard the
-    // handler re-arms the follow over the place being restored and deletes it
-    // before the restore's first frame runs, so the reader lands at the foot
-    // instead of the row they left.
+    // **A return's own scroll events are not the reader's.** The returning
+    // seat's fresh list reports its position before its rows measure - and a
+    // short element reads as the foot. Without the guard the handler re-arms
+    // the follow over the place being restored and deletes it before the
+    // restore's first frame runs, so the reader lands at the foot instead of
+    // the row they left.
     const seat = writable(ORCHESTRATOR);
     const server = stub();
     clear();
@@ -6002,5 +6005,150 @@ describe('the circle itself', () => {
     const body = /\.follow \{([^}]*)\}/.exec(sheet)?.[1] ?? '';
     expect(body, 'the follow button draws a width').toMatch(/width:\s*44px/);
     expect(body, 'the follow button draws a height').toMatch(/height:\s*44px/);
+  });
+});
+
+/**
+ * **The remembered row heights and the composer reserve** (B1-B5).
+ *
+ * A list mounts per seat, so a return is a fresh mount: what keeps it from
+ * re-estimating every row is the cache seed built from the seat's own
+ * measured heights, and what keeps composer chrome from resizing the column
+ * is the resting height published on the page as `--composer-rest`.
+ */
+describe('the remembered row heights and the composer reserve', () => {
+  it("seeds a returning seat's list with its measured heights and lands once at the foot", async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    const column = mount(SeatSwitch, {
+      target: document.body,
+      props: { connection: server.connection, first: ORCHESTRATOR, second: OTHER },
+    }) as unknown as { flip: () => void };
+    app = column;
+    flushSync();
+    server.page([spoken('a1'), spoken('a2'), spoken('a3')], ORCHESTRATOR);
+    await settle();
+    expect(caches.length, 'the first list mount recorded its cache seed').toBe(1);
+    expect(caches[0], 'nothing measured yet, every row is unknown').toEqual([-1, -1, -1]);
+
+    // Two rows measure at distinct heights; the third stays unmeasured.
+    resized(140, (node) => node.getAttribute('data-t') !== 'a1');
+    resized(260, (node) => node.getAttribute('data-t') !== 'a2');
+    await settle();
+    expect(element.offset, 'precondition: the reader stayed at the foot').toBe(FOOT);
+
+    column.flip();
+    flushSync();
+    server.page([spoken('b1')], OTHER);
+    await settle();
+    clear();
+
+    column.flip();
+    flushSync();
+    await settle();
+
+    expect(caches.length, 'the returning seat mounted its own list').toBe(1);
+    expect(
+      caches[0],
+      "A's measured heights land at their row indices and the unmeasured row stays -1",
+    ).toEqual([140, 260, -1]);
+    expect(pinned(), 'with the cache seeded the first placement lands at the foot').toEqual([PIN]);
+    expect(element.offset, 'and the reader is there').toBe(FOOT);
+  });
+
+  it('keeps a parked reader on their place through a switch and back', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    const column = mount(SeatSwitch, {
+      target: document.body,
+      props: { connection: server.connection, first: ORCHESTRATOR, second: OTHER },
+    }) as unknown as { flip: () => void };
+    app = column;
+    flushSync();
+    server.page([spoken('a1'), spoken('a2'), spoken('a3')], ORCHESTRATOR);
+    await settle();
+    layOut(40);
+    readerAt(50);
+    await settle();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const before = places.of(key)?.anchor;
+    expect(before, 'precondition: the reader parked on a row').toBeDefined();
+
+    column.flip();
+    flushSync();
+    server.page([spoken('b1'), spoken('b2')], OTHER);
+    await settle();
+    clear();
+
+    column.flip();
+    flushSync();
+    layOut(40);
+    await settle();
+    await settle();
+
+    expect(element.offset, 'the returning seat restored the row the reader left').toBe(50);
+    expect(places.of(key)?.anchor, 'and the place is the same row').toEqual(before);
+    expect(
+      pinned().filter((pin) => pin.landed === FOOT),
+      'a parked return is not a foot to pin',
+    ).toEqual([]);
+  });
+
+  it('follows the foot the composer reserve lifts, and leaves a parked reader alone', async () => {
+    const server = stub();
+    await draw(server);
+    readerAt(FOOT);
+    await settle();
+    clear();
+
+    const larger = 96;
+    const grown = Math.floor(TOTAL + larger);
+    setModel(TOTAL);
+    setElement(TOTAL + larger, VIEWPORT);
+    composerRest.set(subjectKey({ session: ORCHESTRATOR }), larger);
+    resized();
+    await settle();
+
+    expect(pinned().at(-1), 'the reserve moves the foot the follower lands on').toEqual({
+      asked: grown,
+      landed: grown - VIEWPORT,
+    });
+    expect(element.offset, 'and the reader is at the new foot').toBe(grown - VIEWPORT);
+  });
+
+  it('leaves a parked reader on their place when the composer reserve moves', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
+    server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
+    await settle();
+    layOut(40);
+    readerAt(50);
+    await settle();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const before = places.of(key)?.anchor;
+    expect(before, 'precondition: the reader parked on a row').toBeDefined();
+    clear();
+
+    const larger = 132;
+    setModel(TOTAL);
+    setElement(TOTAL + larger, VIEWPORT);
+    composerRest.set(key, larger);
+    resized();
+    await settle();
+
+    expect(pinned(), 'a parked reader is not moved by the composer reserve').toEqual([]);
+    expect(element.offset, 'the reader stays where they were').toBe(50);
+    expect(places.of(key)?.anchor, 'and their place is the same row').toEqual(before);
   });
 });

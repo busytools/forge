@@ -25,6 +25,16 @@ export const records: Handed[] = [];
 export const keptMounted: string[] = [];
 
 /**
+ * The cache seed each list mount was handed, by the order it mounted.
+ *
+ * **`null` for a mount handed no cache.** The real list reads `cache` once at
+ * mount (virtua's `createListLayout(data.length, itemSize, cache)`), so what a
+ * mount was given is the whole of the seed it lays out with; the array is the
+ * sizes in row order with `-1` where the row was never measured.
+ */
+export const caches: (number[] | null)[] = [];
+
+/**
  * One scroll the column asked the list for.
  *
  * The follow is a decision about the reader's place rather than a prop, so the
@@ -77,6 +87,7 @@ export const layout = { reads: 0 };
 export function clear(): void {
   records.length = 0;
   keptMounted.length = 0;
+  caches.length = 0;
   pins.length = 0;
   moves.length = 0;
   layout.reads = 0;
@@ -85,7 +96,6 @@ export function clear(): void {
   element.quantise = 0;
   gate.misses = 0;
   gate.rangeMisses = 0;
-  gate.stalls = 0;
   gate.mounts = 0;
 }
 
@@ -104,7 +114,7 @@ export function clear(): void {
  * and draw nothing. `rangeMisses` is that mount; the two failures are separate
  * facts, and a mount can draw no rows having measured.
  */
-export const gate = { misses: 0, rangeMisses: 0, stalls: 0, mounts: 0 };
+export const gate = { misses: 0, rangeMisses: 0, mounts: 0 };
 
 /** Make the next list mount miss its viewport measurement, as #2825's did. */
 export function stuckOnce(): void {
@@ -125,17 +135,6 @@ export function stuckEveryMount(): void {
  */
 export function stuckRangeOnce(): void {
   gate.rangeMisses = 1;
-  gate.mounts = 0;
-}
-
-/**
- * Arm the next change of rows this list is handed to leave it drawing nothing:
- * a seat's kept conversation swapped onto a list whose range the seat before
- * it froze. The mount itself is healthy; the range is not, so this arms no
- * mount and only the mount count it starts from is reset, like its siblings'.
- */
-export function stallNextSwap(): void {
-  gate.stalls += 1;
   gate.mounts = 0;
 }
 

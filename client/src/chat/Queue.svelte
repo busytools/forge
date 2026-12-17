@@ -432,46 +432,54 @@
 {:else if line !== null || refused.length > 0}
   <!-- The queue is empty and a card left with a word: the line stands where
        the pile was, because a row that vanishes silently reads as one that was
-       delivered. -->
-  {#each refused as ending, at (`refused-${at}`)}
-    <!-- A retry needs words to send, here as on the drawn pile above. -->
-    {#if retryable(ending.source) && ending.text !== ''}
-      <div class="ended">
-        {endingLine(ending, endingWords)}
-        <button class="retry" type="button" onclick={() => retry(ending.text, ending.source)}>
-          retry
-        </button>
-      </div>
-    {:else}
-      <div class="ended">{endingLine(ending, endingWords)}</div>
-    {/if}
-  {/each}
-  {#if line !== null}
-    <div class="ended">
-      {line}
-      {#if ended !== null && retryable(ended.source) && ended.text !== ''}
-        <button class="retry" type="button" onclick={() => retry(ended.text, ended.source)}>
-          retry
-        </button>
+       delivered. It rides the same absolute overlay as the pile so its
+       appearing never resizes the conversation list. -->
+  <div class="pile endings">
+    {#each refused as ending, at (`refused-${at}`)}
+      <!-- A retry needs words to send, here as on the drawn pile above. -->
+      {#if retryable(ending.source) && ending.text !== ''}
+        <div class="ended">
+          {endingLine(ending, endingWords)}
+          <button class="retry" type="button" onclick={() => retry(ending.text, ending.source)}>
+            retry
+          </button>
+        </div>
+      {:else}
+        <div class="ended">{endingLine(ending, endingWords)}</div>
       {/if}
-    </div>
-  {/if}
+    {/each}
+    {#if line !== null}
+      <div class="ended">
+        {line}
+        {#if ended !== null && retryable(ended.source) && ended.text !== ''}
+          <button class="retry" type="button" onclick={() => retry(ended.text, ended.source)}>
+            retry
+          </button>
+        {/if}
+      </div>
+    {/if}
+  </div>
 {/if}
 
 <style>
-  /* The pile owns its height: the face plus one step per row above it, so the
-     column above shrinks by exactly that much and nothing paints over it. */
+  /* The pile overlays the conversation's foot: its face plus one step per
+     row above it hangs absolutely over the column, above the resting composer
+     surface, so its appearing or leaving never resizes the list. */
   .qlist {
     outline: none;
   }
-  /* **The pile sits at the conversation's foot.** No seam above it: the
-     header meets the last chat row, where the block gap this used to carry
-     read as a row of its own (the maintainer, 2026-11-03). Its height stays its own, so
-     the column above shrinks by exactly that much and nothing paints over
-     it, and the gap below it to the box stays. */
+  /* **The pile hangs above the resting composer surface.** It is out of flow
+     and anchored to the column foot, lifted by the composer's resting reserve
+     plus the 8px gap above the box; no flow margin is spent above or below.
+     The conv-body is its containing block. */
   .pile {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: calc(var(--composer-rest, 0px) + 8px);
+    z-index: 2;
     margin-top: 0;
-    margin-bottom: 8px;
+    margin-bottom: 0;
   }
   .ended {
     padding: 2px 0 0 11px;

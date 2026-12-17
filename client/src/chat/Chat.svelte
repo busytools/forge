@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack, type Snippet } from 'svelte';
   import { VList, type VListHandle } from 'virtua/svelte';
-  import { heldReserve, sizes } from './row-sizes';
+  import { heldReserve, seedSizes } from './row-sizes';
 
   import Icon from '../components/Icon.svelte';
   import { cannotPaint } from '../paint';
@@ -28,7 +28,14 @@
     type Conversation,
     type Turn as HeldTurn,
   } from './conversation';
-  import { conversationsFor, places, type Place } from './conversations';
+  import {
+    conversationsFor,
+    places,
+    rowHeightsFor,
+    turnSizesFor,
+    type Place,
+  } from './conversations';
+  import { composerRest } from '../composer/rest.svelte';
   import { readCallOutput } from './call-read';
   import { glideTo as glideToward, wantsMotion } from './glide';
   import { outputs } from './outputs.svelte';
@@ -190,6 +197,19 @@
    * which is what leaving the seat and coming back did by hand.
    */
   let listEpoch = $state(0);
+  /**
+   * The seat the held conversation belongs to, which the list's key and the
+   * per-seat stores read instead of the `seat` prop.
+   *
+   * **Not the prop itself**: a prop change renders the template before the
+   * seat effect hands the arriving conversation over, so reading the prop
+   * would mount the new seat's list holding the outgoing seat's rows, seed
+   * its cache from those rows, and prune the arriving seat's remembered
+   * heights against the outgoing seat's rows. The seat effect writes this
+   * beside `held`, so the remount sees the arriving rows and the seat's own
+   * memory together.
+   */
+  let heldSeat = $state<string | null>(null);
   /** Whether this open already forced one; a second would be the loop. */
   let remeasured = false;
   /** The frame a measurement check is waiting on, held so one schedule is outstanding. */
@@ -301,6 +321,12 @@
    * string, and a string is written only when it changes.
    */
   const seat = $derived(subjectKey({ session: slot }));
+  /**
+   * The seat the held conversation belongs to: the seat effect's write once
+   * the column has run, and the prop until then (the first render, before the
+   * effect has handed any conversation over).
+   */
+  const shownSeat = $derived(heldSeat ?? seat);
 
   /** The newest turn, which is the one a running row is folded for. */
   const newestTurn = $derived(
@@ -929,10 +955,19 @@
    * this is only the read.
    */
   const shift = $derived(headMoved(held.turns));
-  /** This column's own memory of its rows' heights, kept out of a module global. */
-  const rowSizes = sizes();
+  /** The seat's measured turn heights, held on the connection so they survive switches. */
+  const rowSizes = $derived(turnSizesFor(connection, shownSeat));
+  /** The seat's measured item heights by row key, for the list's cache seed. */
+  const rowHeights = $derived(rowHeightsFor(connection, shownSeat));
+  /** The resting composer height per seat, which the scroller reserves. */
+  const reserve = $derived(composerRest.of(seat));
   // The measured heights belong to the turns this conversation holds.
   $effect(() => rowSizes.prune(held.turns.map((turn) => turn.key)));
+  // The measured item heights belong to the rows this conversation holds.
+  $effect(() => {
+    const kept = new Set(rows.map((row) => row.key));
+    for (const key of [...rowHeights.keys()]) if (!kept.has(key)) rowHeights.delete(key);
+  });
 
   /**
    * Whether a press on the scrollbar is still held down.
@@ -1003,11 +1038,14 @@
    * page's median and the follow's height term all still read one number per
    * turn, and the one that moves as a live turn grows is the foot's slice.
    */
-  function measureTurn(node: HTMLElement, key: string, foot: boolean): () => void {
+  function measureTurn(node: HTMLElement, rowKey: string, key: string, foot: boolean): () => void {
+    const heights = rowHeights;
+    const sizes = rowSizes;
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const height = entry.contentRect.height;
-        if (foot) rowSizes.remember(key, height);
+        if (height > 0) heights.set(rowKey, height);
+        if (foot) sizes.remember(key, height);
         // **The open's painted mark is the first row with a box** (#2733,
         // #2752). The drawn mark is the model and lands before this flush's
         // DOM exists, so only this one can say when a reader first had a row
@@ -1770,6 +1808,7 @@
     // read, which is the whole point of holding it.
     const keptValue = untrack(() => kept.get(which)) ?? NOTHING;
     held = keptValue;
+    heldSeat = which;
     // **What the conversation already draws has already arrived.** A return
     // into a seat whose newest turn was built by frames would otherwise enter
     // every row of it at once, and the list renders its first items after the
@@ -2431,7 +2470,7 @@
   const follows = $derived(
     held.turns.length === 0
       ? null
-      : `${seat}:${held.turns.length}:${rowSizes.sizeOf(newest) ?? ''}`,
+      : `${seat}:${held.turns.length}:${rowSizes.sizeOf(newest) ?? ''}:${reserve}`,
   );
 
   /**
@@ -2703,17 +2742,18 @@
    *
    * **The element's own room, not the list's report of it.** What can lag
    * behind the browser is the content the list has measured, and a column
-   * whose room changed - the composer taking space - must pin on that change
-   * at once rather than wait for a measurement nothing moved.
+   * whose room changed - the composer overlay's resting height moving the
+   * reserve - must pin on that change at once rather than wait for a
+   * measurement nothing moved.
    *
-   * `padTop` is exact while the column carries no bottom padding: the
-   * browser's scrollable end counts the pane's top padding and the list's
-   * measured content stops below it. A bottom padding would sit on the
-   * browser's end alone and need a term of its own.
+   * The column carries a bottom padding of the resting composer height, which
+   * the browser's scrollable end counts and the list's measured content does
+   * not: the term is the list's measured content plus that reserve, and
+   * `padTop` is the pane's top padding the same way.
    */
   function modelFoot(): number | null {
     if (list === null || viewport === null) return null;
-    return Math.max(0, list.getScrollSize() - viewport.clientHeight) + padTop;
+    return Math.max(0, list.getScrollSize() + reserve - viewport.clientHeight) + padTop;
   }
 
   /** The ask already answered, so a repeat of the same token is not acted on twice. */
@@ -3537,13 +3577,14 @@
   <!-- A key a forced re-measure moves (#2825): the list has no measure call,
        so a fresh mount is the measurement, and the mount is what re-registers
        the ResizeObserver that failed to report. -->
-  {#key listEpoch}
+  {#key `${shownSeat}:${listEpoch}`}
     <VList
       class="conv"
       style="display:flex;flex-direction:column"
       data={rows}
       keepMounted={mountedForSeed}
       getKey={(row: ChatRow<HeldTurn>) => row.key}
+      cache={seedSizes(rows, rowHeights, ROW_ESTIMATE_PX)}
       itemProps={() => ({
         // **A row the list has not measured is drawn, not hidden.** virtua
         // paints the slot and sets `visibility: hidden` until a row reports its
@@ -3578,7 +3619,7 @@
             ? heldReserve(rowSizes.sizeOf(row.turn.key))
             : seedPx(row)}
           {@attach (node: HTMLElement) =>
-            measureTurn(node, row.turn.key, row.part === null || row.part.last)}
+            measureTurn(node, row.key, row.turn.key, row.part === null || row.part.last)}
         >
           <Turn
             turn={row.turn}

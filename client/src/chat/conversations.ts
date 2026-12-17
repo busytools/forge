@@ -26,6 +26,7 @@ import { SvelteMap } from 'svelte/reactivity';
 import type { Connection } from '../socket';
 import type { Anchor } from './anchor';
 import type { Chat, Conversation } from './conversation';
+import { sizes, type RowSizes } from './row-sizes';
 
 /** One seat's open conversation and the column that keeps folding it. */
 export interface HeldChat {
@@ -40,6 +41,10 @@ export interface Conversations {
   kept: SvelteMap<string, Conversation>;
   /** Each seat's open conversation, which keeps folding after the page leaves. */
   live: SvelteMap<string, HeldChat>;
+  /** Each seat's measured turn heights; survives switches. */
+  turnSizes: Map<string, RowSizes>;
+  /** Each seat's measured item heights by row key, for the list's cache seed. */
+  rowHeights: Map<string, Map<string, number>>;
 }
 
 /**
@@ -126,9 +131,33 @@ export function conversationsFor(connection: Connection): Conversations {
   const fresh: Conversations = {
     kept: new SvelteMap(),
     live: new SvelteMap(),
+    turnSizes: new Map(),
+    rowHeights: new Map(),
   };
   HELD.set(connection, fresh);
   return fresh;
+}
+
+/** The shown-or-visited seat's measured turn heights; survives switches. */
+export function turnSizesFor(connection: Connection, key: string): RowSizes {
+  const held = conversationsFor(connection);
+  let found = held.turnSizes.get(key);
+  if (found === undefined) {
+    found = sizes();
+    held.turnSizes.set(key, found);
+  }
+  return found;
+}
+
+/** The seat's measured item heights by row key, for the list's cache seed. */
+export function rowHeightsFor(connection: Connection, key: string): Map<string, number> {
+  const held = conversationsFor(connection);
+  let heights = held.rowHeights.get(key);
+  if (heights === undefined) {
+    heights = new Map();
+    held.rowHeights.set(key, heights);
+  }
+  return heights;
 }
 
 /**
@@ -146,4 +175,6 @@ export function releaseConversation(connection: Connection, key: string): void {
   held.live.get(key)?.stop();
   held.live.delete(key);
   held.kept.delete(key);
+  held.turnSizes.delete(key);
+  held.rowHeights.delete(key);
 }

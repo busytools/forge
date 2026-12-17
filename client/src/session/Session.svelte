@@ -28,6 +28,7 @@
   import { closingSeat } from './close';
   import { chosenAfterPop, railEntry, railOnTop, type RailSide } from './rail-history';
   import Queue from '../chat/Queue.svelte';
+  import { composerRest } from '../composer/rest.svelte';
   import { emptyComposer } from '../composer/view';
   import { rememberedRailMode, rememberRailMode, type RailMode } from './rail-mode';
   import { connectors } from '../chat/connectors.svelte';
@@ -671,6 +672,7 @@
   class:rail-static={columned}
   class:rail-open={overlaid && !columned}
   class:rail-peek={peekOnly}
+  style:--composer-rest={`${composerRest.of(subjectKey({ session: slot }))}px`}
 >
   <!-- The scrim a summoned rail closes on. It is a click-catcher rather than
        a control: Escape is its keyboard door and the rail's own close chip
