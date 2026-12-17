@@ -979,10 +979,11 @@ impl Bridge {
             })));
         }
         // **The lower runs off the bridge guard.** `browser::lost_if` takes
-        // the viewer's state lock and the overlay lock, and a refused attach
-        // holding the bridge guard across either would stall every bridge
-        // user behind it. The viewer checks the attach token under its own
-        // lock, so a newer attach that installed in the gap keeps its viewer.
+        // the viewer's state lock (briefly: the frame decode runs outside it)
+        // and the overlay lock, and a refused attach holding the bridge guard
+        // across either would stall every bridge user behind it. The viewer
+        // checks the attach token under its own lock, so a newer attach that
+        // installed in the gap keeps its viewer.
         self.lower_viewer(ViewerLower::IfToken(token));
     }
 
@@ -10951,6 +10952,95 @@ mod tests {
         );
     }
 
+    /// **A visible beat's parked hand-over crosses a later fence.** The
+    /// heartbeat drains the ring unfenced (`emit_parked`), so a connect that
+    /// moves the fence before the pump reads the queued frames does not drop
+    /// them.
+    #[tokio::test]
+    async fn a_visible_beats_parked_handover_crosses_a_later_fence() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        park(&bridge);
+        let releasing = json!({
+            "kind": "update",
+            "update": { "releasing": { "key": seat()["session"] } },
+        });
+        deliver(&bridge, releasing.clone());
+        assert_eq!(bridge.lock().parked.len(), 1, "precondition: the release is parked");
+        drain(&mut rx);
+
+        bridge.heartbeat(Some(true));
+        let queued: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert!(
+            queued.iter().any(|tagged| {
+                tagged.epoch.is_none()
+                    && matches!(&tagged.event, ClientEvent::Inbound(message) if *message == releasing)
+            }),
+            "the visible beat handed the parked frame over fenced: {queued:?}",
+        );
+
+        let other = stub().await;
+        let live = bridge.connect(other.url.clone());
+        let fence = bridge.epoch_fence();
+        assert_eq!(fence.load(Ordering::Acquire), live);
+        let delivered: Vec<_> = queued
+            .into_iter()
+            .filter_map(|tagged| crate::commands::deliverable(tagged, &fence))
+            .collect();
+        assert!(
+            delivered.iter().any(|event| matches!(
+                event,
+                ClientEvent::Inbound(message) if *message == releasing
+            )),
+            "the visible beat's parked frame was dropped after the fence moved: {delivered:?}",
+        );
+    }
+
+    /// **A hidden beat's parked hand-over crosses a later fence.** The idle
+    /// flush (`flush_parked`) emits the ring unfenced, so a connect that
+    /// moves the fence before the pump reads the frames does not drop them.
+    #[tokio::test]
+    async fn a_hidden_beats_flush_crosses_a_later_fence() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        park(&bridge);
+        let releasing = json!({
+            "kind": "update",
+            "update": { "releasing": { "key": seat()["session"] } },
+        });
+        deliver(&bridge, releasing.clone());
+        assert_eq!(bridge.lock().parked.len(), 1, "precondition: the release is parked");
+        drain(&mut rx);
+
+        // Hidden and past the fresh window: the beat takes the spell's flush
+        // path.
+        bridge.heartbeat(Some(false));
+        let queued: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert!(
+            queued.iter().any(|tagged| {
+                tagged.epoch.is_none()
+                    && matches!(&tagged.event, ClientEvent::Inbound(message) if *message == releasing)
+            }),
+            "the hidden beat flushed the parked frame fenced: {queued:?}",
+        );
+
+        let other = stub().await;
+        let live = bridge.connect(other.url.clone());
+        let fence = bridge.epoch_fence();
+        assert_eq!(fence.load(Ordering::Acquire), live);
+        let delivered: Vec<_> = queued
+            .into_iter()
+            .filter_map(|tagged| crate::commands::deliverable(tagged, &fence))
+            .collect();
+        assert!(
+            delivered.iter().any(|event| matches!(
+                event,
+                ClientEvent::Inbound(message) if *message == releasing
+            )),
+            "the hidden beat's parked frame was dropped after the fence moved: {delivered:?}",
+        );
+    }
+
     /// **A replaced socket's late snapshot, refusal or status cannot touch the
     /// live connection's ledger or records.** The old socket's ask ids restart
     /// under its own counter, so an old answer naming the new ledger's id must
@@ -12610,8 +12700,8 @@ mod tests {
 
     /// **A refused attach clears the attach and fails the surface under one
     /// guard; the lower sits outside it.** The state change and the failure
-    /// frame share the guard, while the viewer's decode and the main-thread
-    /// draw the lower waits on are never held under the bridge lock.
+    /// frame share the guard, while the viewer's state lock and the overlay
+    /// draw the lower takes are never held under the bridge lock.
     #[test]
     fn a_refused_attach_clears_and_fails_under_one_guard() {
         let (bridge, mut rx) = bridge();
