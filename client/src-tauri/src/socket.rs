@@ -780,9 +780,15 @@ pub struct Socket {
 
 impl Socket {
     /// Dial `url` and keep the connection up for as long as this handle
-    /// lives. Every relayed frame, each packet of the page's sound and each
-    /// terminal chunk lands on the given sinks, drawn or dropped by the
-    /// viewer.
+    /// lives, with a private ask counter starting at one. Every relayed frame,
+    /// each packet of the page's sound and each terminal chunk lands on the
+    /// given sinks, drawn or dropped by the viewer.
+    ///
+    /// **A test constructor**: production opens sockets through
+    /// [`Socket::open_with_ask_counter`], sharing the bridge's counter so a
+    /// replaced connection's asks never restart at one and alias a live
+    /// connection's ids.
+    #[cfg(test)]
     pub fn open_with_frames(
         url: String,
         events: mpsc::UnboundedSender<SocketEvent>,
