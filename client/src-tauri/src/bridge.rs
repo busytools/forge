@@ -4913,6 +4913,97 @@ mod tests {
         );
     }
 
+    /// **A shell answer whose ask's run moved is stale even when no frame
+    /// outran it.** A numbered seal bumps the run with the folded count
+    /// untouched; the replacement answer then answers `fresh: false` and the
+    /// folded record is kept.
+    #[tokio::test]
+    async fn a_shell_answer_after_a_run_bump_is_stale() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": {
+                    "session_id": "occ",
+                    "seq": 5,
+                    "context": { "percent": 0.1 },
+                },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        let key = records::subject_key(&seat());
+
+        // A numbered seal issues the shell's replacement read (run 1).
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 6,
+                "span": 1,
+                "update": { "session_replaced": { "key": slot(), "session_id": "occ" } },
+            }),
+        )
+        .await;
+        let replacement_ask = wait_for_ask(&bridge, &key).await;
+        let _ = heard_quiet(&mut server).await;
+        // A second numbered seal moves the run without folding a frame.
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 7,
+                "span": 1,
+                "update": { "connected": { "key": slot(), "session_id": "occ" } },
+            }),
+        )
+        .await;
+        {
+            let state = bridge.lock();
+            assert_eq!(state.runs.get(&key).copied().unwrap_or(0), 2, "the seal bumped the run");
+            assert!(
+                matches!(
+                    state.asks.get(&replacement_ask).map(|wire| &wire.origin),
+                    Some(AskOrigin::Replacement { .. })
+                ),
+                "the replacement read is still outstanding",
+            );
+            assert_eq!(state.records.moved(&key), 0, "no frame folded past the ask");
+        }
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 6 },
+                "conversation": { "turns": ["stale"] },
+            })),
+        )
+        .await;
+        let ClientEvent::Inbound(stale) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(stale["ask"], json!(replacement_ask));
+        assert_eq!(stale["provenance"]["kind"], json!("replacement"));
+        assert_eq!(
+            stale["provenance"]["fresh"],
+            json!(false),
+            "the moved run marked the answer stale: {stale}",
+        );
+        let record = bridge.lock().records.read(&key).expect("held").expect("record").clone();
+        assert_eq!(record["header"]["seq"], json!(5), "the folded record kept its count: {record}");
+        assert_eq!(
+            record["conversation"]["turns"],
+            json!([]),
+            "the folded record kept its frames: {record}",
+        );
+    }
+
     /// **The forward half runs under a state guard the caller holds.** The
     /// update arm folds the record and forwards the frame under one lock, so
     /// no visible beat can emit anchors between them; this pins the helper
