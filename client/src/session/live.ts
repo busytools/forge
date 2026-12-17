@@ -2159,6 +2159,10 @@ function createSeat(
           // a latched want is not blocked behind an answer that cannot come.
           if (askingOrphaned()) clearAsking();
           absorbSameEpoch(reach.epoch);
+          // **A latched want waits for the in-flight page ask's answer.**
+          // While a tracked ask of this generation is still out, serving the
+          // want here would launch a second whole encode beside the answer
+          // already on its way; the answer's own landing serves it.
           if (!seat.asking && !pendingMarks()) serveWanted();
           return;
         }
@@ -2175,6 +2179,9 @@ function createSeat(
             clearAsking();
           }
           absorbSameEpoch(reach.epoch);
+          // **Any other current-generation ask still gates the latched want**:
+          // serving it now would send a second whole encode beside the answer
+          // still on its way, which serves it when it lands.
           if (!seat.asking && !pendingMarks()) serveWanted();
           return;
         }
