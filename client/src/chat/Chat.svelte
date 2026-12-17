@@ -427,9 +427,10 @@
     split: Set<string>;
     /**
      * The turns that were whole rows at the seat's last pass. A turn that
-     * appears as parts is a crossing only when it was whole here; a seat
-     * switch back to a turn already taken apart returns its measured head
-     * height untouched.
+     * appears as parts is a crossing when it was whole here; a seat switch
+     * back to a turn already taken apart leaves the head part's (the first
+     * slice, which keeps the turn's key) remembered height in `rowHeights`
+     * untouched.
      */
     whole: Set<string>;
   }
