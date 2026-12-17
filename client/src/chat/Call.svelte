@@ -66,8 +66,11 @@
      * `null` for a row that is not in a column: the ask is a wire round trip
      * and a row drawn without one (a fixture, another view) draws the ack it
      * already has rather than inventing an ask nobody hears.
+     *
+     * `final` marks the one ask made when the call settles, which supersedes
+     * a read the column still has outstanding.
      */
-    onreadoutput?: ((callId: string) => void) | null;
+    onreadoutput?: ((callId: string, final?: boolean) => void) | null;
     /**
      * The fold's own name for this row, which the row draws in `data-k`.
      *
@@ -411,11 +414,15 @@
    * the call still runs, and once when it settles.
    *
    * **A running call's file is there from launch** - the CLI streams the
-   * command's output to it and the path composes from the task id the launch
-   * frame carries, no prose read - so a row open on a run in flight follows
-   * the command as it writes. The settle ends the tick and asks once more,
-   * for the tail's final state: the tick's last answer is the file as it
-   * stood a moment before the end.
+   * command's output to it and the path composes from the launch frame's
+   * session and task ids and the seat's cwd slug, no prose read - so a row
+   * open on a run in flight follows the command as it writes. The settle ends
+   * the tick and asks once more, for the tail's final state: the tick's last
+   * answer is the file as it stood a moment before the end.
+   *
+   * **The settle ask is final**: it supersedes a fresh non-final read the
+   * column still has outstanding (never a fresh final one), so a delayed tick
+   * cannot swallow the ending tail.
    *
    * **Not once per re-fold.** The fold hands this row a NEW object on every
    * frame its turn appends, so an effect that depended on the call would ask
@@ -425,6 +432,11 @@
    * id asked in this open is remembered for the settled ask. Closing the row
    * forgets it, so a re-open asks again, which is what heals a file that went
    * away between visits.
+   *
+   * **The ask runs untracked.** The callback touches the outputs store's
+   * bookkeeping and the column's `readOutput` reads props, and an effect that
+   * tracked those reads would be invalidated by every posted answer, re-arming
+   * the tick at once and turning the one-second cadence into a poll per answer.
    */
   let asked: string | null = null;
 
@@ -435,14 +447,15 @@
     }
     if (!backgrounded || onreadoutput === null) return;
     const id = untrack(() => call.id);
+    const ask = onreadoutput;
     if (!running) {
       if (asked === id) return;
       asked = id;
-      onreadoutput(id);
+      untrack(() => ask(id, true));
       return;
     }
-    onreadoutput(id);
-    const tick = setInterval(() => onreadoutput(id), LIVE_TAIL_MS);
+    untrack(() => ask(id));
+    const tick = setInterval(() => untrack(() => ask(id)), LIVE_TAIL_MS);
     return () => clearInterval(tick);
   });
 
@@ -452,10 +465,15 @@
   /** Whether the call failed, which a forge row states on the row itself. */
   const failed = $derived(call.status === 'failed' || call.status === 'killed');
 
-  /** The card the chips and figure draw from: none while the row says it failed. */
-  const forge = $derived(failed ? null : (call.forge ?? null));
+  /**
+   * The card the chips and figure draw from. The fold builds no card for a
+   * settled call with no result, so a failed call carries none and draws its
+   * reason as the tail - except a partial-failure vault batch, whose `is_error`
+   * result still carries its results card and draws with its chips.
+   */
+  const forge = $derived(call.forge ?? null);
 
-  /** The decision the row's own words draw from, under the same rule. */
+  /** The decision the row's own words draw from: none while the row says it failed. */
   const decided = $derived(failed ? null : call.decision);
 
   /**
@@ -463,11 +481,15 @@
    * error the fold unwrapped, with the detail left to the body that keeps it.
    *
    * Read off the ROW's kind rather than the card, which a failed call has none
-   * of by construction - the reason is what a failure draws AS. `null` for a
-   * row that did not fail and for one whose failure said nothing: a mark with
-   * no words after it is a word a reader cannot act on.
+   * of by construction - the reason is what a failure draws AS - except a
+   * partial-failure vault batch whose results card draws its chips and title
+   * on the row instead of the first line of the results JSON. `null` for a row
+   * that did not fail and for one whose failure said nothing: a mark with no
+   * words after it is a word a reader cannot act on.
    */
-  const failure = $derived(call.row.kind !== 'forge' || !failed ? null : reasonOf(call.body));
+  const failure = $derived(
+    call.row.kind !== 'forge' || !failed || forge !== null ? null : reasonOf(call.body),
+  );
 
   /**
    * The row's tail: the failed call's reason, or the card's own when the call
@@ -762,7 +784,8 @@
     <!-- The result's own JSON is the same facts undressed; the card is how
          they read, and an unreadable result never reaches this branch. A
          failed forge call carries no card, so its reason draws below the way
-         every failure draws. -->
+         every failure draws - except a partial-failure vault batch, whose
+         results card draws here with its chips. -->
     <div class="body">
       <Forge card={call.forge} {glyph} />
     </div>
@@ -827,9 +850,10 @@
             <div class="sg-pr">the output file is gone</div>
           {:else if readback.kind === 'no_path'}
             {#if liveTail}
-              <!-- The path composes from the task id, so while the call runs
-                   an answer with nothing on it is a file the composition has
-                   not found yet - and the settled wording, no file was ever
+              <!-- The path composes from the launch frame's session and task
+                   ids and the seat's cwd slug, so while the call runs an
+                   answer with nothing on it is a file the composition has not
+                   found yet - and the settled wording, no file was ever
                    recorded, is a claim the row cannot make. -->
               <div class="sg-pr">the output has not appeared yet</div>
             {:else}

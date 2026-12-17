@@ -389,9 +389,9 @@
   {#if handOff.current !== null}
     <!-- **The ask is on the raised bar too**: the dock is behind this
          surface, and the person needs the reason for the typing they are
-         about to do, and whether it is hidden. -->
+         about to do. -->
     <div class="tb-ask">
-      {handOff.current.reason}{handOff.current.secret ? ' · typing is hidden' : ''}
+      {handOff.current.reason}
     </div>
   {/if}
 

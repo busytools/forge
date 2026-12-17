@@ -146,6 +146,16 @@ impl Recording {
         samples[from..to].to_vec()
     }
 
+    /// Borrow `[from..to)` for a read without copying it out. Bounds clamp
+    /// exactly as in [`Self::copy_region`], and the lock is held while `f`
+    /// runs, so `f` must not call back into the recording.
+    pub(crate) fn with_region<R>(&self, from: usize, to: usize, f: impl FnOnce(&[f32]) -> R) -> R {
+        let samples = self.samples.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let to = to.min(samples.len());
+        let from = from.min(to);
+        f(&samples[from..to])
+    }
+
     pub(crate) fn take(&self) -> Vec<f32> {
         let mut samples = self.samples.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         std::mem::take(&mut *samples)

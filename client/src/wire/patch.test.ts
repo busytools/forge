@@ -56,9 +56,9 @@ function aBoard(): BoardWire {
 
 describe('applying a patch', () => {
   /**
-   * **A home project is addressed by org and name**, so a session opening
-   * inside its view replaces that project rather than reading as one
-   * removed and another added.
+   * **A home project is addressed by org and name**, so its activity moving
+   * inside its view patches that project rather than reading as one removed
+   * and another added.
    */
   it('keys a home project by its org and name, not the whole view', () => {
     const home = aHome();
@@ -70,25 +70,80 @@ describe('applying a patch', () => {
           project: {
             ...(home.projects[0]?.project as object),
             path: '/p',
-            sessions: [],
+            last_activity: null,
           },
         },
       ],
     } as unknown as HomeWire;
+    const at = { secs_since_epoch: 1_700_000_000, nanos_since_epoch: 0 };
     const patched = applyPatchFor(HOME, full, {
       projects: [
         {
           op: 'set',
           id: { org: 'TestOrg', name: 'proj' },
           record: {
-            ...(full.projects[0] as object),
-            project: { ...(full.projects[0]?.project as object), sessions: [{ label: 'w1' }] },
+            project: { ...(full.projects[0]?.project as object), last_activity: at },
           },
         },
       ],
     }) as HomeWire;
     expect(patched.projects).toHaveLength(1);
-    expect((patched.projects[0]?.project as { sessions?: unknown[] }).sessions).toHaveLength(1);
+    expect(patched.projects[0]?.project).toEqual({
+      ...(full.projects[0]?.project as object),
+      last_activity: at,
+    });
+    expect(patched.projects[0]?.work).toEqual(full.projects[0]?.work);
+    expect(patched.projects[0]?.would_bind).toBe(full.projects[0]?.would_bind);
+  });
+
+  /**
+   * **A home project's patch carries only the fields that moved**, written
+   * over the entry it patches; a cleared optional crosses as a present null.
+   */
+  it('merges a home project partial record over the entry it patches', () => {
+    const home = aHome();
+    const chipped = applyPatchFor(HOME, home, {
+      projects: [
+        {
+          op: 'set',
+          id: { org: 'TestOrg', name: 'proj' },
+          record: { chip: { account_name: 'Acct', state: 'rate_limited' }, would_bind: false },
+        },
+      ],
+    }) as HomeWire;
+    expect(chipped.projects).toHaveLength(1);
+    expect(chipped.projects[0], 'the merge reused the base entry').not.toBe(home.projects[0]);
+    expect(home.projects[0]?.chip, 'the base entry was mutated').toBeNull();
+    expect(home.projects[0]?.would_bind, 'the base entry was mutated').toBe(true);
+    expect(chipped.projects[0]?.project).toEqual(home.projects[0]?.project);
+    expect(chipped.projects[0]?.work).toEqual(home.projects[0]?.work);
+    expect(chipped.projects[0]?.would_bind).toBe(false);
+    expect(chipped.projects[0]?.chip).toEqual({ account_name: 'Acct', state: 'rate_limited' });
+
+    const cleared = applyPatchFor(HOME, chipped, {
+      projects: [{ op: 'set', id: { org: 'TestOrg', name: 'proj' }, record: { chip: null } }],
+    }) as HomeWire;
+    expect(cleared.projects[0], 'the clear reused the chipped entry').not.toBe(chipped.projects[0]);
+    expect(chipped.projects[0]?.chip, 'the chipped entry was mutated').toEqual({
+      account_name: 'Acct',
+      state: 'rate_limited',
+    });
+    expect(cleared.projects[0]?.chip).toBeNull();
+    expect(cleared.projects[0]?.project).toEqual(home.projects[0]?.project);
+    expect(cleared.projects[0]?.would_bind).toBe(false);
+
+    const fresh = {
+      project: { org: 'TestOrg', name: 'other', last_activity: null },
+      work: { branch: 'main', changed: 0, gate: 'in_repo' },
+      would_bind: true,
+      chip: null,
+    };
+    const added = applyPatchFor(HOME, home, {
+      projects: [{ op: 'set', id: { org: 'TestOrg', name: 'other' }, record: fresh }],
+    }) as HomeWire;
+    expect(added.projects).toHaveLength(2);
+    expect(added.projects[0]).toEqual(home.projects[0]);
+    expect(added.projects[1]).toEqual(fresh);
   });
 
   /** **The home's lists replace by id and removals take an id out.** */
@@ -238,6 +293,17 @@ describe('applying a patch', () => {
     expect(applyPatchFor(BOARD, aBoard(), { projects: 'not a list' })).toBeNull();
     expect(applyPatchFor(HOME, aHome(), { agents: [{ op: 'set' }] })).toBeNull();
     expect(applyPatchFor(HOME, aHome(), { projects: [{ op: 'weird' }] })).toBeNull();
+    expect(
+      applyPatchFor(HOME, aHome(), {
+        projects: [
+          {
+            op: 'set',
+            id: { org: 'TestOrg', name: 'proj' },
+            record: 'not a bag',
+          },
+        ],
+      }),
+    ).toBeNull();
     expect(applyPatchFor('dictate', null, {})).toBeNull();
   });
 });

@@ -1,5 +1,6 @@
 //! The vault family: the Vaultwarden connector, its process-wide session,
-//! the thirteen held tools, and the parked calls they raise.
+//! the thirteen single held tools plus `vault__batch`, and the parked calls
+//! they raise.
 //!
 //! The module owns the wire shapes ([`models`]), the encryption primitives
 //! ([`crypto`]), the HTTP client ([`client`]), the session's tokens and
@@ -31,9 +32,12 @@ pub mod tools;
 pub use ask::VaultAsks;
 pub use client::{UNLOCK_BOUND, VaultClient};
 pub use crypto::Unlocked;
+pub(crate) use facade::MAX_BATCH_ACTIONS;
 #[cfg(any(test, feature = "testing"))]
 pub use facade::MockVaultFacade;
-pub use facade::{ProdVaultFacade, VaultFacade, VaultToolError};
+pub use facade::{
+    BatchItemOutcome, ProdVaultFacade, VaultAction, VaultBatchOutcome, VaultFacade, VaultToolError,
+};
 pub use models::{
     AttachmentMeta, Folder, Organization, Prelogin, Profile, SyncData, TokenResponse, TwoFactorCode,
 };
@@ -60,6 +64,9 @@ pub enum VaultUpdate {
     /// `pending_asks`. Boxed because the draft is far larger than any other
     /// variant, and every update crosses this enum.
     AskPending { key: SessionSlot, draft: Box<VaultDraft> },
+    /// A batch of vault calls is held; the draft is the card a view draws. Boxed
+    /// for the same size reason as `AskPending`.
+    BatchAskPending { key: SessionSlot, draft: Box<forge_primitives::vault::VaultBatchDraft> },
     /// A held call ended, with the ending every client draws.
     AskResolved { key: SessionSlot, id: Uuid, ending: VaultAskEnding },
     /// The shared session locked or unlocked, which every vault card reads.
@@ -80,6 +87,12 @@ impl std::fmt::Debug for VaultUpdate {
                 .debug_struct("VaultUpdate::AskPending")
                 .field("key", key)
                 .field("draft", draft)
+                .finish(),
+            Self::BatchAskPending { key, draft } => f
+                .debug_struct("VaultUpdate::BatchAskPending")
+                .field("key", key)
+                .field("id", &draft.id)
+                .field("actions", &draft.actions.len())
                 .finish(),
             Self::AskResolved { key, id, ending } => f
                 .debug_struct("VaultUpdate::AskResolved")
@@ -104,13 +117,14 @@ pub trait VaultEmit: Send + Sync {
     /// took it. The report does not decide a parked call: the call waits
     /// for the person however many subscribers are attached.
     ///
-    /// **The implementation must not re-enter the ask registry.** One call
-    /// site - a rebase - emits while it holds the registry's lock, so a
-    /// restamp cannot overtake a settle; an implementation that read
-    /// `VaultAsks` from inside `emit` would deadlock that thread. Every other
-    /// call site emits after releasing the lock. The production emit takes
-    /// the fanout's own state under its own lock and never reaches the ask
-    /// registry.
+    /// **The implementation must not re-enter the ask registry.** Every
+    /// registration (`register`, `register_intent`, `register_batch`,
+    /// `register_batch_intent`) and `rebase` all emit while they hold the
+    /// registry's lock, so a restamp cannot overtake a settle and a park-time
+    /// frame always precedes a later one; an implementation that read
+    /// `VaultAsks` from inside `emit` would deadlock that thread. The
+    /// production emit takes the fanout's own state under its own lock and
+    /// never reaches the ask registry.
     fn emit(&self, update: VaultUpdate) -> bool;
 }
 
@@ -125,6 +139,12 @@ pub trait VaultHost: Send + Sync {
     /// The calling seat's working directory, which an attachment path must
     /// resolve inside.
     fn cwd(&self, seat: &SessionSlot) -> Option<PathBuf>;
+
+    /// Whether a session task is currently live for the slot. The default is
+    /// true for in-crate mocks; the workspace answers from its live-seat map.
+    fn seat_live(&self, _seat: &SessionSlot) -> bool {
+        true
+    }
 
     /// The origin of the seat's current browser tab, for a fill's check.
     /// The value is a URL's origin (`https://bank.example`), never a path.

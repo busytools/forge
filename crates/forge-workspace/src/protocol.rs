@@ -2416,6 +2416,16 @@ pub enum SessionUpdate {
         key: SessionSlot,
         draft: forge_primitives::vault::VaultDraft,
     },
+    /// A batch of vault calls waits for the reader's approval in the dock:
+    /// the family's tool handler is blocked on a oneshot until
+    /// `Command::RespondVaultAsk` answers it, so no action runs in the vault
+    /// while this is outstanding. `needs_unlock` on the draft is stamped from
+    /// the live session as the card is built, so a sibling that unlocked
+    /// first re-bases this one.
+    VaultBatchAskPending {
+        key: SessionSlot,
+        draft: forge_primitives::vault::VaultBatchDraft,
+    },
     /// A held vault call left the core's registry: answered in some view, or
     /// its asking session gone. `ending` is what a view that did not answer
     /// it says happened; the tool result carries the operation's own outcome.
@@ -2518,6 +2528,7 @@ impl SessionUpdate {
             | Self::SettingsWritePending { key, .. }
             | Self::SettingsWriteResolved { key, .. }
             | Self::VaultAskPending { key, .. }
+            | Self::VaultBatchAskPending { key, .. }
             | Self::VaultAskResolved { key, .. }
             | Self::VoiceAudio { key, .. }
             | Self::VoiceModeState { key, .. }
@@ -2556,6 +2567,97 @@ impl SessionUpdate {
             | Self::BiometricEnrolmentsChanged { .. }
             | Self::VaultRotated { .. }
             | Self::VaultLockChanged { .. } => None,
+        }
+    }
+
+    /// The variant tag of the frame, the same `snake_case` name the wire
+    /// encodes it under, for a log record that names what failed without
+    /// formatting the payload.
+    ///
+    /// Exhaustive on purpose: a variant added to the enum fails to compile
+    /// here until its wire tag is named.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Spawning { .. } => "spawning",
+            Self::Connected { .. } => "connected",
+            Self::CallOutput { .. } => "call_output",
+            Self::SessionReplaced { .. } => "session_replaced",
+            Self::Handoff { .. } => "handoff",
+            Self::MachineTurn { .. } => "machine_turn",
+            Self::ConnectionFailed { .. } => "connection_failed",
+            Self::Releasing { .. } => "releasing",
+            Self::Notice { .. } => "notice",
+            Self::SetModeFailed { .. } => "set_mode_failed",
+            Self::SetModelFailed { .. } => "set_model_failed",
+            Self::PermissionRequest { .. } => "permission_request",
+            Self::QuestionRequest { .. } => "question_request",
+            Self::PendingInteractionResolved { .. } => "pending_interaction_resolved",
+            Self::McpOperationError { .. } => "mcp_operation_error",
+            Self::TurnComplete { .. } => "turn_complete",
+            Self::TurnCancelled { .. } => "turn_cancelled",
+            Self::TurnError { .. } => "turn_error",
+            Self::ChatAppended { .. } => "chat_appended",
+            Self::HookObservation { .. } => "hook_observation",
+            Self::ForgeAccountIdentity { .. } => "forge_account_identity",
+            Self::DictateOverrides { .. } => "dictate_overrides",
+            Self::ContextUsageSnapshot { .. } => "context_usage_snapshot",
+            Self::McpSnapshot { .. } => "mcp_snapshot",
+            Self::ProcessesChanged { .. } => "processes_changed",
+            Self::MonitorsChanged { .. } => "monitors_changed",
+            Self::BackgroundTasksChanged { .. } => "background_tasks_changed",
+            Self::WorkChanged { .. } => "work_changed",
+            Self::TasksChanged { .. } => "tasks_changed",
+            Self::TaskDetail { .. } => "task_detail",
+            Self::CronSchedulesChanged { .. } => "cron_schedules_changed",
+            Self::ConnectorSubscriptionsChanged { .. } => "connector_subscriptions_changed",
+            Self::SlashCommandsChanged { .. } => "slash_commands_changed",
+            Self::SubagentsChanged { .. } => "subagents_changed",
+            Self::SubagentCardsChanged { .. } => "subagent_cards_changed",
+            Self::FileIndexChanged { .. } => "file_index_changed",
+            Self::ServiceStatus { .. } => "service_status",
+            Self::CatalogLoaded => "catalog_loaded",
+            Self::CliVersionChanged => "cli_version_changed",
+            Self::AccountsChanged { .. } => "accounts_changed",
+            Self::PluginsInventoryRefreshFailed { .. } => "plugins_inventory_refresh_failed",
+            Self::PluginsCliActionSucceeded { .. } => "plugins_cli_action_succeeded",
+            Self::PluginsCliActionFailed { .. } => "plugins_cli_action_failed",
+            Self::PluginsUpdateRunProgress { .. } => "plugins_update_run_progress",
+            Self::PluginsUpdateRunFinished { .. } => "plugins_update_run_finished",
+            Self::ThreadStatusChanged { .. } => "thread_status_changed",
+            Self::PeerEnvelopeAppended { .. } => "peer_envelope_appended",
+            Self::GotifyNotificationAppended { .. } => "gotify_notification_appended",
+            Self::SlackMessageAppended { .. } => "slack_message_appended",
+            Self::SlackPostPending { .. } => "slack_post_pending",
+            Self::SlackDraftResolved { .. } => "slack_draft_resolved",
+            Self::BrowserHandOffPending { .. } => "browser_hand_off_pending",
+            Self::BrowserHandOffResolved { .. } => "browser_hand_off_resolved",
+            Self::TerminalHandOffPending { .. } => "terminal_hand_off_pending",
+            Self::TerminalHandOffResolved { .. } => "terminal_hand_off_resolved",
+            Self::TerminalChanged { .. } => "terminal_changed",
+            Self::PromptQueued { .. } => "prompt_queued",
+            Self::PromptLifecycle { .. } => "prompt_lifecycle",
+            Self::PromptCancelResolved { .. } => "prompt_cancel_resolved",
+            Self::ReviewActivityNotice { .. } => "review_activity_notice",
+            Self::ReviewsChanged { .. } => "reviews_changed",
+            Self::DictateAvailability => "dictate_availability",
+            Self::DictateStarted { .. } => "dictate_started",
+            Self::DictateLevel { .. } => "dictate_level",
+            Self::DictateTranscribing { .. } => "dictate_transcribing",
+            Self::DictateProgress { .. } => "dictate_progress",
+            Self::DictateEnded { .. } => "dictate_ended",
+            Self::DictateModelsChanged { .. } => "dictate_models_changed",
+            Self::DocumentHandOffPending { .. } => "document_hand_off_pending",
+            Self::DocumentHandOffResolved { .. } => "document_hand_off_resolved",
+            Self::SettingsWritePending { .. } => "settings_write_pending",
+            Self::SettingsWriteResolved { .. } => "settings_write_resolved",
+            Self::VaultAskPending { .. } => "vault_ask_pending",
+            Self::VaultBatchAskPending { .. } => "vault_batch_ask_pending",
+            Self::VaultAskResolved { .. } => "vault_ask_resolved",
+            Self::BiometricEnrolmentsChanged { .. } => "biometric_enrolments_changed",
+            Self::VaultRotated { .. } => "vault_rotated",
+            Self::VaultLockChanged { .. } => "vault_lock_changed",
+            Self::VoiceAudio { .. } => "voice_audio",
+            Self::VoiceModeState { .. } => "voice_mode_state",
         }
     }
 
@@ -2946,6 +3048,12 @@ impl std::fmt::Debug for SessionUpdate {
                 .field("id", &draft.id)
                 .field("tool", &draft.tool)
                 .finish_non_exhaustive(),
+            Self::VaultBatchAskPending { key, draft } => f
+                .debug_struct("VaultBatchAskPending")
+                .field("key", key)
+                .field("id", &draft.id)
+                .field("actions", &draft.actions.len())
+                .finish_non_exhaustive(),
             Self::VaultAskResolved { key, id, ending } => f
                 .debug_struct("VaultAskResolved")
                 .field("key", key)
@@ -3265,8 +3373,8 @@ mod session_update_variants {
         );
         assert_eq!(
             declared.names.len(),
-            79,
-            "`SessionUpdate` no longer has the 79 variants this census was written against",
+            80,
+            "`SessionUpdate` no longer has the 80 variants this census was written against",
         );
 
         let folded = seat_update_arms(shell);
@@ -4092,6 +4200,44 @@ mod dictate_wire_ownership_tests {
             assert!(
                 body.get("initiator").is_none(),
                 "{update:?} carried its initiator across the wire: {encoded}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod session_update_kind_tests {
+    use super::*;
+
+    /// **`kind` is the wire's own variant tag.** A log line naming the kind
+    /// and a reader decoding the frame agree on one spelling, including the
+    /// acronym variants a hand-written rule gets wrong (`mcp_snapshot`, not
+    /// `m_c_p_snapshot` or `mcpsnapshot`).
+    #[test]
+    fn kind_matches_the_serialized_variant_tag() {
+        let key = SessionSlot::from_str_for_test("kind-wire".to_owned());
+        let framed = [
+            SessionUpdate::Notice {
+                key: key.clone(),
+                id: "n1".to_owned(),
+                severity: NoticeSeverity::Info,
+                text: "a line".to_owned(),
+            },
+            SessionUpdate::McpSnapshot { key, servers: Vec::new(), error: None },
+        ];
+        for update in &framed {
+            let encoded = serde_json::to_value(update).expect("a frame encodes");
+            let object = encoded.as_object().expect("a struct frame encodes as an object");
+            assert_eq!(object.len(), 1, "one variant tag around the body: {encoded}");
+            let tag = object.keys().next().expect("the frame has a tag");
+            assert_eq!(tag, update.kind(), "{update:?} carries its wire tag as its kind");
+        }
+        for update in [SessionUpdate::CatalogLoaded, SessionUpdate::CliVersionChanged] {
+            let encoded = serde_json::to_value(&update).expect("a unit frame encodes");
+            assert_eq!(
+                encoded.as_str(),
+                Some(update.kind()),
+                "{update:?} carries its wire tag as its kind",
             );
         }
     }

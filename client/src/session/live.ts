@@ -30,7 +30,8 @@
 
 import { writable, type Readable, type Writable } from 'svelte/store';
 
-import { releaseConversation } from '../chat/conversations';
+import { conversationsFor, places, releaseConversation } from '../chat/conversations';
+import { abandonAsks } from '../ask-ledger';
 import { changeLine } from '../chat/change';
 import { outputs } from '../chat/outputs.svelte';
 import { git, vcsLine } from '../chat/git.svelte';
@@ -1212,6 +1213,11 @@ function createSeat(
     // stop, so a same-slot successor's frames are not folded into a
     // conversation nothing draws. The rest of the connection's are kept.
     releaseConversation(connection, key);
+    // A released seat's pending asks stay in the ledger as forgotten
+    // tombstones, any supersede metadata cleared: a same-slot successor's ask
+    // queues behind them, so the old answers retire their own tokens and are
+    // dropped instead of pairing with the successor's ask or folding into it.
+    abandonAsks(connection, key);
     // The answers its calls were opened with are the same conversation's.
     outputs.clear(key);
     clearHeld();
@@ -1958,6 +1964,21 @@ function createSeat(
       // while parked - its anchor and records already hold where the stream
       // stands - so it passes through without resetting the run.
       const occupant = typeof payload['session_id'] === 'string' ? payload['session_id'] : null;
+      if (name === 'session_replaced') {
+        // The seat's own place settles here as well as in a live Chat's
+        // `replaced`, so an evicted seat's saved place follows the occupant.
+        places.settle(
+          key,
+          typeof payload['session_id'] === 'string' && payload['session_id'] !== ''
+            ? payload['session_id']
+            : null,
+        );
+        // An evicted seat has no Chat to run `replaced`'s `abandonAsks`: its
+        // old occupant's asks are marked forgotten here, tombstones included,
+        // with their metadata cleared. A live Chat owns the call so it runs
+        // before the successor's ask goes out.
+        if (!conversationsFor(connection).live.has(key)) abandonAsks(connection, key);
+      }
       if ((name === 'connected' || name === 'session_replaced') && typeof frame.seq === 'number') {
         resetRun(occupant, 1);
       }
@@ -2496,7 +2517,22 @@ function createSeat(
           // `/resume` starts the seat's count again at 1, so a frame this
           // record holds numbers belongs to a stream that is gone - and the
           // answer is read afresh rather than merged with it.
-          resetRun(reach.epoch, reach.seq);
+          const previous = seat.epoch;
+          const next = reach.epoch;
+          // **A first identification is not an occupant change.** A fresh
+          // connection learns the seat's id on its first snapshot (`null -> id`);
+          // settling there would drop a place recorded before any id was known
+          // on a plain reconnect. Only a move between two known occupants
+          // settles, and a snapshot naming no id leaves the place alone for a
+          // later real replacement to settle.
+          if (previous !== null && next !== previous) {
+            // An epoch move is an occupant change for an evicted seat too - no
+            // Chat is drawing it to run `Places.settle` itself, and no Chat
+            // owns the old occupant's asks.
+            places.settle(key, next);
+            if (!conversationsFor(connection).live.has(key)) abandonAsks(connection, key);
+          }
+          resetRun(next, reach.seq);
           answeredRead();
           return;
         }

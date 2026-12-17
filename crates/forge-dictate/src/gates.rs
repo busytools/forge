@@ -156,6 +156,77 @@ fn read_clip(label: &str, script: &str) -> Vec<f32> {
     reader.samples::<i16>().map(|s| f32::from(s.expect("a sample")) / 32768.0).collect()
 }
 
+/// The real take that exposed the unflagged loop, committed under assets/ with
+/// the maintainer's approval (2026-12-16).
+fn real_take_clip() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/gates/take-1797354812955.wav")
+}
+
+fn read_take_clip() -> Vec<f32> {
+    let path = real_take_clip();
+    let mut reader =
+        hound::WavReader::new(std::fs::File::open(&path).expect("the take clip is readable"))
+            .expect("the take clip parses");
+    reader.samples::<i16>().map(|s| f32::from(s.expect("a sample")) / 32768.0).collect()
+}
+
+/// What the recovered take must carry: the lost tail reaches both raw and
+/// normalized text, the loop phrase lands once, the looped copy is gone, and
+/// the normalizer pass over the recovered join neither falls back nor differs.
+/// Probes are words absent from the pre-fix join; "Ethernet port" is not one,
+/// because pre-fix window 0 already carries it.
+fn assert_recovered_take(transcript: &crate::Transcript) {
+    assert!(!transcript.truncated, "a recovered take must not be flagged truncated");
+    let asr = transcript.asr.to_lowercase();
+    let text = transcript.text.to_lowercase();
+    for probe in ["different thing", "guests", "overall"] {
+        assert!(
+            asr.contains(probe),
+            "recognition must carry {probe:?} - the lost tail was dropped: {asr}"
+        );
+        assert!(text.contains(probe), "normalized text must carry {probe:?}: {text}");
+    }
+    let loop_phrase = "just like how someone would get access to everything";
+    assert_eq!(
+        asr.matches(loop_phrase).count(),
+        1,
+        "the loop phrase must land once in ASR, not repeat: {asr}"
+    );
+    assert_eq!(
+        text.matches(loop_phrase).count(),
+        1,
+        "the loop phrase must land once in text, not repeat: {text}"
+    );
+    assert!(
+        !asr.contains("if they are in the mainland."),
+        "the looped sentence must not land: {asr}"
+    );
+    assert!(transcript.stages.normalize.is_some(), "the normalizer must run on the recovered join");
+    let normalizer_path = dirs::cache_dir()
+        .map(|d| d.join("forge-dictate").join(Config::default().normalizer.expect("shipped").file))
+        .expect("cache");
+    let normalizer =
+        crate::normalize::Normalizer::load(&normalizer_path).expect("the normalizer must load");
+    let chunked = normalizer
+        .normalize_chunked(
+            &transcript.asr,
+            Config::default().normalize_options,
+            crate::normalize::CHUNK_TOKENS,
+            None,
+            &|| false,
+        )
+        .expect("the recovered join must normalize");
+    assert!(
+        chunked.fallbacks.is_empty(),
+        "the recovered join must normalize without a fallback, got {:?}",
+        chunked.fallbacks
+    );
+    assert_eq!(
+        transcript.text, chunked.text,
+        "landed text must be exactly the chunked normalizer pass over the recovered join"
+    );
+}
+
 fn shipped_weights_on_disk() {
     for spec in [Config::default().asr_model, Config::default().normalizer.expect("shipped")] {
         let path =
@@ -413,4 +484,75 @@ fn a_pipelined_cancel_gate_ends_cleanly() {
         .recv()
         .expect("the engine must still answer");
     assert!(matches!(outcome, Outcome::NoAudio { .. } | Outcome::Transcript(_)));
+}
+
+#[test]
+fn the_repetition_gate_fixture_is_the_known_take() {
+    let bytes = std::fs::read(real_take_clip()).expect("the committed fixture must be readable");
+    assert_eq!(bytes.len(), 2_812_204, "the committed fixture must be the marked take");
+    let digest = hex::encode(Sha256::digest(&bytes));
+    assert_eq!(
+        digest, "fbe2c7f7be1b92cf2246ed1335e8d70d9edb11b9c5339611e19e53991afab414",
+        "the committed fixture bytes must not change"
+    );
+    let reader = hound::WavReader::new(std::io::Cursor::new(bytes.as_slice()))
+        .expect("the fixture must parse");
+    let spec = reader.spec();
+    assert_eq!(
+        (spec.channels, spec.sample_rate, spec.bits_per_sample),
+        (1, 16_000, 16),
+        "the fixture must be 16 kHz mono i16"
+    );
+    assert_eq!(reader.len(), 1_406_080, "the fixture must be the 87.88 s take");
+}
+
+/// The real take that landed a five-copy loop unflagged. After the fix the
+/// split retry recovers the missing tail through the direct path.
+#[test]
+#[ignore = "needs the ASR weights; the fixture is committed"]
+fn a_repetition_loop_gate_recovers_the_lost_tail() {
+    shipped_weights_on_disk();
+    let pcm = read_take_clip();
+    let diagnostics = tempfile::tempdir().unwrap();
+    let cfg = ConfigBuilder::new().diagnostics_dir(diagnostics.path()).build();
+    let engine = Engine::new(cfg).expect("engine must start");
+    engine.wait_ready().expect("the weights must load");
+    let outcome = engine
+        .transcribe(Samples::mono(pcm))
+        .expect("queued")
+        .recv()
+        .expect("the take must be answered");
+    let Outcome::Transcript(transcript) = outcome else {
+        panic!("a spoken take must not read as silence: {outcome:?}");
+    };
+    assert_recovered_take(&transcript);
+}
+
+/// The live capture path: the same take pushed through `capture_stream` so
+/// the segmenter/worker join recovers the tail too.
+#[test]
+#[ignore = "needs the ASR weights; the fixture is committed"]
+fn a_streamed_repetition_loop_gate_recovers_the_lost_tail() {
+    shipped_weights_on_disk();
+    let pcm = read_take_clip();
+    let audio_seconds = pcm.len() / crate::SAMPLE_RATE as usize;
+    assert!(
+        (80..90).contains(&audio_seconds),
+        "the fixture must be the 87.88 s take, got {audio_seconds}s"
+    );
+    let diagnostics = tempfile::tempdir().unwrap();
+    let cfg = ConfigBuilder::new().diagnostics_dir(diagnostics.path()).build();
+    let engine = Engine::new(cfg).expect("engine must start");
+    engine.wait_ready().expect("the weights must load");
+    let stream = engine.capture_stream().expect("the engine must take a stream");
+    for chunk in pcm.chunks(crate::SAMPLE_RATE as usize) {
+        assert!(stream.sink.push_mono(chunk), "every frame below the cap must be kept");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let ticket = stream.capture.finish().expect("the take must finish");
+    let outcome = ticket.recv().expect("the take must be answered");
+    let Outcome::Transcript(transcript) = outcome else {
+        panic!("a spoken take must not read as silence: {outcome:?}");
+    };
+    assert_recovered_take(&transcript);
 }

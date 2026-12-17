@@ -3,9 +3,14 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import Call from './Call.svelte';
+import { readCallOutput } from './call-read';
 import type { ToolLeaf } from './leaves';
+import { leafOf } from './leaves';
 import { outputs } from './outputs.svelte';
 import Refold from './testing/call-refold.svelte';
+import { subjectKey } from '../protocol';
+import type { Connection } from '../socket';
+import type { SessionSlot } from '../wire/types';
 
 /** The live tail's cadence, pinned here as its value so a change to it is a red test. */
 const TICK_MS = 1000;
@@ -120,9 +125,10 @@ describe('the call row, mounted', () => {
 
   /**
    * **A running row reads on a tick.** The file the CLI streams a backgrounded
-   * call's output to is there from launch - its path is composed from the task
-   * id the launch frame carries - so while the row is open and the call still
-   * runs the ask repeats, and the box follows the command as it writes.
+   * call's output to is there from launch - its path composes from the launch
+   * frame's session and task ids and the seat's cwd slug - so while the row is
+   * open and the call still runs the ask repeats, and the box follows the
+   * command as it writes.
    *
    * The settle ends the tick, and asks once more for the tail's final state:
    * the last tick's answer is the file as it stood a moment before the end.
@@ -151,6 +157,41 @@ describe('the call row, mounted', () => {
         expect(asked.length, 'the settle asks once more, for the ending tail').toBe(5);
         vi.advanceTimersByTime(TICK_MS * 5);
         expect(asked.length, 'and the tick is over - a settled row reads once').toBe(5);
+      } finally {
+        void unmount(app);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /**
+   * The settle ask is the one that supersedes a read still outstanding: the row
+   * marks it final, while the open and the tick carry the id alone.
+   */
+  it('marks the settle ask final and the running asks not', () => {
+    vi.useFakeTimers();
+    try {
+      const asked: [string, boolean | undefined][] = [];
+      const app = mount(Refold, {
+        target: document.body,
+        props: {
+          call: { ...backgrounded, status: 'in_progress' as const },
+          onreadoutput: (id: string, final?: boolean) => {
+            asked.push([id, final]);
+          },
+        },
+      }) as unknown as { settle: () => void };
+      try {
+        flushSync();
+        vi.advanceTimersByTime(TICK_MS);
+        app.settle();
+        flushSync();
+        expect(asked, 'the running asks carry no final flag, the settle ask is final').toEqual([
+          ['toolu_bgwatch', undefined],
+          ['toolu_bgwatch', undefined],
+          ['toolu_bgwatch', true],
+        ]);
       } finally {
         void unmount(app);
       }
@@ -251,6 +292,55 @@ describe('the call row, mounted', () => {
       vi.advanceTimersByTime(TICK_MS * 5);
       expect(asked.length, 'nothing ticks after the row is gone').toBe(askedWhileMounted);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /**
+   * **A posted answer must not re-arm the tick.** The column's real callback
+   * touches the outputs store's ask bookkeeping, and an effect that tracked
+   * those reads would be invalidated by every answer posted - re-running the
+   * effect, asking again, and turning the one-second tick into a poll per
+   * answer. The ask runs untracked and the bookkeeping is a plain Map, so an
+   * answer leaves the tick's phase alone until its own second passes.
+   */
+  it('a posted answer does not re-dispatch the live tail until the tick', () => {
+    vi.useFakeTimers();
+    const slot: SessionSlot = { org: 'org', project: 'proj', label: 'seat' };
+    const seat = subjectKey({ session: slot });
+    const calls: unknown[] = [];
+    const connection: Pick<Connection, 'dispatch'> = {
+      dispatch: (command) => {
+        calls.push(command);
+        return Promise.resolve(null);
+      },
+    };
+    try {
+      const app = mount(Call, {
+        target: document.body,
+        props: {
+          k: 'f-wire',
+          call: { ...backgrounded, status: 'in_progress' as const },
+          open: true,
+          onreadoutput: (id: string, final?: boolean) => {
+            readCallOutput(outputs, connection, slot, id, final);
+          },
+        },
+      });
+      try {
+        flushSync();
+        expect(calls, 'the open asks once').toHaveLength(1);
+        outputs.post(seat, 'toolu_bgwatch', { kind: 'no_path' });
+        flushSync();
+        expect(calls, 'the posted answer asks nothing more before the tick').toHaveLength(1);
+        vi.advanceTimersByTime(TICK_MS);
+        flushSync();
+        expect(calls, 'the next tick asks again').toHaveLength(2);
+      } finally {
+        void unmount(app);
+      }
+    } finally {
+      outputs.clear(seat);
       vi.useRealTimers();
     }
   });
@@ -422,6 +512,143 @@ describe('the call row, mounted', () => {
         document.querySelector('.pbody')?.textContent,
         'the server wrote markdown, and markdown is what draws',
       ).toContain('deployed');
+    } finally {
+      void unmount(app);
+    }
+  });
+
+  /**
+   * **A settled call with no result is a failure, not a held card.** The fold
+   * used to build a pending card from the call's input even after the call
+   * settled failed without a result, which put "waiting for your approval" on
+   * a dead row and hid the failure tail behind it.
+   */
+  it('draws an abandoned forge call as its failure tail, with no pending card', () => {
+    const call = leafOf(
+      'toolu_v',
+      'mcp__forge__vault__update',
+      { id: 'cipher-bank', name: 'bank' },
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+    expect(call.status, 'an abandoned call settles failed').toBe('failed');
+    expect(call.forge, 'and carries no card').toBeNull();
+    const app = mount(Call, {
+      target: document.body,
+      props: { k: 'f-vault-abandoned', call, open: true },
+    });
+    try {
+      flushSync();
+      const summary = document.querySelector('summary');
+      expect(
+        summary?.querySelector('.fam-tail')?.textContent,
+        'the failure tail draws the reason',
+      ).toBe('no result');
+      expect(summary?.textContent ?? '', 'no pending card chip draws').not.toContain(
+        'waiting for your approval',
+      );
+      expect(
+        Array.from(summary?.querySelectorAll('.fam-chip') ?? []),
+        'and no card chips draw',
+      ).toEqual([]);
+    } finally {
+      void unmount(app);
+    }
+  });
+
+  /**
+   * A partially failed vault batch arrives as `is_error: true` with its
+   * per-item results JSON as the body. The row keeps its results card: the
+   * title and chips draw on the closed row, never the `{` first line of the
+   * JSON as a failure tail, and opening draws the card.
+   */
+  it('keeps the results card and chips on a partially failed vault batch row', () => {
+    const call = leafOf(
+      'toolu_vault_batch',
+      'mcp__forge__vault__batch',
+      {
+        actions: [
+          { tool: 'vault__update', args: {} },
+          { tool: 'vault__trash', args: {} },
+          { tool: 'vault__folder_create', args: {} },
+        ],
+      },
+      {
+        type: 'tool_result',
+        tool_use_id: 'toolu_vault_batch',
+        is_error: true,
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                results: [
+                  {
+                    index: 1,
+                    tool: 'vault__update',
+                    summary: "change password on 'bank'",
+                    outcome: 'applied',
+                    result: {},
+                  },
+                  {
+                    index: 2,
+                    tool: 'vault__trash',
+                    summary: "move 'old forum' to the trash",
+                    outcome: 'failed',
+                    error: 'vaultwarden answered 404',
+                  },
+                  {
+                    index: 3,
+                    tool: 'vault__folder_create',
+                    summary: "create folder 'Finance'",
+                    outcome: 'applied',
+                    result: {},
+                  },
+                ],
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      },
+    );
+    expect(call.status, 'the error result settles the row as failed').toBe('failed');
+    const app = mount(Call, { target: document.body, props: { k: 'f-vault-batch', call } });
+    try {
+      flushSync();
+      const summary = document.querySelector('summary');
+      expect(summary?.querySelector('.tn')?.textContent, 'the card title is the row title').toBe(
+        'applied 2 of 3 vault actions',
+      );
+      expect(
+        Array.from(summary?.querySelectorAll('.fam-chip') ?? []).map((chip) => chip.textContent),
+        'both chips draw on the closed row',
+      ).toEqual(['2 applied', '1 failed']);
+      expect(
+        summary?.querySelector('.fam-tail'),
+        'no JSON first line draws as the tail',
+      ).toBeNull();
+      expect(summary?.textContent ?? '', 'the raw body never reaches the row').not.toContain('{');
+
+      const row = document.querySelector('details');
+      if (!(row instanceof HTMLDetailsElement)) throw new Error('the row drew no details');
+      row.open = true;
+      row.dispatchEvent(new Event('toggle'));
+      flushSync();
+      expect(
+        document.querySelector('.body .fam-list'),
+        'opening draws the results card',
+      ).not.toBeNull();
+      const states = Array.from(document.querySelectorAll('.body .fam-state')).map(
+        (state) => state.textContent,
+      );
+      expect(states, 'every item state draws').toEqual(['applied', 'failed', 'applied']);
+      expect(document.querySelector('.body')?.textContent, 'with the failed reason').toContain(
+        "move 'old forum' to the trash: vaultwarden answered 404",
+      );
     } finally {
       void unmount(app);
     }

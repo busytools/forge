@@ -28,8 +28,12 @@ const { WebSocketServer, WebSocket: ClientSocket } = createRequire(import.meta.u
 
 import { get, writable, type Writable } from 'svelte/store';
 
+import { forgetAsk, noteAsk, retireFor } from '../ask-ledger';
+import { pendingAsksFor } from '../ask-ledger.testing';
 import { git } from '../chat/git.svelte';
 import { outputs } from '../chat/outputs.svelte';
+import { Chat } from '../chat/conversation';
+import { conversationsFor, places } from '../chat/conversations';
 import { list, setMeasured } from '../chat/testing/records';
 import { installResizeObserver, resized } from '../chat/testing/viewport';
 import { homeWire } from '../dev/fixture.data';
@@ -3720,6 +3724,66 @@ describe('the record a page holds over an update stream', () => {
 
     expect(first.publishes(), 'a released seat kept folding frames').toBe(published);
     expect(spoken(first), 'the released seat folded a successor frame').toEqual([]);
+  });
+
+  it("marks a released seat's pending asks forgotten so a successor ask pairs with its own", () => {
+    const connection = drivable();
+    const first = watch(connection);
+    first.land(snapshotOf(ORCHESTRATOR));
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const oldFirst = noteAsk(connection, key);
+    const oldSecond = noteAsk(connection, key);
+    expect(pendingAsksFor(connection, key), 'precondition: the seat has asks pending').toBe(2);
+
+    releaseSeat(connection, ORCHESTRATOR);
+
+    expect(pendingAsksFor(connection, key), 'the released asks stay as tombstones').toBe(2);
+
+    const successor = noteAsk(connection, key);
+    const page = (): ServerMessage => ({
+      kind: 'page',
+      conversation: ORCHESTRATOR,
+      turns: [],
+      cursor: null,
+    });
+    expect(retireFor(connection, page()), 'the old answer retires its own forgotten token').toEqual(
+      {
+        token: oldFirst,
+        state: 'forgotten',
+        meta: null,
+      },
+    );
+    expect(retireFor(connection, page()), 'the second old answer retires its own token').toEqual({
+      token: oldSecond,
+      state: 'forgotten',
+      meta: null,
+    });
+    expect(retireFor(connection, page()), 'the successor ask pairs with its own answer').toEqual({
+      token: successor,
+      state: 'live',
+      meta: null,
+    });
+  });
+
+  it("clears a released seat's superseded ask metadata so it cannot fold into a successor", () => {
+    const connection = drivable();
+    const first = watch(connection);
+    first.land(snapshotOf(ORCHESTRATOR));
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const old = noteAsk(connection, key);
+    forgetAsk(connection, key, old, { direction: 'older', before: 'c1' });
+
+    releaseSeat(connection, ORCHESTRATOR);
+
+    expect(
+      retireFor(connection, {
+        kind: 'page',
+        conversation: ORCHESTRATOR,
+        turns: [],
+        cursor: null,
+      }),
+      'the late answer carries no supersede metadata to fold by',
+    ).toEqual({ token: old, state: 'forgotten', meta: null });
   });
 
   /**
@@ -12409,6 +12473,207 @@ describe('the review read', () => {
     });
     firstStop();
     secondStop();
+  });
+});
+
+describe('an occupant change settles a saved place with no live Chat', () => {
+  const key = subjectKey({ session: ORCHESTRATOR });
+  const anchor = { key: 'turn-1', into: 4 };
+  const pageOf = (): ServerMessage => ({
+    kind: 'page',
+    conversation: ORCHESTRATOR,
+    turns: [],
+    cursor: null,
+  });
+  const liveChat = (connection: Driveable): (() => void) => {
+    // A real Chat, left unstarted: a started Chat would hear the frame and run
+    // the abandon itself, while these cases observe that the live-stream path
+    // leaves the abandon to the live Chat.
+    const chat = new Chat(connection, ORCHESTRATOR);
+    conversationsFor(connection).live.set(key, {
+      connection,
+      chat,
+      stop: () => undefined,
+    });
+    return () => {
+      conversationsFor(connection).live.delete(key);
+    };
+  };
+
+  afterEach(() => {
+    places.forget(key);
+  });
+
+  it('drops a place recorded before any occupant id when a session_replaced names one', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    places.keep(key, null, anchor);
+
+    connection.land(updateOf({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } }));
+
+    expect(places.of(key), 'the null-session place goes with the announcement').toBeUndefined();
+    seat.stop();
+  });
+
+  it('keeps a place recorded with the same id when a same-id re-spawn announces it', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    places.keep(key, 'same', anchor);
+
+    connection.land(updateOf({ session_replaced: { key: ORCHESTRATOR, session_id: 'same' } }));
+
+    expect(places.of(key), 'the same occupant keeps its place').toBeDefined();
+    seat.stop();
+  });
+
+  it('drops a place recorded before any id when a snapshot moves the seat epoch', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'first', seq: 1 }));
+    places.keep(key, null, anchor);
+
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'second', seq: 1 }));
+
+    expect(places.of(key), 'the new epoch is another conversation').toBeUndefined();
+    seat.stop();
+  });
+
+  it('keeps a place recorded before any id when the first snapshot names the occupant', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: null, seq: 1 }));
+    places.keep(key, null, anchor);
+
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'first', seq: 1 }));
+
+    expect(places.of(key)?.session, 'the place stays unassigned until a real change').toBeNull();
+    expect(places.of(key), 'the first identified epoch is not an occupant change').toMatchObject({
+      session: null,
+      anchor,
+    });
+
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'second', seq: 1 }));
+    expect(places.of(key), 'a later real replacement still settles it').toBeUndefined();
+    seat.stop();
+  });
+
+  it('keeps the place when a snapshot names no occupant id', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'first', seq: 1 }));
+    places.keep(key, 'first', anchor);
+
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: null, seq: 1 }));
+
+    expect(places.of(key), 'a snapshot with no id cannot settle the place').toBeDefined();
+    seat.stop();
+  });
+
+  it('abandons an evicted seat asks when session_replaced announces a new occupant', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    const superseded = noteAsk(connection, key);
+    forgetAsk(connection, key, superseded, { direction: 'older', before: 'c0' });
+    const live = noteAsk(connection, key);
+
+    connection.land(updateOf({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } }));
+
+    expect(conversationsFor(connection).live.has(key), 'precondition: no live Chat').toBe(false);
+    expect(retireFor(connection, pageOf()), 'the superseded tombstone is forgotten').toEqual({
+      token: superseded,
+      state: 'forgotten',
+      meta: null,
+    });
+    expect(retireFor(connection, pageOf()), 'the live ask is forgotten too').toEqual({
+      token: live,
+      state: 'forgotten',
+      meta: null,
+    });
+    seat.stop();
+  });
+
+  it('abandons an evicted seat asks when a snapshot moves the epoch', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'first', seq: 1 }));
+    const superseded = noteAsk(connection, key);
+    forgetAsk(connection, key, superseded, { direction: 'older', before: 'c0' });
+    const live = noteAsk(connection, key);
+
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'second', seq: 1 }));
+
+    expect(retireFor(connection, pageOf()), 'the superseded tombstone is forgotten').toEqual({
+      token: superseded,
+      state: 'forgotten',
+      meta: null,
+    });
+    expect(retireFor(connection, pageOf()), 'the live ask is forgotten too').toEqual({
+      token: live,
+      state: 'forgotten',
+      meta: null,
+    });
+    seat.stop();
+  });
+
+  it('keeps an evicted seat asks when the first snapshot names the epoch', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: null, seq: 1 }));
+    const superseded = noteAsk(connection, key);
+    forgetAsk(connection, key, superseded, { direction: 'older', before: 'c0' });
+
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'first', seq: 1 }));
+
+    expect(
+      retireFor(connection, pageOf()),
+      'the first identification is no occupant change',
+    ).toEqual({
+      token: superseded,
+      state: 'superseded',
+      meta: { direction: 'older', before: 'c0' },
+    });
+    seat.stop();
+  });
+
+  it('leaves the abandon to a live Chat on session_replaced', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    const token = noteAsk(connection, key);
+    forgetAsk(connection, key, token, { direction: 'older', before: 'c0' });
+    const stopChat = liveChat(connection);
+
+    try {
+      connection.land(updateOf({ session_replaced: { key: ORCHESTRATOR, session_id: 'next' } }));
+      expect(retireFor(connection, pageOf()), 'the live Chat owns the abandon').toEqual({
+        token,
+        state: 'superseded',
+        meta: { direction: 'older', before: 'c0' },
+      });
+    } finally {
+      stopChat();
+      seat.stop();
+    }
+  });
+
+  it('leaves the abandon to a live Chat when a snapshot moves the epoch', () => {
+    const connection = drivable();
+    const seat = watch(connection);
+    connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'first', seq: 1 }));
+    const token = noteAsk(connection, key);
+    forgetAsk(connection, key, token, { direction: 'newest', before: null });
+    const stopChat = liveChat(connection);
+
+    try {
+      connection.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'second', seq: 1 }));
+      expect(retireFor(connection, pageOf()), 'the live Chat owns the abandon').toEqual({
+        token,
+        state: 'superseded',
+        meta: { direction: 'newest', before: null },
+      });
+    } finally {
+      stopChat();
+      seat.stop();
+    }
   });
 });
 

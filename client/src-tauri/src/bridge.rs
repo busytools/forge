@@ -49,9 +49,10 @@
 //! not as a record to restore. **A hidden page gets the ring
 //! and nothing more**: the held frames go back on each hidden beat, which is
 //! the page's proof that it runs, while the record hand-off waits for the
-//! return. The ring is capped, so a long hidden spell can drop the oldest of
-//! them - a voice frame's playback and a released seat are best-effort
-//! behind a hidden window, and the record is what the return guarantees.
+//! return. The ring is capped by frame count and by bytes, so a long hidden
+//! spell can drop the oldest of them - a voice frame's playback and a released
+//! seat are best-effort behind a hidden window, and the record is what the
+//! return guarantees.
 
 #![allow(
     clippy::unused_async,
@@ -90,15 +91,39 @@ pub(crate) const LOG_TARGET: &str = module_path!();
 const FRESH_MS: u64 = 15_000;
 
 /// How many frames a parked spell may hold for the page. Only frames the
-/// records do NOT rebuild are kept (the chat's own bulk is, in the record's
-/// conversation), but a busy connection still streams non-chat numbered
-/// updates - `subagent_cards_changed`, `processes_changed`,
-/// `hook_observation` - so a hidden park can fill the ring within tens of
-/// minutes, not only after hours. What an overflow then costs (dropped patch
-/// frames and the whole subject re-reads they force) is a deferred item. On
-/// the overflow the OLDEST go, loudly: the newest are the ones whose effects
-/// a page would still be meeting.
+/// records do NOT rebuild are kept: the chat's own bulk is rebuilt from the
+/// record's conversation, and every other frame - a seat swap, a dock's
+/// ending, a dictation's close, a turn end's settled delta, a non-chat
+/// numbered update (`subagent_cards_changed`, `processes_changed`,
+/// `hook_observation`), a voice clip - is held. On the pathological overflow
+/// the OLDEST go, loudly: the newest are the ones whose effects a page would
+/// still be meeting. Large deltas are bounded by [`PARKED_RING_BYTES`] well
+/// before this frame count is reached.
 const PARKED_RING: usize = 1024;
+
+/// The most charged bytes a parked spell's ring may hold.
+///
+/// **Frame count alone does not bound the ring.** A `settled_turns` delta is
+/// held like any other non-record frame (the record does not fold it) and
+/// carries a turn's settled rows whose `TurnWire` bytes obey
+/// `more_page_cap_kb` (512 KB by default); the encoded frame adds the
+/// `SettledTurns` envelope overhead and a single over-budget frame is still
+/// served because the builder keeps at least one. A long spell of large
+/// deltas would grow past what 1024 frames of small updates weigh. A frame
+/// that would push the ring over this budget pops the OLDEST parked frames
+/// first, loudly, exactly as the count cap does.
+///
+/// **The budget counts charged bytes, an estimate of retained heap.** A
+/// retained frame is a parsed `Value` whose tree and strings run several times
+/// its compact JSON length, so [`parked_charge`] charges twice the compact
+/// JSON length; the 32 MiB budget therefore holds roughly 16 MiB of compact
+/// JSON. **A single frame larger than the whole budget is dropped itself** -
+/// it can never fit, even on an empty ring - with a log line naming it, and
+/// the ring is left intact. With `[server] more_page_cap_kb = 0` the server
+/// serves a `settled_turns` delta whole and unsplit, so one delta can exceed
+/// the whole budget and takes that drop path; the default 512 KB cap keeps a
+/// delta far under it.
+const PARKED_RING_BYTES: usize = 32 * 1024 * 1024;
 
 /// How many answered or refused ask ids stay retired, so a duplicate Ask
 /// event for one cannot re-add a ledger entry while the bookkeeping stays
@@ -195,7 +220,7 @@ pub enum ClientEvent {
     Inbound(Value),
     /// A forwarded frame's own facts: its subject, raw length, the parse
     /// this half took, and the kind the message carried (`snapshot`, `page`,
-    /// `patch`), for the page's perf log (#2513, row 193d9eac).
+    /// `patch`, `settled_turns`), for the page's perf log (#2513, row 193d9eac).
     Framed { subject: Value, bytes: usize, parse_ms: f64, kind: String },
     /// A subscribe frame finished writing in this half, with its wait
     /// (#2513).
@@ -439,7 +464,9 @@ struct State {
     /// this beside the pulse's age.
     visible: bool,
     suppressed: u64,
-    /// Frames the park kept back, held while the page is parked.
+    /// Frames the park kept back, held while the page is parked, oldest first,
+    /// paired with the charged bytes [`parked_charge`] gave each so eviction
+    /// needs no re-measure.
     ///
     /// **Drained by a visible beat, under the same guard that stamps the
     /// pulse and makes the page fresh, by a hidden beat's idle flush, the
@@ -452,8 +479,12 @@ struct State {
     /// frames as a hole and ask to repair it; the records kept the count, and
     /// the resume anchors restore where each seat's stream stands. Inner
     /// payload numbers - a voice clip's own `seq`, a snapshot's
-    /// `data.header.seq` - stay as payload.
-    parked: VecDeque<Value>,
+    /// `data.header.seq` - stay as payload. Bounded by [`PARKED_RING`] frames
+    /// and [`PARKED_RING_BYTES`] charged bytes.
+    parked: VecDeque<(Value, usize)>,
+    /// The parked ring's charged byte total, as [`parked_charge`] counted each
+    /// frame.
+    parked_bytes: usize,
     /// Whether a numbered seat frame, a `seat_frames` answer, or a held
     /// seat's snapshot reached the parked ring or was withheld since the
     /// bridge was last fresh. The resume anchors are owed once one has,
@@ -787,6 +818,7 @@ impl Bridge {
                 visible: true,
                 suppressed: 0,
                 parked: VecDeque::new(),
+                parked_bytes: 0,
                 stream_gap: false,
                 withheld_snapshots: HashSet::new(),
                 catch_up_failed: HashSet::new(),
@@ -1474,9 +1506,10 @@ impl Bridge {
             // queue is bounded by the ring's own cap. The hand-over is
             // emitted unfenced (`emit_parked`), so a later connect that moves
             // the fence cannot drop frames already queued here.
-            while let Some(message) = state.parked.pop_front() {
+            while let Some((message, _)) = state.parked.pop_front() {
                 self.emit_parked(message);
             }
+            state.parked_bytes = 0;
             // **The old socket ends with the swap**, and its id goes with it:
             // a watcher left retrying behind the new connection is a second
             // socket writing into one bridge.
@@ -2246,7 +2279,7 @@ impl Bridge {
                 // older parked frames the reconcile below flushes. The frames
                 // are emitted unfenced (`emit_parked`): the ring outlives the
                 // connection, so a later connect's fence cannot drop them.
-                while let Some(message) = state.parked.pop_front() {
+                while let Some((message, _)) = state.parked.pop_front() {
                     self.emit_parked(message);
                 }
             }
@@ -2398,9 +2431,10 @@ impl Bridge {
     /// waits for the return is the record hand-off and the resume anchors.
     fn flush_parked(&self) {
         let mut state = self.lock();
-        while let Some(message) = state.parked.pop_front() {
+        while let Some((message, _)) = state.parked.pop_front() {
             self.emit_parked(message);
         }
+        state.parked_bytes = 0;
     }
 
     /// The page is behind: hand it what the park would have handed it.
@@ -2809,9 +2843,10 @@ impl Bridge {
                 // across a reconnect, and they are its own. They cross
                 // unfenced (`emit_parked`) so a later connect's fence cannot
                 // drop them while they wait in the pump's queue.
-                while let Some(message) = state.parked.pop_front() {
+                while let Some((message, _)) = state.parked.pop_front() {
                     self.emit_parked(message);
                 }
+                state.parked_bytes = 0;
                 state.last_beat = Some(Instant::now());
                 state.suppressed = 0;
                 state.catch_up_failed.clear();
@@ -3517,15 +3552,32 @@ impl Bridge {
             // **A history page is a whole read of its own** (row 193d9eac):
             // a trimmed seat's `more` answer is ~1 MB parsed here, and it was
             // invisible - no framed facts, no record. The message names its
-            // seat by `conversation` rather than `subject`; the subject is
-            // filled for the facts so the log can name it beside the bytes
-            // and the parse.
+            // seat by `conversation` (a bare slot) rather than `subject`; the
+            // canonical subject is filled for the facts so the log can name
+            // the session beside the bytes and the parse.
             "page" => {
                 let mut frame = message;
                 if let Some(seat) = frame.get("conversation").cloned()
                     && let Some(object) = frame.as_object_mut()
                 {
-                    object.insert("subject".to_owned(), seat);
+                    object.insert("subject".to_owned(), json!({ "session": seat }));
+                }
+                self.forward(socket_id, frame, Some((bytes, parse_ms)));
+            }
+            // **A turn end's settled-row delta is a push, not a whole read**
+            // (rule 32): the page's perf log still gets its size and parse.
+            // The wire frame names its seat by a bare `slot` rather than
+            // `subject`; the canonical subject is filled on the forwarded
+            // copy so the framed facts name the session, while the page
+            // keeps reading kind/slot/turns. The wrapped copy preserves every
+            // other field the wire carries - its `seq` number and `reread`
+            // flag included.
+            "settled_turns" => {
+                let mut frame = message;
+                if let Some(slot) = frame.get("slot").cloned()
+                    && let Some(object) = frame.as_object_mut()
+                {
+                    object.insert("subject".to_owned(), json!({ "session": slot }));
                 }
                 self.forward(socket_id, frame, Some((bytes, parse_ms)));
             }
@@ -3544,9 +3596,41 @@ impl Bridge {
     /// under the lock per dropped frame. The caller describes and drops each
     /// evicted value as it goes, so a repair answer overflowing by thousands
     /// never holds every evicted frame until the loop ends.
+    ///
+    /// **The ring is also bounded by [`PARKED_RING_BYTES`] charged bytes.**
+    /// A frame that would push it over that budget evicts the oldest parked
+    /// frames, each logged as it goes; a single frame larger than the whole
+    /// budget can never fit and is dropped itself, logged and never parked.
     fn park_frame(state: &mut State, frame: Value) -> Option<Value> {
-        let gone = if state.parked.len() >= PARKED_RING { state.parked.pop_front() } else { None };
-        state.parked.push_back(frame);
+        let charge = parked_charge(&frame);
+        if charge > PARKED_RING_BYTES {
+            // Even an empty ring cannot hold this frame under the byte
+            // budget; the line names it, nothing parks and the ring is left
+            // as it was.
+            tauri_plugin_log::log::warn!(
+                "bridge_parked_ring_bytes_full ({PARKED_RING_BYTES}); dropping the frame: {} ({charge} charged bytes)",
+                describe(&frame)
+            );
+            return None;
+        }
+        let mut gone = None;
+        if state.parked.len() >= PARKED_RING
+            && let Some((old, old_charge)) = state.parked.pop_front()
+        {
+            state.parked_bytes = state.parked_bytes.saturating_sub(old_charge);
+            gone = Some(old);
+        }
+        while state.parked_bytes.saturating_add(charge) > PARKED_RING_BYTES
+            && let Some((old, old_charge)) = state.parked.pop_front()
+        {
+            state.parked_bytes = state.parked_bytes.saturating_sub(old_charge);
+            tauri_plugin_log::log::warn!(
+                "bridge_parked_ring_bytes_full ({PARKED_RING_BYTES}); dropping the oldest: {}",
+                describe(&old)
+            );
+        }
+        state.parked_bytes = state.parked_bytes.saturating_add(charge);
+        state.parked.push_back((frame, charge));
         gone
     }
 
@@ -3554,20 +3638,26 @@ impl Bridge {
     ///
     /// A parked spell's frames are not lost wholesale: the ones the records
     /// do not rebuild are HELD in the ring for the reconcile to flush - a
-    /// released seat, a dock's ending, a dictation's close, an error, a
-    /// non-chat numbered update with its envelope `seq` stripped, and a
-    /// `voice_audio` update like any other are frames no record carries -
-    /// while the ones they do rebuild (a seat's `chat_appended` update, a held
-    /// seat's `snapshot`, and the record-folded frames of a `seat_frames`
-    /// repair answer) are only counted; the repair answer's other frames park
-    /// as unnumbered updates, and an answer whose `frames` is not an array
-    /// parks as itself with any stray top-level `seq` removed (the wire's
-    /// `seat_frames` answer carries none; this guards a malformed one).
-    /// **No parked `update` envelope carries its seat-stream `seq`**: a
+    /// released seat, a dock's ending, a dictation's close, an error, a turn
+    /// end's `settled_turns` delta (whose server-folded rows the record never
+    /// sees), a non-chat numbered update with its envelope `seq` stripped,
+    /// and a `voice_audio` update like any other are frames no record
+    /// carries - while the ones they do rebuild (a seat's `chat_appended`
+    /// update, a held seat's `snapshot`, and the record-folded frames of a
+    /// `seat_frames` repair answer) are only counted; the repair answer's
+    /// other frames park as unnumbered updates, and an answer whose `frames`
+    /// is not an array parks as itself with any stray top-level `seq` removed
+    /// (the wire's `seat_frames` answer carries none; this guards a malformed
+    /// one). **No parked `update` envelope carries its seat-stream `seq`**: a
     /// numbered `update` envelope is parked with its envelope `seq` stripped,
     /// and the resume anchors restore where the stream stands on return.
     /// Inner payload numbers - a voice clip's own `seq`, a snapshot's
-    /// `data.header.seq` - stay as payload.
+    /// `data.header.seq` - stay as payload. The ring is bounded by
+    /// [`PARKED_RING`] frames and [`PARKED_RING_BYTES`] charged bytes;
+    /// overflow drops the oldest, loudly. **A frame larger than the whole
+    /// budget is dropped itself**, logged and never parked, leaving the ring
+    /// intact - with `[server] more_page_cap_kb = 0`, a `settled_turns` delta
+    /// served whole and unsplit can reach that path.
     ///
     /// **A hidden page is parked whatever its pulse's age.** Opening a socket
     /// stamps the pulse, so a reconnect while the page is hidden would
@@ -3710,14 +3800,16 @@ impl Bridge {
         // raw length - this half parsed it - so the size and the parse travel
         // beside the frame it belongs to, with the kind the frame carried: a
         // `page` answer and a `patch` are not whole reads (row 193d9eac).
-        let framed_event = framed.and_then(|(bytes, parse_ms)| {
+        // Built before the frame moves into `Inbound`, and emitted after it so
+        // the facts still follow the frame.
+        let fact = framed.and_then(|(bytes, parse_ms)| {
             let subject = message.get("subject")?.clone();
             let kind = message.get("kind").and_then(Value::as_str).unwrap_or("unknown").to_owned();
             Some(ClientEvent::Framed { subject, bytes, parse_ms, kind })
         });
         self.emit(ClientEvent::Inbound(message));
-        if let Some(event) = framed_event {
-            self.emit(event);
+        if let Some(fact) = fact {
+            self.emit(fact);
         }
     }
 
@@ -3824,31 +3916,59 @@ impl Bridge {
     }
 }
 
-/// The occupant a REPLACES frame names, or `None` for one that names none
-/// (`spawning`). Only the payload's own `session_id` counts: the frame's
-/// `key` is the seat, and the occupant is what the record belongs to.
-fn occupant_of(update: &Value) -> Option<String> {
-    let payload = update.as_object()?.values().next()?;
-    payload.get("session_id").and_then(Value::as_str).map(str::to_owned)
-}
-
-/// Whether the records rebuild this update frame for a returning page: the
-/// chat's own bulk, which the record's conversation carries. **One case wide
-/// on purpose** - everything else here, a kind neither side knows included,
-/// is held across a park rather than dropped. The held set is load-bearing
-/// beyond the obvious marks: a `prompt_queued` row is folded by the page as
-/// well as the record, so a park that ate it would lose the row from the pile
-/// a reader is looking at.
+/// Whether the records rebuild this frame for a returning page: the chat's
+/// own bulk, which the record's conversation carries. **One case wide on
+/// purpose** - everything else, a kind neither side knows included, is held
+/// across a park rather than dropped. The held set is load-bearing beyond the
+/// obvious marks: a `prompt_queued` row is folded by the PAGE (the record's
+/// `state.queue` is only the snapshot's copy), so a park that ate it would
+/// lose the row from the pile a reader is looking at, and a turn end's
+/// `settled_turns` delta is HELD too: the record folds only `update` frames
+/// (settling a turn on `turn_complete`, `turn_cancelled` or `turn_error`,
+/// though only a completed or cancelled turn gets a delta), so it never holds
+/// the server-folded rows a delta carries - a backgrounded task's forged
+/// ending among them - and a park that dropped the delta would lose those
+/// rows until a later read (rule 25).
 ///
 /// **This names only the chat case, not `records::rebuilt_by_record`.** The
 /// other rebuilt frames are matched in `Bridge::forward_locked`'s park branch:
 /// a held seat's `snapshot` and the record-rebuilt frames of a `seat_frames`
 /// repair answer (see `records::rebuilt_by_record`).
 fn rebuilt_by_records(message: &Value) -> bool {
-    message.get("kind").and_then(Value::as_str) == Some("update")
+    let kind = message.get("kind").and_then(Value::as_str);
+    kind == Some("update")
         && message
             .get("update")
             .is_some_and(|update| records::variant_name(update) == Some("chat_appended"))
+}
+
+/// A parked frame's charge in bytes, for the ring's budget. The frame is
+/// already a parsed `Value`, and its retained heap - the value tree plus its
+/// strings - can run several times its compact JSON length, so the charge is a
+/// conservative estimate of retained heap: twice the compact JSON length,
+/// counted through a sink that keeps nothing so measuring never allocates a
+/// discarded String. A serialization error (which a `Value` does not produce)
+/// counts as zero rather than refusing to park the frame.
+fn parked_charge(message: &Value) -> usize {
+    struct Counter(usize);
+    impl std::io::Write for Counter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(buf.len());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Counter(0);
+    serde_json::to_writer(&mut counter, message).map_or(0, |()| counter.0.saturating_mul(2))
+}
+/// The occupant a REPLACES frame names, or `None` for one that names none
+/// (`spawning`). Only the payload's own `session_id` counts: the frame's
+/// `key` is the seat, and the occupant is what the record belongs to.
+fn occupant_of(update: &Value) -> Option<String> {
+    let payload = update.as_object()?.values().next()?;
+    payload.get("session_id").and_then(Value::as_str).map(str::to_owned)
 }
 
 /// Open the platform's save door for one finished download and write it.
@@ -5962,16 +6082,24 @@ mod tests {
         let (bridge, mut rx) = bridge();
         let server = stub().await;
         bridge.connect(server.url.clone());
-        // A page names its seat by `conversation`, not `subject`.
+        // A page names its seat by `conversation`, not `subject`: the server
+        // sends the bare slot, and the shell wraps it into the canonical
+        // subject the log names a session by.
         sent(
             &bridge,
-            json!({ "kind": "page", "conversation": seat(), "turns": [], "cursor": null }),
+            json!({ "kind": "page", "conversation": slot(), "turns": [], "cursor": null }),
         )
         .await;
         let ClientEvent::Inbound(seen) = event(&mut rx, is_inbound()).await else {
             unreachable!("filtered to inbound");
         };
         assert_eq!(seen["kind"], "page", "the frame reaches the page as itself");
+        assert_eq!(seen["subject"], seat(), "the shell wraps the page's slot as its subject");
+        assert_eq!(
+            seen["conversation"],
+            slot(),
+            "and leaves the conversation slot as the server sent it"
+        );
         let ClientEvent::Framed { subject, kind, .. } =
             event(&mut rx, |event| matches!(event, ClientEvent::Framed { .. })).await
         else {
@@ -5989,6 +6117,69 @@ mod tests {
         };
         assert_eq!(subject, seat(), "the facts belong to the frame's subject");
         assert_eq!(kind, "patch", "the frame's own kind travels beside its facts");
+    }
+
+    /// **The settled-turn delta reaches the page with its own facts.** A turn
+    /// end's `settled_turns` delta is not a record frame and is not a whole
+    /// read: the shell wraps its bare slot into the canonical subject and
+    /// forwards it with the bytes and parse it measured, so the page's perf
+    /// log names the pushed rows instead of missing them in a default arm.
+    #[tokio::test]
+    async fn a_settled_turns_delta_forwards_to_the_page() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        let delta = json!({
+            "kind": "settled_turns",
+            "slot": slot(),
+            "seq": 7,
+            "reread": false,
+            "turns": [{ "key": "t1", "messages": [] }],
+        });
+        let raw = serde_json::to_string(&delta).map_or(0, |text| text.len());
+        sent(&bridge, delta.clone()).await;
+        let ClientEvent::Inbound(seen) = event(&mut rx, is_inbound()).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(seen["subject"], seat(), "the shell wraps the delta's slot as its subject");
+        assert_eq!(seen["kind"], delta["kind"], "and the kind reaches the page unchanged");
+        assert_eq!(seen["slot"], delta["slot"], "its slot unchanged");
+        assert_eq!(seen["seq"], delta["seq"], "and its seq number crosses intact");
+        assert_eq!(seen["reread"], delta["reread"], "and its reread flag crosses intact");
+        assert_eq!(seen["turns"], delta["turns"], "and its settled rows unchanged");
+        let ClientEvent::Framed { subject, bytes, parse_ms, kind } =
+            event(&mut rx, |event| matches!(event, ClientEvent::Framed { .. })).await
+        else {
+            unreachable!("filtered to framed");
+        };
+        assert_eq!(subject, seat(), "the delta's facts are keyed by its seat");
+        assert_eq!(kind, "settled_turns", "and the frame says it is a settled-turn delta");
+        assert_eq!(bytes, raw, "carrying the frame's raw length");
+        assert_eq!(parse_ms, 0.5, "and the parse the shell took");
+        // **A `reread: true` delta is an ordinary settled_turns frame** at
+        // this half: it forwards with its fields intact and its own facts.
+        let reread = json!({
+            "kind": "settled_turns",
+            "slot": slot(),
+            "seq": 8,
+            "reread": true,
+            "turns": [{ "key": "t2", "messages": [] }],
+        });
+        sent(&bridge, reread.clone()).await;
+        let ClientEvent::Inbound(seen) = event(&mut rx, is_inbound()).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(seen["subject"], seat(), "the reread delta is wrapped with its subject");
+        assert_eq!(seen["seq"], reread["seq"], "its seq number crosses intact");
+        assert_eq!(seen["reread"], json!(true), "and its reread flag stays true");
+        assert_eq!(seen["turns"], reread["turns"], "and its rows cross unchanged");
+        let ClientEvent::Framed { subject, kind, .. } =
+            event(&mut rx, |event| matches!(event, ClientEvent::Framed { .. })).await
+        else {
+            unreachable!("filtered to framed");
+        };
+        assert_eq!(subject, seat(), "the reread delta's facts are keyed by its seat");
+        assert_eq!(kind, "settled_turns", "and it is still a settled-turn delta");
     }
 
     /// **An over-bound record is read, not handed over.** The shell's fold of
@@ -7702,6 +7893,72 @@ mod tests {
         );
     }
 
+    /// **A turn end's settled delta is HELD across a park.** The record folds
+    /// only `update` frames and has no `settled_turns` case, so the delta's
+    /// server-folded rows - a backgrounded task's forged ending among them -
+    /// are not in the record's catch-up: the delta is counted and parked like
+    /// any other non-record frame, then replayed as itself on return ahead of
+    /// the catch-up record (rule 25).
+    #[tokio::test]
+    async fn a_parked_spell_holds_the_settled_turns_delta() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "turn_in_flight": true },
+                "conversation": { "turns": [], "cursor": "7" },
+            })),
+        )
+        .await;
+        event(&mut rx, is_inbound()).await;
+        drain(&mut rx);
+        park(&bridge);
+        let delta = json!({
+            "kind": "settled_turns",
+            "slot": slot(),
+            "seq": 9,
+            "reread": true,
+            "turns": [{ "key": "t1", "messages": [] }],
+        });
+        sent(&bridge, delta.clone()).await;
+        {
+            let state = bridge.lock();
+            assert_eq!(state.suppressed, 1, "the delta was counted, not forwarded");
+            assert_eq!(state.parked.len(), 1, "the delta is held in the ring");
+            let held = &state.parked.front().expect("the parked delta").0;
+            assert_eq!(held["kind"], json!("settled_turns"), "as itself");
+            assert_eq!(held["slot"], slot(), "with its slot");
+            assert_eq!(held["seq"], delta["seq"], "with its seq number");
+            assert_eq!(held["reread"], delta["reread"], "with its reread flag");
+            assert_eq!(held["turns"], delta["turns"], "and its settled rows");
+            assert_eq!(held["subject"], seat(), "wrapped with its canonical subject");
+        }
+        assert!(rx.try_recv().is_err(), "nothing was emitted while the page was away");
+        // The return replays the delta first, then hands the catch-up record
+        // over: the record does not carry the delta's rows.
+        bridge.heartbeat(Some(true));
+        let ClientEvent::Inbound(first) = event(&mut rx, is_inbound()).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(first["kind"], json!("settled_turns"), "the held delta replays first");
+        assert_eq!(first["seq"], delta["seq"], "with its seq number intact");
+        assert_eq!(first["reread"], delta["reread"], "with its reread flag intact");
+        assert_eq!(first["turns"], delta["turns"], "with its settled rows intact");
+        let ClientEvent::Inbound(second) = event(&mut rx, is_inbound()).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(second["kind"], json!("snapshot"), "then the record's catch-up follows");
+        assert_eq!(
+            second["provenance"]["kind"],
+            json!("handoff"),
+            "the return is the record's hand-off snapshot"
+        );
+    }
+
     /// A second reader is a second wire frame, and the record lives until the
     /// last one lets go - observed through what a reconcile hands back.
     #[tokio::test]
@@ -8231,12 +8488,12 @@ mod tests {
             let state = bridge.lock();
             assert_eq!(state.parked.len(), 1, "only the non-chat update is parked");
             assert!(
-                state.parked[0]["update"].get("context_usage_snapshot").is_some(),
+                state.parked[0].0["update"].get("context_usage_snapshot").is_some(),
                 "the parked frame is the non-chat update: {:?}",
                 state.parked[0],
             );
             assert!(
-                state.parked[0].get("seq").is_none(),
+                state.parked[0].0.get("seq").is_none(),
                 "the parked frame carries no seat number: {:?}",
                 state.parked[0],
             );
@@ -8336,14 +8593,14 @@ mod tests {
         {
             let state = bridge.lock();
             assert_eq!(state.parked.len(), 1, "the seal parks: {:?}", state.parked);
-            assert_eq!(state.parked[0]["kind"], json!("update"));
+            assert_eq!(state.parked[0].0["kind"], json!("update"));
             assert!(
-                state.parked[0].get("seq").is_none(),
+                state.parked[0].0.get("seq").is_none(),
                 "the parked seal carries no envelope seq: {:?}",
                 state.parked[0],
             );
             assert_eq!(
-                state.parked[0]["update"]["session_replaced"]["session_id"],
+                state.parked[0].0["update"]["session_replaced"]["session_id"],
                 json!("occ-b"),
                 "the seal's payload rides intact: {:?}",
                 state.parked[0],
@@ -8547,10 +8804,10 @@ mod tests {
         {
             let state = bridge.lock();
             assert_eq!(state.parked.len(), 2, "both unnumbered frames are parked");
-            assert_eq!(state.parked[0], voice, "the voice clip is parked unchanged");
-            assert_eq!(state.parked[1], take, "the take update is parked unchanged");
-            assert!(state.parked[0].get("seq").is_none(), "no envelope number is added");
-            assert!(state.parked[1].get("seq").is_none(), "no envelope number is added");
+            assert_eq!(state.parked[0].0, voice, "the voice clip is parked unchanged");
+            assert_eq!(state.parked[1].0, take, "the take update is parked unchanged");
+            assert!(state.parked[0].0.get("seq").is_none(), "no envelope number is added");
+            assert!(state.parked[1].0.get("seq").is_none(), "no envelope number is added");
             assert!(!state.stream_gap, "no numbered frame, so no gap is owed");
         }
 
@@ -9067,7 +9324,7 @@ mod tests {
         {
             let state = bridge.lock();
             assert_eq!(state.parked.len(), 1, "the non-seat snapshot parks as before");
-            assert_eq!(state.parked[0]["subject"], json!("home"));
+            assert_eq!(state.parked[0].0["subject"], json!("home"));
             assert!(!state.stream_gap, "a non-seat snapshot is not a seat gap");
         }
         bridge.heartbeat(Some(true));
@@ -9140,11 +9397,11 @@ mod tests {
         {
             let state = bridge.lock();
             assert_eq!(state.parked.len(), 1, "only the unfolded frame parks: {:?}", state.parked);
-            assert_eq!(state.parked[0]["kind"], json!("update"));
-            assert!(state.parked[0]["update"].get("notice").is_some());
-            assert!(state.parked[0]["update"].get("context_usage_snapshot").is_none());
+            assert_eq!(state.parked[0].0["kind"], json!("update"));
+            assert!(state.parked[0].0["update"].get("notice").is_some());
+            assert!(state.parked[0].0["update"].get("context_usage_snapshot").is_none());
             assert!(
-                state.parked[0].get("seq").is_none(),
+                state.parked[0].0.get("seq").is_none(),
                 "the parked update carries no seat number: {:?}",
                 state.parked[0],
             );
@@ -9244,8 +9501,8 @@ mod tests {
                 "only the page-only folded frame parks: {:?}",
                 state.parked,
             );
-            assert_eq!(state.parked[0], json!({ "kind": "update", "update": mcp.clone() }));
-            for frame in &state.parked {
+            assert_eq!(state.parked[0].0, json!({ "kind": "update", "update": mcp.clone() }));
+            for (frame, _) in &state.parked {
                 assert!(
                     frame.get("seq").is_none(),
                     "a parked update carries no envelope seq: {frame}",
@@ -9346,12 +9603,12 @@ mod tests {
             let state = bridge.lock();
             assert!(state.stream_gap, "a parked repair answer sets the gap");
             assert_eq!(state.parked.len(), 2, "both unfolded frames park");
-            for frame in &state.parked {
+            for (frame, _) in &state.parked {
                 assert_eq!(frame["kind"], json!("update"));
                 assert!(frame.get("seq").is_none(), "no envelope number is parked: {frame}");
             }
-            assert!(state.parked[0]["update"].get("notice").is_some());
-            assert!(state.parked[1]["update"].get("peer_envelope_appended").is_some());
+            assert!(state.parked[0].0["update"].get("notice").is_some());
+            assert!(state.parked[1].0["update"].get("peer_envelope_appended").is_some());
         }
         assert!(inbound_frames(&mut rx).is_empty());
 
@@ -9400,8 +9657,8 @@ mod tests {
                 "the live frame parked behind the older one: {:?}",
                 state.parked,
             );
-            assert_eq!(state.parked[0], older, "the older frame stays first");
-            assert_eq!(state.parked[1], newer, "the live frame queues behind it");
+            assert_eq!(state.parked[0].0, older, "the older frame stays first");
+            assert_eq!(state.parked[1].0, newer, "the live frame queues behind it");
         }
         bridge.heartbeat(Some(true));
         let inbound = inbound_frames(&mut rx);
@@ -9494,7 +9751,7 @@ mod tests {
             let state = bridge.lock();
             assert!(state.stream_gap, "the parked number owes anchors");
             assert_eq!(state.parked.len(), 1, "the stripped update is in the ring");
-            assert!(state.parked[0].get("seq").is_none(), "the parked update is unnumbered");
+            assert!(state.parked[0].0.get("seq").is_none(), "the parked update is unnumbered");
         }
 
         let id = bridge.lock().socket_id;
@@ -11956,7 +12213,10 @@ mod tests {
         let state = bridge.lock();
         assert_eq!(state.parked.len(), PARKED_RING, "the cap holds");
         assert_eq!(
-            state.parked.front().and_then(|message| message["update"]["releasing"]["at"].as_u64()),
+            state
+                .parked
+                .front()
+                .and_then(|(message, _)| message["update"]["releasing"]["at"].as_u64()),
             Some(1),
             "the oldest went, not the newest"
         );
@@ -12081,6 +12341,156 @@ mod tests {
             drops.sample.iter().all(|target| !target.contains("/s3")),
             "drops past the bound are counted, not kept: {:?}",
             drops.sample,
+        );
+    }
+
+    /// **The ring's byte budget bounds large settled_turns deltas.** A delta
+    /// may carry `more_page_cap_kb` bytes of settled rows, so frame count
+    /// alone does not bound the ring's memory: the OLDEST parked deltas go
+    /// when a new one would push the ring over [`PARKED_RING_BYTES`], each
+    /// drop logged, and the newest stays. The budget counts charged bytes,
+    /// twice the compact JSON length (an estimate of retained heap), so the
+    /// 32 MiB budget holds three 4 MiB deltas (about 8 MiB charged each).
+    #[tokio::test]
+    async fn the_ring_drops_the_oldest_when_the_byte_budget_is_exceeded() {
+        let (bridge, _rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        park(&bridge);
+        // 4 MiB of settled rows per delta, charged at twice its compact JSON
+        // length (about 8 MiB): three fit under the 32 MiB charged budget,
+        // four do not, so by the ninth send six oldest frames have gone.
+        let rows = "x".repeat(4 * 1024 * 1024);
+        let _held = crate::log_capture::capture();
+        for at in 0..9 {
+            deliver(
+                &bridge,
+                json!({
+                    "kind": "settled_turns",
+                    "slot": slot(),
+                    "at": at,
+                    "turns": [{ "key": format!("t{at}"), "messages": [{ "text": rows.as_str() }] }],
+                }),
+            );
+        }
+        let state = bridge.lock();
+        assert_eq!(state.parked.len(), 3, "three 4 MiB deltas fit the 32 MiB charged budget");
+        assert!(
+            state.parked_bytes <= PARKED_RING_BYTES,
+            "the ring stays under its byte budget: {}",
+            state.parked_bytes
+        );
+        assert!(
+            state.parked.iter().all(|(_, charge)| *charge > 2 * rows.len()),
+            "each frame is charged above twice its compact rows"
+        );
+        assert_eq!(
+            state.parked.iter().map(|(_, charge)| charge).sum::<usize>(),
+            state.parked_bytes,
+            "the stored charges are the ring's byte total"
+        );
+        assert_eq!(
+            state.parked.front().and_then(|(message, _)| message["at"].as_u64()),
+            Some(6),
+            "the six oldest went, not the newest"
+        );
+        assert_eq!(
+            state.parked.back().and_then(|(message, _)| message["at"].as_u64()),
+            Some(8),
+            "the newest is kept"
+        );
+        drop(state);
+        let drops: Vec<String> = crate::log_capture::lines()
+            .into_iter()
+            .filter(|line| line.contains("bridge_parked_ring_bytes_full"))
+            .collect();
+        assert_eq!(drops.len(), 6, "each overflow drop is logged: {drops:?}");
+        assert!(
+            drops.iter().all(|line| line.contains("settled_turns")),
+            "and says what was dropped: {drops:?}"
+        );
+        bridge.heartbeat(Some(true));
+        assert_eq!(bridge.lock().parked_bytes, 0, "flushing the ring resets its byte count");
+    }
+
+    /// **A frame larger than the whole budget is dropped, not parked.** It
+    /// could never fit, even on an empty ring, so the ring is left intact and
+    /// the warn line names the frame. With `more_page_cap_kb = 0` the server
+    /// serves a `settled_turns` delta whole and unsplit, so one delta can
+    /// reach this path.
+    #[tokio::test]
+    async fn a_frame_larger_than_the_whole_budget_is_dropped_not_parked() {
+        let (bridge, _rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        park(&bridge);
+        // Over 16 MiB of compact JSON charges past the 32 MiB budget at twice
+        // its length.
+        let rows = "x".repeat(17 * 1024 * 1024);
+        let _held = crate::log_capture::capture();
+        deliver(
+            &bridge,
+            json!({
+                "kind": "settled_turns",
+                "slot": slot(),
+                "seq": 1,
+                "reread": true,
+                "turns": [{ "key": "t0", "messages": [{ "text": rows.as_str() }] }],
+            }),
+        );
+        {
+            let state = bridge.lock();
+            assert_eq!(state.suppressed, 1, "the frame was counted");
+            assert_eq!(state.parked.len(), 0, "the oversize frame is not parked on an empty ring");
+            assert_eq!(state.parked_bytes, 0, "and the ring's byte total stays zero");
+        }
+        // A frame already in the ring is left intact by a later oversize drop.
+        deliver(
+            &bridge,
+            json!({
+                "kind": "update",
+                "update": { "releasing": { "key": seat()["session"], "at": 1 } },
+            }),
+        );
+        let kept_bytes = {
+            let state = bridge.lock();
+            assert_eq!(state.parked.len(), 1, "the small frame is parked");
+            state.parked_bytes
+        };
+        deliver(
+            &bridge,
+            json!({
+                "kind": "settled_turns",
+                "slot": slot(),
+                "seq": 2,
+                "reread": true,
+                "turns": [{ "key": "t1", "messages": [{ "text": rows.as_str() }] }],
+            }),
+        );
+        {
+            let state = bridge.lock();
+            assert_eq!(state.suppressed, 3, "every frame was counted");
+            assert_eq!(state.parked.len(), 1, "the oversize frame is not parked");
+            assert_eq!(state.parked_bytes, kept_bytes, "and the ring's byte total is unchanged");
+            assert_eq!(
+                state
+                    .parked
+                    .front()
+                    .and_then(|(message, _)| message["update"]["releasing"]["at"].as_u64()),
+                Some(1),
+                "the parked frame is intact"
+            );
+        }
+        let drops: Vec<String> = crate::log_capture::lines()
+            .into_iter()
+            .filter(|line| line.contains("bridge_parked_ring_bytes_full"))
+            .collect();
+        assert_eq!(drops.len(), 2, "each oversize frame is logged: {drops:?}");
+        assert!(
+            drops.iter().all(|line| line.contains("dropping the frame")
+                && line.contains("settled_turns")
+                && line.contains("charged bytes")),
+            "and each line names the frame it dropped: {drops:?}"
         );
     }
 

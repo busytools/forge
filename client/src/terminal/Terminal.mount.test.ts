@@ -64,7 +64,7 @@ function open(parked = false): void {
     shell: '/bin/zsh',
     cwd: '/tmp',
     alive: true,
-    state: { running: false, input_expected: null },
+    state: { running: false },
     held: parked,
   };
   const target = document.createElement('div');
@@ -122,7 +122,6 @@ describe('the raised terminal bar', () => {
     handOff.current = {
       id: 'h1',
       reason: 'sudo needs the account password before the reinstall can run',
-      secret: false,
       respond: () => {},
     };
     open(true);

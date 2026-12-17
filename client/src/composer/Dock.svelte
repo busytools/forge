@@ -410,6 +410,17 @@
   const rows = $derived<Row[]>(rowsOf(ask));
   const question = $derived(ask.kind === 'question');
   const multi = $derived(ask.kind === 'question' && ask.request.multiSelect);
+  /** The held vault card this dock draws: one call and a batch share the
+   *  unlock and answer path, so every guard below asks this. */
+  const vaultAsk = $derived(ask.kind === 'vault' || ask.kind === 'vault_batch' ? ask : null);
+  /** The approve verb's label: a batch names its count only past one action;
+   *  a lone or unreadable empty batch reads as the bare verb the single vault
+   *  card draws, never `Approve all 0`. */
+  const vaultApproveLabel = $derived(
+    ask.kind === 'vault_batch' && ask.request.actions.length > 1
+      ? `Approve all ${String(ask.request.actions.length)}`
+      : 'Approve',
+  );
 
   /**
    * A permission's actions, which are buttons rather than rows.
@@ -821,7 +832,7 @@
       write(false);
       return;
     }
-    if (ask.kind === 'vault') {
+    if (vaultAsk !== null) {
       // A held vault call refuses with its own decline, which is the answer
       // the core reads as nothing reaching the vault.
       answerVault('decline');
@@ -1031,11 +1042,20 @@
   });
 
   const vaultNeedsUnlock = $derived(
-    ask.kind === 'vault' && (ask.request.needsUnlock || vaultLocked),
+    vaultAsk !== null && (vaultAsk.request.needsUnlock || vaultLocked),
+  );
+  /** Whether the held batch's actions did not narrow to a readable list: a
+   *  missing or malformed `actions` leaves the card with nothing to approve. */
+  const vaultBatchEmpty = $derived(
+    vaultAsk !== null && vaultAsk.kind === 'vault_batch' && vaultAsk.request.actions.length === 0,
   );
   /** Whether the card's primary action is the platform gesture. */
   const vaultBiometric = $derived(
-    vaultNeedsUnlock && !wantPassword && gate?.available === true && vaultEnrolled,
+    vaultNeedsUnlock &&
+      !wantPassword &&
+      gate?.available === true &&
+      vaultEnrolled &&
+      !vaultBatchEmpty,
   );
 
   // The gate is asked per card, keyed on the prompt's own identity and on the
@@ -1052,7 +1072,9 @@
   // anyway, and its press answers `not_enrolled` and falls to the password.
   $effect(() => {
     void ownKey;
-    if (!vaultNeedsUnlock) return;
+    // **The unlock state is cleared on every transition of the card**, locked
+    // or not: a refusal and a typed secret must not outlive the lock state
+    // they belong to when the session unlocks elsewhere.
     wantPassword = false;
     vaultRefusal = null;
     releasing = false;
@@ -1060,6 +1082,7 @@
     vaultEnrolled = false;
     masterPassword = '';
     twoFactor = '';
+    if (!vaultNeedsUnlock) return;
     let live = true;
     void (async () => {
       const held = await availability();
@@ -1101,7 +1124,7 @@
   });
 
   function openVaultNote(): void {
-    if (answered || vaultSending || ask.kind !== 'vault') return;
+    if (answered || vaultSending || vaultAsk === null || vaultBatchEmpty) return;
     vaultNoteOpen = true;
   }
 
@@ -1161,7 +1184,11 @@
     decision: 'approve' | 'send_back' | 'decline',
     released?: { refresh_token: string; user_key: string },
   ): void {
-    if (answered || vaultSending || ask.kind !== 'vault') return;
+    if (answered || vaultSending || vaultAsk === null) return;
+    // **An unreadable empty batch blocks only the verbs that would act.** A
+    // decline runs nothing and releases the held call, so it stays live on
+    // both the button and Escape rather than stranding the card.
+    if (vaultBatchEmpty && decision !== 'decline') return;
     // **After a timeout only the verb that timed out may be sent again.**
     // The shell's writer is FIFO: a different decision pressed now would
     // queue behind the earlier answer, so the earlier one could run while the
@@ -1182,7 +1209,7 @@
       return;
     }
     if (decision === 'send_back' && vaultNote.trim() === '') return;
-    const id = ask.request.id;
+    const id = vaultAsk.request.id;
     const code = twoFactor.trim();
     let unlock = {};
     if (decision === 'approve' && vaultNeedsUnlock) {
@@ -1229,7 +1256,7 @@
       // **The ask may have settled while the frame crossed** - another view
       // can answer the same call - and marking a card that is gone would
       // land the mark on whichever prompt replaced it.
-      if (ask === null || ask.kind !== 'vault' || ask.request.id !== id) return;
+      if (vaultAsk === null || vaultAsk.request.id !== id) return;
       onanswer(id);
     })();
   }
@@ -1281,7 +1308,11 @@
    * must not cost the person the call they were answering.
    */
   async function approveVault(): Promise<void> {
-    if (answered || vaultSending || ask.kind !== 'vault') return;
+    // **The gesture approves too, so it waits like the approve verb.** After
+    // another verb timed out only that verb may be re-sent; running the OS
+    // prompt for an approve the guard would refuse costs a gesture for nothing.
+    if (vaultAsk === null || vaultVerbWaits('approve')) return;
+    if (vaultBatchEmpty) return;
     if (!vaultBiometric) {
       answerVault('approve');
       return;
@@ -1302,7 +1333,7 @@
     } finally {
       releasing = false;
     }
-    if (ask.kind !== 'vault' || answered) return;
+    if (vaultAsk === null || answered) return;
     if (released.outcome === 'released') {
       answerVault('approve', released.material);
       return;
@@ -1362,7 +1393,7 @@
         ? 'terminal hand-off'
         : `terminal hand-off · terminal ${ask.request.terminal}`;
     }
-    if (ask.kind === 'vault') return ask.request.summary;
+    if (ask.kind === 'vault' || ask.kind === 'vault_batch') return ask.request.summary;
     return handOffTitle;
   });
   /** Which hand-off's view Open was asked for and did not open, by its id. */
@@ -1554,12 +1585,14 @@
     event.target instanceof HTMLElement && event.target.closest('[data-editor="dock"]') !== null;
 
   /**
-   * Whether a key landed in a preview panel, which is a scroller before it is
-   * anything else. By its own mark rather than its class, for the reason
-   * `inField` gives.
+   * Whether a key landed in a scrollable region the dock yields its scroll
+   * keys to: a preview panel, the vault batch's item list or a masked-diff
+   * block. By its own mark rather than its class, for the reason `inField`
+   * gives.
    */
-  const inPreview = (event: KeyboardEvent): boolean =>
-    event.target instanceof HTMLElement && event.target.closest('[data-preview]') !== null;
+  const inScroller = (event: KeyboardEvent): boolean =>
+    event.target instanceof HTMLElement &&
+    event.target.closest('[data-preview], [data-vault-list], [data-scroller]') !== null;
 
   /** The keys a scroller answers itself, which are the only ones the dock yields. */
   const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
@@ -1574,12 +1607,12 @@
     if (event.target instanceof HTMLButtonElement && (event.key === 'Enter' || event.key === ' ')) {
       return;
     }
-    // The preview owns the keys that scroll it and nothing else: a character
+    // A scroller owns the keys that scroll it and nothing else: a character
     // typed there still starts the reader's own answer, and Enter still submits.
     // The tab stop is unconditional, so these keys leave the dock even over a
-    // preview too short to scroll; a conditional one would need a live overflow
-    // read, and jsdom cannot measure one to test it.
-    if (inPreview(event) && SCROLL_KEYS.has(event.key)) return;
+    // preview or list too short to scroll; a conditional one would need a live
+    // overflow read, and jsdom cannot measure one to test it.
+    if (inScroller(event) && SCROLL_KEYS.has(event.key)) return;
     if (event.key === 'Escape' && take !== null) {
       // A live take owns the first Escape: it is abandoned and the dock stands,
       // which is the same rule the view this client replaced applied to the
@@ -1675,6 +1708,10 @@
       // **The gesture is a locked vault card's primary action**: Enter on the
       // card runs it, the same way Enter submits the other cards.
       if (vaultBiometric) {
+        // **Enter on a read-only scroller is inert**: the batch list and its
+        // diff blocks are tab stops inside the card, and Enter there must not
+        // run the device gesture that unlocks the shared session.
+        if (inScroller(event)) return;
         event.preventDefault();
         void approveVault();
         return;
@@ -1795,9 +1832,73 @@
   {#snippet valueBlock(label: string, value: unknown)}
     <!-- The value can be taller than the card: a tab stop and a region label
          make it reachable and scrollable from the keyboard, the same contract
-         an option's preview keeps. -->
+         an option's preview keeps. `data-scroller` marks it a scroller the
+         dock yields its scroll keys to and keeps Enter inert on under the
+         device gesture. -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <pre class="wv" tabindex="0" role="region" aria-label={label}>{showValue(value)}</pre>
+    <pre class="wv" tabindex="0" role="region" aria-label={label} data-scroller>{showValue(
+        value,
+      )}</pre>
+  {/snippet}
+
+  <!-- The unlock block both vault cards wear: the biometric gesture where the
+       device offers one (its own approve, which unlocks only), else the
+       master-password field plus the optional 2FA field. -->
+  {#snippet vaultUnlock()}
+    {#if vaultBiometric}
+      <!-- The gesture leads and the password is one click beneath it: a
+           broken sensor is a working path away, never a dead end. A
+           refused gesture leaves the card standing, says why in the
+           platform's own words, and never settles the call. -->
+      <div class="unlock">
+        <button
+          class="btn p bio"
+          bind:this={vaultBiometricButton}
+          disabled={releasing || vaultVerbWaits('approve')}
+          onclick={() => {
+            void approveVault();
+          }}
+        >
+          {#if releasing}
+            waiting for {gate?.biometric ? 'this device' : 'the device password'}…
+          {:else}
+            Unlock with {gate?.biometric ? 'this device' : 'the device password'}
+          {/if}
+        </button>
+        <button class="btn link" onclick={useVaultPassword}> use the Vaultwarden password </button>
+      </div>
+    {:else}
+      <div class="unlock">
+        <Field
+          editor="dock"
+          class="fld"
+          element="input"
+          type="password"
+          bind:value={masterPassword}
+          placeholder="master password"
+          aria={{ label: 'the vault master password' }}
+          field={(el: HTMLElement | null) => {
+            vaultPasswordEl = el;
+          }}
+          onkeydown={(event: KeyboardEvent) => {
+            onUnlockKey(event);
+          }}
+        />
+        <Field
+          editor="dock"
+          class="fld"
+          element="input"
+          bind:value={twoFactor}
+          placeholder="2FA code (optional)"
+          autocomplete="one-time-code"
+          inputmode="numeric"
+          aria={{ label: 'the two-factor code' }}
+          onkeydown={(event: KeyboardEvent) => {
+            onUnlockKey(event);
+          }}
+        />
+      </div>
+    {/if}
   {/snippet}
 
   {#snippet previewRegion(label: string, text: string, source: boolean)}
@@ -2047,68 +2148,102 @@
         </div>
       {/if}
       {#if vaultNeedsUnlock}
-        {#if vaultBiometric}
-          <!-- The gesture leads and the password is one click beneath it: a
-               broken sensor is a working path away, never a dead end. A
-               refused gesture leaves the card standing, says why in the
-               platform's own words, and never settles the call. -->
-          <div class="unlock">
-            <button
-              class="btn p bio"
-              bind:this={vaultBiometricButton}
-              disabled={releasing || vaultVerbWaits('approve')}
-              onclick={() => {
-                void approveVault();
-              }}
-            >
-              {#if releasing}
-                waiting for {gate?.biometric ? 'this device' : 'the device password'}…
-              {:else}
-                Unlock with {gate?.biometric ? 'this device' : 'the device password'}
-              {/if}
-            </button>
-            <button class="btn link" onclick={useVaultPassword}>
-              use the Vaultwarden password
-            </button>
-          </div>
-        {:else}
-          <div class="unlock">
-            <Field
-              editor="dock"
-              class="fld"
-              element="input"
-              type="password"
-              bind:value={masterPassword}
-              placeholder="master password"
-              aria={{ label: 'the vault master password' }}
-              field={(el: HTMLElement | null) => {
-                vaultPasswordEl = el;
-              }}
-              onkeydown={(event: KeyboardEvent) => {
-                onUnlockKey(event);
-              }}
-            />
-            <Field
-              editor="dock"
-              class="fld"
-              element="input"
-              bind:value={twoFactor}
-              placeholder="2FA code (optional)"
-              autocomplete="one-time-code"
-              inputmode="numeric"
-              aria={{ label: 'the two-factor code' }}
-              onkeydown={(event: KeyboardEvent) => {
-                onUnlockKey(event);
-              }}
-            />
-          </div>
-        {/if}
+        {@render vaultUnlock()}
       {/if}
       {#if vaultRefusal !== null}
         <!-- Why the last press did not send: the locked card's guard, a
              gesture that refused, or an answer the socket would not carry.
              Drawn for every vault card, because a refusal that only an
              unlock card can show is invisible on an ordinary approve. -->
+        <p class="desc why" role="alert">{vaultRefusal}</p>
+      {/if}
+    {:else if ask.kind === 'vault_batch'}
+      <div class="d-head wrap">
+        <span class="tag warn">&#9888; needs you</span>
+        <span class="mono">vault &middot; vault__batch</span>
+        <span class="headend">
+          <span class="q mono"
+            >{ask.request.actions.length}
+            {ask.request.actions.length === 1 ? 'action' : 'actions'}</span
+          >
+          {@render foldButton()}
+        </span>
+      </div>
+      <!-- The headline and the rows below are the whole draft, and the draft
+           carries no secret value: the card draws what each action would do,
+           never what it would read. -->
+      <div class="d-q">{ask.request.summary}</div>
+      {#if vaultBatchEmpty}
+        <!-- A missing or malformed actions list narrows to nothing: the card
+             must not look approvable when there is no action a person saw. -->
+        <p class="desc why" role="alert">this batch carries no readable actions</p>
+      {:else}
+        <!-- The list is capped and scrolls inside the card so the count, the
+             rule line and the verbs stay on screen; it is a tab stop because
+             the scroll keys have to reach it from the keyboard. -->
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <div
+          class="vb"
+          tabindex="0"
+          role="list"
+          aria-label="the vault actions in this batch"
+          data-vault-list
+        >
+          {#each ask.request.actions as action, at (at)}
+            <div class="vb-item" role="listitem">
+              <span class="vb-n" aria-hidden="true">{at + 1}</span>
+              <div class="vb-body">
+                <div class="vb-top">
+                  <span class="vb-tool">{action.tool}</span>
+                  <span class="vb-sum">{action.summary}</span>
+                </div>
+                {#if action.itemName !== null}
+                  <div class="vb-desc">item: {action.itemName}</div>
+                {/if}
+                {#if action.itemId !== null}
+                  <div class="vb-desc mono">id: {action.itemId}</div>
+                {/if}
+                {#if action.field !== null}
+                  <div class="vb-desc">field: {action.field}</div>
+                {/if}
+                {#if action.destination !== null}
+                  <div class="vb-desc mono">writes to: {action.destination}</div>
+                {/if}
+                {#if action.maskedDiff !== null}
+                  <div class="vb-desc">the change, with every secret value masked</div>
+                  {@render valueBlock(
+                    `the change for action ${String(at + 1)}${
+                      action.itemName !== null ? ` (${action.itemName})` : ''
+                    } with every secret value masked`,
+                    action.maskedDiff,
+                  )}
+                {/if}
+                {#if action.attachment !== null}
+                  {@const attachment = action.attachment}
+                  <div class="vb-desc">
+                    attachment: {attachment.name} ({attachment.size} bytes){attachment.replaces !==
+                    null
+                      ? ` · replaces '${attachment.replaces}'`
+                      : ''}
+                  </div>
+                {/if}
+              </div>
+            </div>
+          {/each}
+        </div>
+        <div class="desc">
+          Every item is attempted in this order after approval. If one fails, the rest still run and
+          the result names each item applied or failed.
+        </div>
+        {#if vaultNeedsUnlock}
+          <div class="desc">
+            Approving unlocks the shared session first; the batch card returns under a fresh id
+            whose rows gain the decrypted item names and summaries, and its own approval runs them.
+          </div>
+          {@render vaultUnlock()}
+        {/if}
+      {/if}
+      {#if vaultRefusal !== null}
         <p class="desc why" role="alert">{vaultRefusal}</p>
       {/if}
     {:else}
@@ -2308,9 +2443,6 @@
           <button class="btn" onclick={() => terminalHandOff('done', 'dock')}>Done</button>
           <button class="btn d" onclick={() => terminalHandOff('not_now', 'dock')}>Not now</button>
         {/if}
-        {#if ask.request.secret}
-          <span class="fo">typing is hidden: the program is reading a secret</span>
-        {/if}
       </div>
     {/if}
 
@@ -2333,7 +2465,7 @@
       </div>
     {/if}
 
-    {#if ask.kind === 'vault'}
+    {#if ask.kind === 'vault' || ask.kind === 'vault_batch'}
       <div class="acts">
         <!-- The call runs or it does not, and the send-back is the middle
            door. A locked card's Approve waits for unlock material, since the
@@ -2346,13 +2478,15 @@
         {#if !vaultBiometric}
           <button
             class="btn p"
-            disabled={vaultVerbWaits('approve') || (vaultNeedsUnlock && masterPassword === '')}
-            onclick={() => answerVault('approve')}>Approve</button
+            disabled={vaultVerbWaits('approve') ||
+              vaultBatchEmpty ||
+              (vaultNeedsUnlock && masterPassword === '')}
+            onclick={() => answerVault('approve')}>{vaultApproveLabel}</button
           >
         {/if}
         <button
           class="btn"
-          disabled={vaultVerbWaits('send_back')}
+          disabled={vaultVerbWaits('send_back') || vaultBatchEmpty}
           bind:this={vaultSendBackButton}
           onclick={openVaultNote}>Send back with a note</button
         >
@@ -2380,7 +2514,7 @@
       {/if}
     {/if}
 
-    {#if !answered && !vaultSending}
+    {#if !answered && !vaultSending && !vaultBatchEmpty}
       <div class="keys">
         {#if question}
           {#if onWords}
@@ -2407,14 +2541,31 @@
         {:else if ask.kind === 'settings_write'}
           <span><kbd>Tab</kbd> between the fold, Write it and Don't write</span>
           <span><kbd>Enter</kbd> activates</span>
-        {:else if ask.kind === 'vault'}
+        {:else if ask.kind === 'vault' || ask.kind === 'vault_batch'}
           {#if vaultBiometric}
-            <span
-              ><kbd>Enter</kbd> unlocks with {gate?.biometric
-                ? 'this device'
-                : 'the device password'}</span
-            >
-            <span><kbd>Tab</kbd> to the password, the send-back or the decline</span>
+            <!-- **Enter is offered only while the approve verb can act.** After
+                 a send-back or decline timed out, only that verb may be
+                 re-sent, so an Enter hint would promise a gesture the guard
+                 refuses. -->
+            {#if vaultTimedOut === null || vaultTimedOut === 'approve'}
+              <span
+                ><kbd>Enter</kbd> unlocks with {gate?.biometric
+                  ? 'this device'
+                  : 'the device password'}</span
+              >
+            {/if}
+            {#if ask.kind === 'vault_batch'}
+              <span><kbd>Tab</kbd> through the list, its diffs and the verbs</span>
+            {:else}
+              <span><kbd>Tab</kbd> to the password, the send-back or the decline</span>
+            {/if}
+          {:else if ask.kind === 'vault_batch'}
+            {#if vaultNeedsUnlock}
+              <span><kbd>Tab</kbd> through the list, its diffs and the fields</span>
+            {:else}
+              <span><kbd>Tab</kbd> through the list, its diffs and the verbs</span>
+            {/if}
+            <span><kbd>Enter</kbd> activates</span>
           {:else}
             <span><kbd>Tab</kbd> between the fields and the card's verbs</span>
             <span><kbd>Enter</kbd> activates</span>
@@ -2425,7 +2576,7 @@
         {/if}
         {#if take !== null}
           <span><kbd>Esc</kbd> cancels the take, then rejects</span>
-        {:else if ask.kind === 'vault'}
+        {:else if ask.kind === 'vault' || ask.kind === 'vault_batch'}
           <!-- **Escape is offered only while it can act.** After a timeout
                only the timed-out verb may be sent, so an Esc hint under a
                timed-out approve or send-back would promise a press the guard

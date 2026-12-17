@@ -109,6 +109,8 @@ mod systemone;
 mod target;
 mod tasks;
 pub mod terminal;
+#[cfg(test)]
+pub(crate) mod test_capture;
 mod threads;
 pub mod tts;
 mod update_fanout;
@@ -162,10 +164,11 @@ pub use target::{ProjectKey, SessionSlot, SessionTarget};
 pub use tts::{TtsSettings, TtsSnapshot, TtsView};
 
 pub use forge_tools::vault::VaultState;
-pub use update_fanout::{ConversationEvictor, SeatUpdate};
+pub use update_fanout::{ConversationEvictor, SeatFillWindow, SeatUpdate, SeatWindowFront};
 pub use vault_host::VaultClaim;
 pub use views::{
     AccountGatewayView, AccountLoadingRow, AccountPoolView, AccountUsageView, ProjectView,
+    SessionView,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use workspace::testing::set_seat_ring_cap;

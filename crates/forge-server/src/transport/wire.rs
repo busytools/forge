@@ -12,7 +12,7 @@
 //! field missing here cannot be added later without a server change.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -36,7 +36,8 @@ use forge_workspace::env::git_diff::resolver::{
 };
 use forge_workspace::env::processes::ProcessSnapshot;
 use forge_workspace::install::{ActivateState, InstallState, InstalledModel};
-use forge_workspace::{McpServers, ProjectView, TtsView};
+use forge_workspace::{McpServers, ProjectView, SeatWindowFront, TtsView};
+use futures_util::StreamExt as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -44,9 +45,9 @@ use crate::file_index::FileIndex;
 use crate::surface::{AgentRow, PendingAsk, ViewSurface};
 use crate::transcript::{Rendered, TaskEnding, TurnSpan};
 use crate::transport::TransportState;
-use crate::transport::conversation::{Conversation, Conversations, Held};
+use crate::transport::conversation::{Conversation, Conversations, Held, apply_frame_to};
 use crate::transport::envelope::Subject;
-use crate::work::{WorkState, git_work_view, work_from_scan};
+use crate::work::{WorkCache, WorkState, git_work_view, work_from_scan};
 
 /// The server run's own identity, minted once.
 ///
@@ -199,6 +200,48 @@ pub struct LspCheckWire {
     pub on_path: bool,
 }
 
+/// One project on the home wire.
+///
+/// **The catalog session list does not cross.** The workspace's [`ProjectView`]
+/// carries every transcript on disk for the project (528 rows for one live
+/// project, 189 KB); a home row reads only the instant the project last moved,
+/// so the wire carries the newest catalog session's `last_activity` - the
+/// transcript's last-modified instant the catalog scan records, never a seat's
+/// `AgentWire.last_activity` - and nothing else of the list.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct HomeProjectWire {
+    pub key: forge_workspace::ProjectKey,
+    pub name: String,
+    pub org: String,
+    pub path: std::path::PathBuf,
+    pub display_path: String,
+    pub accounts: Vec<String>,
+    pub fallback_accounts: Vec<String>,
+    pub has_model: bool,
+    pub last_activity: Option<SystemTime>,
+}
+
+impl From<&ProjectView> for HomeProjectWire {
+    fn from(project: &ProjectView) -> Self {
+        Self {
+            key: project.key.clone(),
+            name: project.name.clone(),
+            org: project.org.clone(),
+            path: project.path.clone(),
+            display_path: project.display_path.clone(),
+            accounts: project.accounts.clone(),
+            fallback_accounts: project.fallback_accounts.clone(),
+            has_model: project.has_model,
+            last_activity: project
+                .sessions
+                .iter()
+                .filter_map(|session| session.last_activity)
+                .max(),
+        }
+    }
+}
+
 /// One project row: the project, and the per-row reads the home draws it from.
 ///
 /// The cells beside the project are what the row states, and each is reached
@@ -209,7 +252,7 @@ pub struct LspCheckWire {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct ProjectWire {
-    pub project: ProjectView,
+    pub project: HomeProjectWire,
     /// The branch and the count for the project's own tree.
     ///
     /// **Keyed by the project's ORCHESTRATOR slot, which exists for every declared
@@ -277,8 +320,11 @@ pub struct ProjectArchivedWire {
 /// One project's identity: the key a patch entry places a project by, and all
 /// a board row needs to place it.
 ///
-/// The rest of [`ProjectView`] - its sessions, its accounts, its paths - is
-/// the home's: the board neither hears nor draws it (#2517).
+/// All the remaining fields of [`ProjectView`] - `key`, `path`, `display_path`,
+/// `accounts`, `fallback_accounts`, `has_model`, and the newest catalog
+/// session's `last_activity` in place of the catalog list - cross on the home
+/// wire as [`HomeProjectWire`]; the board neither hears nor draws any of it
+/// (#2517).
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct ProjectIdentity {
@@ -702,6 +748,7 @@ pub enum PendingAskWire {
     DocumentHandOff(Value),
     SettingsWrite(Value),
     Vault(Value),
+    VaultBatch(Value),
 }
 
 impl From<&PendingAsk> for PendingAskWire {
@@ -730,6 +777,9 @@ impl From<&PendingAsk> for PendingAskWire {
                 Self::SettingsWrite(encode(serde_json::to_value(ask.as_ref())))
             }
             PendingAsk::Vault(draft) => Self::Vault(encode(serde_json::to_value(draft.as_ref()))),
+            PendingAsk::VaultBatch(draft) => {
+                Self::VaultBatch(encode(serde_json::to_value(draft.as_ref())))
+            }
         }
     }
 }
@@ -1066,9 +1116,11 @@ pub(crate) fn placement_wire(placement: AnchorPlacement) -> ThreadResolutionWire
 #[serde(rename_all = "snake_case")]
 pub struct TurnWire {
     /// `None` when nothing named the turn: the key comes from a `Result`
-    /// frame, and a conversation read from a transcript carries none. The
-    /// piece that opens the turn carries its key where the turn has one; a
-    /// piece cut out of the turn's middle carries none.
+    /// frame, and a conversation read from a transcript carries none. A page
+    /// keeps the key on the piece that opens the turn where the turn has one
+    /// and carries `None` on a piece cut out of the turn's middle; a
+    /// `settled_turns` delta's pieces keep the rendered turn's key on every
+    /// piece.
     pub key: Option<String>,
     /// The frames this turn ran as, which is the same shape the session
     /// record's `conversation` carries.
@@ -1680,28 +1732,30 @@ fn owed_endings<'a>(
     to: usize,
     endings: &'a HashMap<String, TaskEnding>,
 ) -> Vec<&'a TaskEnding> {
+    let calls = call_ids(&messages[from..to]);
     endings
         .values()
         .filter(|ending| !(from..to).contains(&ending.at))
-        .filter(|ending| turn_holds_call(&messages[from..to], &ending.call))
+        .filter(|ending| calls.contains(ending.call.as_str()))
         .collect()
 }
 
-/// Whether these frames make the call `id`.
-fn turn_holds_call(messages: &[Message], id: &str) -> bool {
-    messages.iter().any(|message| {
+/// The call ids these frames make, collected in one pass so each ending's
+/// membership test is O(1) rather than a rescan of the slice per ending.
+fn call_ids(messages: &[Message]) -> HashSet<&str> {
+    let mut calls = HashSet::new();
+    for message in messages {
         let Message::Assistant { message: envelope, .. } = message else {
-            return false;
+            continue;
         };
-        envelope.content.iter().any(|block| {
-            matches!(
-                block,
-                ContentBlock::ToolUse { id: call, .. }
-                    | ContentBlock::ServerToolUse { id: call, .. }
-                    if call == id
-            )
-        })
-    })
+        for block in &envelope.content {
+            if let ContentBlock::ToolUse { id, .. } | ContentBlock::ServerToolUse { id, .. } = block
+            {
+                calls.insert(id.as_str());
+            }
+        }
+    }
+    calls
 }
 
 /// The notice as a frame of its own, for the turn that holds the call it ends.
@@ -1943,7 +1997,8 @@ pub fn page_within(
                 // The newest piece alone is over the budget: serve the newest
                 // frames of it that fit, so the reader's fold is bounded and
                 // the rows above it are askable.
-                let Some((served, start_row, kept)) = cut_piece(&piece, &rows, reports, budget)
+                let Some((served, start_row, kept)) =
+                    cut_piece(&piece, &rows, reports, budget, false)
                 else {
                     break;
                 };
@@ -2032,6 +2087,297 @@ pub fn page_within(
     Page { turns: pieces, cursor }
 }
 
+/// The rows a turn end settled, folded as a page folds them and bounded to
+/// the same byte budget.
+///
+/// `from` and `to` are where the turn-end frame's span sat in the
+/// conversation's own numbering (`dropped + index`). Only the rows inside
+/// `[from, to)` are served: each rendered turn overlapping the span
+/// contributes the part of itself that lies in the span (from its opening row
+/// when it opened inside the span, or from the span's start when it opened
+/// before it) through to its end clipped at `to`, keeping the rendered turn's
+/// key so the client attaches the rows to the turn it already holds. A
+/// rendered turn can span several Results and so several turn-end frames;
+/// each frame's delta serves only the rows after the previous span's end. A
+/// span over `budget` keeps its newest pieces, as `page_within` keeps a
+/// page's.
+#[cfg(test)]
+pub(crate) fn settled_within(
+    messages: &[Message],
+    rendered: &Rendered,
+    dropped: usize,
+    dropped_thinking: i64,
+    from: usize,
+    to: usize,
+    budget: usize,
+    cap: Option<(usize, &SessionSlot)>,
+) -> Vec<TurnWire> {
+    SettledSnapshot::from_parts(messages, rendered, dropped, dropped_thinking, from, to)
+        .build(budget, cap)
+}
+
+/// One turn-end span's rows and fold data, copied out from under the
+/// conversation's lock so the fold and serialisation run without holding it.
+pub(crate) struct SettledSnapshot {
+    /// The span's messages, renumbered from zero: local row `i` is the
+    /// conversation's row `start + i`.
+    messages: Vec<Message>,
+    /// The fold's turn spans and endings for that slice, with every rendered
+    /// turn overlapping the span clipped to it and keyed as the fold named it.
+    rendered: Rendered,
+    /// The cut's dropped thinking debt. The debt belongs to the conversation's
+    /// newest turn and is paid onto the first counter the turn serves; the
+    /// snapshot carries it so `build` can pay it when this span is the one
+    /// that holds that counter.
+    dropped_thinking: i64,
+    /// The newest rendered turn's first thinking counter, in this slice's
+    /// numbering, when it lies in the span. `None` when the debt belongs to
+    /// another span: a counter for the same turn lies earlier than this span
+    /// (an earlier span already serves the turn's first counter), or the
+    /// span holds no counter. `build` pays the debt onto the first served
+    /// counter only when `debt_row` is set and survives the cut.
+    debt_row: Option<usize>,
+}
+
+/// What reading one turn-end span off a conversation answered.
+pub(crate) enum SettledRead {
+    /// The copy's stream epoch is not the epoch the turn-end frame was minted
+    /// in: a reseed moved the copy before the span was read.
+    StaleEpoch,
+    /// The copy is the frame's epoch but no longer holds a span for its seq.
+    MissingSpan,
+    /// The snapshot, with the copy generation it was read under.
+    Ready(SettledSnapshot, u64),
+}
+
+impl SettledSnapshot {
+    /// Copy the rows and fold data one turn-end span settles out of
+    /// `conversation` at stream epoch `epoch`, refusing a copy that has moved
+    /// to another epoch.
+    ///
+    /// **Nothing but this copy happens under the conversation's lock**, so a
+    /// delta's fold and serialisation never block the stream fold on the
+    /// seat's `Held::lock`. The copy's epoch and generation are read on the
+    /// same lock acquisition as the span, so a reseed cannot interleave.
+    pub(crate) fn of(conversation: &Conversation, seq: u64, epoch: u64) -> SettledRead {
+        if conversation.stream_epoch() != epoch {
+            return SettledRead::StaleEpoch;
+        }
+        let generation = conversation.generation();
+        let Some((from, to)) = conversation.turn_end_span(seq) else {
+            return SettledRead::MissingSpan;
+        };
+        SettledRead::Ready(
+            Self::from_parts(
+                conversation.messages(),
+                conversation.rendered(),
+                conversation.dropped(),
+                conversation.dropped_thinking(),
+                from,
+                to,
+            ),
+            generation,
+        )
+    }
+
+    /// Build the snapshot for an absolute span `from..to`.
+    fn from_parts(
+        messages: &[Message],
+        rendered: &Rendered,
+        dropped: usize,
+        dropped_thinking: i64,
+        from: usize,
+        to: usize,
+    ) -> Self {
+        let start = from.saturating_sub(dropped).min(messages.len());
+        let end = to.saturating_sub(dropped).min(messages.len());
+        if end <= start {
+            return Self {
+                messages: Vec::new(),
+                rendered: Rendered { turns: Vec::new(), endings: HashMap::new() },
+                dropped_thinking: 0,
+                debt_row: None,
+            };
+        }
+        // Only the span's rows are copied. Its turns are the rendered turns
+        // clipped to the slice: a turn that opened before the span starts the
+        // slice at zero with its own key, and a turn that runs past the span
+        // ends where the slice does. The clip walks only the turns that
+        // overlap the span rather than rebuilding every range.
+        let slice_messages = messages[start..end].to_vec();
+        let turns = clipped_turns(&rendered.turns, messages.len(), start, end);
+        let calls = call_ids(&slice_messages);
+        // Only endings the slice can reach ride along: one whose row lies in
+        // the span (remapped to slice numbering) and one whose call appears in
+        // the slice (kept with `at` outside the slice so the turn builder
+        // forges the ending into the turn holding that call). An ending that
+        // is neither is one no turn built from this slice can read.
+        let endings: HashMap<String, TaskEnding> = rendered
+            .endings
+            .iter()
+            .filter(|(_, ending)| {
+                (ending.at >= start && ending.at < end) || calls.contains(ending.call.as_str())
+            })
+            .map(|(call, ending)| {
+                let at = if ending.at >= start && ending.at < end {
+                    ending.at - start
+                } else {
+                    usize::MAX
+                };
+                (
+                    call.clone(),
+                    TaskEnding {
+                        call: ending.call.clone(),
+                        status: ending.status,
+                        summary: ending.summary.clone(),
+                        text: ending.text.clone(),
+                        at,
+                    },
+                )
+            })
+            .collect();
+        let debt_row = if dropped_thinking != 0 && !messages.is_empty() {
+            // The conversation's newest turn, as `turn_ranges` ends it: from
+            // the last rendered open (or zero when it is the only turn) to the
+            // window's end. The debt rides the span holding that turn's FIRST
+            // counter, as the page pays it. Keeping the scan slice-proportional:
+            // first look for a counter before this span (it belongs to an
+            // earlier span), then scan only the span's part of the turn.
+            let last_from = if rendered.turns.is_empty() {
+                0
+            } else {
+                let last_open = rendered.turns.last().map_or(0, |turn| turn.opens_at);
+                let last_group = rendered.turns.partition_point(|turn| turn.opens_at < last_open);
+                if last_group == 0 { 0 } else { last_open }
+            };
+            let earlier_lo = last_from.min(start);
+            let earlier_hi = start.min(messages.len());
+            let counter_before = earlier_lo < earlier_hi
+                && (earlier_lo..earlier_hi)
+                    .any(|row| matches!(messages[row], Message::ThinkingTokens { .. }));
+            if counter_before {
+                None
+            } else {
+                let lo = last_from.max(start);
+                let hi = end.min(messages.len());
+                (lo..hi)
+                    .find(|&row| matches!(messages[row], Message::ThinkingTokens { .. }))
+                    .map(|row| row - start)
+            }
+        } else {
+            None
+        };
+        Self {
+            messages: slice_messages,
+            rendered: Rendered { turns, endings },
+            dropped_thinking,
+            debt_row,
+        }
+    }
+
+    /// Fold the snapshot's rows and bound them to `budget`, as `page_within`
+    /// bounds a page.
+    pub(crate) fn build(self, budget: usize, cap: Option<(usize, &SessionSlot)>) -> Vec<TurnWire> {
+        let messages = &self.messages;
+        let len = messages.len();
+        if len == 0 {
+            return Vec::new();
+        }
+        let ranges = turn_ranges(messages, &self.rendered.turns);
+        let mut pieces: Vec<TurnWire> = Vec::new();
+        let mut total = 0usize;
+        let mut at = len;
+        let mut first_row = len;
+        let mut cut_by_budget = false;
+        let mut seen: HashSet<&'static str> = HashSet::new();
+        while at > 0 {
+            let Some((open, _to, key)) = range_holding(&ranges, at) else { break };
+            if open >= at {
+                break;
+            }
+            let (mut piece, mut rows) =
+                turn_wire_rows(messages, open, at, key, &self.rendered.endings);
+            retain_page_transients(&mut piece.messages, &mut rows, &seen);
+            let reports = cap.map_or_else(Vec::new, |(cap, _)| cap_turn(&mut piece, cap));
+            // **The piece is folded in place first**, and its folded bytes are
+            // what the budget weighs. The raw frames `cut_piece` measures are
+            // rebuilt from the snapshot slice only on the cold path where the
+            // newest piece alone is over the whole budget.
+            fold_counters(&mut piece.messages);
+            let bytes = if budget == usize::MAX { 0 } else { wire_len(&piece) };
+            if budget != usize::MAX {
+                let fits = total.saturating_add(bytes) <= budget;
+                if !fits && !pieces.is_empty() {
+                    cut_by_budget = true;
+                    break;
+                }
+                if !fits {
+                    let (mut raw_piece, mut raw_rows) =
+                        turn_wire_rows(messages, open, at, key, &self.rendered.endings);
+                    retain_page_transients(&mut raw_piece.messages, &mut raw_rows, &seen);
+                    if let Some((cap, _)) = cap {
+                        let _ = cap_turn(&mut raw_piece, cap);
+                    }
+                    let Some((served, start_row, kept)) =
+                        cut_piece(&raw_piece, &raw_rows, reports, budget, true)
+                    else {
+                        break;
+                    };
+                    // A settled piece keeps the rendered turn's key so the
+                    // client attaches every piece of the turn to it;
+                    // `page_within` keeps its own piece-key behaviour.
+                    cut_by_budget = true;
+                    if let Some((cap, seat)) = cap {
+                        for (_, id, report) in kept {
+                            log_record_cap(seat, id.as_deref(), cap, &report);
+                        }
+                    }
+                    seen.extend(page_transient_kinds(&served.messages));
+                    total = wire_len(&served);
+                    first_row = start_row;
+                    pieces.push(served);
+                    at = start_row;
+                    continue;
+                }
+            }
+            if let Some((cap, seat)) = cap {
+                for (_, id, report) in reports {
+                    log_record_cap(seat, id.as_deref(), cap, &report);
+                }
+            }
+            seen.extend(page_transient_kinds(&piece.messages));
+            total = total.saturating_add(bytes);
+            first_row = open;
+            pieces.push(piece);
+            at = open;
+        }
+        if self.dropped_thinking != 0
+            && self.debt_row.is_some_and(|row| first_row <= row && row < len)
+            && let Some(counter) = pieces
+                .iter_mut()
+                .flat_map(|turn| turn.messages.iter_mut())
+                .find(|frame| is_counter(frame))
+        {
+            let total = grown(counter).saturating_add(self.dropped_thinking);
+            if let Some(object) = counter.as_object_mut() {
+                object.insert("estimated_tokens_delta".to_owned(), Value::from(total));
+            }
+        }
+        if cut_by_budget && let Some((_, seat)) = cap {
+            tracing::debug!(
+                event_name = "settled_turns_cut_by_budget",
+                slot = %seat.display(),
+                budget_key = "more_page_cap_kb",
+                budget,
+                pieces_kept = pieces.len(),
+                "the settled-turn delta stopped at its byte budget",
+            );
+        }
+        pieces.reverse();
+        pieces
+    }
+}
+
 /// The turn range holding the row `at - 1`, which is the turn a page ending at
 /// `at` opens its newest piece in.
 fn range_holding<'a>(
@@ -2041,9 +2387,82 @@ fn range_holding<'a>(
     ranges.iter().rev().find(|(from, _, _)| *from < at).copied()
 }
 
+/// The rendered turns clipped to the message slice `start..end`, in the shape
+/// `turn_ranges` gives that slice.
+///
+/// Walks only the span groups that overlap the slice - binary-searching for
+/// the group covering `start` and the groups opening inside the slice - while
+/// keeping the duplicate-open collapse and first-key rule `opens_of` applies.
+fn clipped_turns(
+    spans: &[TurnSpan],
+    messages_len: usize,
+    start: usize,
+    end: usize,
+) -> Vec<TurnSpan> {
+    if spans.is_empty() {
+        return if messages_len == 0 {
+            Vec::new()
+        } else {
+            vec![TurnSpan { opens_at: 0, key: None, named: true }]
+        };
+    }
+    let key_of = |group_start: usize, group_end: usize| -> Option<String> {
+        spans[group_start..group_end].iter().find_map(|span| span.key.as_deref()).map(str::to_owned)
+    };
+    let after = spans.partition_point(|span| span.opens_at <= start);
+    let first_open = if after > 0 { spans[after - 1].opens_at } else { spans[0].opens_at };
+    let first_start = spans.partition_point(|span| span.opens_at < first_open);
+    let first_end = spans.partition_point(|span| span.opens_at <= first_open);
+    let mut turns: Vec<TurnSpan> = Vec::new();
+    let from = if first_start == 0 { 0 } else { first_open };
+    let to = if first_end < spans.len() { spans[first_end].opens_at } else { messages_len };
+    if from < end && to > start {
+        turns.push(TurnSpan {
+            opens_at: from.saturating_sub(start),
+            key: key_of(first_start, first_end),
+            named: true,
+        });
+    }
+    let mut idx = first_end;
+    while idx < spans.len() {
+        let open = spans[idx].opens_at;
+        if open >= end {
+            break;
+        }
+        let group_end = spans.partition_point(|span| span.opens_at <= open);
+        let to = if group_end < spans.len() { spans[group_end].opens_at } else { messages_len };
+        if open < end && to > start {
+            turns.push(TurnSpan {
+                opens_at: open.saturating_sub(start),
+                key: key_of(idx, group_end),
+                named: true,
+            });
+        }
+        idx = group_end;
+    }
+    turns
+}
+
 /// A turn as the page counts it, which is the bytes the wire would carry.
 fn wire_len(turn: &TurnWire) -> usize {
-    serde_json::to_string(turn).map_or(0, |text| text.len() + 1)
+    json_len(turn).map_or(0, |len| len.saturating_add(1))
+}
+
+/// The serialised bytes of `value` as JSON, counted through a sink that keeps
+/// nothing so measuring never allocates a discarded String.
+fn json_len<T: Serialize>(value: &T) -> Result<usize, serde_json::Error> {
+    struct Counter(usize);
+    impl std::io::Write for Counter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(buf.len());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Counter(0);
+    serde_json::to_writer(&mut counter, value).map(|()| counter.0)
 }
 
 /// Serve a piece's newest frames that fit `budget`, folded over that slice
@@ -2070,18 +2489,20 @@ fn cut_piece(
     rows: &[Option<usize>],
     reports: Vec<CappedFrame>,
     budget: usize,
+    keep_key: bool,
 ) -> Option<(TurnWire, usize, Vec<CappedFrame>)> {
     let len = piece.messages.len();
     if len == 0 || len != rows.len() {
         return None;
     }
+    let key = if keep_key { piece.key.clone() } else { None };
     let raw: Vec<usize> = piece
         .messages
         .iter()
-        .map(|frame| serde_json::to_string(frame).map_or(0, |text| text.len() + 1))
+        .map(|frame| json_len(frame).map_or(0, |len| len.saturating_add(1)))
         .collect();
     // The empty turn's own bytes, so the count is the SERVED page's.
-    let envelope = wire_len(&TurnWire { key: None, messages: Vec::new() });
+    let envelope = wire_len(&TurnWire { key: key.clone(), messages: Vec::new() });
     // A folded slice is never larger than its frames raw, so a slice whose raw
     // bytes fit cannot serve over the budget: this is the safe first cut.
     let mut start = len;
@@ -2102,13 +2523,13 @@ fn cut_piece(
     // Folding the slice frees the room its counters took, so spend that on the
     // rows above it, a round at a time, until a round frees nothing.
     for _ in 0..4 {
-        let folded = folded_len(&piece.messages[start..]);
+        let folded = folded_len(&piece.messages[start..], key.as_deref());
         if folded > budget {
             // Unreachable from the safe cut, kept as the guard: trim the
             // oldest frames, never past one and never onto a forged one.
             while start + 1 < len
                 && rows[start + 1].is_some()
-                && folded_len(&piece.messages[start..]) > budget
+                && folded_len(&piece.messages[start..], key.as_deref()) > budget
             {
                 start += 1;
             }
@@ -2127,17 +2548,96 @@ fn cut_piece(
         start = at;
     }
     let start_row = rows.get(start).copied().flatten()?;
-    let mut served = TurnWire { key: None, messages: piece.messages[start..].to_vec() };
+    let mut served = TurnWire { key, messages: piece.messages[start..].to_vec() };
     fold_counters(&mut served.messages);
     let kept = reports.into_iter().filter(|(at, _, _)| *at >= start).collect();
     Some((served, start_row, kept))
 }
 
-/// The bytes a slice of frames would serve as, folded as one piece.
-fn folded_len(frames: &[Value]) -> usize {
-    let mut probe = frames.to_vec();
-    fold_counters(&mut probe);
-    wire_len(&TurnWire { key: None, messages: probe })
+/// The bytes a slice of frames would serve as, folded as one piece under
+/// `key`.
+///
+/// **Measured without cloning the frames**: the fold decision is computed
+/// over the slice and only a counter frame the fold rewrites is cloned to
+/// serialise its new bytes, so a cut round does not deep-clone a whole turn.
+/// The byte count is exactly the one `wire_len` gives the folded turn: the
+/// envelope measured with `messages: []`, plus each kept frame's own JSON
+/// bytes and the commas between them.
+fn folded_len(frames: &[Value], key: Option<&str>) -> usize {
+    struct Fold {
+        delta: i64,
+        count: u64,
+        from: Option<Value>,
+        stamped: bool,
+    }
+    let mut latest: HashMap<String, usize> = HashMap::new();
+    let mut folds: HashMap<String, Fold> = HashMap::new();
+    let mut leading = 0usize;
+    while frames.get(leading).is_some_and(is_counter) {
+        leading += 1;
+    }
+    for (at, frame) in frames.iter().enumerate() {
+        if !is_counter(frame) {
+            continue;
+        }
+        let Some(key) = turn_transient_key(frame) else {
+            continue;
+        };
+        latest.insert(key.clone(), at);
+        if at < leading {
+            continue;
+        }
+        let fold = folds.entry(key).or_insert_with(|| Fold {
+            delta: 0,
+            count: 0,
+            from: None,
+            stamped: true,
+        });
+        fold.delta = fold.delta.saturating_add(grown(frame));
+        fold.count = fold.count.saturating_add(counted(frame));
+        if fold.from.is_none() {
+            fold.from = frame.get("folded_from").or_else(|| counter_stamp(frame)).cloned();
+        }
+        fold.stamped = fold.stamped && counter_stamp(frame).is_some();
+    }
+    let mut total = wire_len(&TurnWire { key: key.map(str::to_owned), messages: Vec::new() });
+    let mut kept = 0usize;
+    for (at, frame) in frames.iter().enumerate() {
+        if is_counter(frame)
+            && let Some(fold_key) = turn_transient_key(frame)
+        {
+            let foldable = folds.get(&fold_key).is_some_and(|fold| fold.stamped);
+            let last = latest.get(&fold_key).copied().unwrap_or(at);
+            if last != at {
+                if !foldable || at < leading {
+                    total = total.saturating_add(json_len(frame).unwrap_or(0));
+                    kept += 1;
+                }
+                continue;
+            }
+            if let Some(fold) = folds.get(&fold_key)
+                && fold.stamped
+                && fold.count > 1
+            {
+                let mut rewritten = frame.clone();
+                if let Some(object) = rewritten.as_object_mut() {
+                    if let Some(from) = fold.from.clone() {
+                        object.insert("folded_from".to_owned(), from);
+                    }
+                    object.insert("estimated_tokens_delta".to_owned(), Value::from(fold.delta));
+                    object.insert("folded_frames".to_owned(), Value::from(fold.count));
+                }
+                total = total.saturating_add(json_len(&rewritten).unwrap_or(0));
+                kept += 1;
+                continue;
+            }
+        }
+        total = total.saturating_add(json_len(frame).unwrap_or(0));
+        kept += 1;
+    }
+    // `total` measured `messages: []`; the kept frames replace the empty
+    // array with their serialisations and the commas between them.
+    total.saturating_add(kept.saturating_sub(1))
 }
 
 /// How long a request waits for a live seat's first `Connected` before
@@ -2150,6 +2650,23 @@ fn folded_len(frames: &[Value]) -> usize {
 /// while a page is REFUSED - an empty page carries `cursor: null`, and a
 /// client reads that as the end of the history rather than as a delay.
 const SEED_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Whether `held` may answer as `slot`'s current copy: the loose occupant
+/// match, except while the seat's latest epoch opened on rows a copy could
+/// be missing - then only a copy proven for the header's occupant answers
+/// (`Held::sealed_for`), so an occupant-less copy waits for the seal.
+fn copy_is_current(
+    surface: &ViewSurface,
+    slot: &SessionSlot,
+    held: &Held,
+    occupant: Option<&forge_primitives::SessionId>,
+) -> bool {
+    if occupant.is_some() && surface.seat_epoch_opened_with_rows(slot) {
+        held.sealed_for(occupant)
+    } else {
+        held.holds_occupant(occupant)
+    }
+}
 
 /// The seat's conversation, answering from its own transcript when the
 /// stream holds none.
@@ -2186,7 +2703,7 @@ pub async fn conversation_for(
     // **A copy of another occupant is no copy.** Answering with it would pair
     // the new epoch's count with rows it never wrote.
     let occupant = state.surface.header(slot).session_id;
-    let current = |held: &Arc<Held>| held.holds_occupant(occupant.as_ref());
+    let current = |held: &Arc<Held>| copy_is_current(&state.surface, slot, held, occupant.as_ref());
     if let Some(held) = state.conversations.get(slot) {
         if current(&held) {
             return Some(held);
@@ -2597,10 +3114,24 @@ pub(crate) async fn encode_subject_timed(
     subject: &Subject,
     review: bool,
 ) -> Result<(Value, OpenTimings)> {
+    #[cfg(any(test, feature = "testing"))]
+    state.conversations.pass_the_read_hold().await;
     let surface = &state.surface;
     let mut timings = OpenTimings::default();
     match subject {
-        Subject::Home => Ok((serde_json::to_value(home(state, surface).await)?, timings)),
+        Subject::Home => {
+            let wire = home(state, surface).await;
+            // **A test parks here, after the record was read and before it is
+            // serialised**, so a patch cycle's encode can be held while the
+            // connection loop must stay free. Test-only; passes through in
+            // production.
+            #[cfg(any(test, feature = "testing"))]
+            {
+                state.conversations.pass_the_encode_hold(subject).await;
+                state.conversations.panic_encode_if_armed(subject);
+            }
+            Ok((serde_json::to_value(wire)?, timings))
+        }
         Subject::Board { org, name } => {
             Ok((serde_json::to_value(board(state, org, name)?)?, timings))
         }
@@ -2720,6 +3251,67 @@ fn request_mcp_snapshot_if_unreported(surface: &ViewSurface, slot: &SessionSlot)
     }
 }
 
+/// How many per-slot work reads one home record runs at once.
+///
+/// **Independent per slot, but not free**: each cache miss spawns two git
+/// children (`rev-parse --abbrev-ref HEAD`, `status --porcelain`), so the
+/// serial walk paid one wave per stale row after the 5 s cache expired: 0.8
+/// and 1.65 s in the 2026-12-16 slow-opens. Bounded so a wide fleet launches
+/// at most `2 * HOME_WORK_READ_CONCURRENCY` children; `bounded_work_reads`
+/// restores input order by sorting on the captured index.
+const HOME_WORK_READ_CONCURRENCY: usize = 4;
+
+/// Await independent per-slot reads in input order, at most
+/// [`HOME_WORK_READ_CONCURRENCY`] in flight.
+///
+/// **`buffer_unordered` over index-tagged futures, never `buffered`**: the
+/// ordered stream keeps a finished row in its window until the slowest
+/// earlier one yields, so one slow slot drops the effective window to one
+/// read. Sorting by the captured index restores the input order.
+async fn bounded_work_reads<T, F>(reads: Vec<F>) -> Vec<T>
+where
+    F: std::future::Future<Output = T>,
+{
+    let mut done: Vec<(usize, T)> = futures_util::stream::iter(
+        reads.into_iter().enumerate().map(|(at, read)| async move { (at, read.await) }),
+    )
+    .buffer_unordered(HOME_WORK_READ_CONCURRENCY)
+    .collect()
+    .await;
+    done.sort_unstable_by_key(|(at, _)| *at);
+    done.into_iter().map(|(_, value)| value).collect()
+}
+
+/// One per-slot work read a home record asks for: a project row's
+/// orchestrator tree, or an agent row's own tree when it resolves one.
+enum HomeWorkAsk {
+    Project { seat: SessionSlot, path: PathBuf },
+    Agent { slot: SessionSlot, cwd: Option<PathBuf> },
+}
+
+/// One finished home work read, tagged so the combined window's results split
+/// back into roster order and agent order.
+enum HomeWorkDone {
+    Project(WorkState),
+    Agent(Option<WorkState>),
+}
+
+/// Read one home row's work from the shared cache.
+async fn home_work_read(work: Arc<WorkCache>, ask: HomeWorkAsk) -> HomeWorkDone {
+    match ask {
+        HomeWorkAsk::Project { seat, path } => {
+            HomeWorkDone::Project(work.snapshot(&seat, &path).await)
+        }
+        HomeWorkAsk::Agent { slot, cwd } => {
+            let done = match cwd {
+                Some(cwd) => Some(work.snapshot(&slot, cwd.as_path()).await),
+                None => None,
+            };
+            HomeWorkDone::Agent(done)
+        }
+    }
+}
+
 /// The home's record, from the reads a home-scoped view makes.
 ///
 /// Async because a row's work state is a filesystem read, cached by the
@@ -2731,31 +3323,59 @@ async fn home(state: &TransportState, surface: &ViewSurface) -> HomeWire {
     let connectors = surface.connectors(None);
     let dictate = surface.dictate();
 
-    let mut projects = Vec::with_capacity(roster.projects.len());
-    for project in &roster.projects {
-        let seat = SessionSlot::orchestrator(project.org.clone(), project.name.clone());
-        projects.push(ProjectWire {
-            work: state.work.snapshot(&seat, &project.path).await,
-            would_bind: roster.would_bind(&project.key),
-            chip: roster.chip_for(&project.key),
-            project: project.clone(),
-        });
-    }
-
+    // **One bounded window covers both the project rows and the agent rows**,
+    // so a slow slot in one list cannot hold the other behind a second wave.
+    // The live snapshot filters the failure mark by what has been shown - the
+    // same facts the diamond rides, read once for both. `snapshot` copies an
+    // owned `LiveState` out and its guard drops at the end of the statement,
+    // so taking it before the window costs freshness instead: `failed_mark`
+    // and `unseen` can be up to one work-read window older than the rows the
+    // window read.
+    let live = crate::live::Live::lock(&state.live).snapshot();
     // Each seat's own tree, read at the directory `cwd_for` resolves FOR IT:
     // the project's path for an orchestrator, the worktree for a git thread. A seat
     // forge holds no directory for keeps `None` rather than borrowing the
     // project's read, which is what the cell's blank has to mean.
-    //
-    // The live snapshot filters the failure mark by what has been shown:
-    // the same facts the diamond rides, read once for both.
-    let live = crate::live::Live::lock(&state.live).snapshot();
-    let mut agent_rows = Vec::with_capacity(agents.all().len());
-    for agent in agents.all() {
-        let work = match roster.cwd_for(&agent.slot) {
-            Some(cwd) => Some(state.work.snapshot(&agent.slot, cwd.as_path()).await),
-            None => None,
-        };
+    let all_agents = agents.all();
+    let asks: Vec<HomeWorkAsk> = roster
+        .projects
+        .iter()
+        .map(|project| HomeWorkAsk::Project {
+            seat: SessionSlot::orchestrator(project.org.clone(), project.name.clone()),
+            path: project.path.clone(),
+        })
+        .chain(all_agents.iter().map(|agent| HomeWorkAsk::Agent {
+            slot: agent.slot.clone(),
+            cwd: roster.cwd_for(&agent.slot),
+        }))
+        .collect();
+    let reads: Vec<_> = asks
+        .into_iter()
+        .map(|ask| {
+            let work = Arc::clone(&state.work);
+            home_work_read(work, ask)
+        })
+        .collect();
+    let completed = bounded_work_reads(reads).await;
+    let mut project_work = Vec::with_capacity(roster.projects.len());
+    let mut agent_work = Vec::with_capacity(all_agents.len());
+    for done in completed {
+        match done {
+            HomeWorkDone::Project(work) => project_work.push(work),
+            HomeWorkDone::Agent(work) => agent_work.push(work),
+        }
+    }
+    let mut projects = Vec::with_capacity(roster.projects.len());
+    for (project, work) in roster.projects.iter().zip(project_work) {
+        projects.push(ProjectWire {
+            work,
+            would_bind: roster.would_bind(&project.key),
+            chip: roster.chip_for(&project.key),
+            project: HomeProjectWire::from(project),
+        });
+    }
+    let mut agent_rows = Vec::with_capacity(all_agents.len());
+    for (agent, work) in all_agents.iter().zip(agent_work) {
         let mut row = AgentWire { work, ..AgentWire::from(agent) };
         row.failed_turn = row.failed_turn.and_then(|at| live.failed_mark(&agent.slot, at));
         agent_rows.push(row);
@@ -2974,7 +3594,7 @@ const SEAL_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 /// Why a read could not bring its copy current, which the refusal's text says
 /// apart: they are different losses and only one is about a number.
 #[derive(Debug)]
-enum NotReady {
+pub(crate) enum NotReady {
     /// The seat's window no longer reaches back to the copy's front.
     Behind,
     /// The epoch's seal rows are unapplied, so its history cannot be reached.
@@ -2982,6 +3602,65 @@ enum NotReady {
     /// The fill's blocking task did not run to completion, so nothing is
     /// marked either way.
     Failed,
+    /// No current copy is held for the seat's occupant, answered by
+    /// [`catch_up`] only for `want == 0`. With `want > 0` a seat whose window
+    /// has no front (First-None) takes the fill's `Ok(())` path instead: a
+    /// read seeds from the transcript, and a turn-end build finds no copy
+    /// after catch-up and lands on `settled_turns_copy_missing` with a reread
+    /// cue.
+    Missing,
+    /// The held copy's stream epoch is no longer the epoch a turn-end build
+    /// asked for: either a newer epoch superseded it (stale, silent) or the
+    /// fold still had not applied the seal within the bounded wait (a genuine
+    /// failure for the build's own classification).
+    Stale,
+}
+
+/// Where a seat's held copy stands relative to the stream epoch a turn-end
+/// build scheduled.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CopyEpoch {
+    /// The seat's stream epoch and held copy both name the scheduled epoch
+    /// (or the seat holds no copy yet, which the fill decides).
+    Current,
+    /// The stream or the held copy moved past the scheduled epoch: the build
+    /// is stale and a replacement is on its way.
+    Ahead,
+    /// The fold still trails the scheduled epoch after the bounded wait.
+    Behind,
+}
+
+/// How long a turn-end build waits for a fold lagging across a seal to apply
+/// the copy's new epoch before classifying the copy behind.
+const COPY_EPOCH_WAIT: std::time::Duration = SEAL_WAIT;
+
+/// Classify `slot`'s held copy against `scheduled`, waiting bounded for a
+/// fold lagging across a seal to apply it before deciding.
+pub(crate) async fn copy_epoch_state(
+    state: &TransportState,
+    slot: &SessionSlot,
+    scheduled: u64,
+) -> CopyEpoch {
+    let read =
+        || (state.conversations.stream_epoch(slot), state.conversations.copy_stream_epoch(slot));
+    let (cache_epoch, copy_epoch) = read();
+    if cache_epoch > scheduled || copy_epoch.is_some_and(|epoch| epoch > scheduled) {
+        return CopyEpoch::Ahead;
+    }
+    if cache_epoch < scheduled || copy_epoch.is_some_and(|epoch| epoch < scheduled) {
+        // **The fold is lagging across a seal.** Wait for the held copy to
+        // reach the scheduled epoch, then re-check: an epoch that moved past
+        // it is stale, one that never reached it is behind.
+        let _ = state.conversations.await_copy_epoch(slot, scheduled, COPY_EPOCH_WAIT).await;
+        let (cache_epoch, copy_epoch) = read();
+        if cache_epoch > scheduled || copy_epoch.is_some_and(|epoch| epoch > scheduled) {
+            return CopyEpoch::Ahead;
+        }
+        if cache_epoch < scheduled || copy_epoch.is_some_and(|epoch| epoch < scheduled) {
+            return CopyEpoch::Behind;
+        }
+    }
+    CopyEpoch::Current
 }
 
 /// Bring `slot`'s held conversation up to `want`, or report that it cannot.
@@ -2996,17 +3675,43 @@ enum NotReady {
 /// gap wider than that window is refused, loudly and by name: a stuck fold is
 /// forge's problem, and an answer that pretended otherwise is a row lost in
 /// silence.
-async fn catch_up(state: &TransportState, slot: &SessionSlot, want: u64) -> Result<(), NotReady> {
-    if want == 0 || state.conversations.consumed_for(slot) >= want {
+pub(crate) async fn catch_up(
+    state: &TransportState,
+    slot: &SessionSlot,
+    want: u64,
+    expected_epoch: Option<u64>,
+) -> Result<(), NotReady> {
+    // **A build's copy must stand at the scheduled epoch.** A copy that moved
+    // past it is stale; one still behind it means the fold has not applied
+    // the seal yet, waited on bounded before deciding.
+    if let Some(expected) = expected_epoch
+        && copy_epoch_state(state, slot, expected).await != CopyEpoch::Current
+    {
+        return Err(NotReady::Stale);
+    }
+    let occupant = state.surface.header(slot).session_id;
+    // **The consumed watermark belongs to the copy it described, so eviction
+    // removes it with the copy and catch_up also refuses a stale mark.** The
+    // fast path trusts a live copy, never the watermark alone: an occupant
+    // mismatch or a stale mark must not let a missing copy pass as current.
+    // A turn-end build's fast path also requires the held copy's own stream
+    // epoch to be the scheduled one, so a previous epoch's watermark cannot
+    // stand in across a seal. With nothing to catch (want zero) a seat still
+    // owes a copy, and one missing is reported rather than assumed.
+    let has_copy = state.conversations.get(slot).is_some_and(|held| {
+        copy_is_current(&state.surface, slot, &held, occupant.as_ref())
+            && expected_epoch.is_none_or(|epoch| held.stream_epoch() == epoch)
+    });
+    if want == 0 {
+        return if has_copy { Ok(()) } else { Err(NotReady::Missing) };
+    }
+    if has_copy && state.conversations.consumed_for(slot) >= want {
         return Ok(());
     }
     // **A seat with no copy is not a fold lag.** The fold marks a watermark
     // only where there is a copy to take it, so waiting on the fold would burn
     // the catch-up wait on every read of an evicted seat and still find the
     // gap. The waits run only where a copy can arrive.
-    let occupant = state.surface.header(slot).session_id;
-    let has_copy =
-        state.conversations.get(slot).is_some_and(|held| held.holds_occupant(occupant.as_ref()));
     if has_copy && state.conversations.await_consumed(slot, want, CATCH_UP_WAIT).await {
         return Ok(());
     }
@@ -3034,8 +3739,10 @@ async fn catch_up(state: &TransportState, slot: &SessionSlot, want: u64) -> Resu
     let conversations = Arc::clone(&state.conversations);
     let surface = Arc::clone(&state.surface);
     let seat = slot.clone();
-    let filled =
-        tokio::task::spawn_blocking(move || fill_seat(&conversations, &surface, &seat, want)).await;
+    let filled = tokio::task::spawn_blocking(move || {
+        fill_seat(&conversations, &surface, &seat, want, expected_epoch)
+    })
+    .await;
     match filled {
         Ok(outcome) => outcome,
         Err(error) => {
@@ -3076,10 +3783,24 @@ fn fill_seat(
     surface: &ViewSurface,
     slot: &SessionSlot,
     want: u64,
+    expected_epoch: Option<u64>,
 ) -> Result<(), NotReady> {
     let fill = conversations.fill_lock(slot);
     let _filling = fill.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if conversations.consumed_for(slot) >= want {
+    // **A turn-end build's fill never serves a copy from another epoch.** A
+    // seal applied while the catch-up waited moves the copy's epoch; that is
+    // stale, not Behind. Checking under the fill lock keeps the message right
+    // instead of logging a copy-behind error for a superseded epoch.
+    if let Some(expected) = expected_epoch {
+        let cache_epoch = conversations.stream_epoch(slot);
+        let copy_epoch = conversations.get(slot).map(|held| held.lock().stream_epoch());
+        if cache_epoch != expected || copy_epoch.is_some_and(|epoch| epoch != expected) {
+            return Err(NotReady::Stale);
+        }
+    }
+    let occupant = surface.header(slot).session_id;
+    let existing = conversations.get(slot).filter(|held| held.holds_occupant(occupant.as_ref()));
+    if existing.is_some() && conversations.consumed_for(slot) >= want {
         return Ok(());
     }
     // **A copy that exists is behind by the stretch above its watermark; a
@@ -3088,32 +3809,40 @@ fn fill_seat(
     // client's range repair follows - so a front past the epoch's start is not
     // a hole. With nothing in the window there is nothing to rebuild from and
     // the read seeds from the transcript instead.
-    let occupant = surface.header(slot).session_id;
-    let existing = conversations.get(slot).filter(|held| held.holds_occupant(occupant.as_ref()));
-    let from = match (&existing, conversations.was_evicted(slot)) {
+    // **One snapshot of the window, not a read per fact.** A concurrent emit
+    // trimming the ring at its cap between reading the front and reading the
+    // frames would pair an old front with a trimmed ring and refuse a fill
+    // the ring actually covers.
+    let base_from = conversations.consumed_for(slot).saturating_add(1);
+    let front_use = if existing.is_some() {
+        // A held copy that fell behind the window's reach rebuilds from the
+        // window's front, the same contract an evicted seat uses: the rows
+        // below the front are old and the transcript answers them. It falls
+        // back to the front only when the range above its watermark is short.
+        SeatWindowFront::WhenShort
+    } else if conversations.was_evicted(slot) {
         // **A dropped seat rebuilds from its window's own front.** The rows
         // below it are old, and the transcript answers for them; the front is
         // a window cut, not a hole. With nothing left in the window there is
         // nothing to rebuild from, and the read seeds from the transcript.
-        (None, true) => match surface.seat_oldest_kept_seq(slot) {
-            Some(front) if front <= want => front,
-            _ => return Ok(()),
-        },
-        // A copy that exists is behind by the stretch above its watermark, and
-        // a seat nothing has folded and with no drop behind it must reach back
-        // to its first frame: the window check below refuses it otherwise.
-        _ => conversations.consumed_for(slot).saturating_add(1),
+        SeatWindowFront::First
+    } else {
+        // A seat with no copy and no drop behind it must reach back to its
+        // first frame, and the coverage check below refuses it otherwise.
+        SeatWindowFront::Never
     };
-    let frames = surface.seat_frames_between(slot, from, want);
+    let Some(window) = surface.seat_fill_window(slot, want, base_from, front_use) else {
+        return Ok(());
+    };
+    let from = window.from;
+    let frames = window.frames;
+    let needed = window.needed;
     // **A stretch holding only a seal is not a stretch the copy is behind on.**
     // The frames that close an epoch are numbered but never ringed, so no
     // window can serve them however far back it reaches - and counting them as
     // missing would refuse a seat whose newest frame is a release, which is
-    // every seat a client reconnects to after it went to sleep.
-    let needed = want
-        .saturating_sub(from)
-        .saturating_add(1)
-        .saturating_sub(surface.seat_unringed_between(slot, from, want));
+    // every seat a client reconnects to after it went to sleep. The snapshot
+    // already leaves them out of `needed`.
     if u64::try_from(frames.len()).unwrap_or(u64::MAX) < needed {
         tracing::error!(
             event_name = "seat_copy_behind",
@@ -3125,6 +3854,12 @@ fn fill_seat(
         );
         return Err(NotReady::Behind);
     }
+    // **A held copy that fell behind the window's reach rebuilds from the
+    // window's front**, the same contract an evicted seat uses: the rows
+    // below the front are old and the transcript answers them. A seat with
+    // no copy and no eviction behind it is not rebuilt this way - nothing
+    // says its missing front is old.
+    let rebuild = existing.is_some() && from > base_from;
     // **A seat with no copy gets one from the frames themselves, and a copy of
     // another occupant is no copy.** The fold holds nothing for a seat nothing
     // has connected on, and a seal the fold has not applied yet leaves the
@@ -3139,19 +3874,23 @@ fn fill_seat(
     // epoch's number without them, and the occupant check cannot catch it:
     // the synthetic copy carries the header's own occupant (#2446). Refused
     // rather than synthesised; the fold's apply of the seal is what makes the
-    // read answer.
-    if existing.is_none() {
-        if surface.seat_epoch_opened_with_rows(slot) {
-            tracing::error!(
-                event_name = "seat_copy_awaits_seal",
-                slot = %slot.display(),
-                want,
-                "the seat's copy is behind a seal the fold has not applied, and the ring cannot \
-                 carry the history that seal opened on; the read is refused rather than answered \
-                 with a hole",
-            );
-            return Err(NotReady::AwaitsSeal);
-        }
+    // read answer. **A held copy kept by the `holds_occupant` check is rebuilt
+    // as a tail only when its epoch's seal is not owed**: a copy with no
+    // recorded occupant cannot prove its seal landed, so a pending
+    // seal-with-rows still refuses `AwaitsSeal`.
+    let sealed = existing.as_ref().is_some_and(|held| held.sealed_for(occupant.as_ref()));
+    if (existing.is_none() || rebuild) && !sealed && surface.seat_epoch_opened_with_rows(slot) {
+        tracing::error!(
+            event_name = "seat_copy_awaits_seal",
+            slot = %slot.display(),
+            want,
+            "the seat's copy is behind a seal the fold has not applied, and the ring cannot \
+             carry the history that seal opened on; the read is refused rather than answered \
+             with a hole",
+        );
+        return Err(NotReady::AwaitsSeal);
+    }
+    if existing.is_none() || rebuild {
         // **A front past the seat's first frame is claimed as a cut.** The
         // ring starts above it, so the rebuilt copy is a tail whose pages must
         // carry a cursor that crosses into the transcript rather than the
@@ -3166,13 +3905,74 @@ fn fill_seat(
         // window's own boundaries through `Conversation::push`, so seeding
         // with the running total would count them twice.
         conversation.set_compaction_count(surface.seat_compaction_count_before(slot, from));
+        // **The replacement is whole before it is installed.** Ring frames are
+        // applied to the local copy, never through the held map, so a
+        // concurrent read cannot see an empty or partial replacement. Ring
+        // frames are never epoch frames: seals are kept out of the ring. A
+        // replay that panics sheds the ring instead of panicking the read
+        // again on every attempt.
+        let replayed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            for frame in &frames {
+                // **The rebuilt copy names the epoch its frames were minted
+                // in**, even when the fold thread has not applied one of them
+                // yet: the cache epoch moves with it under `replace`.
+                conversations.note_frame_epoch(slot, frame.epoch);
+                apply_frame_to(&mut conversation, &frame.update, frame.seq, slot);
+            }
+        }));
+        if let Err(payload) = replayed {
+            shed_after_replay_panic(conversations, slot, want, payload.as_ref());
+            return Ok(());
+        }
+        if existing.is_some() && rebuild {
+            tracing::warn!(
+                event_name = "seat_copy_rebuilt",
+                slot = %slot.display(),
+                want,
+                prior = conversations.consumed_for(slot),
+                from,
+                got = frames.len(),
+                dropped = conversation.dropped(),
+                "the seat's copy fell behind the window's reach and was rebuilt as a tail from \
+                 the window's front",
+            );
+        }
         conversations.replace(slot, conversation);
+        conversations.consumed(slot, want);
+        return Ok(());
     }
-    for frame in &frames {
-        conversations.apply(&frame.update, frame.seq);
+    let replayed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        for frame in &frames {
+            conversations.apply_at(&frame.update, frame.seq, Some(frame.epoch));
+        }
+    }));
+    if let Err(payload) = replayed {
+        shed_after_replay_panic(conversations, slot, want, payload.as_ref());
+        return Ok(());
     }
     conversations.consumed(slot, want);
     Ok(())
+}
+
+/// Log a replayed window frame's panic and shed the seat's held copy and
+/// ring so the next read seeds from the transcript instead of replaying the
+/// same panicking frame again. The caller still holds the seat's fill lock.
+fn shed_after_replay_panic(
+    conversations: &Conversations,
+    slot: &SessionSlot,
+    want: u64,
+    payload: &(dyn std::any::Any + Send),
+) {
+    let payload = super::panic_message(payload);
+    tracing::error!(
+        event_name = "seat_fill_frame_failed",
+        slot = %slot.display(),
+        want,
+        payload = %payload,
+        "a frame could not be replayed into the seat's copy; the ring is shed and the seat will \
+         seed from the transcript",
+    );
+    conversations.shed_after_fill_panic(slot);
 }
 
 /// Whether `slot`'s copy is missing rows its epoch opened on.
@@ -3184,8 +3984,10 @@ fn fill_seat(
 /// read in that mint gap can still synthesise a copy.
 fn awaits_seal_history(state: &TransportState, slot: &SessionSlot) -> bool {
     let occupant = state.surface.header(slot).session_id;
-    let matching =
-        state.conversations.get(slot).is_some_and(|held| held.holds_occupant(occupant.as_ref()));
+    let matching = state
+        .conversations
+        .get(slot)
+        .is_some_and(|held| copy_is_current(&state.surface, slot, &held, occupant.as_ref()));
     !matching && state.surface.seat_epoch_opened_with_rows(slot)
 }
 
@@ -3257,15 +4059,20 @@ async fn session(
     // the seat's own window when the wait runs out. The answer never names a
     // number its copy cannot cover - a refusal is visible, a lost row is not.
     let at = std::time::Instant::now();
-    if let Err(reason) = catch_up(state, slot, seq.saturating_sub(1)).await {
-        let why = match reason {
-            NotReady::Behind => "its copy is behind the number an answer would carry",
-            NotReady::AwaitsSeal => {
-                "the fold has not applied its epoch's seal, whose history an answer would be \
-                 missing"
-            }
-            NotReady::Failed => "its fill did not run to completion",
-        };
+    // **A missing copy with no window to rebuild one is not yet a refusal**:
+    // the conversation lookup below may still seed from the transcript. With
+    // nothing to seed, the read answers as an empty seat, which is what a cold
+    // seat did before.
+    let why = match catch_up(state, slot, seq.saturating_sub(1), None).await {
+        Ok(()) | Err(NotReady::Missing) => None,
+        Err(NotReady::Behind) => Some("its copy is behind the number an answer would carry"),
+        Err(NotReady::AwaitsSeal) => Some(
+            "the fold has not applied its epoch's seal, whose history an answer would be missing",
+        ),
+        Err(NotReady::Failed) => Some("its fill did not run to completion"),
+        Err(NotReady::Stale) => Some("its copy moved to another stream epoch"),
+    };
+    if let Some(why) = why {
         anyhow::bail!("the seat's stream has not settled for {}; {why}", slot.display());
     }
     timings.catch_up_ms = slice_ms(at);
@@ -3606,16 +4413,32 @@ pub enum PatchEntry<Id, Record> {
     Removed { id: Id },
 }
 
+/// One home project's moved fields: absent means unchanged, and a present
+/// `null` clears an optional field.
+#[derive(Serialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub struct HomeProjectPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<HomeProjectWire>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work: Option<WorkState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub would_bind: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chip: Option<Option<forge_workspace::SessionChipInfo>>,
+}
+
 /// One home change: only the fields that moved.
 ///
 /// Home's three lists travel by id ([`PatchEntry`]): a project by its org and
-/// name, a seat by its slot, a fleet row by its project name. `unseen` and
-/// the whole fields are replaced when they change.
+/// name, a seat by its slot, a fleet row by its project name. A project travels
+/// as its moved fields ([`HomeProjectPatch`]); `unseen` and the whole fields
+/// are replaced when they change.
 #[derive(Serialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub struct HomePatch {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub projects: Option<Vec<PatchEntry<ProjectIdentity, ProjectWire>>>,
+    pub projects: Option<Vec<PatchEntry<ProjectIdentity, HomeProjectPatch>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agents: Option<Vec<PatchEntry<SessionSlot, AgentWire>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3886,6 +4709,31 @@ pub(crate) fn patch_projection(subject: &Subject, record: &Value) -> Value {
     }
 }
 
+/// [`patch_projection`] taking the record by value: the same projection, but
+/// the fields a patch cannot carry are dropped rather than cloned.
+///
+/// **The patch cycle projects its fresh record HERE, before answering**, so
+/// the answer carries the handful of fields a patch can name rather than a
+/// whole seat record across the channel.
+pub(crate) fn project_patch(subject: &Subject, record: Value) -> Value {
+    match subject {
+        Subject::Session(_) => {
+            let Value::Object(mut fields) = record else {
+                return Value::Null;
+            };
+            let mut projected = serde_json::Map::new();
+            for field in SEAT_PATCH_FIELDS {
+                if let Some(value) = fields.remove(*field) {
+                    projected.insert((*field).to_owned(), value);
+                }
+            }
+            Value::Object(projected)
+        }
+        Subject::Dictate | Subject::Usage | Subject::Archived => Value::Null,
+        _ => record,
+    }
+}
+
 /// **A patch re-read does not check the base, so it must not claim one.**
 ///
 /// The seat patch re-encodes with `review = false`, and that read answers
@@ -3953,18 +4801,7 @@ fn home_patch(old: &Value, new: &Value) -> Option<Value> {
     let mut patch = serde_json::Map::new();
     for (key, value) in new {
         let changed = match key.as_str() {
-            "projects" => entry_field(old.get(key), value, |entry| {
-                // **The identity is org and name, not the whole project
-                // view.** A session opening inside `ProjectView.sessions`
-                // moves the view, and keying on it would read one project as
-                // removed and another added - resending the row and moving
-                // it in the list for a change that belongs to the agents.
-                let project = entry.get("project")?;
-                Some(serde_json::json!({
-                    "org": project.get("org")?,
-                    "name": project.get("name")?,
-                }))
-            }),
+            "projects" => project_entries_field(old.get(key), value),
             "agents" => entry_field(old.get(key), value, |entry| entry.get("slot").cloned()),
             "fleet" => entry_field(old.get(key), value, |entry| entry.get("project").cloned()),
             _ => whole_field(old.get(key), value),
@@ -4097,6 +4934,50 @@ fn whole_board_detail(entry: &Value) -> Value {
     )
 }
 
+/// A project entry's identity: its org and name, never the whole view.
+fn project_identity(entry: &Value) -> Option<Value> {
+    let project = entry.get("project")?;
+    Some(serde_json::json!({
+        "org": project.get("org")?,
+        "name": project.get("name")?,
+    }))
+}
+
+/// The projects list: a project the base holds crosses as the fields that
+/// moved, a new project crosses whole, and a vanished one is a removal.
+///
+/// Before this change a whole-entry `set` here sent the whole record, catalog
+/// included, of each project entry that moved, on every flip of the account
+/// pool's cooldown/cooling state (governed by the gateway rotation); a hidden
+/// page stays subscribed and still receives the patches (measured 2026-12-16:
+/// a cooling toggle cost ~233 KB; sustained flip bursts pulled ~118 MB/h).
+fn project_entries_field(old: Option<&Value>, new: &Value) -> Option<Value> {
+    let old = old.and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let new = new.as_array()?;
+    let old_by_id = by_id(old, project_identity);
+    let mut entries = Vec::new();
+    let mut kept = std::collections::HashSet::new();
+    for entry in new {
+        let Some(entry_id) = project_identity(entry) else { continue };
+        let key = id_key(&entry_id);
+        kept.insert(key.clone());
+        let record = match old_by_id.get(&key) {
+            Some((_, held)) => match whole_fields(held, entry) {
+                Some(moved) => moved,
+                None => continue,
+            },
+            None => entry.clone(),
+        };
+        entries.push(serde_json::json!({ "op": "set", "id": entry_id, "record": record }));
+    }
+    for (key, (entry_id, _)) in &old_by_id {
+        if !kept.contains(key) {
+            entries.push(serde_json::json!({ "op": "removed", "id": entry_id }));
+        }
+    }
+    (!entries.is_empty()).then_some(Value::Array(entries))
+}
+
 /// One list field's delta: a `set` for an entry that is new or moved, a
 /// `removed` for an id the new list no longer holds.
 fn entry_field(
@@ -4181,6 +5062,42 @@ mod patches {
     use super::*;
     use forge_workspace::catalogue::DictateModelsSnapshot;
 
+    fn whole_home_project(project: ProjectView) -> HomeProjectWire {
+        let ProjectView {
+            key,
+            name,
+            org,
+            path,
+            display_path,
+            accounts,
+            fallback_accounts,
+            has_model,
+            sessions,
+        } = project;
+        let last_activity = sessions.iter().filter_map(|session| session.last_activity).max();
+        HomeProjectWire {
+            key,
+            name,
+            org,
+            path,
+            display_path,
+            accounts,
+            fallback_accounts,
+            has_model,
+            last_activity,
+        }
+    }
+
+    fn whole_project(record: ProjectWire) -> HomeProjectPatch {
+        let ProjectWire { project, work, would_bind, chip } = record;
+        HomeProjectPatch {
+            project: Some(project),
+            work: Some(work),
+            would_bind: Some(would_bind),
+            chip: Some(chip),
+        }
+    }
+
     fn whole_home(record: HomeWire) -> HomePatch {
         let HomeWire {
             projects,
@@ -4207,7 +5124,7 @@ mod patches {
                             org: row.project.org.clone(),
                             name: row.project.name.clone(),
                         },
-                        record: row,
+                        record: whole_project(row),
                     })
                     .collect(),
             ),
@@ -4374,6 +5291,16 @@ mod patches {
     #[test]
     fn the_home_patch_carries_every_home_field() {
         let _: fn(HomeWire) -> HomePatch = whole_home;
+    }
+
+    #[test]
+    fn the_home_project_patch_carries_every_project_field() {
+        let _: fn(ProjectWire) -> HomeProjectPatch = whole_project;
+    }
+
+    #[test]
+    fn the_home_project_wire_carries_every_project_view_field() {
+        let _: fn(ProjectView) -> HomeProjectWire = whole_home_project;
     }
 
     #[test]
@@ -4764,7 +5691,7 @@ mod patches {
     /// ids to address, and its stream is versioned by its own frame numbers.
     ///
     /// **Both sides are projected first**, exactly as `write_snapshot` and
-    /// `emit_patches` do: the base is what a patch can carry, so a field
+    /// the patch cycle do: the base is what a patch can carry, so a field
     /// outside the projection is not the diff's to see.
     #[test]
     fn a_seat_patch_carries_the_whole_moved_field() {
@@ -4877,14 +5804,74 @@ mod patches {
         assert_eq!(patch_projection(&Subject::Dictate, &Value::Null), Value::Null);
     }
 
-    /// **A home project's identity is its org and name.** A session opening
-    /// inside the project's view must not read as one project removed and
-    /// another added.
+    /// **The by-value projection drops what a patch cannot carry and moves
+    /// the rest**, and the subjects with no patch or a whole-record patch
+    /// project the same way the seed projection does.
     #[test]
-    fn a_home_project_keeps_its_identity_when_a_session_moves_inside_it() {
+    fn project_patch_drops_unpatched_seat_fields_and_moves_the_rest() {
+        let record = serde_json::json!({
+            "composer": { "machine": null },
+            "reviews": [],
+            "tree_reviews": [],
+            "resume_sessions": [],
+            "diff": { "base": null },
+            "conversation": ["megabytes"],
+            "file_index": ["more"],
+        });
+        let projected = project_patch(&Subject::Session(fixture_seat()), record);
+        let fields = projected.as_object().expect("a seat's projection is an object");
+        for field in fields.keys() {
+            assert!(
+                SEAT_PATCH_FIELDS.contains(&field.as_str()),
+                "the projection carries {field}, which no patch can name",
+            );
+        }
+        for present in SEAT_PATCH_FIELDS {
+            assert!(fields.contains_key(*present), "the projection dropped {present}");
+        }
+        assert_eq!(
+            fields.get("composer"),
+            Some(&serde_json::json!({ "machine": null })),
+            "the carried field's value moved whole",
+        );
+
+        let home = serde_json::json!({ "fleet": [], "unsupported_field": 1 });
+        assert_eq!(
+            project_patch(&Subject::Home, home.clone()),
+            home,
+            "a non-session subject returns its record unchanged",
+        );
+        let board = serde_json::json!({ "rows": [1] });
+        assert_eq!(
+            project_patch(
+                &Subject::Board { org: "TestOrg".to_owned(), name: "proj".to_owned() },
+                board.clone()
+            ),
+            board,
+            "a board subject returns its record unchanged",
+        );
+        for subject in [Subject::Dictate, Subject::Usage, Subject::Archived] {
+            assert_eq!(
+                project_patch(&subject, serde_json::json!({ "x": 1 })),
+                Value::Null,
+                "a subject with no patch projects to null",
+            );
+        }
+        assert_eq!(
+            project_patch(&Subject::Session(fixture_seat()), Value::Null),
+            Value::Null,
+            "a non-object seat record projects to null",
+        );
+    }
+
+    /// A home project's identity is its org and name. A field moving inside the
+    /// project view must not read as one project removed and another added.
+    #[test]
+    fn a_home_project_keeps_its_identity_when_a_field_moves_inside_it() {
         let old = a_home();
         let mut new = old.clone();
-        new["projects"][0]["project"]["sessions"] = serde_json::json!([{ "label": "w1" }]);
+        new["projects"][0]["project"]["last_activity"] =
+            serde_json::json!({ "secs_since_epoch": 7, "nanos_since_epoch": 0 });
         let patch = patch_for_record(&Subject::Home, &old, &new).expect("a patch");
         let entries = patch["projects"].as_array().expect("the project entries");
         assert_eq!(entries.len(), 1, "one project read as two: {patch}");
@@ -4893,6 +5880,114 @@ mod patches {
             entries[0]["id"],
             serde_json::json!({ "org": "TestOrg", "name": "proj" }),
             "the identity is the org and name pair",
+        );
+        assert_eq!(
+            entries[0]["record"],
+            serde_json::json!({ "project": new["projects"][0]["project"] }),
+            "only the project view that moved crosses",
+        );
+    }
+
+    /// A chip and binding-answer move sends those two fields and nothing else of
+    /// the project entry; a cleared chip crosses as a present null.
+    #[test]
+    fn a_home_project_patch_carries_only_the_fields_that_moved() {
+        let old = a_home();
+        let mut new = old.clone();
+        new["projects"][0]["would_bind"] = serde_json::json!(false);
+        new["projects"][0]["chip"] =
+            serde_json::json!({ "account_name": "Acct", "state": "rate_limited" });
+        let patch = patch_for_record(&Subject::Home, &old, &new).expect("a patch");
+        assert_eq!(
+            patch,
+            serde_json::json!({
+                "projects": [{
+                    "op": "set",
+                    "id": { "org": "TestOrg", "name": "proj" },
+                    "record": {
+                        "would_bind": false,
+                        "chip": { "account_name": "Acct", "state": "rate_limited" },
+                    },
+                }],
+            }),
+            "a project's chip and binding cross alone; the rest of the entry stays home",
+        );
+
+        let mut cleared = new.clone();
+        cleared["projects"][0]["chip"] = serde_json::json!(null);
+        let patch = patch_for_record(&Subject::Home, &new, &cleared).expect("a patch");
+        assert_eq!(
+            patch,
+            serde_json::json!({
+                "projects": [{
+                    "op": "set",
+                    "id": { "org": "TestOrg", "name": "proj" },
+                    "record": { "chip": null },
+                }],
+            }),
+            "a cleared chip is a present null; absent means unchanged",
+        );
+        assert_eq!(
+            patch_for_record(&Subject::Home, &new, &new),
+            None,
+            "an unchanged project sends nothing",
+        );
+    }
+
+    /// A move inside the project's work state sends the whole work object and
+    /// nothing else of the project entry.
+    #[test]
+    fn a_home_project_patch_carries_a_moved_work_field_alone() {
+        let old = a_home();
+        let mut new = old.clone();
+        new["projects"][0]["work"]["branch"] = serde_json::json!("feature");
+        let patch = patch_for_record(&Subject::Home, &old, &new).expect("a patch");
+        assert_eq!(
+            patch,
+            serde_json::json!({
+                "projects": [{
+                    "op": "set",
+                    "id": { "org": "TestOrg", "name": "proj" },
+                    "record": { "work": new["projects"][0]["work"] },
+                }],
+            }),
+            "a moved work field crosses whole, and the rest of the entry stays home",
+        );
+    }
+
+    /// A project the connection's base does not hold crosses whole; one it held
+    /// and no longer sees is a removal.
+    #[test]
+    fn a_home_project_patch_carries_a_new_project_whole_and_names_a_removal() {
+        let old = a_home();
+        let fresh = serde_json::json!({
+            "project": { "org": "TestOrg", "name": "next", "last_activity": null },
+            "work": { "branch": "main", "changed": 0, "gate": "in_repo" },
+            "would_bind": true,
+            "chip": null,
+        });
+        let mut new = old.clone();
+        new["projects"].as_array_mut().expect("projects").push(fresh.clone());
+        let patch = patch_for_record(&Subject::Home, &old, &new).expect("a patch");
+        assert_eq!(
+            patch,
+            serde_json::json!({ "projects": [{
+                "op": "set",
+                "id": { "org": "TestOrg", "name": "next" },
+                "record": fresh,
+            }]}),
+            "a project the connection has never read crosses whole",
+        );
+
+        let mut gone = old.clone();
+        gone["projects"] = serde_json::json!([]);
+        let patch = patch_for_record(&Subject::Home, &old, &gone).expect("a patch");
+        assert_eq!(
+            patch,
+            serde_json::json!({ "projects": [{
+                "op": "removed",
+                "id": { "org": "TestOrg", "name": "proj" },
+            }]}),
         );
     }
 
@@ -4972,6 +6067,40 @@ mod tests {
             encoded.contains("\"uuid\":\"p1\"") && encoded.contains("\"text\":\"hello\""),
             "and carries the row a view draws: {encoded}",
         );
+    }
+
+    /// **A held vault batch crosses under its own ask kind**, carrying the
+    /// draft's draw fields: the dock's `vaultBatchFrom` reads `kind`,
+    /// `request` and the draft's own keys.
+    #[test]
+    fn a_vault_batch_ask_encodes_with_its_own_kind() {
+        use forge_primitives::vault::{VaultBatchDraft, VaultBatchItem, VaultDraft, VaultTool};
+
+        let draft = VaultBatchDraft::new(vec![
+            VaultBatchItem::from_draft(&VaultDraft::new(
+                VaultTool::Get,
+                "read the password for 'bank'",
+            )),
+            VaultBatchItem::from_draft(&VaultDraft::new(
+                VaultTool::Trash,
+                "move 'bank' to the trash",
+            )),
+        ])
+        .with_unlock_state(true);
+        let encoded = serde_json::to_value(super::PendingAskWire::from(&PendingAsk::VaultBatch(
+            Box::new(draft.clone()),
+        )))
+        .expect("the ask encodes");
+        assert_eq!(encoded.get("kind").and_then(Value::as_str), Some("vault_batch"));
+        let request = encoded.get("request").expect("the draft rides the request");
+        let id = draft.id.to_string();
+        assert_eq!(request.get("id").and_then(Value::as_str), Some(id.as_str()));
+        assert_eq!(request.get("summary").and_then(Value::as_str), Some(draft.summary.as_str()));
+        assert_eq!(request.get("needs_unlock").and_then(Value::as_bool), Some(true));
+        let actions = request.get("actions").and_then(Value::as_array).expect("the actions");
+        assert_eq!(actions.len(), 2);
+        assert_eq!(actions[0].get("tool").and_then(Value::as_str), Some("vault__get"));
+        assert_eq!(actions[1].get("tool").and_then(Value::as_str), Some("vault__trash"));
     }
 
     /// The transcript rows one turn leaves: what the user wrote, what the
@@ -7121,6 +8250,120 @@ provider = "anthropic"
         }
     }
 
+    /// The home project carries the newest catalog session's `last_activity`,
+    /// and its wire bytes do not grow with the catalog's row count.
+    #[test]
+    fn a_home_project_takes_the_newest_catalog_activity_and_no_more() {
+        use forge_workspace::SessionView;
+        let base = std::time::UNIX_EPOCH;
+        let at = |secs: u64| Some(base + std::time::Duration::from_secs(secs));
+        let session = |last_activity| {
+            SessionView::new_for_test(
+                forge_primitives::SessionId::new("s".to_owned()),
+                "s",
+                false,
+                last_activity,
+            )
+        };
+        let project = |sessions| {
+            ProjectView::new_for_test(
+                forge_workspace::ProjectKey::new("k".to_owned()),
+                "proj",
+                "/tmp/proj",
+                sessions,
+            )
+        };
+
+        let three = project(vec![session(at(10)), session(at(30)), session(at(20)), session(None)]);
+        let wire = HomeProjectWire::from(&three);
+        assert_eq!(
+            wire.last_activity,
+            at(30),
+            "the newest catalog session wins, not first or last"
+        );
+
+        let none = HomeProjectWire::from(&project(Vec::new()));
+        assert_eq!(none.last_activity, None, "no catalog sessions is no activity");
+
+        let all_none = HomeProjectWire::from(&project(vec![session(None), session(None)]));
+        assert_eq!(
+            all_none.last_activity, None,
+            "a catalog whose sessions all lack activity is no activity"
+        );
+
+        // Same second, different nanos: the later instant sits first in the
+        // list so a secs-only comparator picking the last maximum reads the
+        // earlier one and this assertion fails.
+        let early =
+            base + std::time::Duration::from_secs(30) + std::time::Duration::from_millis(200);
+        let late =
+            base + std::time::Duration::from_secs(30) + std::time::Duration::from_millis(700);
+        let sub_second =
+            HomeProjectWire::from(&project(vec![session(Some(late)), session(Some(early))]));
+        assert_eq!(
+            sub_second.last_activity,
+            Some(late),
+            "the newer sub-second instant wins within one second"
+        );
+
+        // One session at the newest instant and a catalog of 501 sessions (that
+        // one plus 500 older ones) serialize to the same project bytes.
+        let one = HomeProjectWire::from(&project(vec![session(at(30))]));
+        let mut many_sessions = vec![session(at(30))];
+        many_sessions.extend((0..500u64).map(|i| session(at(i % 30))));
+        let many = HomeProjectWire::from(&project(many_sessions));
+        assert_eq!(
+            serde_json::to_value(&one).expect("one"),
+            serde_json::to_value(&many).expect("many"),
+            "the project wire is independent of the catalog's row count",
+        );
+        assert_eq!(
+            serde_json::to_value(&many).expect("many")["last_activity"],
+            serde_json::json!({ "secs_since_epoch": 30, "nanos_since_epoch": 0 }),
+        );
+    }
+
+    /// The home project carries no session catalog: `last_activity` crosses as
+    /// null before any session and as a WireTime pair once one is recorded, and
+    /// no project row carries a `sessions` key.
+    #[tokio::test]
+    async fn a_home_project_carries_only_the_newest_catalog_activity() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        fleet.start("TestOrg", "proj").expect("the project starts");
+        let state = TransportState {
+            surface: fleet.surface(),
+            work: Arc::new(WorkCache::new()),
+            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
+            live: Mutex::new(crate::live::Live::new()),
+            conversation_reads: TransportState::reads_for(fleet.workspace()),
+            uploads: TransportState::no_uploads(),
+            settings: crate::transport::settings_channel(),
+            browser_host: None,
+            heartbeat: Heartbeat::default(),
+        };
+        let empty = encode_subject(&state, &Subject::Home).await.expect("encode");
+        let project = &empty["projects"][0]["project"];
+        assert_eq!(project["last_activity"], serde_json::json!(null), "no catalog is no activity");
+        assert!(
+            project.get("sessions").is_none(),
+            "the home project still carries a catalog: {project}",
+        );
+
+        let slot = SessionSlot::orchestrator("TestOrg", "proj");
+        let cwd = fleet.workspace().cwd_for_session(&slot).expect("the project's directory");
+        fleet.workspace().record_connected_session(&cwd, "first-session", Some("one".to_owned()));
+        let seeded = encode_subject(&state, &Subject::Home).await.expect("encode");
+        let at = &seeded["projects"][0]["project"]["last_activity"];
+        assert!(
+            at.get("secs_since_epoch").is_some() && at.get("nanos_since_epoch").is_some(),
+            "the catalog session's time crosses as a WireTime pair: {at}",
+        );
+        for row in seeded["projects"].as_array().expect("projects") {
+            assert!(row["project"].get("sessions").is_none(), "a catalog crossed: {row}");
+        }
+    }
+
     /// A seat's own working tree crosses on its row, which is what lets a
     /// thread's row draw its own branch rather than its project's.
     ///
@@ -7237,6 +8480,147 @@ provider = "anthropic"
             serde_json::json!("cli"),
             "the row states the non-default engine its launch resolved: {row}"
         );
+    }
+
+    /// **Home's per-slot work reads run bounded-concurrent and keep their
+    /// order.** The serial walk paid a git wave per stale row (0.8-1.65 s on
+    /// 2026-12-16); rows and work values must stay unchanged. Each project is
+    /// its own git repo on a branch named for it, so a scrambled row carries
+    /// a different `WorkState` and the equality checks below can fail.
+    #[tokio::test]
+    async fn home_reads_work_with_bounded_concurrency_and_keeps_row_order() {
+        use super::HOME_WORK_READ_CONCURRENCY;
+        let projects: Vec<String> =
+            (0..2 * HOME_WORK_READ_CONCURRENCY).map(|i| format!("p{i}")).collect();
+        let names: Vec<&str> = projects.iter().map(String::as_str).collect();
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        for name in &projects {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(&path).expect("the project's directory");
+            let git = |args: &[&str]| {
+                let out = std::process::Command::new("git")
+                    .env_remove("GIT_DIR")
+                    .env_remove("GIT_WORK_TREE")
+                    .env_remove("GIT_COMMON_DIR")
+                    .arg("-C")
+                    .arg(&path)
+                    .args(args)
+                    .output()
+                    .expect("run git");
+                assert!(
+                    out.status.success(),
+                    "git {args:?}: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            };
+            git(&["init", "-q"]);
+            git(&["symbolic-ref", "HEAD", &format!("refs/heads/{name}")]);
+            git(&[
+                "-c",
+                "user.email=fixture@example.test",
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "base",
+            ]);
+        }
+        let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &names)])
+            .expect("the fleet builds");
+        for project in &projects {
+            fleet.start("TestOrg", project).expect("the project starts");
+            fleet.add_worker("TestOrg", project, "w1").expect("the worker is seeded");
+        }
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        state.work.reset_work_probe();
+        let hold = Arc::new(crate::work::SlotHold::default());
+        state.work.hold_the_slot(&SessionSlot::orchestrator("TestOrg", "p0"), Arc::clone(&hold));
+        let reading = {
+            let state = Arc::clone(&state);
+            tokio::spawn(async move { super::home(&state, &state.surface).await })
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), hold.entered.notified())
+            .await
+            .expect("the slow slot parked at its hold");
+        // **The window must keep moving behind the slow slot.** The test
+        // builds 2*K projects each with a worker (4K distinct cold slots;
+        // with one slot parked 4K-1 can complete), so 3*K is satisfiable for
+        // every K >= 2 (8 cold slots -> 7 available for K=2; 6 needed), while
+        // ordered `buffered` stalls at K-1 and a serial walk at 0 (K =
+        // HOME_WORK_READ_CONCURRENCY).
+        let target = 3 * HOME_WORK_READ_CONCURRENCY;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let (_, completed) = state.work.work_probe();
+            if completed >= target {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the work-read window stalled behind the slow slot: {completed} cold reads \
+                 completed while p0 was parked, target {target}",
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        hold.release.add_permits(1);
+        let read = tokio::time::timeout(std::time::Duration::from_secs(10), reading)
+            .await
+            .expect("home finished once the slow slot was released")
+            .expect("the home task did not panic");
+        let (peak, reads) = state.work.work_probe();
+        assert!(
+            peak > 1 && peak <= HOME_WORK_READ_CONCURRENCY,
+            "peak in-flight work reads {peak} must exceed 1 and stay within \
+             {HOME_WORK_READ_CONCURRENCY}",
+        );
+        let distinct = state
+            .surface
+            .agents()
+            .all()
+            .iter()
+            .map(|row| row.slot.clone())
+            .chain(
+                state
+                    .surface
+                    .roster()
+                    .projects
+                    .iter()
+                    .map(|p| SessionSlot::orchestrator(p.org.clone(), p.name.clone())),
+            )
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        // **One window for projects and agents removes the phase-spanning
+        // 5 s-TTL dependency**: the duplicate orchestrator read starts in the
+        // same wave and waits on the per-slot `refreshing` mutex, answering
+        // from the cache right after the first read stores it.
+        assert_eq!(reads, distinct, "every distinct slot was read once from git");
+
+        let roster_names: Vec<String> =
+            state.surface.roster().projects.iter().map(|p| p.name.clone()).collect();
+        let home_names: Vec<String> =
+            read.projects.iter().map(|row| row.project.name.clone()).collect();
+        assert_eq!(home_names, roster_names, "project rows keep roster order");
+        let agent_slots: Vec<SessionSlot> =
+            state.surface.agents().all().iter().map(|row| row.slot.clone()).collect();
+        let home_slots: Vec<SessionSlot> = read.agents.iter().map(|row| row.slot.clone()).collect();
+        assert_eq!(home_slots, agent_slots, "agent rows keep agents().all() order");
+
+        for row in &read.projects {
+            let seat = SessionSlot::orchestrator(row.project.org.clone(), row.project.name.clone());
+            let expected = state.work.snapshot(&seat, row.project.path.as_path()).await;
+            assert_eq!(row.work, expected, "the project row's work equals a direct read");
+        }
+        for row in &read.agents {
+            let expected = match state.surface.roster().cwd_for(&row.slot) {
+                Some(cwd) => Some(state.work.snapshot(&row.slot, cwd.as_path()).await),
+                None => None,
+            };
+            assert_eq!(row.work, expected, "the agent row's work equals a direct read");
+        }
     }
 
     /// **The home carries the fleet glance and the board carries the board**
@@ -10104,6 +11488,52 @@ mode = \"toggle\"
             .collect()
     }
 
+    /// The process-wide JSON capture for records emitted on the fold or a
+    /// blocking thread. **Installed once per process**: a `OnceLock` keeps a
+    /// same-process runner from installing a second global subscriber, and the
+    /// production filter is used so every record the shipped log enables
+    /// reaches the buffer.
+    static CAPTURED: std::sync::OnceLock<Arc<Mutex<Vec<u8>>>> = std::sync::OnceLock::new();
+
+    struct CaptureSink(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CaptureSink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().expect("the capture is not poisoned").extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Install the capture and answer its buffer, shaped the way the shipped
+    /// log is: one JSON line per record, the fields flattened.
+    fn install_capture() -> Arc<Mutex<Vec<u8>>> {
+        let buffer = CAPTURED.get_or_init(|| {
+            let buffer = Arc::new(Mutex::new(Vec::<u8>::new()));
+            let sink = Arc::clone(&buffer);
+            let subscriber = tracing_subscriber::fmt()
+                .json()
+                .flatten_event(true)
+                .with_env_filter(crate::logging::DEFAULT_LOG_DIRECTIVES)
+                .with_writer(move || CaptureSink(Arc::clone(&sink)))
+                .with_ansi(false)
+                .finish();
+            let _ = tracing::subscriber::set_global_default(subscriber);
+            buffer
+        });
+        Arc::clone(buffer)
+    }
+
+    /// Everything the capture has written so far.
+    fn captured() -> String {
+        let buffer =
+            CAPTURED.get().expect("the capture was installed").lock().expect("not poisoned");
+        String::from_utf8(buffer.clone()).expect("the capture holds utf-8")
+    }
+
     /// The words one message carries.
     fn text_of(message: &Message) -> String {
         let Message::User { message, .. } = message else {
@@ -10187,7 +11617,13 @@ mode = \"toggle\"
         // Nothing was minted after the eviction, so the transcript seeds it.
         let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
         assert!(want > 0, "the seat kept the number its stream reached");
-        super::catch_up(&state, &seat, want).await.expect("the read settles, not refuses");
+        assert!(
+            state.conversations.get(&seat).is_none(),
+            "precondition: the eviction dropped the copy and left no ring front to rebuild from",
+        );
+        super::catch_up(&state, &seat, want, None)
+            .await
+            .expect("the read settles, not refuses: it seeds from the transcript below");
         let held = super::conversation_for(&state, &seat, &mut super::OpenTimings::default(), want)
             .await
             .expect("the seat serves a copy again");
@@ -10203,6 +11639,97 @@ mode = \"toggle\"
             want,
             "and a later fill does not apply the same rows again",
         );
+    }
+
+    /// **A stale consumed watermark with no held copy does not pass the
+    /// catch-up's fast path.** When the seat's window still exists the fill
+    /// rebuilds the copy from it; when the window is gone the fill rebuilds
+    /// nothing and answers `Ok(())`, and the read seeds from the transcript
+    /// instead of taking the stale mark for a copy.
+    #[tokio::test]
+    async fn a_stale_consumed_watermark_does_not_stand_in_for_a_missing_copy() {
+        use crate::transport::{Heartbeat, TransportState, WorkCache};
+
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let other = SessionSlot::orchestrator("TestOrg", "other");
+        let weight = Conversation::new(vec![opens_turn_at(1)], 0, 0).bytes();
+        assert!(weight > 0, "precondition: the copy weighs something");
+
+        // The seat's ring holds one frame, minted on the fanout but never
+        // folded into a copy.
+        let minted = a_chat(&seat, opens_turn_at(1));
+        fleet.emit(minted.clone());
+        assert_eq!(state_seq(&fleet, &seat), 2, "precondition: one numbered frame was minted");
+
+        let state = TransportState {
+            surface: fleet.surface(),
+            work: Arc::new(WorkCache::new()),
+            conversations: Arc::new(Conversations::with_budget(weight, None)),
+            live: std::sync::Mutex::new(crate::live::Live::new()),
+            conversation_reads: TransportState::reads_for(fleet.workspace()),
+            uploads: TransportState::no_uploads(),
+            settings: crate::transport::settings_channel(),
+            browser_host: None,
+            heartbeat: Heartbeat::default(),
+        };
+        state.conversations.insert(&seat, Conversation::new(vec![opens_turn_at(1)], 0, 0));
+        state
+            .conversations
+            .insert(&other, Conversation::new(vec![opens_turn_at(2), opens_turn_at(3)], 0, 0));
+        assert!(state.conversations.get(&seat).is_none(), "precondition: the budget evicted it");
+        assert_eq!(state.conversations.consumed_for(&seat), 0, "the eviction cleared the mark");
+        // What a stale watermark would look like had it survived the drop.
+        state.conversations.consumed(&seat, 1);
+        super::catch_up(&state, &seat, 1, None)
+            .await
+            .expect("the ring still reaches the seat's number, so the fill rebuilds it");
+        let rebuilt = state.conversations.get(&seat).expect("the fill rebuilt the seat's copy");
+        assert_eq!(
+            text_of(&rebuilt.lock().messages()[0]),
+            "turn 1",
+            "the rebuilt copy carries the ring's own frame",
+        );
+        assert_eq!(state.conversations.consumed_for(&seat), 1, "and covers the number caught up");
+
+        // With the seat's window evicted too, the same stale mark does not
+        // stand in for a copy: the fill's First-None rebuilds nothing and
+        // answers Ok, so the read seeds from the transcript.
+        let state = TransportState {
+            surface: fleet.surface(),
+            work: Arc::new(WorkCache::new()),
+            conversations: Arc::new(Conversations::with_budget(
+                weight,
+                Some(fleet.workspace().conversation_evictor()),
+            )),
+            live: std::sync::Mutex::new(crate::live::Live::new()),
+            conversation_reads: TransportState::reads_for(fleet.workspace()),
+            uploads: TransportState::no_uploads(),
+            settings: crate::transport::settings_channel(),
+            browser_host: None,
+            heartbeat: Heartbeat::default(),
+        };
+        state.conversations.insert(&seat, Conversation::new(vec![opens_turn_at(1)], 0, 0));
+        state
+            .conversations
+            .insert(&other, Conversation::new(vec![opens_turn_at(2), opens_turn_at(3)], 0, 0));
+        assert!(state.conversations.get(&seat).is_none(), "precondition: the budget evicted it");
+        state.conversations.consumed(&seat, 1);
+        super::catch_up(&state, &seat, 1, None)
+            .await
+            .expect("the fill runs and, with the ring gone, the read seeds from the transcript");
+        assert!(
+            state.conversations.get(&seat).is_none(),
+            "the stale mark was never taken for a copy: the fill ran and rebuilt nothing",
+        );
+    }
+
+    /// The number the seat's stream will mint next, from the workspace's own
+    /// fan-out.
+    fn state_seq(fleet: &crate::testing::Fleet, seat: &SessionSlot) -> u64 {
+        fleet.workspace().seat_next_seq(seat)
     }
 
     /// **A seat evicted while it is still producing reopens from its window.**
@@ -10231,7 +11758,7 @@ mode = \"toggle\"
         );
         let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
         assert_eq!(want, 2, "the seat minted two numbered frames");
-        super::catch_up(&state, &seat, want).await.expect("the read settles, not refuses");
+        super::catch_up(&state, &seat, want, None).await.expect("the read settles, not refuses");
         let held = super::conversation_for(&state, &seat, &mut super::OpenTimings::default(), want)
             .await
             .expect("the seat serves a copy again");
@@ -10278,7 +11805,7 @@ mode = \"toggle\"
             ),
         );
         let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
-        super::catch_up(&state, &seat, want).await.expect("the read settles, not refuses");
+        super::catch_up(&state, &seat, want, None).await.expect("the read settles, not refuses");
         let held = super::conversation_for(&state, &seat, &mut super::OpenTimings::default(), want)
             .await
             .expect("the seat serves a copy again");
@@ -10317,6 +11844,287 @@ mode = \"toggle\"
             serde_json::json!("1"),
             "the record's conversation hands the cursor below the rebuilt window",
         );
+    }
+
+    /// **A held copy that fell behind its ring recovers from the window's
+    /// front.** The seat had a copy and nothing dropped it, yet its frames ran
+    /// past the ring's reach; the fill rebuilds it as a tail from the ring's
+    /// front, the same contract an evicted seat's rebuild carries.
+    #[tokio::test]
+    async fn a_present_copy_behind_its_ring_recovers_from_the_windows_front() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = a_budgeted_transport(&fleet, usize::MAX);
+        forge_workspace::set_seat_ring_cap(&fleet.workspace(), 3);
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        state.conversations.insert(&seat, crate::transport::conversation::Conversation::empty());
+        for at in 0..10u32 {
+            fleet.emit(a_chat(&seat, opens_turn_at(at)));
+        }
+        let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
+        assert_eq!(want, 10, "the seat minted ten numbered frames");
+        super::catch_up(&state, &seat, want, None).await.expect("the held copy recovers");
+        let held = state.conversations.get(&seat).expect("the held copy recovers");
+        let texts: Vec<String> = held.lock().messages().iter().map(text_of).collect();
+        assert_eq!(
+            texts,
+            (7..10).map(|at| format!("turn {at}")).collect::<Vec<_>>(),
+            "the copy holds the ring's last three turns",
+        );
+        assert!(held.lock().dropped() > 0, "and marks its front as a cut below the ring");
+        assert_eq!(
+            state.conversations.consumed_for(&seat),
+            want,
+            "and marks the number an answer carries",
+        );
+        let cursor = held.read(|held| {
+            let mut page = page_within(
+                held.messages(),
+                held.rendered(),
+                held.dropped(),
+                held.dropped_thinking(),
+                None,
+                SUBSCRIBE_TURNS,
+                usize::MAX,
+                "test",
+                None,
+            );
+            floor_cursor(&mut page, held.dropped());
+            page.cursor
+        });
+        assert_eq!(
+            cursor.as_deref(),
+            Some("1"),
+            "and its page hands the cursor below the rebuilt window",
+        );
+    }
+
+    /// **A rebuilt copy records the turn-end spans it replays.** The fill's
+    /// rebuild path folds ring frames through `apply_frame_to`, so a turn end
+    /// in the replayed window must record its span and move the next span's
+    /// start exactly as the fold's apply does.
+    #[tokio::test]
+    async fn a_rebuilt_copy_records_the_turn_end_spans_it_replays() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = a_budgeted_transport(&fleet, usize::MAX);
+        forge_workspace::set_seat_ring_cap(&fleet.workspace(), 3);
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        state.conversations.insert(&seat, crate::transport::conversation::Conversation::empty());
+        fleet.emit(a_chat(&seat, opens_turn_at(0)));
+        fleet.emit(a_chat(&seat, opens_turn_at(1)));
+        fleet.emit(a_chat(&seat, opens_turn_at(2)));
+        fleet.emit(forge_workspace::SessionUpdate::TurnComplete {
+            key: seat.clone(),
+            terminal_reason: None,
+        });
+        let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
+        assert_eq!(want, 4, "the seat minted four numbered frames");
+        assert_eq!(
+            state.surface.seat_oldest_kept_seq(&seat),
+            Some(2),
+            "the ring keeps the last two turns and the turn end",
+        );
+        super::catch_up(&state, &seat, want, None).await.expect("the held copy recovers");
+        let held = state.conversations.get(&seat).expect("the fill rebuilt the seat's copy");
+        {
+            let conversation = held.lock();
+            assert_eq!(
+                conversation.turn_end_span(4),
+                Some((1, 3)),
+                "the rebuilt tail recorded the replayed turn-end span",
+            );
+            let epoch = conversation.stream_epoch();
+            assert!(
+                matches!(
+                    super::SettledSnapshot::of(&conversation, 4, epoch),
+                    super::SettledRead::Ready(..)
+                ),
+                "the rebuilt copy serves the replayed turn end's snapshot",
+            );
+        }
+        // One more appended row and the next turn end: its span starts where
+        // the replayed turn end settled, not at the tail's base.
+        drive(&state, &fleet, &a_chat(&seat, opens_turn_at(3)));
+        drive(
+            &state,
+            &fleet,
+            &forge_workspace::SessionUpdate::TurnComplete {
+                key: seat.clone(),
+                terminal_reason: None,
+            },
+        );
+        let conversation = held.lock();
+        assert_eq!(
+            conversation.watermark(),
+            6,
+            "precondition: the following turn end applied at seq 6",
+        );
+        assert_eq!(
+            conversation.turn_end_span(6),
+            Some((3, 4)),
+            "the next turn-end span starts at the previous end, not the tail's base",
+        );
+    }
+
+    /// **A sealed copy behind its ring rebuilds from the ring's front.** The
+    /// seat's latest epoch opened on history a seal frame carried, and that
+    /// seal was applied to the held copy, which is therefore proven for the
+    /// header's occupant (`sealed_for`). When the ring later sheds the frames
+    /// below the copy's watermark, the fill rebuilds the copy from the
+    /// window's front rather than refusing `AwaitsSeal` for the rest of the
+    /// epoch: the seal's history is already consumed, so the rows below the
+    /// front are old and the transcript answers them. A strict check that
+    /// refused this rebuild would strand the seat behind its own seal.
+    #[tokio::test]
+    async fn a_sealed_copy_behind_its_ring_rebuilds_from_the_windows_front() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let domain = fleet.workspace().domain_session_for(&seat).expect("the seat is registered");
+        let session_id = forge_primitives::SessionId::new("0f3a5c6d-7e8f-4a9b-8c0d-1e2f3a4b5c6d");
+        domain.lock().session_id = Some(session_id.clone());
+        install_capture();
+        let state = a_budgeted_transport(&fleet, usize::MAX);
+        forge_workspace::set_seat_ring_cap(&fleet.workspace(), 2);
+        state.conversations.insert(&seat, crate::transport::conversation::Conversation::empty());
+        // The seal carries one row and is applied: the copy touches the seal
+        // frame's number, so it is proven for the header's occupant; the mark
+        // says the epoch opened on rows, and the mint cleared the ring.
+        drive(&state, &fleet, &a_connect_for(&seat, vec![opens_turn_at(0)]));
+        let settled = state.conversations.get(&seat).expect("the seal seeded the copy");
+        assert!(
+            settled.sealed_for(Some(&session_id)),
+            "the copy proves its epoch's seal for the header's occupant",
+        );
+        assert_eq!(state.conversations.consumed_for(&seat), 1, "the seal's number is marked");
+        assert!(state.surface.seat_epoch_opened_with_rows(&seat), "the epoch opened on rows");
+        // Four frames after the seal: the ring cap keeps only the last two,
+        // and the copy stays at the seal's watermark.
+        for at in 1..5u32 {
+            fleet.emit(a_chat(&seat, opens_turn_at(at)));
+        }
+        let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
+        assert_eq!(want, 4, "the post-seal frames are numbered from 1 again");
+        assert_eq!(
+            state.surface.seat_oldest_kept_seq(&seat),
+            Some(3),
+            "the ring's front is past the range's base above the watermark",
+        );
+        super::catch_up(&state, &seat, want, None)
+            .await
+            .expect("the sealed copy rebuilds rather than awaiting a seal");
+        let held = state.conversations.get(&seat).expect("the held copy rebuilt");
+        let texts: Vec<String> = held.lock().messages().iter().map(text_of).collect();
+        assert_eq!(
+            texts,
+            vec!["turn 3".to_owned(), "turn 4".to_owned()],
+            "the rebuild is the ring's last two turns",
+        );
+        assert!(held.lock().dropped() > 0, "the rebuilt copy is marked a tail");
+        assert_eq!(
+            state.conversations.consumed_for(&seat),
+            want,
+            "and marks the number an answer carries",
+        );
+        let caught = captured();
+        let line = caught
+            .lines()
+            .find(|line| {
+                line.contains("\"seat_copy_rebuilt\"")
+                    && line.contains("\"slot\":\"TestOrg/proj/orchestrator\"")
+                    && line.contains("\"want\":4")
+            })
+            .unwrap_or_else(|| panic!("the rebuild logs its own record; caught: {caught}"));
+        let parsed: serde_json::Value = serde_json::from_str(line).expect("the line is JSON");
+        assert_eq!(parsed["event_name"], "seat_copy_rebuilt");
+        assert_eq!(parsed["slot"], "TestOrg/proj/orchestrator");
+        assert_eq!(parsed["want"], 4);
+        assert_eq!(parsed["prior"], 1);
+        assert_eq!(parsed["from"], 3);
+        assert_eq!(parsed["got"], 2);
+        assert!(
+            parsed["dropped"].as_u64().is_some_and(|dropped| dropped > 0),
+            "the rebuilt copy's dropped count is logged: {parsed}",
+        );
+    }
+
+    /// **A held copy the ring still reaches fills without a tail.** The ring
+    /// has already shed the front of the seat's stream, strictly below the
+    /// range above the copy's watermark, yet that range is still fully in the
+    /// window: the fill applies those frames onto the copy it holds and
+    /// leaves its own rows and its front alone. Rebuilding unconditionally
+    /// from the ring's front would drop the rows the copy already holds, hand
+    /// the copy a duplicate of the turn at its watermark, and mark it a tail.
+    #[tokio::test]
+    async fn a_present_copy_the_ring_still_reaches_fills_without_a_tail() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = a_budgeted_transport(&fleet, usize::MAX);
+        forge_workspace::set_seat_ring_cap(&fleet.workspace(), 5);
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        state.conversations.insert(
+            &seat,
+            crate::transport::conversation::Conversation::new(
+                vec![opens_turn_at(0), opens_turn_at(1), opens_turn_at(2)],
+                0,
+                0,
+            ),
+        );
+        state.conversations.consumed(&seat, 3);
+        for at in 0..7u32 {
+            fleet.emit(a_chat(&seat, opens_turn_at(at)));
+        }
+        let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
+        assert_eq!(want, 7, "the seat minted seven numbered frames");
+        assert_eq!(
+            state.surface.seat_oldest_kept_seq(&seat),
+            Some(3),
+            "the ring's front sits strictly below the range's base (4), yet holds it whole",
+        );
+        super::catch_up(&state, &seat, want, None).await.expect("the held copy fills");
+        let held = state.conversations.get(&seat).expect("the copy is held");
+        let texts: Vec<String> = held.lock().messages().iter().map(text_of).collect();
+        assert_eq!(
+            texts,
+            (0..7).map(|at| format!("turn {at}")).collect::<Vec<_>>(),
+            "the copy keeps its original three rows and appends the four new ones, with no turn 2 twice",
+        );
+        assert_eq!(held.lock().dropped(), 0, "and its front is the conversation's own start");
+        assert_eq!(state.conversations.consumed_for(&seat), want, "and it marks what it covers");
+    }
+
+    /// **A copy with no recorded occupant cannot prove its seal landed.** An
+    /// occupant-less held copy matches a header naming a new session through
+    /// `holds_occupant`, so the seal guard must check the strict occupant
+    /// mirror instead: a pending seal that carried rows refuses the rebuild
+    /// rather than replacing the copy with a tail missing that history.
+    #[tokio::test]
+    async fn an_occupant_less_copy_cannot_prove_its_seal_landed() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = a_budgeted_transport(&fleet, usize::MAX);
+        forge_workspace::set_seat_ring_cap(&fleet.workspace(), 1);
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        state.conversations.insert(&seat, crate::transport::conversation::Conversation::empty());
+        fleet.emit(a_connect_for(&seat, vec![opens_turn_at(0)]));
+        for at in 1..=3u32 {
+            fleet.emit(a_chat(&seat, opens_turn_at(at)));
+        }
+        assert!(
+            state.surface.seat_epoch_opened_with_rows(&seat),
+            "the seal opened its epoch on a row the ring cannot carry",
+        );
+        let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
+        assert_eq!(want, 3, "the seat minted three frames in the new epoch");
+        match super::catch_up(&state, &seat, want, None).await {
+            Err(super::NotReady::AwaitsSeal) => {}
+            other => {
+                panic!("expected the pending seal to refuse the rebuild, got {other:?}");
+            }
+        }
     }
 
     /// **A rebuilt window taller than one page walks to its front.** The cut's
@@ -10403,7 +12211,7 @@ mode = \"toggle\"
         mint(&state, &fleet, &a_chat(&seat, opens_turn_at(1)));
         let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
         assert_eq!(want, 1, "the seat minted one numbered frame");
-        super::catch_up(&state, &seat, want).await.expect("the read settles");
+        super::catch_up(&state, &seat, want, None).await.expect("the read settles");
         let held = super::conversation_for(&state, &seat, &mut super::OpenTimings::default(), want)
             .await
             .expect("the seat serves a copy");
@@ -10461,7 +12269,7 @@ mode = \"toggle\"
         drive(&state, &fleet, &a_chat(&seat, a_compact_boundary()));
         let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
         assert_eq!(fleet.workspace().seat_compaction_count(&seat), 2, "and twice by the read");
-        super::catch_up(&state, &seat, want).await.expect("the read settles");
+        super::catch_up(&state, &seat, want, None).await.expect("the read settles");
         let held = super::conversation_for(&state, &seat, &mut super::OpenTimings::default(), want)
             .await
             .expect("the seat serves a copy again");
@@ -10474,41 +12282,29 @@ mode = \"toggle\"
 
     /// **The catch-up fill's applies take no seat lock on a runtime worker.**
     ///
-    /// The fill rebuilds a seat's copy under its fill lock and applies the
-    /// window's frames, each taking the seat's fold lock; inside the encode's
-    /// poll that is one parked runtime worker per frame (#3391). The fill runs
-    /// on the blocking pool now, and a test-only probe records where its
-    /// applies landed. The runtime is pinned to one thread, so the sampled
-    /// `worker` is the runtime's only one.
+    /// The fill applies the window's frames through the seat's fold lock;
+    /// inside the encode's poll that is one parked runtime worker per frame
+    /// (#3391). The fill runs on the blocking pool now, and a test-only probe
+    /// records where its applies landed. The runtime is pinned to one thread,
+    /// so the sampled `worker` is the runtime's only one.
     #[tokio::test(flavor = "current_thread")]
     async fn the_catch_up_fill_locks_no_seat_on_a_runtime_worker() {
-        let (fleet, _dir, state, seat, other, filler) = an_evictable_seat();
-        // The orchestrator's copy goes with the budget, and the frame minted
-        // afterwards only rings, so the fill is what takes the seat's lock.
-        mint(&state, &fleet, &a_chat(&seat, opens_turn_at(1)));
-        drive(&state, &fleet, &a_connect_for(&other, filler));
-        assert!(state.conversations.get(&seat).is_none(), "the seat was evicted");
-        drive(
-            &state,
-            &fleet,
-            &a_chat(
-                &seat,
-                a_frame(
-                    "{\"type\":\"user\",\"uuid\":\"after\",\"session_id\":\"s\",\
-                     \"message\":{\"role\":\"user\",\"content\":\
-                     [{\"type\":\"text\",\"text\":\"after the eviction\"}]}}",
-                ),
-            ),
-        );
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = a_budgeted_transport(&fleet, usize::MAX);
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        // A held copy the ring still reaches: the fill applies the window's
+        // frame through the seat's lock rather than installing a replacement.
+        state.conversations.insert(&seat, crate::transport::conversation::Conversation::empty());
+        fleet.emit(a_chat(&seat, opens_turn_at(1)));
         let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
+        assert_eq!(want, 1, "the seat minted one numbered frame");
 
         let worker = std::thread::current().id();
         let probe_window = crate::transport::conversation::lock_probe::arm();
-        super::catch_up(&state, &seat, want).await.expect("the read settles");
+        super::catch_up(&state, &seat, want, None).await.expect("the read settles");
         let locks = crate::transport::conversation::lock_probe::take(&probe_window);
-        // The fill materialises the seat's copy, so the seat is looked up
-        // after it runs: this is the Held whose lock the applies took.
-        let held = state.conversations.get(&seat).expect("the fill rebuilt the seat's copy");
+        let held = state.conversations.get(&seat).expect("the seat's copy is held");
         let covered = std::ptr::from_ref(Arc::as_ref(&held)).addr();
 
         assert_eq!(
@@ -10535,8 +12331,8 @@ mode = \"toggle\"
 
     /// **The production switch reads the config.** `for_workspace` is the one
     /// site that turns `conversation_memory_budget_bytes` into the transport's
-    /// budget and decides whether the ring evictor comes with it; a transport
-    /// a test builds by hand cannot see that site at all.
+    /// budget and attaches the workspace's ring evictor; a transport a test
+    /// builds by hand cannot see that site at all.
     #[tokio::test]
     async fn the_transport_carries_the_configured_budget_from_the_workspace() {
         let dir = tempfile::tempdir().expect("a config dir of its own");
@@ -10552,11 +12348,15 @@ mode = \"toggle\"
             268_435_456,
             "the file's value reaches the transport",
         );
-        assert!(state.conversations.has_ring_evictor(), "and a non-zero budget brings the evictor");
+        assert!(state.conversations.has_ring_evictor(), "and the evictor is attached");
     }
 
     /// **Zero is the opt-out on the production path too**, not just in a
-    /// hand-built set: no total budget, and no ring evictor to apply one.
+    /// hand-built set: no total budget. The ring evictor handle is still
+    /// attached, because the handle is not the budget switch - it is how
+    /// fold-panic recovery sheds a ring and how a budget eviction drops one;
+    /// zero still disables over-budget eviction (`evict_over_budget` returns
+    /// early at a zero budget).
     #[tokio::test]
     async fn a_zero_budget_leaves_the_transport_unbounded() {
         let dir = tempfile::tempdir().expect("a config dir of its own");
@@ -10568,6 +12368,748 @@ mode = \"toggle\"
         .expect("a fleet");
         let state = crate::transport::TransportState::for_workspace(&fleet.workspace());
         assert_eq!(state.conversations.budget_bytes(), 0, "zero means no total budget");
-        assert!(!state.conversations.has_ring_evictor(), "and nothing to evict with");
+        assert!(
+            state.conversations.has_ring_evictor(),
+            "the ring handle is still attached for panic recovery; zero disables over-budget eviction",
+        );
+    }
+
+    /// **A fold panic on a seat whose seal carried rows sheds the ring and its
+    /// mark.** The seal frame was already consumed by the fold and its history
+    /// lived only in the discarded copy; leaving `sealed_with_rows` set would
+    /// refuse every later read `AwaitsSeal` for the rest of the epoch.
+    /// Recovery evicts the ring (which clears the mark), so the next read
+    /// settles and seeds from the transcript.
+    #[tokio::test]
+    async fn the_fold_recovers_a_panicked_seat_whose_seal_carried_rows() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
+        let rows = transcript_rows(3);
+        let refs: Vec<&str> = rows.iter().map(String::as_str).collect();
+        fleet
+            .seed_transcript("TestOrg", "proj", "orchestrator", &refs)
+            .expect("the session's transcript");
+        let state = Arc::new(a_budgeted_transport(&fleet, usize::MAX));
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        state.conversations.insert(&seat, crate::transport::conversation::Conversation::empty());
+        // The with-rows seal is emitted and applied through the helper, so it
+        // is marked consumed at its number and the seat holds its history.
+        drive(&state, &fleet, &a_connect_for(&seat, vec![opens_turn_at(0)]));
+        assert!(state.surface.seat_epoch_opened_with_rows(&seat), "the seal carried a row");
+        let updates = fleet.workspace().subscribe_mirror();
+        let _folding = crate::transport::spawn_fold_thread(Arc::clone(&state), updates)
+            .expect("the fold thread starts");
+        // The next ordinary frame is numbered 1 again and panics inside the
+        // fold while the seat's fill lock is held.
+        crate::transport::arm_fold_panic(seat.clone(), 1);
+        fleet.emit(a_chat(&seat, opens_turn_at(1)));
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while state.conversations.get(&seat).is_some() || !state.conversations.was_evicted(&seat) {
+            assert!(tokio::time::Instant::now() < deadline, "the fold discarded the panicked seat");
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(
+            !state.surface.seat_epoch_opened_with_rows(&seat),
+            "the seal's mark is cleared with the ring, so the next read is not refused AwaitsSeal",
+        );
+        assert_eq!(
+            state.surface.seat_oldest_kept_seq(&seat),
+            None,
+            "the ring is shed so nothing can rebuild past the seal's rows",
+        );
+        assert_eq!(state.conversations.consumed_for(&seat), 0, "and the watermark is reset");
+        let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
+        super::catch_up(&state, &seat, want, None)
+            .await
+            .expect("the next read settles instead of awaiting a seal");
+        let held = super::conversation_for(&state, &seat, &mut super::OpenTimings::default(), want)
+            .await
+            .expect("the seat seeds from the transcript");
+        let texts: Vec<String> = held.lock().messages().iter().map(text_of).collect();
+        assert_eq!(
+            texts,
+            (0..3).map(|at| format!("turn {at}")).collect::<Vec<_>>(),
+            "the transcript's own rows, in order",
+        );
+    }
+
+    /// **A fold panic on the with-rows seal frame itself sheds the ring and
+    /// its mark too.** The seal's rows never reach a copy at all; the next
+    /// read settles and seeds from the transcript rather than refusing
+    /// `AwaitsSeal` forever.
+    #[tokio::test]
+    async fn the_fold_recovers_a_panicked_seal_frame_whose_epoch_opened_with_rows() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
+        let rows = transcript_rows(2);
+        let refs: Vec<&str> = rows.iter().map(String::as_str).collect();
+        fleet
+            .seed_transcript("TestOrg", "proj", "orchestrator", &refs)
+            .expect("the session's transcript");
+        let state = Arc::new(a_budgeted_transport(&fleet, usize::MAX));
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        state.conversations.insert(&seat, crate::transport::conversation::Conversation::empty());
+        let updates = fleet.workspace().subscribe_mirror();
+        let _folding = crate::transport::spawn_fold_thread(Arc::clone(&state), updates)
+            .expect("the fold thread starts");
+        crate::transport::arm_fold_panic(seat.clone(), 1);
+        fleet.emit(a_connect_for(&seat, vec![opens_turn_at(0)]));
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        while state.conversations.get(&seat).is_some() || !state.conversations.was_evicted(&seat) {
+            assert!(tokio::time::Instant::now() < deadline, "the fold discarded the panicked seat");
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(!state.surface.seat_epoch_opened_with_rows(&seat), "the mark is shed");
+        assert_eq!(state.surface.seat_oldest_kept_seq(&seat), None, "and the ring is shed");
+        assert_eq!(state.conversations.consumed_for(&seat), 0, "and the watermark is reset");
+        super::catch_up(&state, &seat, 1, None)
+            .await
+            .expect("the next read settles instead of awaiting a seal");
+        let held = super::conversation_for(&state, &seat, &mut super::OpenTimings::default(), 1)
+            .await
+            .expect("the seat seeds from the transcript");
+        let texts: Vec<String> = held.lock().messages().iter().map(text_of).collect();
+        assert_eq!(
+            texts,
+            (0..2).map(|at| format!("turn {at}")).collect::<Vec<_>>(),
+            "the transcript's own rows, in order",
+        );
+    }
+
+    /// **A panicking replayed ring frame sheds the ring and seeds from the
+    /// transcript.** The recovery path replays the ring's frames through the
+    /// shared apply helper inside the fill's blocking task; a deterministic
+    /// apply panic there would fail every read with `Failed` forever unless
+    /// the fill catches it, sheds the ring, and lets the read fall back to
+    /// the transcript seed.
+    #[tokio::test]
+    async fn the_fill_sheds_a_seat_whose_replayed_ring_frame_panics() {
+        let dir = tempfile::tempdir().expect("a config dir of its own");
+        let fleet =
+            crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])]).expect("a fleet");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
+        let rows = transcript_rows(3);
+        let refs: Vec<&str> = rows.iter().map(String::as_str).collect();
+        fleet
+            .seed_transcript("TestOrg", "proj", "orchestrator", &refs)
+            .expect("the session's transcript");
+        let state = a_budgeted_transport(&fleet, usize::MAX);
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        crate::transport::conversation::arm_panic_apply(&seat, 1);
+        state.conversations.insert(&seat, crate::transport::conversation::Conversation::empty());
+        fleet.emit(a_chat(&seat, opens_turn_at(1)));
+        let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
+        assert_eq!(want, 1, "the seat minted one numbered frame");
+        super::catch_up(&state, &seat, want, None)
+            .await
+            .expect("a panicking replayed frame must not fail the read");
+        assert_eq!(
+            state.surface.seat_oldest_kept_seq(&seat),
+            None,
+            "the ring is shed so the panicking frame cannot replay again",
+        );
+        let held = super::conversation_for(&state, &seat, &mut super::OpenTimings::default(), want)
+            .await
+            .expect("the seat seeds from the transcript");
+        let texts: Vec<String> = held.lock().messages().iter().map(text_of).collect();
+        assert_eq!(
+            texts,
+            (0..3).map(|at| format!("turn {at}")).collect::<Vec<_>>(),
+            "the transcript's own rows stand in for the shed ring",
+        );
+    }
+
+    /// **An occupant-less copy cannot answer while a seal-with-rows is
+    /// pending.** With the header naming the new occupant and the mark set,
+    /// `conversation_for` and `awaits_seal_history` must use the strict
+    /// `sealed_for` proof: the loose `holds_occupant` match would answer the
+    /// stale occupant-less copy straight away instead of waiting for the seal
+    /// to land.
+    #[tokio::test]
+    async fn an_occupant_less_copy_cannot_answer_while_a_seal_with_rows_is_pending() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
+        let seat = SessionSlot::orchestrator("TestOrg", "proj");
+        let domain = fleet.workspace().domain_session_for(&seat).expect("the seat is registered");
+        let next = forge_primitives::SessionId::new("0f3a5c6d-7e8f-4a9b-8c0d-1e2f3a4b5c6d");
+        domain.lock().session_id = Some(next.clone());
+        let state = a_budgeted_transport(&fleet, usize::MAX);
+        let copy = state.conversations.insert(
+            &seat,
+            crate::transport::conversation::Conversation::new(vec![opens_turn_at(9)], 0, 0),
+        );
+        // Mint the seal with history but do not apply it: the mark is set and
+        // the stale occupant-less copy is all the transport holds.
+        fleet.emit(a_connect_for(&seat, vec![opens_turn_at(0)]));
+        assert!(
+            state.surface.seat_epoch_opened_with_rows(&seat),
+            "the seal-with-rows minted its mark",
+        );
+        assert!(
+            !super::copy_is_current(&state.surface, &seat, &copy, Some(&next)),
+            "an occupant-less copy cannot prove the pending seal for the header's occupant",
+        );
+        assert!(
+            super::awaits_seal_history(&state, &seat),
+            "the stale occupant-less copy does not satisfy the pending seal",
+        );
+        let answered =
+            super::conversation_for(&state, &seat, &mut super::OpenTimings::default(), 1).await;
+        assert!(
+            answered.is_none(),
+            "the stale occupant-less copy must not answer while the seal is pending",
+        );
+    }
+
+    /// A queued mid-turn prompt row, which the fold opens a turn on.
+    fn queued_prompt_at(seq: u32) -> Message {
+        a_frame(&format!(
+            r#"{{"type":"user","uuid":"q-{seq}","session_id":"s","timestamp":"2026-10-24T09:00:{seq:02}.000000Z","message":{{"role":"user","content":[{{"type":"queued_command","prompt":"queued {seq}","commandMode":"prompt"}}]}}}}"#
+        ))
+    }
+
+    /// The uuids a turn's frames carry, in served order.
+    fn uuids_in(turn: &TurnWire) -> Vec<String> {
+        turn.messages.iter().filter_map(|frame| frame["uuid"].as_str().map(str::to_owned)).collect()
+    }
+
+    /// **A turn end's span serves the same newest turn a page serves** for
+    /// the rows it settled.
+    #[test]
+    fn settled_within_serves_the_turn_a_turn_end_settled() {
+        let messages =
+            vec![opens_turn_at(1), says(1), ends_turn(1), opens_turn_at(2), says(2), ends_turn(2)];
+        let rendered = crate::transcript::render(&messages, false);
+        let page = page_within(&messages, &rendered, 0, 0, None, 1, usize::MAX, "test", None);
+        let settled = settled_within(&messages, &rendered, 0, 0, 3, 6, usize::MAX, None);
+
+        assert_eq!(settled.len(), 1, "one turn for the completed span");
+        assert_eq!(
+            serde_json::to_value(&settled).expect("the served turns encode"),
+            serde_json::to_value(&page.turns).expect("the page's turns encode"),
+            "the delta serves the same newest turn the page serves for the same rows",
+        );
+    }
+
+    /// **A queued prompt splits one CLI turn into two rendered turns**, and a
+    /// span over both serves both in conversation order.
+    #[test]
+    fn settled_within_serves_two_turns_one_cli_turn_split_into() {
+        let messages = vec![opens_turn_at(1), says(1), queued_prompt_at(2), says(2), ends_turn(2)];
+        let rendered = crate::transcript::render(&messages, false);
+        assert_eq!(rendered.turns.len(), 2, "precondition: the queued prompt opens a second turn");
+
+        let settled = settled_within(&messages, &rendered, 0, 0, 0, 5, usize::MAX, None);
+
+        assert_eq!(settled.len(), 2, "both turns the span touched are served");
+        assert_eq!(opened_on(&settled[0]), "turn 1", "the older turn comes first");
+        assert_eq!(
+            uuids_in(&settled[1]).first().map(String::as_str),
+            Some("q-2"),
+            "and the queued prompt opens the newer turn",
+        );
+    }
+
+    /// **Only the span's own rows of a rendered turn are served**: a turn
+    /// that opened before the span contributes its rows from the span's start
+    /// onward, still keyed as that rendered turn, and `to` clips a turn that
+    /// runs past the span.
+    #[test]
+    fn settled_within_serves_only_the_spans_rows_of_the_open_turn_and_clips_at_to() {
+        let messages = vec![
+            opens_turn_at(1),
+            says(1),
+            ends_turn(1),
+            opens_turn_at(2),
+            says(2),
+            says(3),
+            ends_turn(2),
+        ];
+        let rendered = crate::transcript::render(&messages, false);
+
+        let suffix = settled_within(&messages, &rendered, 0, 0, 4, 7, usize::MAX, None);
+        assert_eq!(suffix.len(), 1, "only the spanning turn is served");
+        assert_eq!(
+            uuids_in(&suffix[0]),
+            vec!["a-2".to_owned(), "a-3".to_owned(), "r-2".to_owned()],
+            "the turn contributes only its rows inside the span, not the opening row before `from`",
+        );
+        assert_eq!(
+            suffix[0].key.as_deref(),
+            rendered.turns.last().and_then(|turn| turn.key.as_deref()),
+            "and keeps the rendered turn's own key so the client attaches the suffix to it",
+        );
+
+        let clipped = settled_within(&messages, &rendered, 0, 0, 4, 5, usize::MAX, None);
+        assert_eq!(clipped.len(), 1);
+        assert_eq!(
+            uuids_in(&clipped[0]),
+            vec!["a-2".to_owned()],
+            "a span ending mid-turn clips the turn at `to` as well",
+        );
+    }
+
+    /// **A rendered turn spanning several Results serves each turn-end span
+    /// only the rows added since the previous one.** `render` does not close a
+    /// rendered turn on a Result, so a long agentic turn carries several
+    /// turn-end frames; re-serving the whole turn for each would resend every
+    /// earlier row up to the budget on every turn end.
+    #[test]
+    fn settled_within_serves_only_the_new_rows_of_a_multi_result_turn() {
+        let messages = vec![
+            opens_turn_at(1),
+            says(1),
+            ends_turn(1),
+            says(2),
+            ends_turn(2),
+            says(3),
+            ends_turn(3),
+        ];
+        let rendered = crate::transcript::render(&messages, false);
+        assert_eq!(
+            rendered.turns.len(),
+            1,
+            "precondition: the Results name one turn without opening a new one",
+        );
+
+        // Production renders a fresh fold at each build stage: after the first
+        // Result, the fold holds only the rows up to it, then the rows up to
+        // the next Result. Rendering each prefix is what shows the key stays
+        // stable across suffix deltas.
+        let through_first = &messages[..3];
+        let rendered_first = crate::transcript::render(through_first, false);
+        let through_second = &messages[..5];
+        let rendered_second = crate::transcript::render(through_second, false);
+        let through_third = &messages[..7];
+        let rendered_third = crate::transcript::render(through_third, false);
+        let first = settled_within(through_first, &rendered_first, 0, 0, 0, 3, usize::MAX, None);
+        let second = settled_within(through_second, &rendered_second, 0, 0, 3, 5, usize::MAX, None);
+        let third = settled_within(through_third, &rendered_third, 0, 0, 5, 7, usize::MAX, None);
+
+        assert_eq!(
+            uuids_in(&first[0]),
+            vec!["u-1".to_owned(), "a-1".to_owned(), "r-1".to_owned()],
+            "the first span serves the opening rows",
+        );
+        assert_eq!(
+            uuids_in(&second[0]),
+            vec!["a-2".to_owned(), "r-2".to_owned()],
+            "the second span serves only the rows added since the first span's end",
+        );
+        assert_eq!(
+            uuids_in(&third[0]),
+            vec!["a-3".to_owned(), "r-3".to_owned()],
+            "and the third only what the second did not have",
+        );
+        let first_key = first[0].key.clone();
+        assert!(
+            first_key.is_some(),
+            "precondition: the rendered turn is keyed by its first Result"
+        );
+        assert_eq!(
+            second[0].key, first_key,
+            "the second stage's render keeps the first Result's key",
+        );
+        assert_eq!(third[0].key, first_key, "so the client attaches each suffix to the same turn");
+        let all: Vec<String> =
+            [first, second, third].iter().flat_map(|it| it.iter()).flat_map(uuids_in).collect();
+        let unique: BTreeSet<String> = all.iter().cloned().collect();
+        assert_eq!(all.len(), unique.len(), "the spans together serve every row exactly once");
+
+        // Past a budget, a second span does not re-send rows the first span
+        // already settled even when the rendered turn alone is over budget.
+        let mut big = vec![opens_turn_at(1)];
+        for at in 1..=30 {
+            big.push(says(at));
+        }
+        big.push(ends_turn(1));
+        let split = big.len();
+        for at in 31..=60 {
+            big.push(says(at));
+        }
+        big.push(ends_turn(2));
+        let big_first_rendered = crate::transcript::render(&big[..split], false);
+        let big_rendered = crate::transcript::render(&big, false);
+        assert_eq!(big_rendered.turns.len(), 1, "precondition: one rendered turn over two Results");
+        let budget = 8_000;
+        let first_span =
+            settled_within(&big[..split], &big_first_rendered, 0, 0, 0, split, budget, None);
+        let second_span = settled_within(&big, &big_rendered, 0, 0, split, big.len(), budget, None);
+        let first_uuids: BTreeSet<String> = first_span.iter().flat_map(uuids_in).collect();
+        let second_uuids: Vec<String> = second_span.iter().flat_map(uuids_in).collect();
+        assert!(!second_uuids.is_empty(), "precondition: the second span serves rows of its own");
+        assert!(
+            second_uuids.iter().all(|uuid| !first_uuids.contains(uuid)),
+            "the second over-budget span serves only its own rows, never re-sending the first's",
+        );
+        assert!(
+            wire_bytes(&second_span) <= budget,
+            "and the second span still fits the budget: {} over {budget}",
+            wire_bytes(&second_span),
+        );
+        assert_eq!(
+            second_span.iter().map(|piece| piece.key.clone()).collect::<Vec<_>>(),
+            first_span.iter().map(|piece| piece.key.clone()).collect::<Vec<_>>(),
+            "both over-budget spans keep the rendered turn's key across their renders",
+        );
+    }
+
+    /// **A counter run within a turn-end span folds to one frame**, the same
+    /// fold a page serves, so the delta carries the summed growth once.
+    #[test]
+    fn settled_within_folds_a_counter_run() {
+        let messages = vec![
+            opens_turn(),
+            counter(1, 10),
+            counter(2, 20),
+            counter(3, 5),
+            says(4),
+            ends_turn(5),
+        ];
+        let rendered = crate::transcript::render(&messages, false);
+        let settled =
+            settled_within(&messages, &rendered, 0, 0, 0, messages.len(), usize::MAX, None);
+        let page = Page { turns: settled, cursor: None };
+        assert_eq!(
+            counters_on(&page),
+            vec![(35, Some(3))],
+            "the three counter frames fold into one summed frame, counting its run",
+        );
+    }
+
+    /// **An over-budget turn is served as the page serves it**, disjoint
+    /// newest pieces within the budget, and a record over the cap is bounded
+    /// the same way.
+    #[test]
+    fn settled_within_splits_an_over_budget_turn_and_caps_records() {
+        let mut messages = vec![opens_turn_at(1)];
+        for at in 1..=60 {
+            messages.push(says(at));
+        }
+        let rendered = crate::transcript::render(&messages, false);
+        let end = messages.len();
+        let full =
+            page_within(&messages, &rendered, 0, 0, None, u32::MAX, usize::MAX, "test", None);
+        let full_bytes = wire_bytes(&full.turns);
+        assert_eq!(full.turns.len(), 1, "precondition: one turn");
+        let budget = full_bytes / 4;
+
+        let pieces = settled_within(&messages, &rendered, 0, 0, 0, end, budget, None);
+        let page = page_within(&messages, &rendered, 0, 0, None, u32::MAX, budget, "test", None);
+
+        assert_eq!(
+            serde_json::to_value(&pieces).expect("pieces encode"),
+            serde_json::to_value(&page.turns).expect("page turns encode"),
+            "the delta serves the same over-budget piece the page serves",
+        );
+        assert!(!pieces.is_empty(), "an over-budget turn still serves its newest piece");
+        assert!(
+            wire_bytes(&pieces) <= budget,
+            "the served piece fits the budget: {} bytes over {budget}",
+            wire_bytes(&pieces),
+        );
+        let served: Vec<String> = pieces.iter().flat_map(uuids_in).collect();
+        let unique: BTreeSet<String> = served.iter().cloned().collect();
+        assert_eq!(served.len(), unique.len(), "the served frames are disjoint");
+        let expected: Vec<String> = messages
+            .iter()
+            .filter_map(|message| {
+                let frame = frame_of(message, message.session_id());
+                frame["uuid"].as_str().map(str::to_owned)
+            })
+            .collect();
+        assert_eq!(
+            served,
+            expected[expected.len() - served.len()..].to_vec(),
+            "and are the newest suffix of the turn, in order",
+        );
+        assert!(served.len() < expected.len(), "the older frames are left for the live copy");
+
+        // A `tool_use_result` over the cap crosses as the page's bounded record.
+        let big = a_frame(&format!(
+            r#"{{"type":"user","uuid":"big-1","session_id":"s","timestamp":"2026-10-24T09:00:00.000100Z","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"call-1","content":"ok"}}]}},"tool_use_result":{{"payload":"{}"}}}}"#,
+            "x".repeat(20_000),
+        ));
+        let capped_messages = vec![opens_turn_at(1), big];
+        let capped_rendered = crate::transcript::render(&capped_messages, false);
+        let seat = fixture_seat();
+        let settled = settled_within(
+            &capped_messages,
+            &capped_rendered,
+            0,
+            0,
+            0,
+            capped_messages.len(),
+            usize::MAX,
+            Some((1_024, &seat)),
+        );
+        let capped_page = page_within(
+            &capped_messages,
+            &capped_rendered,
+            0,
+            0,
+            None,
+            u32::MAX,
+            usize::MAX,
+            "test",
+            Some((1_024, &seat)),
+        );
+        assert_eq!(
+            serde_json::to_value(&settled).expect("the capped delta encodes"),
+            serde_json::to_value(&capped_page.turns).expect("the capped page encodes"),
+            "the capped record crosses as the page serves it",
+        );
+        let record = settled[0]
+            .messages
+            .iter()
+            .find(|frame| frame["uuid"] == "big-1")
+            .and_then(|frame| frame.get("tool_use_result"))
+            .cloned()
+            .expect("the big frame is served with its record");
+        assert_eq!(record["omitted"], true, "an over-cap record is marked omitted: {record}");
+        assert!(
+            record["bytes"].as_u64().is_some_and(|bytes| bytes > 20_000),
+            "and says how much it weighed: {record}",
+        );
+
+        // **An over-budget piece of a keyed turn keeps the rendered turn's
+        // key** so the client attaches each piece to the turn it holds.
+        let mut keyed = vec![opens_turn_at(1)];
+        for at in 1..=40 {
+            keyed.push(says(at));
+        }
+        keyed.push(ends_turn(1));
+        let keyed_rendered = crate::transcript::render(&keyed, false);
+        assert_eq!(keyed_rendered.turns.len(), 1, "precondition: one keyed turn");
+        let turn_key = keyed_rendered.turns[0].key.clone();
+        assert!(turn_key.is_some(), "precondition: the Result named the turn");
+        let keyed_bytes = wire_bytes(
+            &page_within(&keyed, &keyed_rendered, 0, 0, None, u32::MAX, usize::MAX, "test", None)
+                .turns,
+        );
+        let keyed_pieces =
+            settled_within(&keyed, &keyed_rendered, 0, 0, 0, keyed.len(), keyed_bytes / 3, None);
+        assert!(!keyed_pieces.is_empty(), "a keyed over-budget turn serves its newest piece");
+        assert!(
+            keyed_pieces.iter().all(|piece| piece.key == turn_key),
+            "every settled over-budget piece keeps the rendered turn's key: {:?}",
+            keyed_pieces.iter().map(|piece| piece.key.clone()).collect::<Vec<_>>(),
+        );
+    }
+
+    /// **The cut's dropped thinking debt rides the first counter the delta
+    /// serves**, the same way a page pays it.
+    #[test]
+    fn settled_within_applies_the_dropped_thinking_debt_to_its_first_counter() {
+        let messages = vec![opens_turn(), counter(1, 10), says(2)];
+        let rendered = crate::transcript::render(&messages, true);
+
+        let settled =
+            settled_within(&messages, &rendered, 0, 1_000, 0, messages.len(), usize::MAX, None);
+        let page = Page { turns: settled, cursor: None };
+
+        assert_eq!(
+            counters_on(&page),
+            vec![(1_010, None)],
+            "the cut's dropped growth rides the first counter the delta serves",
+        );
+    }
+
+    /// **The folded-length measurement without cloned frames equals the
+    /// probe-folded serialisation** for runs, stamped counters, leading
+    /// counters, and plain frames.
+    #[test]
+    fn folded_len_matches_the_folded_serialisation() {
+        let frames: Vec<Value> = vec![
+            frame_of(&says(1), Some("s")),
+            frame_of(&counter(1, 10), Some("s")),
+            frame_of(&counter(2, 20), Some("s")),
+            frame_of(&says(2), Some("s")),
+            frame_of(&counter(3, 5), Some("s")),
+        ];
+        let probe = |slice: &[Value], key: Option<&str>| {
+            let mut owned = slice.to_vec();
+            fold_counters(&mut owned);
+            wire_len(&TurnWire { key: key.map(str::to_owned), messages: owned })
+        };
+        for start in 0..frames.len() {
+            assert_eq!(
+                folded_len(&frames[start..], Some("turn-1")),
+                probe(&frames[start..], Some("turn-1")),
+                "folded length matches the probe for a slice starting at {start}",
+            );
+        }
+        assert_eq!(folded_len(&frames, None), probe(&frames, None));
+        let storm: Vec<Value> =
+            (1..=4).map(|seq| frame_of(&counter(seq, i64::from(seq)), Some("s"))).collect();
+        for start in 0..storm.len() {
+            assert_eq!(
+                folded_len(&storm[start..], None),
+                probe(&storm[start..], None),
+                "folded length matches for a leading counter run starting at {start}",
+            );
+        }
+        assert_eq!(folded_len(&[], Some("k")), probe(&[], Some("k")));
+    }
+
+    /// **Only the span holding the newest turn's first counter pays the
+    /// dropped thinking debt.** A rendered turn spanning two Results settles
+    /// as two deltas; the debt belongs to the one that carries the turn's
+    /// first counter, and the later span pays none and matches the page's
+    /// rows.
+    #[test]
+    fn settled_within_pays_the_thinking_debt_only_on_the_span_holding_the_first_counter() {
+        let messages = vec![
+            opens_turn_at(1),
+            counter_of(1, 10, Some("dispatch-1")),
+            says(1),
+            ends_turn(1),
+            counter_of(2, 20, Some("dispatch-2")),
+            says(2),
+            ends_turn(2),
+        ];
+        let rendered = crate::transcript::render(&messages, false);
+        assert_eq!(rendered.turns.len(), 1, "precondition: the two Results name one rendered turn");
+        let debt = 1_000;
+
+        let first = settled_within(&messages, &rendered, 0, debt, 0, 4, usize::MAX, None);
+        assert_eq!(
+            counters_on(&Page { turns: first, cursor: None }),
+            vec![(1_010, None)],
+            "the span holding the turn's first counter pays the debt",
+        );
+
+        let second = settled_within(&messages, &rendered, 0, debt, 4, 7, usize::MAX, None);
+        assert_eq!(
+            counters_on(&Page { turns: second.clone(), cursor: None }),
+            vec![(20, None)],
+            "the later span holds a counter but not the first, so it pays none",
+        );
+        let page =
+            page_within(&messages, &rendered, 0, debt, None, u32::MAX, usize::MAX, "test", None);
+        let span2_uuids = ["t-2", "a-2", "r-2"];
+        let page_rows: Vec<serde_json::Value> = page.turns[0]
+            .messages
+            .iter()
+            .filter(|frame| frame["uuid"].as_str().is_some_and(|uuid| span2_uuids.contains(&uuid)))
+            .cloned()
+            .collect();
+        assert_eq!(
+            serde_json::to_value(&second[0].messages).expect("the span's rows encode"),
+            serde_json::to_value(&page_rows).expect("the page's rows encode"),
+            "the later span's rows equal the page's rows for the same messages",
+        );
+    }
+
+    /// An assistant row that makes one tool call, for the ending tests.
+    fn tool_use_row(uuid: &str, call: &str, stamp: &str) -> Message {
+        a_frame(&format!(
+            r#"{{"type":"assistant","uuid":"{uuid}","session_id":"s","timestamp":"{stamp}","message":{{"id":"m-{uuid}","role":"assistant","model":"claude-opus-5","content":[{{"type":"tool_use","id":"{call}","name":"Bash","input":{{"command":"ls"}}}}]}}}}"#
+        ))
+    }
+
+    /// The result row answering one tool call.
+    fn tool_result_row(uuid: &str, call: &str, stamp: &str) -> Message {
+        a_frame(&format!(
+            r#"{{"type":"user","uuid":"{uuid}","session_id":"s","timestamp":"{stamp}","message":{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"{call}","content":"ok"}}]}}}}"#
+        ))
+    }
+
+    /// One task notice row, as the transcript persists it.
+    fn task_notice_row(uuid: &str, call: &str, stamp: &str) -> Message {
+        let text = format!(
+            "<task-notification>\\n<tool-use-id>{call}</tool-use-id>\\n<status>completed</status>\\n\
+             <summary>done</summary>\\n</task-notification>"
+        );
+        a_frame(&format!(
+            r#"{{"type":"user","uuid":"{uuid}","session_id":"s","timestamp":"{stamp}","message":{{"role":"user","content":"{text}"}}}}"#
+        ))
+    }
+
+    /// **A clipped snapshot carries exactly the endings its slice can use**,
+    /// and its clipped turns and rows equal the page's turns for the same
+    /// suffix: an ending whose row lies inside the span is remapped, one whose
+    /// row is outside but whose call is inside the slice is carried into the
+    /// call's turn, and one whose call is nowhere in the slice is dropped.
+    #[test]
+    fn settled_within_clips_turns_and_endings_like_the_page() {
+        let messages = vec![
+            opens_turn_at(1),
+            task_notice_row("n-dropped", "call-dropped", "2026-10-24T09:00:00.000002Z"),
+            task_notice_row("n-cross", "call-cross", "2026-10-24T09:00:00.000003Z"),
+            opens_turn_at(4),
+            tool_use_row("a-cross", "call-cross", "2026-10-24T09:00:00.000005Z"),
+            tool_result_row("r-cross", "call-cross", "2026-10-24T09:00:00.000006Z"),
+            opens_turn_at(7),
+            tool_use_row("a-inside", "call-inside", "2026-10-24T09:00:00.000008Z"),
+            tool_result_row("r-inside", "call-inside", "2026-10-24T09:00:00.000009Z"),
+            task_notice_row("n-inside", "call-inside", "2026-10-24T09:00:00.000010Z"),
+            says(10),
+            ends_turn(11),
+        ];
+        let rendered = crate::transcript::render(&messages, false);
+        let start = 3;
+        let page = page_within(&messages, &rendered, 0, 0, None, 3, usize::MAX, "test", None);
+        let settled =
+            settled_within(&messages, &rendered, 0, 0, start, messages.len(), usize::MAX, None);
+        assert_eq!(page.turns.len(), 3, "precondition: the suffix holds three rendered turns");
+        assert_eq!(
+            serde_json::to_value(&settled).expect("the settled turns encode"),
+            serde_json::to_value(&page.turns).expect("the page turns encode"),
+            "the clipped snapshot serves what the page serves for the same turns and endings",
+        );
+        assert!(
+            settled.iter().any(|turn| endings_in(turn, "call-cross") == 1),
+            "the ending whose row is outside the span rides the turn holding its call",
+        );
+        assert!(
+            settled.iter().all(|turn| endings_in(turn, "call-dropped") == 0),
+            "an ending whose call is outside the slice is not carried",
+        );
+        assert!(
+            settled.iter().any(|turn| endings_in(turn, "call-inside") >= 1),
+            "the ending whose row is inside the span is carried",
+        );
+    }
+
+    /// **A span measured from a dropped window's base lands on the same rows
+    /// a page cut from that window serves**, and the byte count used for
+    /// budgets equals the bytes the serialised turn carries.
+    #[test]
+    fn settled_within_keeps_a_dropped_window_base_and_wire_len_matches_serialisation() {
+        let messages = vec![opens_turn_at(1), says(1), ends_turn(1), opens_turn_at(2), says(2)];
+        let rendered = crate::transcript::render(&messages, false);
+        let dropped = 10;
+        let settled = settled_within(
+            &messages,
+            &rendered,
+            dropped,
+            0,
+            dropped,
+            dropped + messages.len(),
+            usize::MAX,
+            None,
+        );
+        let page =
+            page_within(&messages, &rendered, dropped, 0, None, u32::MAX, usize::MAX, "test", None);
+        assert_eq!(
+            serde_json::to_value(&settled).expect("settled encodes"),
+            serde_json::to_value(&page.turns).expect("page encodes"),
+            "the dropped base is subtracted once, so the clients' rows agree",
+        );
+        let sample = TurnWire {
+            key: Some("key".to_owned()),
+            messages: vec![serde_json::json!({"type": "user", "uuid": "u-1"})],
+        };
+        assert_eq!(
+            wire_len(&sample),
+            serde_json::to_string(&sample).expect("sample encodes").len() + 1,
+            "the counting writer measures exactly what the serialised turn carries plus a newline",
+        );
     }
 }

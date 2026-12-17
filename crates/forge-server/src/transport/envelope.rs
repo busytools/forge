@@ -717,6 +717,41 @@ pub enum ServerMessage {
         turns: Vec<crate::transport::wire::TurnWire>,
         cursor: Option<String>,
     },
+    /// The rendered turns a turn end settled, in the server's own transcript
+    /// fold.
+    ///
+    /// **The delta that replaces the newest-page pull a turn end used to
+    /// make** (rule 32: a subscription is one whole read, then updates and
+    /// deltas). Sent right after the `update` carrying `turn_complete` or
+    /// `turn_cancelled` for the same seat, to a connection subscribed to that
+    /// seat. `turns` carries the rows the fold settled for that turn end -
+    /// the rows added since the previous turn end in the server's held
+    /// conversation - in the same `TurnWire` shape a page serves, with no
+    /// cursor.
+    ///
+    /// **The delta (`reread: false`) is sent only when that turn end settled
+    /// at least one rendered turn from a current held conversation**: a turn
+    /// end with nothing new, a stale epoch whose replacement is coming, an
+    /// unsubscribed seat, and a turn-end frame with no seat sequence number
+    /// send no delta. `seq` is the seat sequence number of the turn-end
+    /// `update` this frame follows.
+    ///
+    /// **`reread: true` with `turns` empty is the explicit re-read cue**: the
+    /// server could not build the turn end's settled rows for a subscribed
+    /// seat whose turn-end frame carried `seq` (it holds no current
+    /// conversation for the seat, the rows added since the previous turn end
+    /// were lost, the occupant moved, or the build failed, timed out or
+    /// panicked); an occupant move met when catch-up fails is treated as a
+    /// stale epoch and sends no cue. The client answers it with exactly one
+    /// newest-page `more` (rule 32's data-loss clause). A subscribe snapshot
+    /// may cross before a frame for the same turn end; clients must not wait
+    /// for one.
+    SettledTurns {
+        slot: SessionSlot,
+        turns: Vec<crate::transport::wire::TurnWire>,
+        seq: u64,
+        reread: bool,
+    },
     /// The answer to `seat_range`: the frames numbered in `from..=to`, each
     /// with the number it was minted under, oldest first.
     ///

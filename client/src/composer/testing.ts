@@ -218,6 +218,46 @@ export function vaultAsk(over: Record<string, unknown> = {}): unknown {
   };
 }
 
+/**
+ * A held vault batch as the core offers one, with whatever the test overrides.
+ *
+ * The request is the batch draft itself: the core sends it beside `kind`, and
+ * every field on it is safe to draw - no secret value has a key here.
+ */
+export function vaultBatchAsk(over: Record<string, unknown> = {}): unknown {
+  return {
+    kind: 'vault_batch',
+    request: {
+      id: '0192e1c0-0000-7000-8000-0000000000db',
+      summary: '3 vault actions, applied in order',
+      actions: [
+        {
+          tool: 'vault__update',
+          summary: "change password, notes on 'bank'",
+          item_id: 'cipher-bank',
+          item_name: 'bank',
+          masked_diff: 'notes, password changed',
+          attachment: null,
+        },
+        {
+          tool: 'vault__trash',
+          summary: "move 'old forum' to the trash",
+          item_id: 'cipher-forum',
+          item_name: 'old forum',
+        },
+        {
+          tool: 'vault__folder_create',
+          summary: "create folder 'Finance'",
+          item_id: 'cipher-folder',
+          item_name: 'Finance',
+        },
+      ],
+      needs_unlock: false,
+      ...over,
+    },
+  };
+}
+
 /** A browser hand-off as the core offers one, with whatever the test overrides. */
 export function browserHandOffAsk(over: Record<string, unknown> = {}): unknown {
   return {
@@ -240,7 +280,6 @@ export function terminalHandOffAsk(over: Record<string, unknown> = {}): unknown 
       id: '0192e1c0-0000-7000-8000-0000000000ee',
       reason: 'sudo needs the account password before the reinstall can run.',
       terminal: 1,
-      secret: true,
       ...over,
     },
   };

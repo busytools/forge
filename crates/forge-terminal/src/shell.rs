@@ -94,6 +94,15 @@ pub struct ShellPlan {
     pub shim: Option<PathBuf>,
 }
 
+/// Whether `path` is an existing regular file with an execute bit.
+pub(crate) fn executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    match std::fs::metadata(path) {
+        Ok(metadata) => metadata.is_file() && metadata.permissions().mode() & 0o111 != 0,
+        Err(_) => false,
+    }
+}
+
 impl ShellPlan {
     /// Remove the shim directory, if one was made.
     pub fn cleanup(&self) {
@@ -340,5 +349,30 @@ mod tests {
         let plan = plan("/bin/sh", &env());
         assert!(plan.shim.is_none());
         assert_eq!(plan.args, ["-l"]);
+    }
+
+    /// The executable-file probe needs an executable regular file: missing
+    /// paths, plain files, and directories with execute bits are all refused.
+    #[test]
+    fn executable_file_requires_an_executable_regular_file() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("missing");
+        assert!(!executable_file(&missing));
+        let plain = dir.path().join("plain");
+        std::fs::write(&plain, "#!/bin/sh\n").expect("write");
+        let mut perms = std::fs::metadata(&plain).expect("metadata").permissions();
+        perms.set_mode(0o644);
+        std::fs::set_permissions(&plain, perms.clone()).expect("chmod");
+        assert!(!executable_file(&plain));
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&plain, perms).expect("chmod");
+        assert!(executable_file(&plain));
+        let directory = dir.path().join("directory");
+        std::fs::create_dir_all(&directory).expect("mkdir");
+        let mut perms = std::fs::metadata(&directory).expect("metadata").permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&directory, perms).expect("chmod");
+        assert!(!executable_file(&directory));
     }
 }

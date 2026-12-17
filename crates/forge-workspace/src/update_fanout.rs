@@ -25,11 +25,48 @@ use crate::protocol::SessionUpdate;
 #[derive(Clone, Debug)]
 pub struct SeatUpdate {
     pub seq: Option<u64>,
+    /// The epoch of the seat's stream this frame was minted in.
+    ///
+    /// Bumped each time a `Connected` or `SessionReplaced` seal opens a new
+    /// run, at the mint, so a frame identifies its own epoch rather than a
+    /// reader inferring one from the seals it happened to observe. `0` for a
+    /// frame belonging to no seat and for a take's frames.
+    pub epoch: u64,
     /// **Shared rather than owned, so one delivery is one pointer.** A frame
     /// goes to every subscriber of the fleet, and each of them filters it
     /// afterwards - so a deep clone per subscriber paid for a payload most of
     /// them drop. The ring holds the same pointer.
     pub update: Arc<SessionUpdate>,
+}
+
+/// How a fill chooses the front of the window it serves.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SeatWindowFront {
+    /// Serve the range asked for; the window may be short and the caller's
+    /// coverage check (`frames.len() < needed`) refuses it.
+    Never,
+    /// Serve the range asked for, falling back to the ring's front only when
+    /// that range is short.
+    WhenShort,
+    /// Serve from the ring's front; `None` when there is no front at or below
+    /// the wanted number (the caller then seeds from the transcript).
+    First,
+}
+
+/// The window one seat's fill is answered from, measured in one snapshot.
+///
+/// `fill_window` answers `None` only when `First` finds no usable front; every
+/// other variant answers a window, and callers must compare `frames.len()`
+/// against `needed` to refuse a short range.
+#[derive(Clone, Debug)]
+pub struct SeatFillWindow {
+    /// The number the served window starts at.
+    pub from: u64,
+    /// The ringed frames in `from..=want`, oldest first.
+    pub frames: Vec<SeatUpdate>,
+    /// How many numbers in `from..=want` the window must account for,
+    /// leaving out the unringed ones no window can hold.
+    pub needed: u64,
 }
 
 /// Drops a seat's retained ring when the transport evicts its conversation.
@@ -60,6 +97,10 @@ pub trait ConversationEvictor: Send + Sync {
     /// the rings of seats that hold no copy - bytes the held map cannot trade
     /// for.
     fn ring_bytes(&self, slot: &SessionSlot) -> usize;
+
+    /// Whether the seat's latest epoch-opening seal carried rows, which its
+    /// ring cannot hold: what tells a recovery the ring cannot rebuild it.
+    fn epoch_opened_with_rows(&self, slot: &SessionSlot) -> bool;
 }
 
 /// How many frames one seat's stream keeps for repair.
@@ -213,6 +254,11 @@ struct Shared {
     /// **Per seat, keyed by the frame's own slot**, so a frame for one seat
     /// can neither advance another's counter nor leave a hole in it.
     sequences: HashMap<SessionSlot, u64>,
+    /// Each seat's stream epoch: bumped at every `Connected` or
+    /// `SessionReplaced` mint, so the seal frame and the frames after it carry
+    /// the new epoch and every frame before carries the old one. Never reset:
+    /// an epoch names one stream's run even after its ring is evicted.
+    epochs: HashMap<SessionSlot, u64>,
     /// The newest frames each seat's stream has emitted, oldest first, for a
     /// client that read a gap in the numbers and asks for what it missed.
     ///
@@ -270,6 +316,7 @@ impl Default for Shared {
         Self {
             subscribers: Vec::new(),
             sequences: HashMap::new(),
+            epochs: HashMap::new(),
             rings: HashMap::new(),
             ring_bytes: HashMap::new(),
             unringed: HashMap::new(),
@@ -311,17 +358,25 @@ impl Shared {
         // ones unnumbered, and the take family's routing is
         // [`SessionUpdate::take_initiator`]'s.
         if update.is_unsequenced() {
-            return SeatUpdate { seq: None, update: Arc::new(update) };
+            return SeatUpdate { seq: None, epoch: 0, update: Arc::new(update) };
         }
         let Some(slot) = update.slot().cloned() else {
-            return SeatUpdate { seq: None, update: Arc::new(update) };
+            return SeatUpdate { seq: None, epoch: 0, update: Arc::new(update) };
         };
         let seq = self.next_seq(&slot);
         let epoch_frame = !ringed(&update);
-        if matches!(
+        let opening_epoch = matches!(
             &update,
             SessionUpdate::Connected { .. } | SessionUpdate::SessionReplaced { .. }
-        ) {
+        );
+        let epoch = {
+            let current = self.epochs.entry(slot.clone()).or_insert(0);
+            if opening_epoch {
+                *current = current.saturating_add(1);
+            }
+            *current
+        };
+        if opening_epoch {
             self.sequences.remove(&slot);
             // **A new occupant starts counting again**, so the frames before
             // it belong to a stream no client holds any more - and a repair
@@ -378,7 +433,7 @@ impl Shared {
                 self.compaction_seqs.entry(slot.clone()).or_default().push(seq);
             }
         }
-        let frame = SeatUpdate { seq: Some(seq), update: Arc::new(update) };
+        let frame = SeatUpdate { seq: Some(seq), epoch, update: Arc::new(update) };
         if !epoch_frame {
             let ring = self.rings.entry(slot.clone()).or_default();
             ring.push_back(Kept { frame: frame.clone(), bytes: charge });
@@ -426,6 +481,100 @@ impl Shared {
         };
         u64::try_from(numbers.iter().filter(|number| (from..=to).contains(number)).count())
             .unwrap_or(u64::MAX)
+    }
+
+    /// The frames, unringed count and coverage of one `from..=want` range.
+    fn fill_range(&self, slot: &SessionSlot, from: u64, want: u64) -> SeatFillWindow {
+        let (start, count) = self.ring_span(slot, from, want);
+        let frames = self.ring_frames_at(slot, start, count);
+        let unringed = self.unringed_between(slot, from, want);
+        let needed = want.saturating_sub(from).saturating_add(1).saturating_sub(unringed);
+        SeatFillWindow { from, frames, needed }
+    }
+
+    /// The index of the first ringed frame of `slot` numbered in `from..=to`
+    /// and how many of them there are, without cloning any.
+    ///
+    /// **One walk, not two.** Ring frames are kept in mint order (seq
+    /// ascending), so the scan breaks once a frame's number passes `to`.
+    fn ring_span(&self, slot: &SessionSlot, from: u64, to: u64) -> (usize, usize) {
+        let Some(ring) = self.rings.get(slot) else {
+            return (0, 0);
+        };
+        let mut start = 0;
+        let mut count = 0;
+        for (index, kept) in ring.iter().enumerate() {
+            let Some(seq) = kept.frame.seq else {
+                continue;
+            };
+            if seq > to {
+                break;
+            }
+            if seq < from {
+                continue;
+            }
+            if count == 0 {
+                start = index;
+            }
+            count += 1;
+        }
+        (start, count)
+    }
+
+    /// Clones the `count` ring frames of `slot` from `start` on, oldest first,
+    /// and nothing outside that slice.
+    fn ring_frames_at(&self, slot: &SessionSlot, start: usize, count: usize) -> Vec<SeatUpdate> {
+        let Some(ring) = self.rings.get(slot) else {
+            return Vec::new();
+        };
+        ring.iter().skip(start).take(count).map(|kept| kept.frame.clone()).collect()
+    }
+
+    /// The fill window for `slot` ending at `want`, measured under one lock.
+    ///
+    /// **One snapshot, not three reads.** The ring's front and the frames
+    /// above it move together when a concurrent emit trims the ring at its
+    /// cap; reading the front and the frames separately can pair an old front
+    /// with a trimmed ring and report a short window the ring actually holds.
+    /// The range is spanned before it is sliced, so a rebuild clones the
+    /// frames once.
+    fn fill_window(
+        &self,
+        slot: &SessionSlot,
+        want: u64,
+        base_from: u64,
+        front_use: SeatWindowFront,
+    ) -> Option<SeatFillWindow> {
+        let front = self.oldest_kept(slot);
+        match front_use {
+            SeatWindowFront::First => {
+                let from = match front {
+                    Some(front) if front <= want => front,
+                    _ => return None,
+                };
+                Some(self.fill_range(slot, from, want))
+            }
+            SeatWindowFront::Never => Some(self.fill_range(slot, base_from, want)),
+            SeatWindowFront::WhenShort => {
+                let needed_base = want
+                    .saturating_sub(base_from)
+                    .saturating_add(1)
+                    .saturating_sub(self.unringed_between(slot, base_from, want));
+                let (start, len) = self.ring_span(slot, base_from, want);
+                let short = u64::try_from(len).unwrap_or(u64::MAX) < needed_base;
+                if short
+                    && let Some(front) = front
+                    && front <= want
+                {
+                    return Some(self.fill_range(slot, front, want));
+                }
+                Some(SeatFillWindow {
+                    from: base_from,
+                    frames: self.ring_frames_at(slot, start, len),
+                    needed: needed_base,
+                })
+            }
+        }
     }
 
     /// The number `slot`'s next frame will be minted under.
@@ -524,6 +673,22 @@ impl UpdateFanout {
     /// How many numbers in `from..=to` on `slot`'s stream no window can hold.
     pub(crate) fn unringed_between(&self, slot: &SessionSlot, from: u64, to: u64) -> u64 {
         self.shared.lock().unringed_between(slot, from, to)
+    }
+
+    /// The fill window for `slot` ending at `want`, measured in one snapshot
+    /// of the shared state.
+    ///
+    /// `None` is returned only when `First` finds no usable front; every other
+    /// variant answers a window, and callers must compare `frames.len()`
+    /// against `needed` to refuse a short range.
+    pub(crate) fn fill_window(
+        &self,
+        slot: &SessionSlot,
+        want: u64,
+        base_from: u64,
+        front_use: SeatWindowFront,
+    ) -> Option<SeatFillWindow> {
+        self.shared.lock().fill_window(slot, want, base_from, front_use)
     }
 
     /// Whether `slot`'s latest epoch-opening seal carried rows, which no ring
@@ -646,7 +811,11 @@ impl UpdateFanout {
         shared.subscribers.retain(|subscriber| {
             let live = subscriber
                 .tx
-                .send(SeatUpdate { seq: update.seq, update: Arc::clone(&update.update) })
+                .send(SeatUpdate {
+                    seq: update.seq,
+                    epoch: update.epoch,
+                    update: Arc::clone(&update.update),
+                })
                 .is_ok();
             took_it |= live && counts(subscriber.role);
             live
@@ -1557,5 +1726,103 @@ mod tests {
         );
         fanout.evict_ring(&key);
         assert_eq!(fanout.compactions(&key), 3, "and the eviction does not reset it");
+    }
+
+    /// **A held copy's fill takes the ring's front only when its own range is
+    /// short**, and the front, frames and coverage come from one snapshot.
+    #[test]
+    fn a_fill_window_takes_the_front_only_when_the_range_is_short() {
+        let fanout = UpdateFanout::default();
+        let seat = seat("orchestrator");
+        fanout.set_ring_cap(3);
+        for _ in 0..6 {
+            fanout.send(a_turn_ends(&seat));
+        }
+        let window = fanout
+            .fill_window(&seat, 6, 1, SeatWindowFront::WhenShort)
+            .expect("a short range falls back to the window's front");
+        assert_eq!(window.from, 4, "the front the ring still holds");
+        assert_eq!(
+            window.frames.iter().map(|frame| frame.seq).collect::<Vec<_>>(),
+            vec![Some(4), Some(5), Some(6)],
+            "the frames from that front to the wanted number",
+        );
+        assert_eq!(window.needed, 3, "and the count those frames must cover");
+    }
+
+    /// **A complete requested range is served from its own base even when
+    /// the ring's front sits below it.** The front is a fallback for a short
+    /// range only; taking it unconditionally would hand a caller frames it did
+    /// not ask for.
+    #[test]
+    fn a_fill_window_when_short_keeps_a_complete_range_from_its_base() {
+        let fanout = UpdateFanout::default();
+        let seat = seat("orchestrator");
+        fanout.set_ring_cap(5);
+        for _ in 0..7 {
+            fanout.send(a_turn_ends(&seat));
+        }
+        let window = fanout
+            .fill_window(&seat, 7, 4, SeatWindowFront::WhenShort)
+            .expect("a complete range is answered from its base");
+        assert_eq!(window.from, 4, "the range the caller asked for, not the ring's front at 3");
+        assert_eq!(
+            window.frames.iter().map(|frame| frame.seq).collect::<Vec<_>>(),
+            vec![Some(4), Some(5), Some(6), Some(7)],
+            "only the frames in the requested range",
+        );
+        assert_eq!(window.needed, 4, "the count the range must cover");
+    }
+
+    /// **First refuses a window the ring cannot start at**: no front at all,
+    /// or a front past the number wanted.
+    #[test]
+    fn a_fill_window_first_refuses_without_a_usable_front() {
+        let fanout = UpdateFanout::default();
+        let seat = seat("orchestrator");
+        assert!(
+            fanout.fill_window(&seat, 1, 1, SeatWindowFront::First).is_none(),
+            "a seat that emitted nothing has no front to rebuild from",
+        );
+        fanout.set_ring_cap(3);
+        for _ in 0..6 {
+            fanout.send(a_turn_ends(&seat));
+        }
+        assert!(
+            fanout.fill_window(&seat, 3, 1, SeatWindowFront::First).is_none(),
+            "a front past the wanted number cannot answer for it",
+        );
+        let window = fanout
+            .fill_window(&seat, 6, 1, SeatWindowFront::First)
+            .expect("a front within the wanted number answers");
+        assert_eq!(window.from, 4, "from the ring's front");
+        assert_eq!(
+            window.frames.iter().map(|frame| frame.seq).collect::<Vec<_>>(),
+            vec![Some(4), Some(5), Some(6)],
+            "the frames from that front to the wanted number",
+        );
+        assert_eq!(window.needed, 3, "covering the numbers it serves");
+    }
+
+    /// **Never returns the range it was given even when the ring holds
+    /// less**, leaving the coverage check to refuse the read.
+    #[test]
+    fn a_fill_window_never_keeps_the_given_range_when_the_ring_is_short() {
+        let fanout = UpdateFanout::default();
+        let seat = seat("orchestrator");
+        fanout.set_ring_cap(3);
+        for _ in 0..6 {
+            fanout.send(a_turn_ends(&seat));
+        }
+        let window = fanout
+            .fill_window(&seat, 6, 1, SeatWindowFront::Never)
+            .expect("a never-front window is always answered");
+        assert_eq!(window.from, 1, "the base range the caller asked for");
+        assert_eq!(
+            window.frames.iter().map(|frame| frame.seq).collect::<Vec<_>>(),
+            vec![Some(4), Some(5), Some(6)],
+            "only the frames the ring still holds",
+        );
+        assert_eq!(window.needed, 6, "and the full count the range needs");
     }
 }

@@ -44,6 +44,9 @@ vi.mock('../perf', async (importOriginal) => {
 });
 
 import { clearAsks, noteSnapshot, noteSubscribeWritten, peekAsk } from '../perf';
+import { noteAsk } from '../ask-ledger';
+import { pendingAsksFor } from '../ask-ledger.testing';
+import { openJournal, takeJournal } from '../eviction-journal';
 import {
   subjectKey,
   type AskEvent,
@@ -51,7 +54,7 @@ import {
   type ServerMessage,
   type Subject,
 } from '../protocol';
-import { onRefusal, type Refusal } from '../refusals';
+import { onRefusal, NOT_SENT, type Refusal } from '../refusals';
 import { variantOf } from '../session/apply';
 import { rereadSeat, watchSession } from '../session/live';
 import type { StreamGate } from '../session/stream';
@@ -1039,6 +1042,90 @@ describe('a command whose outcome rides the subscription', () => {
     stop();
   });
 
+  it('journals the refusal when a crossing command is rejected for an evicted seat', async () => {
+    const connection = await opened();
+    const key = subjectKey({ session: slot });
+    openJournal(connection, key);
+    invoke.mockImplementation((command: string) => {
+      if (command === 'client_state') return Promise.resolve(OPEN);
+      if (command === 'client_dispatch') return Promise.reject(new Error('the socket is closed'));
+      return Promise.resolve(undefined);
+    });
+    await expect(connection.dispatch({ cancel: { key: slot } }, slot)).rejects.toThrow(
+      'the socket is closed',
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(takeJournal(connection, key)).toEqual({
+      frames: [{ notice: { severity: 'warning', text: NOT_SENT } }],
+      carry: undefined,
+    });
+  });
+
+  it('journals a rejected crossing refusal only when the seat journal is open', async () => {
+    const connection = await opened();
+    const key = subjectKey({ session: slot });
+    invoke.mockImplementation((command: string) => {
+      if (command === 'client_state') return Promise.resolve(OPEN);
+      if (command === 'client_dispatch') return Promise.reject(new Error('the socket is closed'));
+      return Promise.resolve(undefined);
+    });
+    await expect(connection.dispatch({ cancel: { key: slot } }, slot)).rejects.toThrow(
+      'the socket is closed',
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(takeJournal(connection, key), 'no journal was open for the seat').toEqual({
+      frames: [],
+      carry: undefined,
+    });
+
+    openJournal(connection, key);
+    await expect(connection.dispatch({ cancel: { key: slot } }, slot)).rejects.toThrow(
+      'the socket is closed',
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(takeJournal(connection, key), 'the open journal takes the refusal notice').toEqual({
+      frames: [{ notice: { severity: 'warning', text: NOT_SENT } }],
+      carry: undefined,
+    });
+  });
+
+  it('journals no rejected crossing refusal for a prompt_under whose row carries it', async () => {
+    const connection = await opened();
+    const key = subjectKey({ session: slot });
+    openJournal(connection, key);
+    invoke.mockImplementation((command: string) => {
+      if (command === 'client_state') return Promise.resolve(OPEN);
+      if (command === 'client_dispatch') return Promise.reject(new Error('the socket is closed'));
+      return Promise.resolve(undefined);
+    });
+    const lines: Refusal[] = [];
+    const stop = onRefusal((line) => lines.push(line));
+    await expect(
+      connection.dispatch(
+        {
+          prompt_under: {
+            key: slot,
+            text: 'the words',
+            attachments: [],
+            uuid: 'u-prompt',
+            source: 'you',
+            dispatch_id: 1,
+          },
+        },
+        slot,
+      ),
+    ).rejects.toThrow('the socket is closed');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(lines, 'the prompt row carries its own refusal').toHaveLength(0);
+    expect(takeJournal(connection, key), 'and no notice is journaled beside it').toEqual({
+      frames: [],
+      carry: undefined,
+    });
+    stop();
+  });
+
   /**
    * **A caller that ignores the promise still gets the loss reported.** The
    * catch inside `dispatch` is what keeps a forgotten rejection off the
@@ -1156,6 +1243,78 @@ describe('the commands that answer through a reply', () => {
     expect(lines.length, 'and the loss is drawn in the seat the click was made in').toBe(1);
     stop();
   });
+
+  it('journals a live-only update and a closed dispatch refusal for an evicted seat', async () => {
+    const connection = await opened();
+    const key = subjectKey({ session: slot });
+    openJournal(connection, key);
+    const queued = {
+      prompt_queued: { key: slot, uuid: 'p1', text: 'words', source: 'you' },
+    };
+    fire('client://inbound', { kind: 'update', update: queued });
+    connection.close();
+    expect(() => connection.dispatch({ cancel: { key: slot } }, slot)).toThrow(
+      'the socket is not open',
+    );
+
+    expect(takeJournal(connection, key)).toEqual({
+      frames: [queued, { notice: { severity: 'warning', text: NOT_SENT } }],
+      carry: undefined,
+    });
+  });
+
+  it('journals a closed dispatch refusal only while the seat journal is open', async () => {
+    const connection = await opened();
+    const key = subjectKey({ session: slot });
+    connection.close();
+    expect(() => connection.dispatch({ cancel: { key: slot } }, slot)).toThrow(
+      'the socket is not open',
+    );
+    expect(takeJournal(connection, key), 'no journal was open for the seat').toEqual({
+      frames: [],
+      carry: undefined,
+    });
+
+    openJournal(connection, key);
+    expect(() => connection.dispatch({ cancel: { key: slot } }, slot)).toThrow(
+      'the socket is not open',
+    );
+    expect(takeJournal(connection, key), 'the open journal takes the refusal notice').toEqual({
+      frames: [{ notice: { severity: 'warning', text: NOT_SENT } }],
+      carry: undefined,
+    });
+  });
+
+  it('draws no closed dispatch refusal line for a prompt_under', async () => {
+    const connection = await opened();
+    const key = subjectKey({ session: slot });
+    openJournal(connection, key);
+    connection.close();
+    const lines: Refusal[] = [];
+    const stop = onRefusal((line) => lines.push(line));
+    expect(() =>
+      connection.dispatch(
+        {
+          prompt_under: {
+            key: slot,
+            text: 'the words',
+            attachments: [],
+            uuid: 'u-prompt',
+            source: 'you',
+            dispatch_id: 1,
+          },
+        },
+        slot,
+      ),
+    ).toThrow('the socket is not open');
+
+    expect(lines, 'the prompt row carries its own refusal').toHaveLength(0);
+    expect(takeJournal(connection, key), 'and no notice is journaled beside it').toEqual({
+      frames: [],
+      carry: undefined,
+    });
+    stop();
+  });
 });
 
 describe('frames from the bridge', () => {
@@ -1181,6 +1340,38 @@ describe('frames from the bridge', () => {
       'and a command still crosses after a frame',
     ).resolves.toBeNull();
     connection.close();
+  });
+
+  /**
+   * **The transport owns the `more` ask ledger.** A dropped socket takes every
+   * ask answer with it, so the ledger's pending asks go with the link, and an
+   * answer landing for a seat with no Chat listener still retires its token
+   * before any listener reads the message.
+   */
+  it('drops the ledger asks a connection had when it leaves open', async () => {
+    const connection = await opened();
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const key = subjectKey(subject);
+    noteAsk(connection, key);
+    noteAsk(connection, key);
+    expect(pendingAsksFor(connection, key), 'precondition: two asks pending').toBe(2);
+
+    connection.close();
+
+    expect(pendingAsksFor(connection, key), 'the closed connection kept its pending asks').toBe(0);
+  });
+
+  it('retires a seat ask on a page and a more refusal without a chat listener', async () => {
+    const connection = await opened();
+    const key = subjectKey(subject);
+
+    noteAsk(connection, key);
+    fire('client://inbound', { kind: 'page', conversation: slot, turns: [], cursor: null });
+    expect(pendingAsksFor(connection, key), 'the page retired the ask').toBe(0);
+
+    noteAsk(connection, key);
+    fire('client://inbound', { kind: 'error', what: 'more', why: 'gone', seat: slot });
+    expect(pendingAsksFor(connection, key), 'the refusal retired the ask').toBe(0);
   });
 
   it('a stale answer does not rewind the count on this transport', async () => {

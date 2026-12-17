@@ -77,6 +77,12 @@ interface Frame {
   update: SessionUpdate;
 }
 
+/** A settled-turn delta held until the update its `seq` follows is delivered. */
+interface HeldDelta {
+  seq: number;
+  message: ServerMessage;
+}
+
 /** Where the stream stood when a subscribe ask went out, keyed by ask id. */
 interface Mark {
   ask: number;
@@ -173,6 +179,12 @@ interface StreamState {
   waiting: Frame[];
   /** Repaired frames received but not yet delivered, in arrival order. */
   repairs: Frame[];
+  /**
+   * Turn-end deltas whose `seq` update has not been delivered yet, in arrival
+   * order. A front-end settles the rows a turn end produced, so it may not
+   * overtake the update (or the frames that update awaits) it follows.
+   */
+  deltas: HeldDelta[];
   /** The slot and epoch of the `seat_frames` answers the repairs came in. */
   origin: { slot: SessionSlot; epoch: string | null } | null;
   /**
@@ -222,6 +234,7 @@ function stateOf(streams: Map<string, StreamState>, key: string): StreamState {
       framesSeen: 0,
       waiting: [],
       repairs: [],
+      deltas: [],
       origin: null,
       unanchoredSeen: 0,
       deadline: null,
@@ -478,8 +491,36 @@ export class StreamGate {
           return [];
         }
         const out = this.drain(state);
+        this.drainDeltas(state, out);
         this.arm(state);
         return out;
+      }
+      case 'settled_turns': {
+        const slot = message.slot as SessionSlot | undefined;
+        if (slot === undefined) return [message];
+        const state = this.streams.get(subjectKey({ session: slot }));
+        // A seat this connection has not anchored - or never followed - is
+        // unsequenced: the delta passes through in arrival order.
+        if (state === undefined || !state.anchored) return [message];
+        const seq = typeof message.seq === 'number' ? message.seq : null;
+        if (seq === null) return [message];
+        // The turn-end update this delta follows has already been delivered:
+        // everything below `expecting` has gone out in strict order.
+        if (seq < state.expecting) return [message];
+        // Hold until that update - and every update waiting behind a hole
+        // before it - has drained. `reread` deltas follow the same update and
+        // wait the same way.
+        state.deltas.push({ seq, message });
+        if (seq > state.seenThrough + 1) {
+          // The delta names a number the stream has never seen: ask for the
+          // missing stretch through the number it implies, as an update above
+          // a hole does (the delta carries no frame of its own for `seq`).
+          const from = state.seenThrough + 1;
+          state.seenThrough = seq;
+          this.open(state, { from, to: seq }, slot);
+        }
+        this.arm(state);
+        return [];
       }
       case 'seat_frames': {
         const slot = message.slot as SessionSlot | undefined;
@@ -531,6 +572,7 @@ export class StreamGate {
           state.repairs.push({ seq: frame.seq, span, update: frame.update });
         }
         const out = this.drain(state);
+        this.drainDeltas(state, out);
         this.arm(state);
         return out;
       }
@@ -686,6 +728,7 @@ export class StreamGate {
       state.missing.length === 0 &&
       state.waiting.length === 0 &&
       state.repairs.length === 0 &&
+      state.deltas.length === 0 &&
       state.deadline === null
     );
   }
@@ -752,6 +795,20 @@ export class StreamGate {
     return out;
   }
 
+  /**
+   * Emit every held delta whose turn-end update has now been delivered, in
+   * arrival order, after whatever `drain` put in `out`.
+   */
+  private drainDeltas(state: StreamState, out: ServerMessage[]): void {
+    if (state.deltas.length === 0) return;
+    const kept: HeldDelta[] = [];
+    for (const delta of state.deltas) {
+      if (delta.seq < state.expecting) out.push(delta.message);
+      else kept.push(delta);
+    }
+    state.deltas = kept;
+  }
+
   /** Renew the hold's deadline, or settle it when nothing is pending. */
   private arm(state: StreamState): void {
     if (state.deadline !== null) clearTimeout(state.deadline);
@@ -778,7 +835,15 @@ export class StreamGate {
     state.waiting.length = 0;
     state.missing.length = 0;
     state.asked.length = 0;
-    if (frames.length === 0) return;
+    const deltas = state.deltas;
+    state.deltas = [];
+    // **A released delta names a number the stream has already seen**, even
+    // though no update frame for it went out. Leaving `expecting` below it
+    // makes the next in-order update look contiguous, open no hole, and wait
+    // out a deadline of its own. Once the hold is given up, the run stands at
+    // the highest number seen.
+    state.expecting = Math.max(state.expecting, state.seenThrough + 1);
+    if (frames.length === 0 && deltas.length === 0) return;
     const out: ServerMessage[] = [];
     let batch: { seq: number; update: SessionUpdate }[] = [];
     const flushBatch = (): void => {
@@ -807,6 +872,7 @@ export class StreamGate {
       state.expecting = Math.max(state.expecting, frame.seq + frame.span);
     }
     flushBatch();
+    for (const delta of deltas) out.push(delta.message);
     this.deps.emit(out);
   }
 
@@ -818,6 +884,7 @@ export class StreamGate {
     state.asked.length = 0;
     state.waiting.length = 0;
     state.repairs.length = 0;
+    state.deltas.length = 0;
     state.origin = null;
   }
 

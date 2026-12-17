@@ -801,18 +801,11 @@
     },
     "Error": {
       "": [
-        "ask",
         "dispatch_id",
-        "epoch",
         "kind",
         "seat",
         "what",
         "why"
-      ],
-      "/seat": [
-        "label",
-        "org",
-        "project"
       ]
     },
     "FileContent": {
@@ -1010,7 +1003,6 @@
     },
     "SeatFrames": {
       "": [
-        "ask",
         "epoch",
         "frames",
         "kind",
@@ -1160,7 +1152,6 @@
     },
     "SnapshotArchived": {
       "": [
-        "ask",
         "data",
         "kind",
         "subject",
@@ -1248,7 +1239,6 @@
     },
     "SnapshotBoard": {
       "": [
-        "ask",
         "data",
         "kind",
         "subject",
@@ -1299,7 +1289,6 @@
     },
     "SnapshotExtensions": {
       "": [
-        "ask",
         "data",
         "kind",
         "subject",
@@ -1391,7 +1380,6 @@
     },
     "SnapshotHome": {
       "": [
-        "ask",
         "data",
         "kind",
         "subject",
@@ -1531,6 +1519,102 @@
       "/data/voice": [
         "enabled",
         "models_dir"
+      ]
+    },
+    "TerminalChanged": {
+      "": [
+        "kind",
+        "seq",
+        "span",
+        "update"
+      ],
+      "/update": [
+        "terminal_changed"
+      ],
+      "/update/terminal_changed": [
+        "key",
+        "terminal"
+      ],
+      "/update/terminal_changed/key": [
+        "label",
+        "org",
+        "project"
+      ],
+      "/update/terminal_changed/terminal": [
+        "alive",
+        "cols",
+        "cwd",
+        "held",
+        "id",
+        "rows",
+        "seat",
+        "shell",
+        "state",
+        "title"
+      ],
+      "/update/terminal_changed/terminal/seat": [
+        "label",
+        "org",
+        "project"
+      ],
+      "/update/terminal_changed/terminal/state": [
+        "exit",
+        "running",
+        "source"
+      ]
+    },
+    "TerminalHandOffPending": {
+      "": [
+        "kind",
+        "seq",
+        "span",
+        "update"
+      ],
+      "/update": [
+        "terminal_hand_off_pending"
+      ],
+      "/update/terminal_hand_off_pending": [
+        "handoff",
+        "key"
+      ],
+      "/update/terminal_hand_off_pending/handoff": [
+        "id",
+        "reason",
+        "terminal"
+      ],
+      "/update/terminal_hand_off_pending/key": [
+        "label",
+        "org",
+        "project"
+      ]
+    },
+    "TerminalHandOffResolved": {
+      "": [
+        "kind",
+        "seq",
+        "span",
+        "update"
+      ],
+      "/update": [
+        "terminal_hand_off_resolved"
+      ],
+      "/update/terminal_hand_off_resolved": [
+        "answer",
+        "id",
+        "key"
+      ],
+      "/update/terminal_hand_off_resolved/answer": [
+        "client",
+        "ending",
+        "source"
+      ],
+      "/update/terminal_hand_off_resolved/answer/ending": [
+        "type"
+      ],
+      "/update/terminal_hand_off_resolved/key": [
+        "label",
+        "org",
+        "project"
       ]
     },
     "VaultAskPending": {
@@ -1719,7 +1803,6 @@
     },
     "SeatRange": {
       "": [
-        "ask",
         "epoch",
         "from",
         "kind",
@@ -1735,7 +1818,6 @@
     "Subscribe": {
       "": [
         "answering",
-        "ask",
         "kind",
         "review",
         "what"

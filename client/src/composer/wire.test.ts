@@ -290,6 +290,112 @@ describe('the ask as the composer reads it', () => {
       needsUnlock: true,
     });
   });
+
+  it('narrows a held vault batch to the safe fields only, and an absent list to empty', () => {
+    // **A value planted on an unknown key never reaches the narrowed shape**,
+    // on the batch or on one of its actions: the core sends no secret, and
+    // this parser could not carry one if it did.
+    const held = askFrom({
+      kind: 'vault_batch',
+      request: {
+        id: '0192e1c0-0000-7000-8000-0000000000dd',
+        summary: '2 vault actions, applied in order',
+        needs_unlock: true,
+        secret: 'hunter2',
+        actions: [
+          {
+            tool: 'vault__update',
+            summary: "change password on 'bank'",
+            item_id: 'cipher-id',
+            item_name: 'bank',
+            field: 'password',
+            destination: '/tmp/forge-vault-1/a-1',
+            masked_diff: 'password changed',
+            attachment: { name: 'notes.txt', size: 97, replaces: 'old-attachment' },
+            secret: 'hunter2',
+          },
+          { tool: 'vault__folder_create', summary: "create folder 'Finance'" },
+        ],
+      },
+    });
+    if (held?.kind !== 'vault_batch') throw new Error('the held batch did not narrow');
+
+    expect(held.request).toEqual({
+      id: '0192e1c0-0000-7000-8000-0000000000dd',
+      summary: '2 vault actions, applied in order',
+      needsUnlock: true,
+      actions: [
+        {
+          tool: 'vault__update',
+          summary: "change password on 'bank'",
+          itemId: 'cipher-id',
+          itemName: 'bank',
+          field: 'password',
+          destination: '/tmp/forge-vault-1/a-1',
+          maskedDiff: 'password changed',
+          attachment: { name: 'notes.txt', size: 97, replaces: 'old-attachment' },
+        },
+        {
+          tool: 'vault__folder_create',
+          summary: "create folder 'Finance'",
+          itemId: null,
+          itemName: null,
+          field: null,
+          destination: null,
+          maskedDiff: null,
+          attachment: null,
+        },
+      ],
+    });
+
+    const absent = askFrom({
+      kind: 'vault_batch',
+      request: { id: 'b1', summary: 'no list at all', needs_unlock: false },
+    });
+    expect(absent).toEqual({
+      kind: 'vault_batch',
+      request: { id: 'b1', summary: 'no list at all', actions: [], needsUnlock: false },
+    });
+  });
+
+  it('fills empty strings and nulls for a batch whose fields are missing or malformed', () => {
+    const held = askFrom({
+      kind: 'vault_batch',
+      request: {
+        needs_unlock: true,
+        actions: [{}, { tool: 7, summary: null }],
+      },
+    });
+    if (held?.kind !== 'vault_batch') throw new Error('the held batch did not narrow');
+
+    expect(held.request).toEqual({
+      id: '',
+      summary: '',
+      needsUnlock: true,
+      actions: [
+        {
+          tool: '',
+          summary: '',
+          itemId: null,
+          itemName: null,
+          field: null,
+          destination: null,
+          maskedDiff: null,
+          attachment: null,
+        },
+        {
+          tool: '',
+          summary: '',
+          itemId: null,
+          itemName: null,
+          field: null,
+          destination: null,
+          maskedDiff: null,
+          attachment: null,
+        },
+      ],
+    });
+  });
 });
 
 describe('the browser hand-off read', () => {
@@ -316,6 +422,54 @@ describe('the browser hand-off read', () => {
     expect(unreadable).toEqual({
       kind: 'browser_hand_off',
       request: { id: 'h2', reason: 'solve the CAPTCHA', tab: null, target: null },
+    });
+  });
+});
+
+describe('the terminal hand-off read', () => {
+  /**
+   * **A v50 server's `secret` flag is not carried**: this build keeps no
+   * secret field and no copy for hidden typing, so a payload that still names
+   * one narrows to the facts the card draws.
+   */
+  it('reads the id, the reason and the terminal a v50 payload names, and drops its secret', () => {
+    const asked = askFrom({
+      kind: 'terminal_hand_off',
+      request: { id: 'h1', reason: 'sudo password', terminal: 1, secret: true },
+    });
+    expect(asked).toEqual({
+      kind: 'terminal_hand_off',
+      request: { id: 'h1', reason: 'sudo password', terminal: 1 },
+    });
+  });
+
+  it('reads a missing id, reason or terminal as empty, not as something invented', () => {
+    const asked = askFrom({ kind: 'terminal_hand_off', request: {} });
+    expect(asked).toEqual({
+      kind: 'terminal_hand_off',
+      request: { id: '', reason: '', terminal: null },
+    });
+  });
+
+  it('reads a value of the wrong type as absent', () => {
+    const asked = askFrom({
+      kind: 'terminal_hand_off',
+      request: { id: 7, reason: true, terminal: 'one' },
+    });
+    expect(asked).toEqual({
+      kind: 'terminal_hand_off',
+      request: { id: '', reason: '', terminal: null },
+    });
+  });
+
+  it('keeps a numeric terminal of zero rather than reading it as none', () => {
+    const asked = askFrom({
+      kind: 'terminal_hand_off',
+      request: { id: 'h1', reason: 'sudo password', terminal: 0 },
+    });
+    expect(asked).toEqual({
+      kind: 'terminal_hand_off',
+      request: { id: 'h1', reason: 'sudo password', terminal: 0 },
     });
   });
 });

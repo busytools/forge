@@ -10,16 +10,23 @@
 //!
 //! Two ways a path is found, and the ending frame's own word wins when both
 //! exist: `task_notification.output_file` names the file when the task ends,
-//! and until then the path is composed from the task id the wire carries
+//! and until then the path is composed from the launch frame's
+//! `(session_id, task_id)` and the seat's own cwd (the template also needs the
+//! cwd's slug): `<base>/claude-<uid>/<cwd-slug>/<session-id>/tasks/<task-id>.output`
 //! (`compose_task_output_path`, under `task_output_base` - both crate-internal,
-//! so named rather than linked). Neither reads the launch sentence: forge
-//! resolves the file structurally, never from prose.
+//! so named rather than linked). The slug is the cwd's slug in the sessions
+//! catalog (`catalog::scan::project_key_for_directory`), so the lookup is one
+//! `is_file()` stat rather than a scan of every project under the base.
+//! Neither reads the launch sentence: forge resolves the file structurally,
+//! never from prose.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+
+use forge_userdata::catalog::scan::project_key_for_directory;
 
 /// Largest slice of the file read at a time. Output files grow without bound
 /// (cargo build, npm install) and this runs inline on a view's own tick, so
@@ -28,12 +35,34 @@ use std::path::{Path, PathBuf};
 /// realistic line length.
 pub const TAIL_WINDOW_BYTES: u64 = 64 * 1024;
 
+#[cfg(any(test, feature = "testing"))]
+static TEST_BASE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Replace the base `task_output_base` answers with, for a test that plants
+/// a task tree of its own; `None` restores the child's own rule.
+#[cfg(any(test, feature = "testing"))]
+pub fn set_task_output_base(base: Option<PathBuf>) {
+    *TEST_BASE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = base;
+}
+
+/// The production base, resolved once for the process: the child's
+/// environment does not change, so the base realpath is resolved once.
+static BASE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 /// The base directory the CLI keeps its per-session task files under:
 /// `realpath($CLAUDE_CODE_TMPDIR ?? /tmp)`, read from the same environment
 /// the spawned child runs with (forge sets none of its own). Rule 14: never
 /// forge's own cwd.
+///
+/// The child's environment does not change, so the production base realpath is
+/// resolved once per process rather than re-canonicalised on every poll.
 pub(crate) fn task_output_base() -> PathBuf {
-    base_of(std::env::var_os("CLAUDE_CODE_TMPDIR"))
+    #[cfg(any(test, feature = "testing"))]
+    if let Some(base) = TEST_BASE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    {
+        return base;
+    }
+    BASE.get_or_init(|| base_of(std::env::var_os("CLAUDE_CODE_TMPDIR"))).clone()
 }
 
 /// [`task_output_base`]'s own rule, split out so it can be tested without
@@ -46,32 +75,53 @@ fn base_of(tmpdir: Option<OsString>) -> PathBuf {
     std::fs::canonicalize(&raw).unwrap_or(raw)
 }
 
+/// The sessions-catalog slug for `cwd`, cached per cwd string for the process:
+/// a poll runs every second per open call and the seat's cwd does not move
+/// under it, so resolving the directory's realpath each tick is work whose
+/// answer never changes. A cwd that does not exist yet is not cached - it may
+/// appear later and canonicalise differently.
+fn cwd_slug(cwd: &Path) -> String {
+    let key = cwd.to_string_lossy().into_owned();
+    let cache = CWD_SLUGS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    if let Some(slug) = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key) {
+        return slug.clone();
+    }
+    let slug = project_key_for_directory(Some(&key));
+    if cwd.is_dir() {
+        cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, slug.clone());
+    }
+    slug
+}
+
+/// The process-wide cwd-slug cache [`cwd_slug`] reads.
+static CWD_SLUGS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, String>>> =
+    std::sync::OnceLock::new();
+
 /// The path a running task's own output file sits at, composed from the
 /// fields the wire carries rather than parsed out of prose:
 /// `<base>/claude-<uid>/<cwd-slug>/<session-id>/tasks/<task-id>.output`.
 ///
-/// **The session id anchors the lookup and the cwd-slug is a wildcard**, so a
-/// change to the CLI's own slug rule cannot starve the read. `None` unless
-/// exactly one directory under this user's tree holds the file: more than one
-/// match is a miss rather than a guess, and the caller draws that as no-path.
+/// **The slug is the seat's own cwd's slug in the sessions catalog**
+/// (`project_key_for_directory`), so the lookup is one `is_file()` stat
+/// rather than a scan of every project under the base. The slug is cached per
+/// cwd string ([`cwd_slug`]): a poll runs every second per open call and the
+/// seat's cwd does not move under it. `None` when the file is absent; a target
+/// whose seat has no known cwd has no composed path at all (see
+/// [`CallOutputTarget::resolve_at`]).
 pub(crate) fn compose_task_output_path(
     base: &Path,
+    cwd: &Path,
     session_id: &str,
     task_id: &str,
 ) -> Option<PathBuf> {
-    let mine = base.join(format!("claude-{}", rustix::process::getuid().as_raw()));
-    let mut found: Option<PathBuf> = None;
-    for entry in std::fs::read_dir(&mine).ok()?.flatten() {
-        let candidate =
-            entry.path().join(session_id).join("tasks").join(format!("{task_id}.output"));
-        if candidate.is_file() {
-            if found.is_some() {
-                return None;
-            }
-            found = Some(candidate);
-        }
-    }
-    found
+    let slug = cwd_slug(cwd);
+    let candidate = base
+        .join(format!("claude-{}", rustix::process::getuid().as_raw()))
+        .join(slug)
+        .join(session_id)
+        .join("tasks")
+        .join(format!("{task_id}.output"));
+    candidate.is_file().then_some(candidate)
 }
 
 /// One check per process that `<base>/claude-<uid>` is where this build
@@ -189,48 +239,88 @@ pub fn read_output_file_tail(path: &Path, max_lines: usize) -> Option<Vec<String
 /// How many lines of a call's output a `ReadCallOutput` answers with.
 pub const CALL_OUTPUT_MAX_LINES: usize = 12;
 
-/// The file a call's output went to, from the frames a conversation carries.
+/// Where a call's output file lives, from the frames a conversation carries.
 ///
 /// **Two ways to find it, and the ending frame's own word wins when both
-/// exist**: `task_notification.output_file` names the file when the task
-/// ends, and until then the path is composed from the task id the launch
-/// frame carries, under `task_output_base`. An empty `output_file` is a
-/// path the frame does not carry, not a path that is gone.
-pub fn resolve_call_output_path(
-    history: &[forge_primitives::Message],
-    call_id: &str,
-) -> Option<PathBuf> {
-    resolve_call_output_path_at(history, call_id, task_output_base)
+/// exist**: `task_notification.output_file` names the file when the task ends
+/// ([`CallOutputTarget::Named`]), and until then the layout composes it from
+/// the launch frame's `(session_id, task_id)` and the seat's own cwd
+/// ([`CallOutputTarget::Task`]). An empty `output_file` is a path the frame
+/// does not carry, not a path that is gone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallOutputTarget {
+    /// The path the ending frame names.
+    Named(PathBuf),
+    /// A still-running task, composed under the seat's own cwd.
+    Task { session_id: String, task_id: String },
 }
 
-/// [`resolve_call_output_path`] with the base named, so the composition can
-/// be exercised against a scratch tree without writing the process env.
-pub(crate) fn resolve_call_output_path_at(
+impl CallOutputTarget {
+    /// [`resolve_call_output_path`] with the base named, so the composition
+    /// can be exercised against a scratch tree without writing the process
+    /// env. A `Named` path is returned unchanged; a `Task` needs the seat's
+    /// `cwd` and answers `None` without one rather than guessing.
+    pub(crate) fn resolve_at(&self, base: &Path, cwd: Option<&Path>) -> Option<PathBuf> {
+        match self {
+            Self::Named(path) => Some(path.clone()),
+            Self::Task { session_id, task_id } => {
+                let cwd = cwd?;
+                probe_task_output_layout(base);
+                compose_task_output_path(base, cwd, session_id, task_id)
+            }
+        }
+    }
+}
+
+/// The output target a call has, from the frames a conversation carries.
+///
+/// The ending frame's own path wins over the composed one: `task_notification`
+/// is the CLI's word for where the output went, and a composed path is this
+/// build's reading of a layout the CLI never promised.
+///
+/// Walks newest first so a live or recently ended call is answered without
+/// walking the whole transcript, in one pass. Records the first (newest)
+/// `TaskStarted` seen and keeps scanning, because a named ending path wins
+/// over a started task regardless of frame order.
+pub fn call_output_target(
     history: &[forge_primitives::Message],
     call_id: &str,
-    base: impl FnOnce() -> PathBuf,
-) -> Option<PathBuf> {
-    let named = history.iter().find_map(|message| match message {
-        forge_primitives::Message::TaskNotification {
-            tool_use_id: Some(id), output_file, ..
-        } if id == call_id && !output_file.is_empty() => Some(PathBuf::from(output_file)),
-        _ => None,
-    });
-    if named.is_some() {
-        return named;
+) -> Option<CallOutputTarget> {
+    let mut started: Option<(String, String)> = None;
+    for message in history.iter().rev() {
+        match message {
+            forge_primitives::Message::TaskNotification {
+                tool_use_id: Some(id),
+                output_file,
+                ..
+            } if id == call_id && !output_file.is_empty() => {
+                return Some(CallOutputTarget::Named(PathBuf::from(output_file)));
+            }
+            forge_primitives::Message::TaskStarted {
+                task_id,
+                tool_use_id: Some(id),
+                session_id,
+                ..
+            } if id == call_id && started.is_none() => {
+                started = Some((session_id.clone(), task_id.clone()));
+            }
+            _ => {}
+        }
     }
-    let (session_id, task_id) = history.iter().find_map(|message| match message {
-        forge_primitives::Message::TaskStarted {
-            task_id,
-            tool_use_id: Some(id),
-            session_id,
-            ..
-        } if id == call_id => Some((session_id.clone(), task_id.clone())),
-        _ => None,
-    })?;
-    let base = base();
-    probe_task_output_layout(&base);
-    compose_task_output_path(&base, &session_id, &task_id)
+    started.map(|(session_id, task_id)| CallOutputTarget::Task { session_id, task_id })
+}
+
+/// Resolve an already-extracted [`CallOutputTarget`] to the file a call's
+/// output went to, against the task output base and a seat's own cwd. The
+/// frames are read by [`call_output_target`].
+///
+/// A [`CallOutputTarget::Named`] path is returned unchanged, with no
+/// existence check: a missing file is answered by the later read as
+/// `FileGone`. A [`CallOutputTarget::Task`] target needs the seat's `cwd`
+/// and an existing composed file, answering `None` for an absent file or a
+/// seat with no known cwd (`NoPath`).
+pub fn resolve_call_output_path(target: &CallOutputTarget, cwd: Option<&Path>) -> Option<PathBuf> {
+    target.resolve_at(&task_output_base(), cwd)
 }
 
 #[cfg(test)]
@@ -248,14 +338,53 @@ mod tests {
         base
     }
 
-    fn plant_file(base: &Path, slug: &str, session_id: &str, task_id: &str, contents: &str) {
-        let dir = base
-            .join(format!("claude-{}", rustix::process::getuid().as_raw()))
-            .join(slug)
-            .join(session_id)
-            .join("tasks");
+    /// The slug the sessions catalog gives `cwd`: the slug a task's output
+    /// file sits under.
+    fn slug_of(cwd: &Path) -> String {
+        project_key_for_directory(Some(&cwd.to_string_lossy()))
+    }
+
+    /// A scratch cwd under `base`, created on disk so
+    /// `project_key_for_directory` resolves the existing directory by realpath
+    /// the way a real seat's cwd is resolved.
+    fn plant_cwd(base: &Path, tag: &str) -> PathBuf {
+        let cwd = base.join(format!("cwd-{tag}"));
+        std::fs::create_dir_all(&cwd).expect("create the scratch cwd");
+        cwd
+    }
+
+    /// The composed lookup for one call, against `base` and a seat's `cwd`.
+    fn resolve_at(
+        history: &[forge_primitives::Message],
+        call_id: &str,
+        base: &Path,
+        cwd: Option<&Path>,
+    ) -> Option<PathBuf> {
+        call_output_target(history, call_id)?.resolve_at(base, cwd)
+    }
+
+    fn plant_file_under(
+        base: &Path,
+        uid: u32,
+        slug: &str,
+        session_id: &str,
+        task_id: &str,
+        contents: &str,
+    ) {
+        let dir = base.join(format!("claude-{uid}")).join(slug).join(session_id).join("tasks");
         std::fs::create_dir_all(&dir).expect("create the scratch tasks tree");
         std::fs::write(dir.join(format!("{task_id}.output")), contents).expect("plant the file");
+    }
+
+    fn plant_file(base: &Path, slug: &str, session_id: &str, task_id: &str, contents: &str) {
+        plant_file_under(
+            base,
+            rustix::process::getuid().as_raw(),
+            slug,
+            session_id,
+            task_id,
+            contents,
+        );
     }
 
     /// A `task_started` frame naming `call` as the launch of `task_id`.
@@ -293,6 +422,57 @@ mod tests {
         .expect("a task_notification frame")
     }
 
+    /// **The slug is the seat's own cwd's slug, and nothing else is read.**
+    /// The same task id under another cwd's slug is a different seat's
+    /// output. Exactly one other slug holds the file here, so a wildcard
+    /// lookup that accepted its single match would return `Some` for `cwd_c`;
+    /// the read must answer `None` instead.
+    #[test]
+    fn the_cwds_slug_is_the_one_read() {
+        let base = scratch_base("cwd-slug");
+        let cwd_a = plant_cwd(&base, "a");
+        let cwd_c = plant_cwd(&base, "c");
+        plant_file(&base, &slug_of(&cwd_a), "sess-1", "t-1", "from a\n");
+        let history = [task_started("t-1", "tu-1", "sess-1")];
+        let expected = base
+            .join(format!("claude-{}", rustix::process::getuid().as_raw()))
+            .join(slug_of(&cwd_a))
+            .join("sess-1")
+            .join("tasks")
+            .join("t-1.output");
+
+        assert_eq!(
+            resolve_at(&history, "tu-1", &base, Some(&cwd_a)),
+            Some(expected),
+            "the seat's own cwd's slug is the one read",
+        );
+        assert_eq!(
+            resolve_at(&history, "tu-1", &base, Some(&cwd_c)),
+            None,
+            "exactly one other slug holds the file and cwd_c still finds nothing: no wildcard scan",
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A running task's path is composed from the seat's cwd; with no cwd
+    /// there is nothing to compose, and the read answers no-path rather than
+    /// guessing at a project. A file planted under the empty-slug path is not
+    /// found: a defaulting implementation like `cwd.unwrap_or("")` would
+    /// return it.
+    #[test]
+    fn a_task_target_without_a_cwd_answers_none() {
+        let base = scratch_base("no-cwd");
+        plant_file(&base, "", "sess-1", "t-1", "under the empty slug\n");
+        let history = [task_started("t-1", "tu-1", "sess-1")];
+
+        assert_eq!(
+            resolve_at(&history, "tu-1", &base, None),
+            None,
+            "without the seat's cwd a running task has no composed path",
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// The ending frame's own path WINS over the composed one when both are
     /// reachable: `task_notification` is the CLI's word for where the output
     /// went, and the composed path is this build's reading of a layout the
@@ -300,7 +480,8 @@ mod tests {
     #[test]
     fn the_ending_frames_path_wins_over_the_composed_one() {
         let base = scratch_base("resolve-wins");
-        plant_file(&base, "slug-any", "sess-live", "t-live", "composed\n");
+        let cwd = plant_cwd(&base, "wins");
+        plant_file(&base, &slug_of(&cwd), "sess-live", "t-live", "composed\n");
         let named = base.join("named-by-the-ending-frame.output");
         std::fs::write(&named, "named\n").expect("write the named file");
 
@@ -309,14 +490,49 @@ mod tests {
             task_notification("t-live", "tu-live", "sess-live", &named.display().to_string());
 
         assert_eq!(
-            resolve_call_output_path_at(std::slice::from_ref(&started), "tu-live", || base.clone()),
-            compose_task_output_path(&base, "sess-live", "t-live"),
+            resolve_at(std::slice::from_ref(&started), "tu-live", &base, Some(&cwd)),
+            compose_task_output_path(&base, &cwd, "sess-live", "t-live"),
             "while it runs, the composed path is the one the read uses",
         );
         assert_eq!(
-            resolve_call_output_path_at(&[started, ended], "tu-live", || base.clone()),
+            resolve_at(&[started, ended], "tu-live", &base, Some(&cwd)),
             Some(named),
             "and once the ending frame lands, its own path overrides the composition",
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// **A named ending path wins regardless of frame order.** The reverse
+    /// scan records the newest launch it saw and keeps going, so a
+    /// notification older than the launch frame is still the answer.
+    #[test]
+    fn an_ending_frame_older_than_the_launch_still_wins() {
+        let started = task_started("t-late", "tu-late", "sess-late");
+        let ended = task_notification("t-late", "tu-late", "sess-late", "/named/output.log");
+        assert_eq!(
+            call_output_target(&[ended, started], "tu-late"),
+            Some(CallOutputTarget::Named(PathBuf::from("/named/output.log"))),
+            "a named ending path wins even when it sits before the launch frame",
+        );
+    }
+
+    /// **A cwd that does not exist yet is not cached.** A dangling symlink
+    /// resolves to its raw path while absent and to its target once the target
+    /// exists, so a cached miss would keep serving the absent answer after the
+    /// directory appeared.
+    #[test]
+    fn an_absent_cwd_is_not_cached_until_it_exists() {
+        let base = scratch_base("cache-absent");
+        let target = base.join("target");
+        let alias = base.join("alias");
+        std::os::unix::fs::symlink(&target, &alias).expect("plant the dangling symlink");
+        let while_missing = cwd_slug(&alias);
+        std::fs::create_dir_all(&target).expect("create the target");
+        let once_present = cwd_slug(&alias);
+        assert_eq!(once_present, slug_of(&alias), "the existing target's slug is resolved");
+        assert_ne!(
+            once_present, while_missing,
+            "the absent lookup was not cached: the directory appearing resolved a new slug",
         );
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -330,8 +546,9 @@ mod tests {
     #[test]
     fn nothing_reads_the_launch_sentence_for_the_path() {
         let base = scratch_base("resolve-prose");
-        plant_file(&base, "slug-any", "sess-prose", "t-prose", "from the composition\n");
-        let composed = compose_task_output_path(&base, "sess-prose", "t-prose")
+        let cwd = plant_cwd(&base, "prose");
+        plant_file(&base, &slug_of(&cwd), "sess-prose", "t-prose", "from the composition\n");
+        let composed = compose_task_output_path(&base, &cwd, "sess-prose", "t-prose")
             .expect("the composition finds its file");
         // File A, which only the sentence names, with bytes nothing else has.
         let named_by_prose = base.join("named-by-the-launch-sentence.output");
@@ -361,14 +578,13 @@ mod tests {
         let started = task_started("t-prose", "tu-prose", "sess-prose");
 
         assert_eq!(
-            resolve_call_output_path_at(&[launch.clone(), started.clone()], "tu-prose", || base
-                .clone()),
+            resolve_at(&[launch.clone(), started.clone()], "tu-prose", &base, Some(&cwd)),
             Some(composed.clone()),
             "the composed path answers, not the one the launch sentence names",
         );
         std::fs::remove_file(&composed).expect("unplant the composed file");
         assert_eq!(
-            resolve_call_output_path_at(&[launch, started], "tu-prose", || base.clone()),
+            resolve_at(&[launch, started], "tu-prose", &base, Some(&cwd)),
             None,
             "and with the composed file gone the answer is no-path, never the sentence's file",
         );
@@ -382,19 +598,20 @@ mod tests {
     #[test]
     fn two_running_calls_each_read_their_own_task() {
         let base = scratch_base("resolve-two");
-        plant_file(&base, "slug-any", "sess-two", "t-a", "task a\n");
-        plant_file(&base, "slug-any", "sess-two", "t-b", "task b\n");
+        let cwd = plant_cwd(&base, "two");
+        plant_file(&base, &slug_of(&cwd), "sess-two", "t-a", "task a\n");
+        plant_file(&base, &slug_of(&cwd), "sess-two", "t-b", "task b\n");
         let history =
             vec![task_started("t-a", "tu-a", "sess-two"), task_started("t-b", "tu-b", "sess-two")];
 
         assert_eq!(
-            resolve_call_output_path_at(&history, "tu-a", || base.clone()),
-            compose_task_output_path(&base, "sess-two", "t-a"),
+            resolve_at(&history, "tu-a", &base, Some(&cwd)),
+            compose_task_output_path(&base, &cwd, "sess-two", "t-a"),
             "the first call reads its own task's file",
         );
         assert_eq!(
-            resolve_call_output_path_at(&history, "tu-b", || base.clone()),
-            compose_task_output_path(&base, "sess-two", "t-b"),
+            resolve_at(&history, "tu-b", &base, Some(&cwd)),
+            compose_task_output_path(&base, &cwd, "sess-two", "t-b"),
             "and the second reads its own, not the first's",
         );
         let _ = std::fs::remove_dir_all(&base);
@@ -406,13 +623,13 @@ mod tests {
     #[test]
     fn a_call_with_no_frame_and_one_with_an_empty_path_are_both_no_path() {
         assert_eq!(
-            resolve_call_output_path(&[], "tu-unknown"),
+            call_output_target(&[], "tu-unknown"),
             None,
-            "a call no frame names is no path at all",
+            "a call no frame names is no target at all",
         );
         let ended = task_notification("t-empty", "tu-empty", "sess-empty", "");
         assert_eq!(
-            resolve_call_output_path(&[ended], "tu-empty"),
+            call_output_target(&[ended], "tu-empty"),
             None,
             "and an empty output_file is a path the frame does not carry, not one that is gone",
         );
@@ -432,41 +649,23 @@ mod tests {
         path
     }
 
-    /// The composition's own shape: the session id and the task id anchor the
-    /// lookup while the slug between them is any directory the CLI made - a
-    /// slug-rule change must not starve a running call's read.
-    #[test]
-    fn compose_finds_the_task_under_any_slug_the_cli_made() {
-        let base = scratch_base("slug");
-        plant_file(&base, "some-moved-slug", "sess-1", "t-1", "hello\n");
-        assert_eq!(
-            compose_task_output_path(&base, "sess-1", "t-1"),
-            Some(
-                base.join(format!("claude-{}", rustix::process::getuid().as_raw()))
-                    .join("some-moved-slug")
-                    .join("sess-1")
-                    .join("tasks")
-                    .join("t-1.output"),
-            ),
-            "the file is found with the slug component wildcarded",
-        );
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
     /// The uid is this process's own: another user's tree under the same base
     /// is not read.
     #[test]
     fn compose_ignores_a_tree_under_another_uid() {
         let base = scratch_base("uid");
-        let other = base
-            .join(format!("claude-{}", rustix::process::getuid().as_raw() + 1))
-            .join("slug")
-            .join("sess-1")
-            .join("tasks");
-        std::fs::create_dir_all(&other).expect("create the other user's tree");
-        std::fs::write(other.join("t-1.output"), "not ours\n").expect("plant it");
+        let cwd = plant_cwd(&base, "uid");
+        plant_file_under(
+            &base,
+            rustix::process::getuid().as_raw() + 1,
+            &slug_of(&cwd),
+            "sess-1",
+            "t-1",
+            "not ours\n",
+        );
+        let history = [task_started("t-1", "tu-1", "sess-1")];
         assert_eq!(
-            compose_task_output_path(&base, "sess-1", "t-1"),
+            resolve_at(&history, "tu-1", &base, Some(&cwd)),
             None,
             "a tree under another uid is not this process's to read",
         );
@@ -478,22 +677,8 @@ mod tests {
     #[test]
     fn compose_answers_none_while_no_file_is_there_yet() {
         let base = scratch_base("absent");
-        assert_eq!(compose_task_output_path(&base, "sess-1", "t-1"), None);
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    /// Two matches is a miss, never a guess: one call's output is the one
-    /// file the CLI wrote, and picking between two would be inventing which.
-    #[test]
-    fn compose_answers_none_when_two_slugs_hold_the_file() {
-        let base = scratch_base("two");
-        plant_file(&base, "slug-a", "sess-1", "t-1", "first\n");
-        plant_file(&base, "slug-b", "sess-1", "t-1", "second\n");
-        assert_eq!(
-            compose_task_output_path(&base, "sess-1", "t-1"),
-            None,
-            "two candidates is a miss the caller draws as no-path",
-        );
+        let cwd = plant_cwd(&base, "absent");
+        assert_eq!(compose_task_output_path(&base, &cwd, "sess-1", "t-1"), None);
         let _ = std::fs::remove_dir_all(&base);
     }
 

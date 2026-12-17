@@ -126,7 +126,7 @@ for anything:
 ```json
 {
   "kind": "greeting",
-  "version": 51,
+  "version": 56,
   "forge_version": "1.1.25 · abc1234",
   "forge_version_short": "1.1.25+abc1234",
   "settings": {
@@ -142,7 +142,7 @@ for anything:
 }
 ```
 
-`version` is the protocol the server speaks; this revision is v51, which adds
+`version` is the protocol the server speaks; this revision is v56, which adds
 an explicit `ask` id to `subscribe` and `seat_range` and echoes it on their
 answers. It is fixed rather than
 negotiated, because the server changes far more slowly than a client's
@@ -275,11 +275,11 @@ batch through the save path above and the watcher's reload push follows;
 declining writes nothing. A `settings_write_resolved` names the ending, so
 a view that did not answer it can close the dock.
 
-**A vault call parks the same way.** Every `vault__*` call parks as
-`vault_ask_pending` on the seat - bar the refusals that need no person: an
+**A vault call parks the same way.** Every single-tool `vault__*` call parks
+as `vault_ask_pending` on the seat - bar the refusals that need no person: an
 origin that differs from the item's URI, a `custom:` field with no name, and
 a field that cannot be typed are refused before any card exists. The draft
-draws no secret: the tool, the item, the field or masked diff, where a
+(`VaultDraft`) draws no secret: the tool, the item, the field or masked diff, where a
 reveal's plaintext will land (`destination`, the private temp directory), an
 attachment read's id (its vault-side name and size only once the session is
 open), an attachment put's local file name and size (the replaced
@@ -294,14 +294,114 @@ that card, and registers the operation as a fresh `vault_ask_pending` under a
 new id - named with what the unlock made readable - and only its own approval
 runs the call. `needs_unlock` is stamped from the live session on every read,
 so the other parked cards re-base to ordinary approve cards, and the unlock
-pushes a restamped `vault_ask_pending` for each card still parked; a call
-that then re-locks the session (a failed refresh, or a decryption that means
-the keys rotated) pushes the restamped frame the other way. `vault_ask_resolved`
+pushes a restamped `vault_ask_pending` for each parked card whose lock stamp
+(the `needs_unlock` value the parked frame carried) changes (a card whose
+stamp already matches the live state is not re-sent); a relock pushes the
+restamped frame the other way only from the paths that rebase the parked
+cards' registry - a decryption failure under the key the session already
+holds (meaning the account rotated its keys), a manual lock, or an operation's
+completion that finds the session locked - while a failed refresh during
+prepare or a post-unlock refill locks without restamping parked cards, and
+the client follows that lock through `vault_lock_changed`.
+`vault_ask_resolved`
 names the ending. **The
 answer is a local channel**: it travels the same connection the card came
 over, and the password's privacy is the socket's - `[server] bind` is the
 boundary, so a vault answer is only meaningful over loopback or the private
 network the config names.
+
+**A batch of vault calls parks as one card.** A `vault__batch` call - up to 50
+actions, each one of the thirteen single tools - is validated and prepared
+whole before any card exists: every action's arguments are parsed against its
+own tool's closed schema, its secret file routes and attachment upload file
+are resolved and read, its reveal destination is resolved, and the create
+type-field check, reveal field validation and attachment checks run (a
+patch's item-type check runs only when the action runs, after approval). The
+first invalid action refuses the whole batch naming
+its position and tool and nothing is parked. The attachment files an
+`attachment_put` action reads count against the single attachment cap across
+the batch: the total prepared bytes may not exceed 525 MiB
+(`MAX_ATTACHMENT_BYTES`), and the action that crosses it refuses the whole
+batch at prepare, naming its position and tool. While the shared session is
+locked, the checks that need the keys - item lookups, the fill origin match
+and the decrypted names the card draws - are deferred: the batch parks with
+what can be known without keys (the fill action still reads the tab's
+origin), the unlock refills the item names and summaries in the unlocking
+batch's re-parked card (a batch card restamped by another call's unlock keeps
+its as-parked rows), and a deferred check that fails at run fails only that
+item while the rest still run. A
+valid batch parks as `vault_batch_ask_pending` on the seat, carrying one
+`VaultBatchDraft`: the `id` the answer is addressed by, the headline
+`summary` (the count line `N vault actions, applied in order`, or `1 vault
+action, applied in order` for one action, or the refusal sentence when a
+refused unlock re-parks it - `the master password was refused; type it again
+to retry`, `the vault locked while the card waited; unlock it again to retry`
+or `the device unlock was refused; enter the master password to retry`),
+`actions` in the agent's order, and `needs_unlock` stamped from the live
+session as a single draft's is. Each action carries the same draw facts a
+single `VaultDraft` carries, without its own id or unlock stamp: `tool`,
+`summary`, and the optional `item_id`, `item_name`, `field`, `destination`,
+`masked_diff` and `attachment` (omitted when absent), and the draft carries
+no secret value. In the seat's `pending_asks` the ask's kind is `vault_batch`;
+its needs-you kind - the seat row's `pending` field, a
+`PendingInteractionKind` - stays `vault`. The blocked tool call waits for
+`respond_vault_ask { key, id, answer }` with the batch's id and the same
+answer shape as a single call, and `vault_ask_resolved` names the ending by
+that id, clearing a parked batch as it clears a single call. **The unlock is
+the single gate's, once for the whole batch**: a locked batch card's approval
+unlocks the shared session only, settles that card, and registers the batch
+as a fresh `vault_batch_ask_pending` under a new id whose rows gain the
+decrypted item names and summaries the unlock made readable (actions with no
+decryptable item stay as they were) while the headline stays the count line,
+and only that card's own approval runs the actions. If the session locks while
+that card waits, the client follows `vault_lock_changed` and draws the unlock
+fields on it: an approval carrying unlock material offered on the card itself
+(a typed master password with its 2FA code, or the refresh token and user key a
+platform authenticator released) opens the session in place and the
+already-approved batch runs; an approval carrying none re-parks
+the batch card as a failure card naming the lock, and its retry unlock runs the batch without a further
+batch-approval card. An
+unlock pushes a restamped `vault_batch_ask_pending` for each parked batch card
+whose lock stamp changes (a card whose stamp already matches the live state is
+not re-sent); a relock pushes the restamped frame from the paths that rebase
+the parked cards' registry - a decryption failure under the key the session
+already holds (meaning the account rotated its keys), a manual lock, and an
+operation's completion that finds the session locked (including an idle-bound
+lock detected there); a failed refresh during another call's prepare or during a
+post-unlock refill locks the session without restamping parked cards, and the
+client follows that lock through `vault_lock_changed`. After approval the actions
+run in the listed order, one after another; a failed action does not stop the
+rest, and the tool's result is
+`{results: [{index, tool, summary, outcome, result|error}]}` in that order:
+`index` is the 1-based position (an integer), `tool` the action's wire name,
+`summary` the row's summary, `outcome` `applied` or `failed`, and either
+`result` (the named single tool's own JSON result) or `error` (a string);
+`is_error` is true when any action failed while the JSON body stays. Most
+failed write actions' `error` carries the operation's outcome class in prose
+- `the operation did not run: ...` when nothing ran, `the server answered but
+the reply could not be read; check before retrying: ...` when a success status
+came back with an unreadable reply; a write that landed or partly landed
+returns a plain message naming what landed (a create returning 2xx with no id,
+an attachment upload failing after its slot exists), a transport error sending
+a write before any step landed is wrapped `the operation did not run`; a
+transport error reading the write's own success reply is the unreadable-reply
+class; a transport error after a landed step keeps the plain landed message. A
+read the tool makes before its write keeps its own error text when the reply
+is unreadable; the exception is the fresh server sync a write runs just
+before sending to confirm the account's wrapped user key has not changed,
+whose failure is wrapped `the operation did not run`. A failed read or a
+refused fill returns the operation's plain error text. The class is in the
+prose, not a JSON key.
+A declined or sent-back batch returns a plain refusal error, not a `results`
+list. The secret file keys (`password_file`, `notes_file`, `totp_file`,
+`number_file`, `code_file`, `custom_fields_files`) and the `generate` flag
+(a boolean that mints the password in process) sit inside each action's
+`args`, not at the batch top level. A `vault__get` action with `fields` in a
+batch lands in its own private subdirectory under the session's reveal root,
+so two gets in one batch keep both sets of files; the next reveal (single or
+batch) or a vault lock clears the previous plaintext, and a clean process
+exit removes the temp directory (a killed process leaves it under the temp
+root until the OS clears it).
 
 **A device's enrolment is kept current, not created, over the socket.** No
 command creates one: a client that already holds a sealed row keeps it
@@ -366,7 +466,7 @@ variants, 67 of them struct variants; the seven unit variants,
 `vault_lock`, cross as the name alone. An update is the same
 shape one level in,
 `{"kind": "update", "update": {"chat_appended": {"key": ..., "msg": ...}}}`,
-and 76 of `SessionUpdate`'s 79 variants are struct variants too. The other
+and 77 of `SessionUpdate`'s 80 variants are struct variants too. The other
 three are why the update payload is not one shape: they are unit variants and
 cross as the name alone - `"catalog_loaded"`, `"cli_version_changed"` and
 `"dictate_availability"`.
@@ -1126,17 +1226,27 @@ command that is _not_ one of the ten refuses as an `error` like anything
 else the core declines, whether or not a reply was asked for.
 
 **`read_call_output` answers a call's own output**: the newest lines of
-the file the CLI streamed the task's output to, or a named reason there is
-none. **It answers while the task still runs as well as after it ends.**
-Until the ending frame arrives the path is composed from the task id the
-launch frame carries - `<base>/claude-<uid>/<slug>/<session-id>/tasks/<task-id>.output`,
-where `base` is the same `CLAUDE_CODE_TMPDIR` the child runs with and the
-slug is a wildcard. The file itself is there from launch, so a read taken
-between the launch and the command's first line comes back as an empty
-tail rather than as a path the read could not find; a path that resolves
-to nothing at all answers no-path. Once the task ends, the path its
-`task_notification` names is the one the read uses. Nothing is parsed out
-of prose on either side.
+the file the CLI streamed the task's output to, or a named reason there
+is none. **It answers while the task still runs as well as after it
+ends.** Until the ending frame arrives the path is composed at
+`<base>/claude-<uid>/<slug>/<session-id>/tasks/<task-id>.output`: `base`
+is the realpath of the `CLAUDE_CODE_TMPDIR` the CLI child runs with, else
+`/tmp`; `<uid>` is the server process's own user id; `<session-id>` and
+`<task-id>` come from the `task_started` frame for the call (its
+`session_id` and `task_id` fields; the call is matched by `tool_use_id`);
+and `<slug>` is the sessions catalog's slug for the working directory the
+seat's CLI child runs in (the project root, or a thread's worktree) - the
+realpath of that directory, or the path as written when it cannot be
+resolved, NFC-normalized, with every character that is not an ASCII
+letter or digit replaced by `-`, and a sanitized form over 200 characters
+truncated to 200 characters and suffixed `-<hash>`. That is the same slug
+the sessions catalog uses under `<config_dir>/projects/`. The file is
+there from launch, so a read taken between the launch and the command's
+first line comes back as an empty tail rather than as a path the read
+could not find. A composed path with no file there answers no-path; once
+the task ends, the path its `task_notification` ending frame carries in
+`output_file` is the one the read uses, and a file that has gone since
+answers file-gone. Nothing is parsed out of prose on either side.
 
 ## What a client receives
 
@@ -1151,7 +1261,16 @@ of prose on either side.
   record type's own patch: **an absent field means unchanged**, a present
   `null` clears an optional value, and a list field crosses as `set` or
   `removed` entries addressed by id (`{"op": "set", "id": …, "record": …}`
-  and `{"op": "removed", "id": …}`). `version` is the next number of the
+  and `{"op": "removed", "id": …}`). A home project patch entry's `id` is
+  `{"org": …, "name": …}` (the partial record it carries may state
+  neither; match the held entry by that identity, not the record).
+  **A home `projects` `set` entry's
+  `record` is a partial record of only the fields that moved** (`project`,
+  `work`, `would_bind`, `chip`): merge it over the entry the client already
+  holds rather than replacing the entry with it - an absent key means
+  unchanged, a present `null` clears `chip`, a project the client's list
+  does not hold arrives whole, and the home's `agents` and `fleet` entries
+  still cross whole. `version` is the next number of the
   subject's stream; a client applies it only as exactly one past the version
   its store holds. **A patch that lands before the subject's first answer is
   held with the store and that answer seeds it**; any other number out of
@@ -1197,9 +1316,11 @@ of prose on either side.
   rows, the settled flag, the listener, a probe failure or the selection
   signal - `at_cap` and `cooling` on each pool row - reaches the page in the
   home's patch as well, because the server re-derives each project row's
-  `would_bind` and chip from it. A card left at `0 ready, probing` looks like
-  a slow probe rather than like a page that stopped listening, which is why
-  the frame carries the state rather than staying a bare wake-up.
+  `would_bind` and chip from it; a project row that moves there crosses only
+  its moved fields, not the entry whole. A card left at `0 ready, probing`
+  looks like a slow probe rather than like a page that stopped listening,
+  which is why the frame carries the state rather than staying a bare
+  wake-up.
 
   **An update is news, not an instruction to read.** The frame still crosses
   whenever the CLI or the core emitted one, but the subscription's own
@@ -1246,6 +1367,28 @@ of prose on either side.
 - **`page {conversation, turns, cursor}`** - in answer to `more`. A fired
   prompt's row in `turns` carries its own `cron` block, as the session
   snapshot's rows do.
+- **`settled_turns {slot, turns, seq, reread}`** - the turns a turn end
+  settled, pushed right after the `update` tagged `turn_complete` or
+  `turn_cancelled` for the same seat, to a connection subscribed to that
+  seat. A turn end covers the rows added since the previous turn end in the
+  server-held conversation. **The delta follows only when those rows settled
+  at least one rendered turn**: a turn end with nothing new sends none, and
+  none is sent for a stale epoch. Every frame carries `seq`, the seat seq of
+  the turn-end update it follows, and `reread` is `false` on a delta.
+  `reread: true` with `turns` empty is the explicit cue when the server could
+  not build the turn end's settled rows (it holds no current conversation for
+  the seat, or the build failed); the client answers it with exactly one
+  newest-page `more` (the whole re-read allowed when the server says the
+  client lost data). A subscribe snapshot may
+  cross before the delta for the same turn end; clients must not wait for one.
+  The server's own fold of those turns, built as a page's are (same fold,
+  pruning, caps and byte budget) and with no cursor: it replaces the
+  newest-page `more` a turn end used to ask for. `more` remains for history
+  paging and the newest-page reads that recover or repair the column: the
+  reconnect's missed read, a deferred ask for a hidden seat, a snapshot that
+  carried no page or a refused subscribe or a seatless refusal's ask, a trim
+  or cut re-fetch, a refused page's retry, and a drawn-seat occupant swap's
+  page ask.
 - **`seat_frames {slot, epoch, frames, ask}`** - in answer to `seat_range`: the
   frames numbered in `from..=to`, oldest first, each `{seq, update}` with the
   update in the same shape a live `update` carries - so a repaired frame folds
@@ -1322,9 +1465,14 @@ content_hash, threads, reviews}`** - in answer to `document_read`: the
   or closed, as an `update` frame and not a message of its own: the summary
   carries the id, the shell, the cwd, the size, whether the shell is alive,
   the state (with its `source`), the title and whether a hand-off holds it.
-  `terminal` is `null` when the terminal is gone. **It is pushed on every
-  real state change** - a command starts, a password is wanted, the shell
-  exits - so the strip's words never wait for a whole record.
+  `terminal` is `null` when the terminal is gone. **It is pushed when a
+  marked shell's state changes** - a command starts, a command finishes, the
+  shell exits - and on an open, a close and a hand-off park or resolve. **A
+  markless shell publishes no running-to-idle transition**: its state is
+  pushed only right after PTY output, when the quiet window cannot have
+  elapsed, and at shell exit, so a markless command's finish stays unshown
+  until a park or resolve announce, the shell's exit, or a whole-record
+  read.
 - **`browser_file_dialog {id, tab, multiple}`** - a page asked for a file.
   The shell opens this machine's picker and answers `browser_file_answer`
   under the same id; `multiple` is whether the page accepts more than one
@@ -1369,7 +1517,7 @@ facts a row is drawn from.
 
 | Field                                  | What it is                                                                                                                                                                                                                                                                                                                                                                                                   |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `projects`                             | One row per project: `project` (name, org, path, sessions, `has_model`), `work` (branch, changed, gate) read at the project's own path, `would_bind`, and `chip` - the account the row binds and its state. The board's own detail - rows, schedules and connector sets - is the `board` subject's (#2517). |
+| `projects`                             | One row per project: `project` (name, org, key, path, display_path, accounts, fallback_accounts, `has_model`, `last_activity` - the newest catalog session's last activity, or null), `work` (branch, changed, gate) read at the project's own path, `would_bind`, and `chip` - the account the row binds and its state. The board's own detail - rows, schedules and connector sets - is the `board` subject's (#2517). |
 | `fleet`                                | One glance per project, for the home's own fleet row: how many seats are live against the project's cap, the queue (ready and unowned), the rows waiting on the user, the project's total row count, and the project's own misses by name.                                                                                                                                                                   |
 | `fleet_refused`                        | Why the fleet's task-derived values could not be read, in the server's own words: the durable task table failed to load at boot, so the fleet's counts, waits and misses would read as none over a live board. **Absent, not null, when they were read**, which keeps a healthy snapshot the shape it always had. The rows still ride `fleet` with their seat facts and doors, and their task-derived misses are not derived at all in this state; only what comes from tasks is unknown.                                                                                                                                                          |
 | `agents`                               | Every seat's row: slot, label, lifecycle, whether it has background work, what it is waiting on (the ask's kind, how many wait behind it, and the ask's own sequence), when it was last active, why it failed if it did, `tree` (the seat's own directory, home-shortened, only when the thread runs somewhere other than its project's), and `work` (branch, changed, gate) read at that seat's OWN directory, which for a thread is its worktree and not its project.                                                                                                                             |
@@ -1425,7 +1573,7 @@ conversation, and what the composer is doing.
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `slot`                        | The seat itself.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `header`                      | The occupant's session id - the one a copy control hands out, and `null` when there is no occupant to name (nothing started, nothing connected yet, or one dropped after a sign-in or a failed connection) - the resolved model and the catalogue a picker draws from, the non-default engine the seat's last launch resolved - `cli` when the seat runs the CLI - and `null` for the built-in engine or when the seat holds no launch record (the seat's own last launch, never the project's configured engine, written when a launch stamps it), the effort level, the permission mode, context usage, asked for on the reads that encode a subject when the seat has none, again when a turn finishes on a seat a page shows, and again when a compaction settles, a page or not (the socket issues the ask whether or not an agent is behind the seat, so where there is none it is refused and nothing reaches the CLI; the answer lands as a `context_usage_snapshot` update only where there is one) and whether a turn is in flight. `seq` is the number the seat's next numbered frame will carry (the `voice_audio` clip, the five take frames `dictate_started`, `dictate_level`, `dictate_transcribing`, `dictate_progress` and `dictate_ended`, and the connection-built forged delivery turn and `read_call_output` answer are unsequenced and do not advance it; `dictate_overrides` is a numbered seat frame and does), and the occupant's session id beside it is the epoch that number belongs to: a client that attaches mid-stream reads where the stream stands, so the numbered frames it hears from here continue the count it holds rather than looking like a gap.                                                   |
-| `conversation`                | The NEWEST turns, in order, with the compaction count and the cursor above them (`cursor`, the same handle a `more` answers with) - up to twenty of them, the same page a `more` answers with, so a client seeds its conversation from this answer and asks for what is above it rather than for the page again. A fired prompt's frame in a turn's `messages` carries its own `cron` block, the schedule the dispatch recorded. **An older server's record omits `cursor`**: the page still seeds, and the client asks for the newest page rather than reading the history above as the end - a `more` answer names the window's floor, and the field is additive, so a client never refuses a snapshot that lacks it. (Fewer than twenty when the held window's 64 MiB byte ceiling has dropped messages off its front, or when `[server] first_frame_cap_kb` holds the page below that many turns: the newest are kept, a turn over the budget is served in pieces of its own, and the front of what it keeps is where the walk below the floor begins.) Each turn carries `key` and `messages`, the frames the turn ran as. The live `update` stream carries those too, and both paths fold thinking-token appends into ONE frame per dispatch carrying the summed `estimated_tokens_delta` - the stream by its flush, a page by the frames it serves (a piece of an over-budget turn folds its own counters and no others) - except the whole leading run of counters when the piece opens on one (the window's front cut can land inside a running turn, and a budget cut can too; a client pairs such a page with the copy it holds by the run's own stamps, so the run is served as itself). A page's frame adds `folded_from` and `folded_frames`: the range's first stamp and how many frames the one stands for, so a client landing it knows which counters the frame already covers. **A page also serves only the latest copy of each frame a turn repeats** - a call's `tool_progress` heartbeats, a hook run's progress, a sub-agent task's progress - and one handshake, status line, background-task list, command list and VCS state per page. Each of those draws no row of its own on either path, and its latest copy says everything the earlier ones did, so the page's fold pays for them once: the Playground orchestrator seat's open turn measured 1,669 counter frames and 65 progress ticks among 1,934 frames of one turn. **A workflow's `task_progress` tick is exempt and served every time**, because the chat fold draws each tick's phase tree as its own row and the read and the live path must show the same rows; every lifecycle frame (`task_started`, `task_updated`, `task_notification`, the hook pair) is served every time for the same reason. The `tool_progress` heartbeat is the one stated asymmetry: its live row is the fold's provisional fallback rather than a face, and a beat is an elapsed-time snapshot, so a page shows the last beat where a live reader sees each - the live stream still crosses every one. The two differ elsewhere: a forged frame carries the id its prompt or delivery was minted under, which is the id the read's copy of the same row carries - the two pair on it - while a frame the CLI sent carries the CLI's own. A page differs the other way as well - it carries an ending for a backgrounded task's call as a frame of its own, which the stream never sends - so read these as the ones this row states rather than as the whole list. **Every path to a client carries the same bound on a frame's structured record**: a `tool_use_result` over `[server] tool_record_cap_kb` is reduced to the keys a client draws (a mutation's patch and outside-edit mark, a question's answers and notes), and arrives as a `{omitted, bytes}` marker only when that reduction is still over the cap. The transcript keeps the record whole. |
+| `conversation`                | The NEWEST turns, in order, with the compaction count and the cursor above them (`cursor`, the same handle a `more` answers with) - up to twenty of them, the same page a `more` answers with, so a client seeds its conversation from this answer and asks for what is above it rather than for the page again. A fired prompt's frame in a turn's `messages` carries its own `cron` block, the schedule the dispatch recorded. **An older server's record omits `cursor`**: the page still seeds, and the client asks for the newest page rather than reading the history above as the end - a `more` answer names the window's floor, and the field is additive, so a client never refuses a snapshot that lacks it. (Fewer than twenty when the held window's 64 MiB byte ceiling has dropped messages off its front, or when `[server] first_frame_cap_kb` holds the page below that many turns: the newest are kept, a turn over the budget is served in pieces of its own, and the front of what it keeps is where the walk below the floor begins.) Each turn carries `key` and `messages`, the frames the turn ran as. The live `update` stream carries those too, and every served path folds thinking-token appends into ONE frame per dispatch carrying the summed `estimated_tokens_delta` - the stream by its flush, a page or a `settled_turns` delta by the frames it serves (a piece of an over-budget turn folds its own counters and no others) - except the whole leading run of counters when the piece opens on one (the window's front cut can land inside a running turn, and a budget cut can too; a client pairs such a page or delta piece with the copy it holds by the run's own stamps, so the run is served as itself). A page's or a `settled_turns` delta's frame adds `folded_from` and `folded_frames`: the range's first stamp and how many frames the one stands for, so a client landing it knows which counters the frame already covers. **A page, and a `settled_turns` delta built as one, also serves only the latest copy of each frame a turn repeats** - a call's `tool_progress` heartbeats, a hook run's progress, a sub-agent task's progress - and one handshake, status line, background-task list, command list and VCS state per page or delta. Each of those draws no row of its own on either path, and its latest copy says everything the earlier ones did, so the page's or delta's fold pays for them once: the Playground orchestrator seat's open turn measured 1,669 counter frames and 65 progress ticks among 1,934 frames of one turn. **A workflow's `task_progress` tick is exempt and served every time**, because the chat fold draws each tick's phase tree as its own row and the read and the live path must show the same rows; every lifecycle frame (`task_started`, `task_updated`, `task_notification`, the hook pair) is served every time for the same reason. The `tool_progress` heartbeat is the one stated asymmetry: its live row is the fold's provisional fallback rather than a face, and a beat is an elapsed-time snapshot, so a page or delta shows the last beat where a live reader sees each - the live stream still crosses every one. The two differ elsewhere: a forged frame carries the id its prompt or delivery was minted under, which is the id the read's copy of the same row carries - the two pair on it - while a frame the CLI sent carries the CLI's own. A page or a `settled_turns` delta differs the other way as well - it carries an ending for a backgrounded task's call as a frame of its own, which the stream never sends - so read these as the ones this row states rather than as the whole list. **Every path to a client carries the same bound on a frame's structured record**: a `tool_use_result` over `[server] tool_record_cap_kb` is reduced to the keys a client draws (a mutation's patch and outside-edit mark, a question's answers and notes), and arrives as a `{omitted, bytes}` marker only when that reduction is still over the cap. The transcript keeps the record whole. |
 | `work`                        | The working tree as state: branch, how much changed, and whether git runs here.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `git`                         | The tree behind the row's depth: `default_branch` (which branch the tree is measured against), `worktree` (the uncommitted files, each with its path, added and removed counts and its `status` - `modified` / `added` / `deleted` / `renamed` / `copied` / `typechange` / `unmerged` / `untracked`) and `ahead` (the branch's `commit_count`, the chain itself - each commit a short `sha`, `subject`, its own `stats` and the instant it was committed in unix seconds - and the range's own `stats`) all come from one scan, and `base` is what the last read that measured it found for the base `ahead` is read against - `local`, `current` or `unverified` from this server, `behind` as a value a client still draws, `null` until a read has measured one. A scan only kicks a refresh for a remote-tracking default and never waits for it, so `base` is what the last completed refresh measured - a watch pass's kick, or a review page's own read (the one that waits when the seat has no session) - and `local` arrives from a review read's own probe of a base with no remote-tracking ref; `base` may be older than the scan beside it, because it is carried across scans that do not refresh. Beside it sits `base_error` - git's own first line for a refresh that could not run, `null` when it ran or no measurement has landed - carried with the state so a page that hears the row names the reason rather than only that the base could not be checked. Every `stats` block carries the full totals and the busiest files up to the scan's cap of seven, each classified with the same statuses the uncommitted layer speaks; the chain is capped at the scan's walk. `null` layers are nothing to state - a clean tree, an unscanned one - and it moves with `work_changed` frames like the row above it. **`base` is what makes a base-only move news**: an upstream advance the branch does not contain moves `origin/main` while the branch's own count and chain stay exactly as they were, so that field is the one that changes. **A completed check is itself news**: a refresh that landed after the row was taken is pushed on the seat's next watch pass whenever its state or its `base_error` differs from what the row already states, because a page that drew the base unchecked is waiting for that check; a check that found exactly the same thing again is not news. |
 | `pr`, `closes`                | The open pull request this seat's branch is on - its number and URL, and whether it is a `draft` - and the issues it closes, which is the `PR #N -> closes #M` line a view draws under its PR row. `null` and an empty list when there is none, or when the branch is not pushed. **The record carries the PR the seat's last scan knows**: the lookup is one network call, two when it finds a PR (the second fetches its closing issues), and a record read never waits on it - a cache past its refetch window is served as it stands and the seat's own watch looks it up on its next pass, pushing the corrected row as `work_changed`. So a first open after that window can draw the previous value, or nothing when the seat has no scan yet, for about two seconds when the lookup finds a PR and about one when it finds none. A seat with no session has no store to serve and no watch to correct it, so its record still looks the PR up on the read.                                                                                                                                                                                                                                                                                                   |
@@ -1435,8 +1583,8 @@ conversation, and what the composer is doing.
 | `processes`                   | The last walk of the session's process tree, or `null` for a seat nothing has walked - a seat a client holds is walked once a second and its movement is pushed as a `processes_changed` update, a seat nobody holds is not walked at all, and a session ending clears it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `background_tasks`            | The seat's live tasks: the CLI's background registry plus the long foreground calls it announces on `task_started` and ends with a `task_notification`, a terminal `task_updated`, or the turn the call ran in, each entry saying whether the CLI backgrounded it (`is_backgrounded`), with the line the row leads with, the command its own call carried and the call that began it. The processes feed leads its rows with these, because a backgrounded bash is detached from claude's tree and the OS walk cannot see it for itself.                                                                                                                                                                                                                                                                                                                                                                                      |
 | `monitors`                    | The watches the session has running.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `terminal`                    | The seat's terminal as the strip draws it, `null` until one is opened: the id, shell, cwd, size, whether the shell is alive, the state (with its `source`), the title and whether a hand-off holds it. Pushed as `terminal_changed` on every real state change, so the strip's words never wait for a whole record.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `pending_asks`                | Every prompt the seat is holding, oldest first within each kind that keeps arrival order, the held kinds leading (a Slack draft, a browser hand-off, a document hand-off, a terminal hand-off, a held vault call, a held configuration write); the vault registry keeps no arrival order, so its own cards have none to offer. Two questions of one batch or two calls that ran in parallel park several at once, so this is what a client that attached mid-batch reads.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `terminal`                    | The seat's terminal as the strip draws it, `null` until one is opened: the id, shell, cwd, size, whether the shell is alive, the state (with its `source`), the title and whether a hand-off holds it. Pushed as `terminal_changed` when a marked shell's state changes and on an open, a close and a hand-off park or resolve. **A markless shell publishes no running-to-idle transition**: its state is pushed only right after PTY output, when the quiet window cannot have elapsed, and at shell exit, so a markless command's finish stays unshown until a park or resolve announce, the shell's exit, or a whole-record read.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `pending_asks`                | Every prompt the seat is holding, oldest first within each kind that keeps arrival order, the held kinds leading (a Slack draft, a browser hand-off, a document hand-off, a terminal hand-off, a held vault call or batch, a held configuration write); the vault registry keeps no arrival order, so its own cards have none to offer. Two questions of one batch or two calls that ran in parallel park several at once, so this is what a client that attached mid-batch reads.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `pending_ask`                 | The front of `pending_asks` - the prompt a client that draws a single ask waits on, `null` when there is none. Kept beside the list so a client reading only this one still draws the oldest ask.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `reviews`                     | The review threads and the submitted reviews, each read separately so an unreadable one is not reported as empty.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `slash_commands`, `subagents` | What the CLI last advertised: its commands and its agent-type catalogue, pushed as `slash_commands_changed` / `subagents_changed` when a turn's init (or a plugin reload, for the commands) moves them.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -1515,24 +1663,36 @@ and a failed refresh. `plugins_cli_action_failed` and
 that ran and failed, which is what a page draws when it has nothing else.
 
 **Two representations of one conversation cross, and they agree.** A
-settled turn arrives by `more` as the messages it ran as; the turn in
-flight arrives as the same CLI frames, one `update` at a time - except
-that a run of consecutive token appends inside one flush crosses as ONE
-frame carrying what they grew by summed, and a page folds a whole turn's
-appends into one frame per dispatch the same way, naming the range with
-`folded_from` and `folded_frames`. The two sides differ in how many frames
-carry a turn's growth, never in the growth they add up to. **A client folds
-both with one rule of its own** - how a run of tool calls groups, the labels
-it draws and the tail it shows - and the two meet with nothing to reconcile
-about their shape, because the frames are the same shape on either side.
-The one thing the server keeps is the turn boundary where a page has one.
-**A page cut inside an over-budget turn can part a call from its result**,
-because its pieces meet at a frame boundary rather than at a fold's: the
-client reads each piece as its own turn, and the seam is that cut. Where a
-turn BEGINS is a fact about the session, and how its work is drawn is not. Neither view is short of a token for the fold:
-both draw a turn's estimate as the sum of the deltas, so the two agree on
-the number where they differ in frames. **What can differ is the id, and
-only for the forged frame below.**
+settled turn arrives by `settled_turns` as the rows added since the previous
+turn end, built as a page's turns are: the same fold, counter folding naming
+the range with `folded_from` and `folded_frames`, the same pruning of
+repeated transient frames, the same tool-record caps, and the same
+byte-budget pieces. A rendered turn with several Results settles across
+several turn-end deltas, each carrying only its own new rows under the same
+turn key, and the client merges them into the turn it holds. **A delta over
+the byte budget carries only its newest piece(s) under the budget, with no
+cursor**: older rows remain only if the client already holds them (from live
+frames or a page carrying a cursor), until a reader page. The turn in flight
+arrives as the same CLI frames, one `update` at a time - except that a run
+of consecutive token appends inside one flush crosses as ONE frame carrying
+what they grew by summed, and a page folds a whole turn's appends into one
+frame per dispatch the same way, naming the range with `folded_from` and
+`folded_frames`. The two sides differ in how many frames carry a turn's
+growth, never in the growth they add up to. **A client folds both with one
+rule of its own** - how a run of tool calls groups, the labels it draws and
+the tail it shows - and the two meet with nothing to reconcile about their
+shape, because the frames are the same shape on either side. The one thing
+the server keeps is the turn boundary where a page or a `settled_turns`
+delta has one. **A page or a `settled_turns` delta cut inside an over-budget
+turn can part a call from its result**, because its pieces meet at a frame
+boundary rather than at a fold's: a page's pieces can land as separate rows,
+while a `settled_turns` delta's pieces rejoin the held turn (the client
+merges pieces of one exchange by shared frames), and the seam remains that
+cut. Where a turn BEGINS is a fact about the session, and how its work is
+drawn is not. Neither view is
+short of a token for the fold: both draw a turn's estimate as the sum of the
+deltas, so the two agree on the number where they differ in frames. **What
+can differ is the id, and only for the forged frame below.**
 
 **Not every frame on the stream is the CLI's, and for the forged kind the
 id is the tell.** A prompt handed to `claude` on stdin is not echoed back,

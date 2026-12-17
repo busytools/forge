@@ -2696,6 +2696,22 @@ docs: The sprite a row draws, by the class it belongs to.</div>
           <details class="leaf">
             <summary><svg class="ic gl"><use href="#i-vault"/></svg><span class="tn">creating login 'bank'</span><span class="fam-chip warn">waiting for your approval</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
           </details>
+          <!-- A vault batch that partly failed keeps its results card on the
+               failed row: the title counts applied of the total, the chips
+               say applied and failed, and the open lists each action's own
+               outcome and tool. It draws no failure tail, which is why the
+               first line of the results JSON never stands in for the card. -->
+          <details class="leaf">
+            <summary><svg class="ic gl err"><use href="#i-vault"/></svg><span class="tn">applied 3 of 4 vault actions</span><span class="fam-chip plain">3 applied</span><span class="fam-chip bad">1 failed</span><svg class="ic arw"><use href="#i-chev"/></svg></summary>
+            <div class="body">
+              <div class="fam-list">
+                <div class="fam-item"><span class="fam-state ok">applied</span><span class="fam-sub">change password on 'bank'</span><span class="fam-tag">vault__update</span></div>
+                <div class="fam-item"><span class="fam-state ok">applied</span><span class="fam-sub">move 'old forum' to the trash</span><span class="fam-tag">vault__trash</span></div>
+                <div class="fam-item"><span class="fam-state ok">applied</span><span class="fam-sub">read password, totp for 'bank'</span><span class="fam-tag">vault__get</span></div>
+                <div class="fam-item"><span class="fam-state bad">failed</span><span class="fam-sub">create folder 'Finance': the operation did not run: ...</span><span class="fam-tag">vault__folder_create</span></div>
+              </div>
+            </div>
+          </details>
           <!-- The settings family's row: collapsed it says which way the call
                went and what it touched, and the payload the tool answered with
                is the whole of its open. One or two keys are named; a longer

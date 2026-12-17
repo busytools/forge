@@ -42,6 +42,7 @@ vi.mock('../biometric/vault-enrolment', () => ({
 }));
 
 import Dock from './Dock.svelte';
+import { NO_WORD_AFTER_MS } from '../chat/queue';
 import type { ServerMessage } from '../protocol';
 import type { Ask } from './wire';
 
@@ -67,6 +68,8 @@ function aVaultAsk(needsUnlock = true): Ask {
 
 let app: Record<string, unknown> | null = null;
 const dispatched: unknown[][] = [];
+/** Whether a dispatch is held open like a wedged writer that never answers. */
+let wedgeDispatch = false;
 /** The frames the card listens for: the live lock state arrives this way. */
 const listeners: ((message: ServerMessage) => void)[] = [];
 
@@ -80,7 +83,7 @@ function mountDock(ask: Ask): void {
         claimVaultEnrolment: () => {},
         dispatch: (command: unknown, slot: unknown) => {
           dispatched.push([command, slot]);
-          return Promise.resolve();
+          return wedgeDispatch ? new Promise<void>(() => {}) : Promise.resolve();
         },
         onMessage: (fn: (message: ServerMessage) => void) => {
           listeners.push(fn);
@@ -113,9 +116,15 @@ function button(text: string): HTMLButtonElement | null {
   return found ?? null;
 }
 
+/** The card's text with runs of whitespace folded, as a reader sees it. */
+function drawn(): string {
+  return (document.querySelector('.dock')?.textContent ?? '').replace(/\s+/g, ' ').trim();
+}
+
 beforeEach(() => {
   dispatched.length = 0;
   listeners.length = 0;
+  wedgeDispatch = false;
   shell.calls.length = 0;
   shell.inTauri = true;
   shell.answers.clear();
@@ -316,6 +325,175 @@ describe('the locked vault card with an enrolment', () => {
     expect(document.body.textContent).toContain('this device has nothing enrolled');
     expect(dispatched).toHaveLength(0);
     expect(document.querySelector('input[type="password"]')).not.toBeNull();
+  });
+
+  /**
+   * **A masked-diff block is a scroller too.** On the single vault card the
+   * `<pre class="wv">` sits outside the batch list's marker, so without its own
+   * scroller mark Enter there ran the device gesture and ArrowDown moved the
+   * dock instead of scrolling the diff.
+   */
+  it('leaves Enter inert and the scroll keys to a masked diff on the locked card', async () => {
+    consumer.releaseVaultMaterial.mockResolvedValue({
+      outcome: 'released',
+      material: { refresh_token: 'refresh-1', user_key: 'user-key-1' },
+    });
+    const ask = aVaultAsk(true);
+    if (ask.kind !== 'vault') throw new Error('the fixture is a vault card');
+    ask.request = { ...ask.request, maskedDiff: 'password: ********' };
+    mountDock(ask);
+    await settled();
+    expect(
+      button('Unlock with this device'),
+      'precondition: the gesture is the primary action',
+    ).not.toBeNull();
+
+    const diff = document.querySelector('.dock pre.wv');
+    if (!(diff instanceof HTMLElement)) throw new Error('the masked diff did not draw');
+    diff.focus();
+    expect(document.activeElement, 'the diff took focus').toBe(diff);
+
+    diff.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+    );
+    await settled();
+    expect(
+      consumer.releaseVaultMaterial,
+      'Enter on the diff runs no gesture',
+    ).not.toHaveBeenCalled();
+    expect(dispatched, 'and sends no answer').toHaveLength(0);
+
+    for (const key of ['ArrowDown', 'PageDown']) {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      diff.dispatchEvent(event);
+      expect(event.defaultPrevented, `${key} is left to the diff to scroll`).toBe(false);
+      expect(document.activeElement, 'and the keyboard stays on the diff').toBe(diff);
+    }
+    expect(
+      consumer.releaseVaultMaterial,
+      'no scroll key runs the gesture either',
+    ).not.toHaveBeenCalled();
+    expect(dispatched, 'or sends an answer').toHaveLength(0);
+  });
+
+  /**
+   * **After a send-back times out, the gesture is not the approve verb.**
+   * Only the timed-out verb may be re-sent, so Enter on the card must not run
+   * the OS prompt for an approval the guard would refuse in silence, and the
+   * hint must not promise an Enter that cannot act.
+   */
+  it('does not run the gesture or promise Enter unlocks after a send-back times out', async () => {
+    consumer.releaseVaultMaterial.mockResolvedValue({
+      outcome: 'released',
+      material: { refresh_token: 'refresh-1', user_key: 'user-key-1' },
+    });
+    mountDock(aVaultAsk());
+    await settled();
+
+    button('Send back with a note')?.click();
+    flushSync();
+    const note = document.querySelector('.dock .sendback textarea');
+    if (!(note instanceof HTMLTextAreaElement)) throw new Error('the dock drew no note field');
+    note.value = 'use the old password';
+    note.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+
+    vi.useFakeTimers();
+    try {
+      wedgeDispatch = true;
+      const sendBack = document.querySelector('.dock .sendback button');
+      if (!(sendBack instanceof HTMLButtonElement)) {
+        throw new Error('the dock drew no send-back verb');
+      }
+      sendBack.click();
+      await vi.advanceTimersByTimeAsync(NO_WORD_AFTER_MS);
+      for (let turn = 0; turn < 6; turn += 1) await Promise.resolve();
+      flushSync();
+
+      expect(drawn(), 'the send-back timed out').toContain('may still go through');
+      expect(drawn(), 'the hint does not promise Enter unlocks').not.toContain('Enter unlocks');
+      expect(drawn(), 'the tab hint still names the stops').toContain(
+        'Tab to the password, the send-back or the decline',
+      );
+
+      const card = document.querySelector('.dock');
+      if (!(card instanceof HTMLElement)) throw new Error('the dock did not draw');
+      card.focus();
+      card.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      );
+      for (let turn = 0; turn < 6; turn += 1) await Promise.resolve();
+      flushSync();
+
+      expect(consumer.releaseVaultMaterial, 'Enter runs no gesture').not.toHaveBeenCalled();
+      expect(dispatched, 'and sends no second answer').toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /**
+   * **The positive half: after an approve times out the gesture is still the
+   * approve verb.** Enter is promised, and pressing it runs the gesture again
+   * and re-sends the same approve answer with the released material.
+   */
+  it('keeps the Enter hint and re-runs the gesture after an approve times out', async () => {
+    consumer.releaseVaultMaterial.mockResolvedValue({
+      outcome: 'released',
+      material: { refresh_token: 'refresh-1', user_key: 'user-key-1' },
+    });
+    mountDock(aVaultAsk());
+    await settled();
+
+    vi.useFakeTimers();
+    try {
+      wedgeDispatch = true;
+      button('Unlock with this device')?.click();
+      for (let turn = 0; turn < 6; turn += 1) await Promise.resolve();
+      flushSync();
+      await vi.advanceTimersByTimeAsync(NO_WORD_AFTER_MS);
+      for (let turn = 0; turn < 6; turn += 1) await Promise.resolve();
+      flushSync();
+
+      expect(drawn(), 'the approve timed out').toContain('may still go through');
+      expect(drawn(), 'the hint still promises Enter unlocks').toContain(
+        'Enter unlocks with this device',
+      );
+      expect(button('Unlock with this device')?.disabled, 'the gesture answers again').toBe(false);
+      expect(
+        consumer.releaseVaultMaterial,
+        'one gesture before the timeout',
+      ).toHaveBeenCalledOnce();
+      expect(dispatched, 'one answer before the timeout').toHaveLength(1);
+
+      wedgeDispatch = false;
+      const card = document.querySelector('.dock');
+      if (!(card instanceof HTMLElement)) throw new Error('the dock did not draw');
+      card.focus();
+      card.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      );
+      for (let turn = 0; turn < 6; turn += 1) await Promise.resolve();
+      flushSync();
+
+      expect(consumer.releaseVaultMaterial, 'Enter runs the gesture again').toHaveBeenCalledTimes(
+        2,
+      );
+      expect(dispatched, 'the approve is re-sent').toHaveLength(2);
+      expect(dispatched[1]?.[0]).toEqual(dispatched[0]?.[0]);
+      expect(dispatched[1]?.[0]).toEqual({
+        respond_vault_ask: {
+          key: SLOT,
+          id: 'vault-1',
+          answer: {
+            decision: 'approve',
+            released: { refresh_token: 'refresh-1', user_key: 'user-key-1' },
+          },
+        },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

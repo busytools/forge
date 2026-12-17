@@ -287,6 +287,46 @@ export interface VaultDraft {
   needsUnlock: boolean;
 }
 
+/**
+ * One action inside a held vault batch, as its card draws it: the same draw
+ * facts a single [`VaultDraft`] carries, without its own id or unlock stamp.
+ */
+export interface VaultBatchItem {
+  /** The MCP tool the action names, drawn as its wire spelling. */
+  tool: string;
+  /** The one-line summary the core wrote for the row. */
+  summary: string;
+  /** The item the action reads or changes, when it names one. */
+  itemId: string | null;
+  /** The item's name, so the row names what it is about without a second read. */
+  itemName: string | null;
+  /** The field a reveal names, or the field set a change touches. */
+  field: string | null;
+  /** Where a reveal's plaintext will land, so the row names it before the write. */
+  destination: string | null;
+  /** A diff with every secret value masked, when the action changes fields. */
+  maskedDiff: string | null;
+  /** The attachment an action gets or puts, when it names one. */
+  attachment: VaultAttachment | null;
+}
+
+/**
+ * A held batch of vault actions, as the core sends it: one id an answer is
+ * addressed by, the headline the card draws, the actions in the agent's order,
+ * and the live lock stamp. **No secret value is a field here** for the same
+ * reason as [`VaultDraft`].
+ */
+export interface VaultBatchDraft {
+  /** The batch's own id, which is what an answer is addressed by. */
+  id: string;
+  /** The headline the card draws: the count line, or a failure sentence. */
+  summary: string;
+  /** The actions in the agent's order, as the card lists them. */
+  actions: VaultBatchItem[];
+  /** Whether the shared session is locked as this card is drawn. */
+  needsUnlock: boolean;
+}
+
 /** A document hand-off: a session offering the person a document to open. */
 export interface DocumentHandOff {
   /** The hand-off's own id, which is what an answer is addressed by. */
@@ -306,9 +346,6 @@ export interface TerminalHandOff {
   reason: string;
   /** The terminal the person should see. */
   terminal: number | null;
-  /** Whether the program is reading a secret (ECHO off), so the card says
-   *  the typing is hidden rather than leaving the person guessing. */
-  secret: boolean;
 }
 
 /** The prompt the seat is parked on. */
@@ -321,7 +358,8 @@ export type Ask =
   | { kind: 'terminal_hand_off'; request: TerminalHandOff }
   | { kind: 'document_hand_off'; request: DocumentHandOff }
   | { kind: 'settings_write'; request: SettingsWriteAsk }
-  | { kind: 'vault'; request: VaultDraft };
+  | { kind: 'vault'; request: VaultDraft }
+  | { kind: 'vault_batch'; request: VaultBatchDraft };
 
 const OPTION_KINDS: PermissionOption['kind'][] = ['allow', 'deny', 'edit', 'notes'];
 const PHASES: TakePhase[] = ['recording', 'transcribing'];
@@ -429,6 +467,8 @@ export function askFrom(value: unknown): Ask | null {
       return settingsWriteFrom(request);
     case 'vault':
       return vaultFrom(request);
+    case 'vault_batch':
+      return vaultBatchFrom(request);
     default:
       return null;
   }
@@ -545,7 +585,6 @@ function terminalHandOffFrom(value: unknown): Ask {
       id: text(held['id']) ?? '',
       reason: text(held['reason']) ?? '',
       terminal: number(held['terminal']) ?? null,
-      secret: held['secret'] === true,
     },
   };
 }
@@ -600,6 +639,41 @@ function vaultFrom(value: unknown): Ask {
       destination: line(held['destination']),
       maskedDiff: line(held['masked_diff']),
       attachment: vaultAttachmentFrom(held['attachment']),
+      needsUnlock: held['needs_unlock'] === true,
+    },
+  };
+}
+
+/** One action inside a held vault batch: the same draw facts a single call's
+ *  draft carries, and nothing a secret could hide in. */
+function vaultBatchItemFrom(value: unknown): VaultBatchItem {
+  const held = record(value);
+  return {
+    tool: text(held['tool']) ?? '',
+    summary: text(held['summary']) ?? '',
+    itemId: line(held['item_id']),
+    itemName: line(held['item_name']),
+    field: line(held['field']),
+    destination: line(held['destination']),
+    maskedDiff: line(held['masked_diff']),
+    attachment: vaultAttachmentFrom(held['attachment']),
+  };
+}
+
+/** A held vault batch: the id is what an answer names, and every field here is
+ *  safe to draw by the draft's own contract - no secret value rides it. A
+ *  non-array `actions` narrows to an empty list so the card draws an empty list
+ *  rather than crashing; the server never sends one because an empty batch is
+ *  refused. */
+function vaultBatchFrom(value: unknown): Ask {
+  const held = record(value);
+  const actions = Array.isArray(held['actions']) ? held['actions'] : [];
+  return {
+    kind: 'vault_batch',
+    request: {
+      id: text(held['id']) ?? '',
+      summary: text(held['summary']) ?? '',
+      actions: actions.map(vaultBatchItemFrom),
       needsUnlock: held['needs_unlock'] === true,
     },
   };

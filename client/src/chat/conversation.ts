@@ -23,6 +23,8 @@
 
 import { writable, type Readable } from 'svelte/store';
 
+import { abandonAsks, dropAsks, forgetAsks, forgetAsk, noteAsk, retireFor } from '../ask-ledger';
+import { JOURNAL_CAP, pushCapped, takeJournal, type EvictedCarry } from '../eviction-journal';
 import { MORE_TURNS, seatOfSubject, slotOf, subjectKey } from '../protocol';
 import type { ServerMessage, SessionUpdate } from '../protocol';
 import { cannotPaint } from '../paint';
@@ -65,9 +67,10 @@ export interface Turn {
   /**
    * A turn the FRAMES built rather than a page.
    *
-   * It is replaced wholesale when the server's own fold of that turn arrives,
-   * so it is dropped on the first page after it: keeping both would draw the
-   * turn twice, once as the frames had it and once as the fold settled it.
+   * It is replaced wholesale when the server's own fold of that turn arrives
+   * as a page or a `settled_turns` delta, so it is dropped on the first
+   * landing after it: keeping both would draw the turn twice, once as the
+   * frames had it and once as the fold settled it.
    */
   live: boolean;
   /**
@@ -76,7 +79,8 @@ export interface Turn {
    * A second fact beside `live`: a page read while a turn runs carries no
    * `result` frame to say so, so the seat's answer is written here when it
    * arrives - and a `false` from it takes the bar back, which `live` cannot do
-   * since a turn the frames built stays live for good.
+   * since a turn the frames built stays live until a page or a `settled_turns`
+   * delta settles it.
    */
   running?: boolean;
   /**
@@ -146,6 +150,22 @@ function heldIds(turn: Turn): ReadonlySet<string> {
       if (id !== null) held.add(id);
     },
   );
+}
+
+/**
+ * A turn's frame index, built once per turn object.
+ *
+ * Turns are immutable - every change builds a new object with a new messages
+ * array - so a settled delta's scan can reuse the index of an unchanged turn
+ * instead of rebuilding one per candidate per delta.
+ */
+const TURN_FRAMES = new WeakMap<Turn, Frames>();
+function framesFor(turn: Turn): Frames {
+  const held = TURN_FRAMES.get(turn);
+  if (held !== undefined) return held;
+  const built = new Frames(turn.messages);
+  TURN_FRAMES.set(turn, built);
+  return built;
 }
 
 /** Whether a seat's own record says a turn is in flight. */
@@ -243,10 +263,11 @@ export function runningAt(
  * because the transcript holds none either.
  *
  * Two carriers of the one fact. `live` is a turn the frames built, which stays
- * true until a page settles it; `running` is the core's own answer, kept
- * current so a turn that ends can take it back. **This one is the frames'
- * side** - a turn may still take the closing rows of the exchange it was - and
- * [`inFlight`] is the record's, which is what a bar or a new prompt follows.
+ * true until a page or a `settled_turns` delta settles it; `running` is the
+ * core's own answer, kept current so a turn that ends can take it back. **This
+ * one is the frames' side** - a turn may still take the closing rows of the
+ * exchange it was - and [`inFlight`] is the record's, which is what a bar or a
+ * new prompt follows.
  *
  * **One copy, because every view folds from the pair**: the turn's own row,
  * the newest row the strip pins, and the keys the draw is seeded with. A view
@@ -374,24 +395,43 @@ export interface Conversation {
    * one the column is holding.
    *
    * A count rather than a flag because one landing has to be told from the
-   * next, and a flag that goes back to `false` reads the same twice. It is what
-   * settles one of the column's asks - **not** what the list is told: the
-   * compensation is written for rows arriving ABOVE the reader, and applying
-   * it to a turn appended below them moves them by that row's height, which is
-   * the one thing this page must not do. The list reads the change itself (see
+   * next, and a flag that goes back to `false` reads the same twice. It is the
+   * list's head-movement signal, **not** what settles the column's asks: a
+   * crossing landing can settle an ask while leaving the head where it was
+   * (`settledAsks`). Nor is it what the list is told: the compensation is
+   * written for rows arriving ABOVE the reader, and applying it to a turn
+   * appended below them moves them by that row's height, which is the one
+   * thing this page must not do. The list reads the change itself (see
    * `HEAD_MOVED`).
    */
   prepends: number;
   /**
-   * How many asks this conversation was told to forget - a dropped socket or a
-   * refusal - and no page will ever answer.
+   * How many settlement events for asks the COLUMN issued this conversation
+   * reported: one per page answer (live or a superseded crossing answer) and
+   * one per crossing refusal, plus one for a whole-debt clear (a refusal, a
+   * dropped socket, or an occupant swap) when any column ask was still held.
    *
    * **The column keeps a count of the asks it is holding, and this is what
-   * drains it.** A page landing drains one; a forgotten ask drains nothing,
-   * because the page that would have is never coming - so without this the
-   * column's own count outlives the ask, and everything gated on it (the
-   * prepend compensation, and the anchor's restore standing out of its way)
-   * stays on for the life of the seat.
+   * drains it one at a time.** A page answer drains one even when its landing
+   * folds into position and leaves `prepends` untouched, which is the case a
+   * count tied to the head movement missed for the life of the seat. Asks the
+   * conversation issues on its own - a return's refresh, a `walkTo` step, the
+   * fresh-fill pull in `takePage` - stay off this count, so their settlements
+   * cannot drain an ask the column is still holding. A whole-debt clear bumps
+   * this once while `dropped` resets the column's whole outstanding count.
+   */
+  settledAsks: number;
+  /**
+   * How many asks this conversation was told to forget - a dropped socket, a
+   * refusal, or an occupant swap (`replaced` calls `forgot` when an ask is in
+   * flight or a token is still owed) - and no page will ever answer.
+   *
+   * **The column keeps a count of the asks it is holding, and this is what
+   * clears the rest of it.** A forgotten ask settles the debt whole, because
+   * everyone waiting on it has no page coming - so without this the column's
+   * own count outlives the ask, and everything gated on it (the prepend
+   * compensation, and the anchor's restore standing out of its way) stays on
+   * for the life of the seat.
    */
   dropped: number;
 }
@@ -410,6 +450,7 @@ export const NOTHING: Conversation = {
   sessionId: null,
   send_armed: false,
   prepends: 0,
+  settledAsks: 0,
   dropped: 0,
 };
 
@@ -459,7 +500,7 @@ function digest(messages: unknown[]): string {
  * revisited, so a page repeating a turn cannot rename the one the reader is
  * looking at.
  */
-function nameIn(turn: PageTurn, taken: ReadonlySet<string>): string {
+function nameIn(turn: PageTurn, taken: { has(name: string): boolean }): string {
   const base = turn.key ?? nameOf(turn.messages);
   if (!taken.has(base)) return base;
   for (let nth = 2; ; nth += 1) {
@@ -504,6 +545,94 @@ function newestStampMs(messages: readonly unknown[]): number | null {
     if (newest === null || at > newest) newest = at;
   }
   return newest;
+}
+
+/**
+ * Place a superseded crossing page's turns into the held order by origin,
+ * stamp and key.
+ *
+ * A superseded crossing whose cursor or stamps disagree with what is held is
+ * not the page that sits just above or below the window, so far-side placement
+ * would invert the history. `heldOrder` is the held turns to weave the page
+ * into, `drawn` is the page's turns being placed, and `originTurns` is the
+ * held turns whose positions give a matching turn its place (the page merge
+ * has already folded every matched frame onto the held turn's own key).
+ *
+ * The ordering rule, first match wins:
+ * - when both turns came from the crossing page, keep the page's own order;
+ * - a drawn turn that matches a held turn takes that held turn's place by
+ *   origin order;
+ * - otherwise two turns that both carry a stamp order by stamp, and equal
+ *   stamps keep the row already standing first;
+ * - otherwise a drawn unstamped turn and an unowned unstamped held turn order
+ *   by turn key;
+ * - otherwise the pair is not comparable - one side has a stamp or a held
+ *   origin the other lacks - so the standing order is kept and the drawn
+ *   turn goes after the row it cannot be placed against.
+ *
+ * **Drawn turns keep the page's own order without exception.** Each drawn
+ * turn is placed after the drawn turn before it, and its order against the
+ * held turns is decided only against the held turns that follow that one.
+ * When the page's stamps contradict its order, page order wins among the
+ * drawn turns, so a drawn turn can sit past held rows its own stamp would
+ * have put it before rather than jump ahead of the drawn turn before it.
+ */
+function placeCrossing(
+  heldOrder: readonly Turn[],
+  drawn: readonly Turn[],
+  originTurns: readonly Turn[],
+): Turn[] {
+  const heldAt = new Map<string, number>();
+  originTurns.forEach((turn, index) => {
+    if (!heldAt.has(turn.key)) heldAt.set(turn.key, index);
+  });
+  const originOf = (turn: Turn): number | null => heldAt.get(turn.key) ?? null;
+  const placed: Array<{
+    turn: Turn;
+    stamp: number | null;
+    origin: number | null;
+  }> = heldOrder.map((turn) => ({
+    turn,
+    stamp: newestStampMs(turn.messages),
+    origin: originOf(turn),
+  }));
+  // The last drawn row's index: each drawn row is inserted after it, so the
+  // scan starts past it and sees held rows only.
+  let lastDrawn = -1;
+  for (const row of drawn) {
+    const entry = {
+      turn: row,
+      stamp: newestStampMs(row.messages),
+      origin: originOf(row),
+    };
+    let at = placed.length;
+    for (let index = lastDrawn + 1; index < placed.length; index += 1) {
+      const other = placed[index];
+      if (other === undefined) continue;
+      let before: boolean;
+      if (entry.origin !== null && other.origin !== null && entry.origin !== other.origin) {
+        before = entry.origin < other.origin;
+      } else if (entry.stamp !== null && other.stamp !== null && entry.stamp !== other.stamp) {
+        before = entry.stamp < other.stamp;
+      } else if (
+        entry.stamp === null &&
+        other.stamp === null &&
+        entry.origin === null &&
+        other.origin === null
+      ) {
+        before = entry.turn.key < other.turn.key;
+      } else {
+        before = false;
+      }
+      if (before) {
+        at = index;
+        break;
+      }
+    }
+    placed.splice(at, 0, entry);
+    lastDrawn = at;
+  }
+  return placed.map((entry) => entry.turn);
 }
 
 /**
@@ -877,13 +1006,13 @@ function carriedBefore(
 ): Turn[] {
   const opening = match.messages[0] === undefined ? null : uuidOf(match.messages[0]);
   if (opening !== null && copy.some((message) => uuidOf(message) === opening)) return [];
-  const matchFrames = new Frames(match.messages);
+  const matchFrames = framesFor(match);
   const matchAt = copy.findIndex((message) => matchFrames.carries(message, false));
   if (matchAt <= 0) return [];
   const picked: Turn[] = [];
   for (const turn of turns) {
     if (turn === match || placed.has(turn)) continue;
-    const frames = new Frames(turn.messages);
+    const frames = framesFor(turn);
     const at = copy.findIndex((message) => frames.carries(message, false));
     if (at >= 0 && at < matchAt) picked.push(turn);
   }
@@ -903,7 +1032,7 @@ function splitCarried(
 ): Array<{ turn: Turn; messages: unknown[] }> {
   const starts = owners
     .map((turn) => {
-      const frames = new Frames(turn.messages);
+      const frames = framesFor(turn);
       return { turn, at: copy.findIndex((message) => frames.carries(message, false)) };
     })
     .filter((held) => held.at >= 0)
@@ -1524,6 +1653,15 @@ const RETRY_MS = 2_000;
 const EMPTY_RETRY_MAX_MS = 30_000;
 
 /**
+ * How many turn-end deltas may wait for a first load before the oldest go.
+ *
+ * A defence for a seat whose load never lands; an authoritative snapshot
+ * loads the conversation even with an empty page, so the queue normally
+ * drains at once and stays empty.
+ */
+const SETTLED_PENDING_CAP = 64;
+
+/**
  * How many walk STEPS one history walk may ask for before it gives up.
  *
  * **A step is a page asked from the walk's own cursor.** A standing page
@@ -1585,6 +1723,19 @@ export const HISTORY_WINDOW_BYTES = 8 << 20;
  */
 const PAINT_WATCHDOG_MS = 250;
 
+/** An eviction carry with nothing to restore. */
+function emptyCarry(): EvictedCarry {
+  return {
+    waiting: [],
+    drained: [],
+    plainDrawn: [],
+    emptied: [],
+    unturned: [],
+    rows: [],
+    released: [],
+  };
+}
+
 /**
  * How many recently left claude session ids this conversation remembers for
  * its stale-answer guard.
@@ -1603,12 +1754,39 @@ const LEFT_OCCUPANTS_KEPT = 8;
  * It asks for a page, holds what comes back and follows the seat's frames.
  * `start` is what puts it to work and `stop` takes it off again, so a page
  * that unmounts leaves no listener drawing it behind. **The conversation is
- * kept** (`chat/conversations.ts`): the seat's subscription outlives the page,
- * so a Home round trip finds the frames already applied.
+ * held while its seat is in the working set** (`chat/conversations.ts`): the
+ * seat's subscription outlives the page, so a Home round trip finds the frames
+ * already applied; a seat evicted from the set starts a fresh Chat whose seed
+ * is followed by one newest-page read.
  */
 export class Chat {
   private readonly connection: Connection;
   private readonly slot: SessionSlot;
+  /**
+   * Whether this conversation starts on a seat the held set evicted, so it
+   * owes exactly one newest-page read after seeding to catch up what arrived
+   * while nothing folded the seat's frames.
+   *
+   * Cleared once that read commits, or when a path hands the debt on to
+   * `deferredAsk` or `missed`, so no later landing asks a second time.
+   */
+  private evictedReturn = false;
+  /**
+   * The eviction journal drained at start, held until the conversation loads.
+   *
+   * A return drains the journal before seeding so nothing can append to it
+   * while this Chat is live. Live `update` frames, `seat_frames` repairs and
+   * refusal notices that arrive before the first landing buffer behind its
+   * frames in arrival order, bounded at `JOURNAL_CAP`, and the whole batch
+   * applies once a page, snapshot or refusal loads the conversation.
+   * `settled_turns` deltas keep their own `settledPending` queue instead,
+   * which `drainSettled` applies first.
+   */
+  private pendingReplay: {
+    carry: EvictedCarry | undefined;
+    frames: SessionUpdate[];
+    overflowReported: boolean;
+  } | null = null;
   /** How many readers draw this conversation, which is when a redraw is waited for. */
   private readers = 0;
   /**
@@ -1681,6 +1859,36 @@ export class Chat {
    * the end of it.
    */
   private inFlight: 'newest' | 'older' | null = null;
+  /**
+   * The ledger token of the ask `inFlight` is waiting on.
+   *
+   * Cleared in lockstep with `inFlight`. A retired token that is not this one
+   * is another ask's answer: a live one is dropped, a superseded one folds as
+   * a superseded crossing landing by its tombstone's direction and cursor,
+   * and a forgotten one or one without metadata is dropped (see
+   * `ask-ledger.ts`).
+   * A null retirement while an ask is in flight is an untracked answer and is
+   * taken as that ask's answer, so the slot cannot stay stuck.
+   */
+  private inFlightToken: number | null = null;
+  /**
+   * The ledger tokens of `more` asks this conversation sent and has not yet
+   * settled. A superseded ask keeps its token until its crossing answer or
+   * refusal retires it; a forgotten ask's debt is cleared whole.
+   */
+  private readonly owed = new Set<number>();
+  /**
+   * The ledger tokens of asks the column issued and has not yet settled.
+   *
+   * **The column keeps its own count of asks in flight (`Chat.svelte`'s
+   * `outstanding`).** A settlement of a token in this set advances
+   * `settledAsks`, which is what drains the column's outstanding count;
+   * membership only gates the settlement. Asks the conversation issues on its
+   * own - a return's refresh, a `walkTo` step, the fresh-fill pull in
+   * `takePage` - stay off this set, so their settlements cannot drain an ask
+   * the column is still holding.
+   */
+  private readonly columnAsks = new Set<number>();
 
   /**
    * Whether the seat's page was last announced as on screen.
@@ -1695,6 +1903,61 @@ export class Chat {
   private shown = true;
 
   /**
+   * Whether a page ask that came due while the seat was hidden is owed to
+   * the next `showing()`.
+   *
+   * Set by a snapshot that carried no page, a refused subscribe, a hidden
+   * occupant swap, or a deferred return want for a seat nobody is drawing.
+   * Cleared by `showing()` unless a swap snapshot is pending
+   * (`snapshotExpected`), in which case the snapshot's fresh page or its
+   * no-page ask spends it. An accepted newest landing that carries a usable
+   * page handle clears it, while a snapshot with no handle leaves it owed
+   * (rule 32: an unshown seat pulls nothing). A refused page ask is owed the
+   * retry beat again instead (`retryAsk`).
+   */
+  private deferredAsk = false;
+
+  /**
+   * Whether a subscribe snapshot is on its way for this seat.
+   *
+   * Set when an occupant swap resets the conversation, since both transports
+   * answer a replacement with a whole record read. Cleared by a snapshot for
+   * this occupant and by a refused subscribe, whose branch asks the page
+   * itself. `showing()` keeps a deferred ask owed while it stands: the
+   * snapshot's fresh page pays the debt once, or the snapshot branch's own
+   * ask does when the snapshot carries no page.
+   */
+  private snapshotExpected = false;
+
+  /**
+   * Turn-end deltas that arrived while the first page was still loading.
+   *
+   * A subscribe snapshot can be encoded before the turn end whose
+   * `settled_turns` delta follows it, so the delta can land first and the
+   * snapshot still not carry its rows. Held here in arrival order and applied
+   * once a landing has loaded the conversation; an occupant swap and a stop
+   * clear them, so a previous occupant's rows never fold into the next one.
+   */
+  private settledPending: unknown[][] = [];
+  /**
+   * A `settled_turns` frame with `reread: true` that landed before the first
+   * load: once the snapshot loads, one newest-page read answers it.
+   */
+  private pendingReread = false;
+  /**
+   * Key/alias and turn-to-index lookup over the held turns.
+   *
+   * Kept across settle deltas so a delta pays only for the rows it touches:
+   * the maps are updated for the rows a fold changed, and rebuilt when any
+   * other path replaces `held.turns`.
+   */
+  private settleLookup: {
+    turns: readonly Turn[];
+    byName: Map<string, Turn>;
+    at: Map<Turn, number>;
+  } | null = null;
+
+  /**
    * A return whose ask was swallowed by one already in flight.
    *
    * The stale page is not the read a return needs, so the want is held and
@@ -1702,15 +1965,6 @@ export class Chat {
    * `replaceWanted` has.
    */
   private returnWanted = false;
-  /**
-   * Answers still coming for asks this conversation stopped wanting.
-   *
-   * A seat that changes occupant clears what is held and asks again, and the
-   * ask made before the swap is answered anyway - a page carries neither an id
-   * nor an occupant, so this is the whole of what can tell them apart. A
-   * `session_id` on the page is the real fix and is a wire change.
-   */
-  private abandoned = 0;
   /**
    * Frames that arrived with no turn to join and no row of their own.
    *
@@ -1743,11 +1997,23 @@ export class Chat {
    * draw where they were placed.
    */
   private ridden = new Set<unknown>();
-  /** Record that an ask which was in flight is now answered by nothing. */
+  /**
+   * Record that every pending ask this conversation sent - in flight or owed,
+   * superseded tombstones included - is answered by nothing.
+   */
   private forgot(): void {
+    // Every pending ask this conversation sent is settled by the forget, so no
+    // late answer of its own may drain a later ask's debt.
+    this.owed.clear();
+    const column = this.takeColumnAsks();
     // The cursor it went out for is answered by nothing, so the fill may ask
     // it again: the reconnect's own newest page can spell it unchanged.
-    this.fold((held) => ({ ...held, dropped: held.dropped + 1, askedFor: null }));
+    this.fold((held) => ({
+      ...held,
+      dropped: held.dropped + 1,
+      settledAsks: held.settledAsks + (column ? 1 : 0),
+      askedFor: null,
+    }));
   }
   /** What `start` has to undo, and `null` while the chat is stopped. */
   private running: (() => void) | null = null;
@@ -1832,6 +2098,18 @@ export class Chat {
    */
   private plainDrawn = new Set<string>();
   /**
+   * The appended rows that no page can restore, oldest first, so an eviction
+   * carries them.
+   *
+   * A notice, refusal or status line is this client's own row; the transcript
+   * the store and pages read has no copy of it. Kept as a list so eviction
+   * does not walk every held turn, pruned when a page landing, delta, trim or
+   * replacement drops rows. `clientRowSet` mirrors the list for O(1) duplicate
+   * checks and is rebuilt on prune or reset.
+   */
+  private clientRowRefs: object[] = [];
+  private clientRowSet = new Set<object>();
+  /**
    * Whether a drop was seen, and whether a snapshot ever landed.
    *
    * **The two states that make a snapshot authoritative**: the first one
@@ -1884,6 +2162,32 @@ export class Chat {
   private walkCutPaid = false;
   /** The cursor the in-flight ask went out with, so a page that repeats it stops the walk. */
   private askedBefore: string | null = null;
+  /**
+   * The cursor the most recent ask attempt that actually went out carried
+   * when that ask was older, or `null` when it was a newest ask or no
+   * attempt went out.
+   *
+   * An attempted ask the socket refused (cannot send) clears it, and so do a
+   * dropped socket and an occupant replacement. Read by the column's restore
+   * through [`olderAskBefore`] so a cut's re-fetch - which `older()` sends as
+   * a newest ask - does not arm the restore's older-outcome comparison.
+   */
+  private lastOlderAsk: string | null = null;
+  /**
+   * The outcome of the last older page landing that answered an older ask,
+   * read and cleared once by the restore effect.
+   *
+   * `before` is the cursor the ask went out for. `failed` is a zero-row,
+   * null-cursor answer, which `takePage` keeps the cursor for as a failed
+   * read; `repeated` is a non-empty answer that left the held cursor where
+   * the ask went out from; `progress` is any other answer. A new ask of any
+   * kind retires a stored outcome before its answer arrives, and a dropped
+   * socket or an occupant replacement clears it.
+   */
+  private lastOlderLanding: {
+    before: string | null;
+    result: 'repeated' | 'failed' | 'progress';
+  } | null = null;
   /** The last landing's id, so each page block is named as it arrives. */
   private landing = 0;
   /**
@@ -1901,10 +2205,12 @@ export class Chat {
    * **The cut's re-fetch is the page itself.** `more` with no cursor returns
    * the newest page, and the merge restores the dropped turns in their place
    * - so a newest page is no longer an untrimmable floor, and a long seat's
-   * window can bound it. Cleared when a newest page lands whole (the page as
-   * it stands then is whole), or when the occupant changes. **An empty answer
-   * does not clear it**: it restored nothing, and the empty-page beat paces
-   * the retry instead.
+   * window can bound it. **A trim that drops rows under a kept top with no
+   * `before` handle arms this too** (a settled delta or frame-built row has no
+   * page cursor to walk back with). Cleared when a newest page lands whole
+   * (the page as it stands then is whole), or when the occupant changes.
+   * **An empty answer does not clear it**: it restored nothing, and the
+   * empty-page beat paces the retry instead.
    */
   private pageCut: string | null = null;
   /**
@@ -1944,10 +2250,11 @@ export class Chat {
    */
   private walkBelow: Set<string> | null = null;
 
-  constructor(connection: Connection, slot: SessionSlot) {
+  constructor(connection: Connection, slot: SessionSlot, evictedReturn = false) {
     this.connection = connection;
     this.slot = slot;
     this.key = subjectKey({ session: slot });
+    this.evictedReturn = evictedReturn;
   }
 
   /** Write the fold as it stands, dropping the paint it was waiting for. */
@@ -2176,7 +2483,10 @@ export class Chat {
    * **The store's answer and the frames after it are both taken.** The store's
    * snapshot was folded before this column existed, so the frames that landed
    * between the two are replayed on top of the page - without them a mount
-   * draws a stale page and folds nothing the seat has said since.
+   * draws a stale page and folds nothing the seat has said since. A Chat
+   * rebuilt after its conversation was evicted owes one newest-page read after
+   * this seed (`evictedReturnRead`), because no Chat folded the frames that arrived
+   * in between.
    */
   private seedFromStore(): void {
     if (this.held.loaded) return;
@@ -2190,7 +2500,11 @@ export class Chat {
       // column been alive to hear it. A loading one is a read still on its
       // way, and asking there would ask a second time for the page already in
       // flight.
-      if (store.state().kind === 'refused') this.askedBySeed();
+      if (store.state().kind === 'refused') {
+        // The seed's ask (or its failure, marked `missed`) takes the debt.
+        this.evictedReturn = false;
+        this.askedBySeed();
+      }
       return;
     }
     const data = snapshot as { header?: { session_id?: unknown }; conversation?: unknown };
@@ -2202,24 +2516,124 @@ export class Chat {
     // an empty seat on the band's read wait for good: a visited seat keeps its
     // subscription, so no later snapshot would say anything else.
     if (rows.length === 0) {
+      this.evictedReturn = false;
       this.askedBySeed();
       return;
     }
     const cursor = typeof conversation.cursor === 'string' ? conversation.cursor : null;
+    const named = Object.hasOwn(conversation, 'cursor');
     // The store's record is the seat's own answer, so its page may steer the
     // walk even with no ask in flight (see takePage's `asked`).
-    this.takePage(rows, cursor, 'newest', true);
+    this.takePage(rows, cursor, 'newest', true, 'seed', named);
     // **A tail the store dropped the head of is not replayed**, the rule
     // `runningAt` reads too: the frames left are not the whole story, and only
     // a page is. The frames the page already carries are dropped by the same
     // identity every other replay is.
-    if (store.dropped() > 0) return;
-    for (const update of store.updates()) {
-      if (variantOf(update) !== 'chat_appended') continue;
-      // **Not the reader's own send**: these were written before this column
-      // existed, so they must not carry the reader to the foot.
-      this.takeUpdate(update, true);
+    if (store.dropped() === 0) {
+      for (const update of store.updates()) {
+        if (variantOf(update) !== 'chat_appended') continue;
+        // **Not the reader's own send**: these were written before this column
+        // existed, so they must not carry the reader to the foot.
+        this.takeUpdate(update, true);
+      }
     }
+  }
+
+  /**
+   * Apply the drained eviction journal once the conversation has loaded.
+   *
+   * The carry restores unresolved queue holds, client-only rows and released
+   * prompt rows before the frames replay, so a live lifecycle drains the row
+   * its carry held. Each frame first arrived while no Chat folded it, so its
+   * echo settlement runs and only the follow arming stays off. `takeUpdate`'s
+   * own `chat_appended` identity guard keeps a row the landing already carries
+   * from drawing twice.
+   */
+  private applyPendingReplay(): void {
+    if (this.pendingReplay === null || !this.held.loaded) return;
+    const pending = this.pendingReplay;
+    this.pendingReplay = null;
+    if (pending.carry !== undefined) this.adoptCarry(pending.carry);
+    for (const update of pending.frames) this.takeUpdate(update, true);
+  }
+
+  /** Restore the live-only state a stopped Chat carried across eviction. */
+  private adoptCarry(carry: EvictedCarry): void {
+    for (const entry of carry.waiting) {
+      const { uuid, ...rest } = entry;
+      this.waiting.set(uuid, rest);
+    }
+    for (const row of carry.drained) this.drained.set(row.uuid, row.message);
+    for (const uuid of carry.plainDrawn) this.plainDrawn.add(uuid);
+    for (const row of carry.emptied) this.emptied.set(row.uuid, row.key);
+    if (carry.unturned.length > 0) this.unturned = [...carry.unturned, ...this.unturned];
+    // A row the seed page already carries for a waiting prompt is pulled back
+    // into the hold, the reconciliation a live announcement makes.
+    for (const entry of carry.waiting) this.retract(entry.uuid);
+    // A row the held turns already carry is not drawn again. Client-only rows
+    // keep their no-page-restores mark; a connected-released prompt row may be
+    // page-restorable, so it takes the normal append path instead.
+    for (const row of carry.rows) {
+      if (!this.heldCarries(row)) this.appendClient(row);
+    }
+    for (const row of carry.released) {
+      if (!this.heldCarries(row)) this.append(row);
+    }
+  }
+
+  /**
+   * Snapshot the state this held Chat carries out of an eviction.
+   *
+   * Every field the fresh return cannot rebuild from its seed alone is listed
+   * on [`EvictedCarry`] with its own reason. A Chat that never loaded returns
+   * the carry on its pending replay exactly as it stands, `released` rows
+   * included, or an empty carry when it has none. A loaded Chat has no such
+   * pending carry and leaves `released` empty, because only a journal's
+   * `connected` moves rows from `drained` into `released`.
+   */
+  evictCarry(): EvictedCarry {
+    // A Chat evicted before its first load hands its undrained batch on:
+    // `evictPendingFrames` carries the frames and this the carry.
+    if (this.pendingReplay !== null) {
+      return this.pendingReplay.carry ?? emptyCarry();
+    }
+    return {
+      waiting: [...this.waiting.entries()].map(([uuid, entry]) => ({ uuid, ...entry })),
+      drained: [...this.drained.entries()].map(([uuid, message]) => ({ uuid, message })),
+      plainDrawn: [...this.plainDrawn],
+      emptied: [...this.emptied.entries()].map(([uuid, key]) => ({ uuid, key })),
+      unturned: [...this.unturned],
+      rows: this.clientRowRefs.slice(-JOURNAL_CAP),
+      released: [],
+    };
+  }
+
+  /**
+   * Frames still buffered from a journal drained before this load: a seat
+   * evicted twice before its first load hands its undrained batch on.
+   */
+  evictPendingFrames(): SessionUpdate[] {
+    return this.pendingReplay === null ? [] : [...this.pendingReplay.frames];
+  }
+
+  /**
+   * Spend the evicted return's one newest-page read so rows that arrived while
+   * its conversation was released are not left to the stale seed.
+   *
+   * The read waits for any ask already in flight; an unshown seat or a closed
+   * socket hands it to `showing()` or `missed`, so it still goes out once.
+   */
+  private evictedReturnRead(): void {
+    if (this.pendingReplay !== null) return;
+    if (!this.evictedReturn || !this.held.loaded) return;
+    if (!this.shown) {
+      this.evictedReturn = false;
+      this.deferredAsk = true;
+      return;
+    }
+    if (this.inFlight !== null) return;
+    this.evictedReturn = false;
+    if (!this.ask(null)) this.missed = true;
   }
 
   /**
@@ -2271,7 +2685,8 @@ export class Chat {
    * **The subscription is the seat's own and outlives the page** (the maintainer,
    * 2026-10-25): a visited seat stays subscribed for the life of the
    * connection, so a conversation holds nothing and a page leaving it sends
-   * nothing. A kept conversation keeps receiving; the DRAW is what waits.
+   * nothing. A held conversation keeps receiving; the DRAW is what waits. A
+   * seat evicted from the held set has no Chat until it is shown again.
    *
    * **The snapshot carries the newest page and its cursor, so the switch does
    * not ask for it twice** (#2420). The subscribe's own answer is seeded as
@@ -2281,6 +2696,17 @@ export class Chat {
    */
   start(): () => void {
     if (this.running !== null) return this.running;
+    // Drain the seat's journal before seeding so no frame can append to it
+    // while this Chat is live. An empty journal leaves nothing pending.
+    const taken = takeJournal(this.connection, this.key);
+    this.pendingReplay =
+      taken.frames.length > 0 || taken.carry !== undefined
+        ? {
+            carry: taken.carry,
+            frames: taken.frames,
+            overflowReported: false,
+          }
+        : null;
     // Where the seat already is, for a seat a visit has answered before: a
     // return subscribes nothing, so nothing else would say.
     this.heard(this.heldRunning());
@@ -2307,18 +2733,22 @@ export class Chat {
         // so the next snapshot is the only word on those holds - `armed`
         // reads this rather than trusting every snapshot's listing.
         this.missed = true;
-        const held = this.inFlight !== null;
+        this.evictedReturn = false;
+        const held = this.inFlight !== null || this.owed.size > 0;
         // **The walk's ask died with the socket.** Its step line would
         // otherwise have no closing line: the walk is closed here, before the
         // ask it was waiting on is forgotten.
         if (this.walkTo !== null) this.stopWalk(this.walkTo, 'lost');
         this.inFlight = null;
+        this.inFlightToken = null;
+        dropAsks(this.connection);
+        this.lastOlderAsk = null;
         // **The cursor an ask went out for goes with the ask** (#2420): a
         // reconnect's page can spell the very cursor the dead ask carried, and
         // a landing read against it would mark the fill's stop on a page the
         // fill never asked for.
         this.askedBefore = null;
-        this.abandoned = 0;
+        this.lastOlderLanding = null;
         // A held return-want dies with the socket: the reconnect answers with
         // an ask of its own, and firing the want after it would be a second
         // ask for the same page.
@@ -2344,14 +2774,29 @@ export class Chat {
     // seat belongs to that seat's conversation, not this one.
     const stopRefusals = onRefusal((line) => {
       if (line.seat !== subjectKey({ session: this.slot })) return;
+      // A refusal before the first load takes its place behind the journal
+      // frames, as a notice frame the replay folds in order.
+      if (this.pendingReplay !== null) {
+        pushCapped(
+          this.connection,
+          this.key,
+          this.pendingReplay.frames,
+          { notice: { severity: 'warning', text: line.text } },
+          this.pendingReplay,
+        );
+        return;
+      }
       // `appendOnce`: the same line twice in a row is one row, so two Enters
       // on a dead socket draw the refusal once.
-      this.appendOnce({
-        type: 'system',
-        subtype: 'forge_notice',
-        severity: 'warning',
-        text: line.text,
-      });
+      this.appendOnce(
+        {
+          type: 'system',
+          subtype: 'forge_notice',
+          severity: 'warning',
+          text: line.text,
+        },
+        true,
+      );
     });
     // **The page's own returns, which are the recovery no frame can give.** A
     // suspended window loses the armed paint and can take its deadline with
@@ -2382,9 +2827,32 @@ export class Chat {
         window.removeEventListener('focus', wake);
       }
       this.clearRetry();
+      this.deferredAsk = false;
+      this.evictedReturn = false;
+      this.snapshotExpected = false;
+      this.settledPending = [];
+      this.pendingReread = false;
+      this.pendingReplay = null;
+      this.settleLookup = null;
       this.running = null;
     };
     return this.running;
+  }
+
+  /**
+   * Record that the ask the column just launched is column-issued, so its
+   * settlement is the one that drains the column's own outstanding count.
+   *
+   * Always succeeds right after `older()` or `retryCut()` returns true:
+   * `ask` recorded the token in `owed` synchronously before returning, and no
+   * answer can settle it in between. The caller must call this synchronously
+   * after that true return, with no await between; asks the conversation
+   * issues on its own are never marked.
+   */
+  markColumnAsk(): void {
+    if (this.inFlightToken !== null && this.owed.has(this.inFlightToken)) {
+      this.columnAsks.add(this.inFlightToken);
+    }
   }
 
   /**
@@ -2450,7 +2918,8 @@ export class Chat {
   }
 
   /**
-   * Ask for the newest page again, which is what replaces a settled turn.
+   * Ask for the newest page again: the read a return after a drop or a
+   * deferred ask makes.
    *
    * **Only over a loaded conversation.** A settle can land while the
    * subscribe's snapshot is still being encoded - the queued-update race - and
@@ -2465,35 +2934,133 @@ export class Chat {
   }
 
   /**
-   * The seat's page has come on screen, which resumes the DRAW. The state
-   * never waited: every frame folded wherever the seat was, so a return
-   * draws what is already held.
+   * The outcome of the last older page landing, consumed once.
    *
-   * The refresh stays as a reconcile, for a read that failed or a stamp
-   * missed while the seat was away. **An ask already in flight swallows
-   * it**, so the want is held and fired when the ask settles.
+   * Answers `null` when no older page has landed since the last read - an ask
+   * that died without an answer leaves none, and any new ask (newest or
+   * older) retires a stored outcome, as a dropped socket or an occupant
+   * replacement clears it.
+   */
+  takeOlderLanding(): { before: string | null; result: 'repeated' | 'failed' | 'progress' } | null {
+    const outcome = this.lastOlderLanding;
+    this.lastOlderLanding = null;
+    return outcome;
+  }
+
+  /**
+   * The cursor the most recent ask attempt that actually went out carried
+   * when that ask was older, or `null` when it was newest or no ask went
+   * out.
+   *
+   * An attempt that could not go out clears it, as a dropped socket and an
+   * occupant replacement do. A cut's re-fetch goes out through `older()` as a
+   * newest ask, so the restore uses this to arm its older-outcome comparison
+   * only for a real older ask.
+   */
+  olderAskBefore(): string | null {
+    return this.lastOlderAsk;
+  }
+
+  /**
+   * Whether a page read that may carry a row still awaited is owed: one on
+   * the wire, the evicted return's newest-page read not yet committed, a
+   * failed ask the reconnect or retry will answer, or a refusal whose retry
+   * is scheduled.
+   *
+   * While a read is owed, an absent row is not evidence the conversation
+   * outlived it.
+   */
+  readOwed(): boolean {
+    return (
+      this.inFlight !== null || this.evictedReturn || this.missed || this.held.refused !== null
+    );
+  }
+
+  /**
+   * Ask for the newest page now the seat is on screen, or owe it.
+   *
+   * Answers whether the read is committed: a shown seat answers what `ask`
+   * answered, false when a busy ask or a closed socket swallowed it, while a
+   * hidden seat commits the debt to the next `showing()`.
+   */
+  private askOrSettle(): boolean {
+    if (this.shown) {
+      this.deferredAsk = false;
+      return this.ask(null);
+    }
+    this.deferredAsk = true;
+    return true;
+  }
+
+  /**
+   * Answer a `reread: true` delta that waited for the first load.
+   *
+   * The server could not build the turn end's settled rows, so the client
+   * makes exactly one newest-page read (rule 32's data-loss clause); a hidden
+   * seat owes that read to its return, and a busy ask is followed by one
+   * newest-page read when it settles.
+   */
+  private fireReread(): void {
+    if (!this.pendingReread) return;
+    this.pendingReread = false;
+    if (!this.held.loaded) return;
+    if (!this.shown) {
+      this.deferredAsk = true;
+      return;
+    }
+    const sent = this.refresh();
+    if (!sent) this.returnWanted = true;
+  }
+
+  /**
+   * The seat's page has come on screen, which resumes the DRAW. For a held
+   * conversation the state never waited: every frame folded wherever the
+   * seat was, so a return draws what is already held.
+   *
+   * **A return to a held seat reads nothing of its own.** The subscription
+   * outlives the page, so the frames never stopped and what is held is
+   * current; the read a return used to make was the old subscription's
+   * compensation. A seat evicted from the held set has no Chat until shown
+   * again, and its return starts a fresh Chat that seeds from the store and
+   * asks one newest-page read (`evictedReturnRead`).
+   * A DROP is the one case that lost frames, and `missed` is what records
+   * it - the status handler asks on the reconnect, and a return meeting
+   * the same in-flight ask holds its want. An ask deferred while the seat
+   * was hidden is paid once here and serves the missed reconnect too: when
+   * one read is owed for both, one ask goes out and no second read follows
+   * it. A deferred ask met while a swap's snapshot is still on its way waits
+   * for that snapshot instead (`snapshotExpected`).
    */
   showing(): void {
     if (this.shown) return;
     this.shown = true;
-    // **A return reads nothing of its own.** The subscription outlives the
-    // page, so the frames never stopped and what is held is current; the
-    // read a return used to make was the old subscription's compensation.
-    // A DROP is the one case that lost frames, and `missed` is what records
-    // it - the status handler asks on the reconnect, and a return meeting
-    // the same in-flight ask holds its want.
-    //
-    // A background return asks nothing at all (`connect/resync.ts` probes the
-    // link and reads nothing), so this is the drop's read alone: a route
-    // return never leaves this page, and a background return never calls this
-    // function.
-    if (this.missed && !this.refresh()) this.returnWanted = true;
+    const owed = this.deferredAsk;
+    // The snapshot's fresh page pays a deferred ask, or the snapshot branch
+    // asks once when the snapshot carries no page; the debt stays owed until
+    // that snapshot lands.
+    if (!(owed && !this.held.loaded && this.snapshotExpected)) {
+      this.deferredAsk = false;
+      if (owed) {
+        const sent = this.held.loaded ? this.refresh() : this.ask(null);
+        if (!sent) this.returnWanted = true;
+      } else if (this.missed && !this.refresh()) {
+        this.returnWanted = true;
+      }
+    }
+    // **A refusal met while away is owed the beat again.**
+    if (this.held.refused !== null) this.retryAsk();
   }
 
   /** A return whose refresh was swallowed: fire it now that the ask settled. */
   private returnIfWanted(): void {
     if (!this.returnWanted) return;
     this.returnWanted = false;
+    // A landing for a seat nobody draws asks nothing: the want is owed the
+    // next `showing()`, which spends it once.
+    if (!this.shown) {
+      this.deferredAsk = true;
+      return;
+    }
     this.ask(null);
   }
 
@@ -2506,10 +3073,12 @@ export class Chat {
     // page; the column's fill walks again when the seat is shown.
     if (this.walkTo !== null) this.stopWalk(this.walkTo, 'hidden');
     // **A seat the reader has left keeps only its newest window** (the maintainer,
-    // 2026-10-23): the conversation goes on folding every frame for the seat,
-    // but the history read on the way up is not worth holding for a page
-    // nobody is drawing. A return re-reads it from the first kept turn's
-    // cursor like any trimmed stretch.
+    // 2026-10-23) while it stays in the held working set: the conversation goes
+    // on folding every frame for the seat, but the history read on the way up
+    // is not worth holding for a page nobody is drawing. A return re-reads it
+    // from the first kept turn's cursor like any trimmed stretch. A seat the
+    // set later evicts stops folding and catches up through one newest-page
+    // read on its next show.
     this.trim();
   }
 
@@ -2567,6 +3136,10 @@ export class Chat {
    */
   trim(keepFrom: string | null = null): void {
     this.fold((held) => {
+      // The held byte count is exact for everything held (see `heldBytes`,
+      // which every landing, merge and retraction re-takes), so a window
+      // inside the budget costs no scan at all on the hidden-seat path.
+      if (held.bytes <= HISTORY_WINDOW_BYTES) return held;
       const rows = held.turns;
       // The count is recomputed from the rows themselves: frames, heals and
       // retractions move messages without touching the running sum, and an
@@ -2656,6 +3229,16 @@ export class Chat {
           ? [...rows.slice(runAt, cutFrom), ...rows.slice(cutEnd)]
           : rows.slice(runAt);
       const top = turns[0];
+      // **A trim may not drop rows no read can restore.** A newest-page cut
+      // is re-fetched whole through `pageCut`. A row with no `before` handle
+      // - a turn a settled delta or live frame built, with no page behind it -
+      // has no cursor to walk back with, so dropping rows under such a kept
+      // top arms the same whole newest-page re-fetch instead of leaving the
+      // dropped turns unreachable.
+      const dropped = runAt > 0 || cutEnd > cutFrom;
+      if (dropped && this.pageCut === null && top !== undefined && top.before === undefined) {
+        this.pageCut = top.key;
+      }
       // **A kept floor row takes the newest page's cursor, not its own.** The
       // row's `before` belongs to the page that first fetched it; the newest
       // page's handle is what names the place above the kept window.
@@ -2681,6 +3264,7 @@ export class Chat {
         cursor,
       };
     });
+    this.pruneClientRows(this.held.turns);
   }
 
   /**
@@ -2703,8 +3287,38 @@ export class Chat {
     return this.held;
   }
 
+  /** Claim the outcome of one ask this conversation sent, if `token` is one. */
+  private claimAsk(token: number | null): boolean {
+    if (token === null) return false;
+    return this.owed.delete(token);
+  }
+
+  /**
+   * Settle one token's column attribution, answering whether the column issued
+   * it. A token is claimed once: settlement removes it from the set.
+   */
+  private settleColumn(token: number | null): boolean {
+    if (token === null) return false;
+    return this.columnAsks.delete(token);
+  }
+
+  /**
+   * Clear the column-issued asks on a whole-debt forget, answering whether any
+   * was still held.
+   */
+  private takeColumnAsks(): boolean {
+    const column = this.columnAsks.size > 0;
+    this.columnAsks.clear();
+    return column;
+  }
+
   private ask(before: string | null, turns: number = MORE_TURNS): boolean {
     if (this.inFlight !== null) return false;
+    // Any new ask retires the previous older landing's outcome, newest asks
+    // included: a page-cut re-fetch must not let an unconsumed older outcome
+    // decide the restore.
+    this.lastOlderLanding = null;
+    this.lastOlderAsk = null;
     this.inFlight = before === null ? 'newest' : 'older';
     this.askedBefore = before;
     // A closed socket answers nothing, so the flag must not stay set waiting
@@ -2712,12 +3326,18 @@ export class Chat {
     // what it does with the answer is hold a reader's place while it arrives.
     const page = Math.max(1, Math.min(MORE_TURNS, Math.round(turns)));
     if (this.connection.more(this.slot, before, page)) {
+      this.inFlightToken = noteAsk(this.connection, this.key);
+      this.owed.add(this.inFlightToken);
+      this.lastOlderAsk = before;
+      // A committed newest-page ask is the evicted return's newest-page read.
+      if (before === null) this.evictedReturn = false;
       // The cursor an older ask went out for is the fill's stop until a
       // landing says what came back; a newest ask has none to record.
       if (before !== null) this.fold((held) => ({ ...held, askedFor: before }));
       return true;
     }
     this.inFlight = null;
+    this.inFlightToken = null;
     this.askedBefore = null;
     return false;
   }
@@ -2735,9 +3355,12 @@ export class Chat {
     if (this.retry !== null || this.running === null) return;
     this.retry = setTimeout(() => {
       this.retry = null;
-      if (this.running === null) return;
+      if (this.running === null || !this.shown) return;
       if (this.read().refused === null) return;
-      this.ask(null);
+      // The retry's read is a newest-page read sent after the cue, so it
+      // answers a pending reread only once it commits: a busy ask or a closed
+      // socket leaves the cue for a landing's `fireReread`.
+      if (this.ask(null)) this.pendingReread = false;
     }, RETRY_MS);
   }
 
@@ -2750,19 +3373,135 @@ export class Chat {
   }
 
   private receive(message: ServerMessage): void {
+    // Read the retirement for this message. Both transports retire the ask in
+    // `deliver` before any listener runs, so this call only reads the result
+    // cached for the message; retirement is idempotent per message, and an
+    // evicted seat has no `receive` listener of its own.
+    const retired = retireFor(this.connection, message);
     switch (message.kind) {
       case 'page': {
         if (!sameSlot(message.conversation, this.slot)) return;
-        // **The ask is what a page's direction is read from, and a page with
-        // no ask is a crossing**: a late answer to an ask a reconcile or a
-        // refusal already settled. It is still folded - a page is the
-        // conversation, and the merge is keyed by what it carries - but it
-        // may not start, stop or advance a walk. That was the second half of
-        // the 2026-12-06 storm: a crossing page folded as a newest page
-        // recomputed the walk target and re-armed the walk a settle had just
-        // ended.
-        const asked = this.inFlight !== null;
-        this.takePage(message.turns, message.cursor, this.inFlight ?? 'newest', asked);
+        if (retired === null) {
+          // **The ask is what a page's direction is read from, and a page with
+          // no ledger token is an UNTRACKED page**: the ledger holds no ask
+          // for the seat after `dropAsks` on a dropped socket or a seatless
+          // refusal, or the page answered an ask this client never sent. It
+          // is still folded - a page is the conversation, and the merge is
+          // keyed by what it carries - but with no ask in flight it may not
+          // start, stop or advance a walk (`asked` false). It still takes the
+          // newest-landing lifecycle path (`crossing` false): its direction
+          // defaults to newest, it takes the newest-page floors and cursor
+          // under the normal newest cursor rule, advances the landing count
+          // and clears a refusal; the ask-gated walk steering, cut pay or
+          // clear and `askedFor` stay untouched. That was the second half of
+          // the 2026-12-06 storm: a page with no ask folded as an answered
+          // newest page recomputed the walk target and re-armed the walk a
+          // settle had just ended. A page with no ledger token while an ask is
+          // in flight is an untracked answer, and is treated as that ask's
+          // answer so the slot cannot stay stuck; it settles the column's
+          // count only when that ask was one the column issued.
+          const asked = this.inFlight !== null;
+          const settles = asked && this.settleColumn(this.inFlightToken);
+          if (asked) this.claimAsk(this.inFlightToken);
+          this.takePage(
+            message.turns,
+            message.cursor,
+            this.inFlight ?? 'newest',
+            asked,
+            'page',
+            true,
+            false,
+            null,
+            settles,
+          );
+          return;
+        }
+        if (retired.state === 'live') {
+          const settles = this.settleColumn(retired.token);
+          this.claimAsk(retired.token);
+          // A live token other than this conversation's in-flight ask is an
+          // answer to another ask for the seat - a predecessor's, a stopped
+          // one's - and is dropped rather than allowed to clear or steer this
+          // conversation's read.
+          if (retired.token !== this.inFlightToken) return;
+          const asked = this.inFlight !== null;
+          this.takePage(
+            message.turns,
+            message.cursor,
+            this.inFlight ?? 'newest',
+            asked,
+            'page',
+            true,
+            false,
+            null,
+            settles,
+          );
+          return;
+        }
+        if (retired.state === 'superseded') {
+          // A superseded tombstone's late answer folds as a superseded
+          // crossing landing by its recorded direction and cursor; no
+          // metadata drops it (`ask-ledger.ts`). It settles the column's
+          // count only when the tombstone is one this conversation sent, and
+          // only when the column issued that ask, not an internal one.
+          const meta = retired.meta;
+          const settles = this.settleColumn(retired.token);
+          this.claimAsk(retired.token);
+          if (meta === null) return;
+          this.takePage(
+            message.turns,
+            message.cursor,
+            meta.direction,
+            false,
+            'page',
+            true,
+            true,
+            meta.before,
+            settles,
+          );
+          return;
+        }
+        // A forgotten ask's answer is dropped.
+        this.claimAsk(retired.token);
+        this.settleColumn(retired.token);
+        return;
+      }
+      case 'settled_turns': {
+        // **The server's folded turn(s), pushed as a delta at turn end**
+        // (rule 32: one whole read per subscription, then updates and
+        // deltas). The live turn a turn end settled is replaced in place; a
+        // conversation still loading holds the delta, because the snapshot it
+        // is waiting for was encoded before the turn ended and may not carry
+        // these rows.
+        if (!sameSlot(message.slot, this.slot)) return;
+        if (message.reread === true) {
+          // **The server could not build the turn end's settled rows.** The
+          // client answers with one newest-page read and settles nothing; an
+          // unloaded seat owes that read once the snapshot lands, and a hidden
+          // seat owes it to its return.
+          if (!this.held.loaded) {
+            this.pendingReread = true;
+            return;
+          }
+          if (!this.shown) {
+            this.deferredAsk = true;
+            return;
+          }
+          if (!this.refresh()) this.returnWanted = true;
+          return;
+        }
+        if (!this.held.loaded) {
+          // **A bounded queue is a defence, not the fix.** An authoritative
+          // snapshot loads the conversation even when its page is empty, so
+          // settled deltas apply on arrival; a delta arriving before that
+          // screenshot lands waits here. The cap only keeps a stuck unloaded
+          // seat from holding every turn end's JSON without bound, and the
+          // newest deltas are the ones that still matter.
+          if (this.settledPending.length >= SETTLED_PENDING_CAP) this.settledPending.shift();
+          this.settledPending.push(message.turns);
+          return;
+        }
+        this.takePage(message.turns, null, 'newest', false, 'settled');
         return;
       }
       case 'error':
@@ -2785,46 +3524,86 @@ export class Chat {
             // **This seat's refused subscribe** (#2420): no snapshot follows,
             // so the page is asked - loaded or not - and its own seated
             // answer or refusal draws and retries.
-            this.ask(null);
+            this.snapshotExpected = false;
+            // The recovery read is a newest-page read sent after the cue, so
+            // it answers a pending reread only once it commits: a busy ask
+            // leaves the cue for the landing's `fireReread`.
+            if (this.askOrSettle()) this.pendingReread = false;
             return;
           }
           // **A seatless refusal names no seat**: an older server's, or a
           // non-session subject's. Asking on every open conversation would put
           // another seat's refusal on this one, so only a load (nothing held
           // yet) or a reconnect (a read it missed) asks.
-          if (!this.held.loaded || this.missed) this.ask(null);
+          if (!this.held.loaded || this.missed) {
+            this.snapshotExpected = false;
+            // The recovery read is a newest-page read sent after the cue, so
+            // it answers a pending reread only once it commits: a busy ask
+            // leaves the cue for the landing's `fireReread`.
+            if (this.askOrSettle()) this.pendingReread = false;
+          }
           return;
         }
         if (message.what !== 'more') return;
         // **And a refusal for ANOTHER seat is not this conversation's.** The
         // connection is shared, so every chat hears every error: a background
         // seat's refusal - the everyday no-session-yet state, re-asking every
-        // couple of seconds - would otherwise drain THIS seat's count of asks
-        // and let the restore run in the middle of a prepend it must leave
-        // alone. **A seatless refusal is the wire's null, not an absent
-        // field** (#2420) - an older server, or a non-session subject - and is
-        // read the old way: it is this seat's.
+        // couple of seconds - would otherwise land on THIS seat's column and
+        // let the restore run in the middle of a prepend it must leave alone.
+        // **A seatless refusal is the wire's null, not an absent field**
+        // (#2420) - an older server, or a non-session subject - and is read
+        // the old way: it is this seat's.
         if (message.seat != null && subjectKey({ session: message.seat }) !== this.key) return;
+        // **A crossing refusal from a stopped or evicted ask is not this ask's
+        // answer**: its ledger token differs from the ask in flight (or is a
+        // tombstone), so it is consumed and the new ask stays in flight, its
+        // walk and its evicted-return read untouched. A seatless refusal
+        // retires no token and keeps the old reading: it is this seat's.
+        if (
+          retired !== null &&
+          (retired.state !== 'live' || retired.token !== this.inFlightToken)
+        ) {
+          // A crossing refusal for one of this conversation's own superseded
+          // asks still settles it, though it steers no current ask - and only
+          // when that ask was column-issued.
+          const column = this.settleColumn(retired.token);
+          if (this.claimAsk(retired.token) && column) {
+            this.fold((held) => ({ ...held, settledAsks: held.settledAsks + 1 }));
+          }
+          return;
+        }
         // **A refused ask leaves the walk with nothing to wait for.** Closing
         // it here is what keeps every step line paired with its closing one:
         // the retry below asks the newest page, not the walk's cursor.
         if (this.walkTo !== null) this.stopWalk(this.walkTo, 'lost');
-        // A refused ask is answered by no page at all, so the ask it belongs to
-        // is over - and a count of asks this conversation was told to forget is
-        // spent on pages that are never coming.
+        // A refused ask and every other live ask this seat still had are over;
+        // they stay queued as forgotten tombstones so their late answers
+        // retire their own tokens (`ask-ledger.ts`).
         this.inFlight = null;
-        this.abandoned = 0;
+        this.inFlightToken = null;
+        forgetAsks(this.connection, this.key);
+        // A refusal settles every ask this conversation was holding; the
+        // column clears the whole debt, and late answers cannot drain a new
+        // ask's count.
+        this.owed.clear();
         // A refusal is a settled ask like any other, and what a return wanted
         // is what the retry below asks for - the want goes with it rather
         // than riding a second ask at the same refused core.
         this.returnWanted = false;
+        this.evictedReturn = false;
         this.fold((held) => ({
           ...held,
           refused: message.why,
           loaded: true,
           dropped: held.dropped + 1,
+          settledAsks: held.settledAsks + (this.takeColumnAsks() ? 1 : 0),
           askedFor: null,
         }));
+        // **The refusal is a load too.** A refusal sets `loaded` without a
+        // page landing, so deltas that waited for the first load are applied
+        // here rather than stranded until some later page.
+        this.drainSettled();
+        this.applyPendingReplay();
         this.retryAsk();
         return;
       case 'snapshot':
@@ -2909,7 +3688,10 @@ export class Chat {
             this.replaced(occupant);
             this.noteSession(occupant);
             if (!stale) this.heard(runningOf(message.data));
-            if (!stale && this.inFlight === null) this.takePage(rows, cursor, 'newest', true);
+            if (!stale && this.inFlight === null) {
+              this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
+            }
+            this.snapshotExpected = false;
             return;
           }
           if (caughtUp(message) && sameOccupant) {
@@ -2922,20 +3704,39 @@ export class Chat {
             // the two apart). **The record's turns are folded HERE, not sent
             // twice**: the store holds the same parse, so a second page event
             // would be a second copy of every message retained beside this one.
-            this.abandoned = 0;
+            // Supersede this conversation's own ask with its direction and
+            // cursor (the page is taken below); other live asks are forgotten
+            // (`ask-ledger.ts`).
+            if (this.inFlightToken !== null) {
+              const token = this.inFlightToken;
+              if (this.inFlight !== null) {
+                forgetAsk(this.connection, this.key, token, {
+                  direction: this.inFlight,
+                  before: this.askedBefore,
+                });
+              }
+            }
+            forgetAsks(this.connection, this.key);
             this.inFlight = null;
+            this.inFlightToken = null;
             this.askedBefore = null;
             // **A fresh record with no page asks for it**, as the plain
             // snapshot path does: an empty record or one naming no handle is
-            // not the whole newest window.
-            if (fresh && (rows.length === 0 || !named)) this.ask(null);
+            // not the whole newest window. The page is taken FIRST so the ask
+            // is not forgotten by `takePage`'s in-flight clear.
             // **The record here is the occupant's**: a record naming another
             // one is the swap above, which has already returned. A catch-up
             // record is the seat's own answer, so its page steers the walk.
-            this.takePage(rows, cursor, 'newest', true);
+            this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
+            if (fresh && (rows.length === 0 || !named)) this.askOrSettle();
           } else if (sameOccupant && fresh && !stale) {
-            if (rows.length === 0 || !named) this.ask(null);
-            else this.takePage(rows, cursor, 'newest', true);
+            // **An authoritative record loads the conversation even when its
+            // page is empty or names no handle** - otherwise a hidden seat
+            // sits unloaded while every turn end queues a delta behind it.
+            // The page is taken FIRST so the ask survives `takePage`'s
+            // in-flight clear.
+            this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
+            if (rows.length === 0 || !named) this.askOrSettle();
           } else if (
             sameOccupant &&
             rows.length > 0 &&
@@ -2954,22 +3755,46 @@ export class Chat {
             const heldNewest = newestStampMs(this.held.turns.flatMap((turn) => turn.messages));
             if (pageNewest !== null && (heldNewest === null || pageNewest > heldNewest)) {
               if (!named) {
-                if (!stale) this.ask(null);
-              } else this.takePage(rows, cursor, 'newest', !stale);
+                if (!stale) this.askOrSettle();
+              } else this.takePage(rows, cursor, 'newest', !stale, 'snapshot', named);
             }
           }
-          if (sameOccupant && !stale) this.armed(message.data);
+          if (sameOccupant) {
+            this.snapshotExpected = false;
+            if (!stale) this.armed(message.data);
+          }
+          // A snapshot ignored as stale took no page and asked none, so the
+          // seeded record's newest-page read is still owed; an in-flight ask
+          // keeps it for that landing's `takePage`.
+          if (this.evictedReturn && this.inFlight === null) this.evictedReturnRead();
         }
         return;
       case 'update':
-        // **Every frame folds, whatever the seat is doing** (the maintainer,
-        // 2026-10-09): the state is lossless for every seat, and whether a
-        // seat is shown gates only what is DRAWN - the column hands a left
-        // seat's value to `kept` rather than to the screen. Dropping frames
-        // for an unshown seat made its state the place a conversation was
-        // lost: the frames that crossed while a page was suspended or a
-        // seat was away were gone, and the return's reads could not restore
-        // what the bounded window had itself already dropped.
+        // **Every frame folds for seats whose conversation is held** (the
+        // maintainer, 2026-10-09): the state is lossless for every held seat,
+        // and whether a seat is shown gates only what is DRAWN - the column
+        // hands a left seat's value to `kept` rather than to the screen.
+        // Dropping frames for an unshown seat made its state the place a
+        // conversation was lost: the frames that crossed while a page was
+        // suspended or a seat was away were gone, and the return's reads
+        // could not restore what the bounded window had itself already
+        // dropped. For an evicted seat, transcript rows are restored by its
+        // return's newest-page read, and the live-only frames a page cannot
+        // restore are journaled on the connection (`eviction-journal.ts`) and
+        // replayed on the seed.
+        if (this.pendingReplay !== null) {
+          const at = slotOf(message.update);
+          if (at === null || sameSlot(at, this.slot)) {
+            pushCapped(
+              this.connection,
+              this.key,
+              this.pendingReplay.frames,
+              message.update,
+              this.pendingReplay,
+            );
+          }
+          return;
+        }
         this.takeUpdate(message.update);
         return;
       case 'seat_frames':
@@ -2982,6 +3807,16 @@ export class Chat {
         // bring them to the foot.
         if (subjectKey({ session: message.slot }) !== this.key) return;
         for (const frame of message.frames) {
+          if (this.pendingReplay !== null) {
+            pushCapped(
+              this.connection,
+              this.key,
+              this.pendingReplay.frames,
+              frame.update,
+              this.pendingReplay,
+            );
+            continue;
+          }
           // **A repaired row the conversation already carries is not drawn
           // again.** A repair is the one path that applies frames numbered
           // below the record's newest - the live stream skips those as already
@@ -3060,45 +3895,123 @@ export class Chat {
    * `asked` says whether this landing may steer the walk. The answer to an
    * ask this conversation made may, and so may the seat's own record - a
    * subscribe's snapshot, the desktop's catch-up, the store's seed - whose
-   * page is the seat's answer even with no ask in flight. A page with no ask
-   * is a crossing (see `case 'page'`) and may not: its direction is a guess,
-   * and the walk is the one thing that guess must not steer. Every caller
-   * passes this explicitly, so a new landing kind has to say which it is.
+   * page is the seat's answer even with no ask in flight. A `more` answer
+   * with no ask in flight and no ledger token is an untracked page (see
+   * `case 'page'`) and may not: its direction is a guess, and the walk is the
+   * one thing that guess must not steer. Every caller passes this explicitly,
+   * so a new landing kind has to say which it is.
+   *
+   * `answer` says what kind of landing this is. `'page'` is a `more` answer;
+   * `'snapshot'` is a subscribe, catch-up or newer-record page; `'seed'` is
+   * the store's record at start; and `'settled'` is the turn-end
+   * `settled_turns` delta, which is folded by its own settle-only path
+   * (`settlePage`) and not here.
+   *
+   * `named` says the landing carried a usable newest-page handle: a snapshot
+   * from an older server names no `conversation.cursor` field at all, and a
+   * rows-but-no-handle record leaves a deferred ask owed until a real page
+   * lands.
+   *
+   * `crossing` marks a SUPERSEDED CROSSING: a late answer to an ask this
+   * conversation stopped waiting for (a superseded tombstone's answer; an
+   * untracked page with no ledger token is not a crossing and takes the
+   * `crossing` false path). It still folds its rows in `direction` (and
+   * `crossingBefore` for the block handle an older page names) as an unasked
+   * landing, but it must not clear or steer the ask in flight now - no token
+   * is forgotten, `inFlight`, `inFlightToken` and `askedBefore` stay, no
+   * `askedFor` is set, and it neither pays nor starts a deferred ask, an
+   * evicted return or a walk. It also leaves the newest-landing lifecycle
+   * state alone - the page floors, seed floor, empty-page beat, refusal, page
+   * count and deferred asks.
+   *
+   * A crossing landing's cursor and prepend count follow its matched side:
+   * - older: `crossingBefore` must equal `held.cursor` (null matches null);
+   *   a matched older crossing counts one prepend and takes the page's
+   *   cursor (unless it is empty, which keeps `held.cursor` like any failed
+   *   read);
+   * - newest: the normal newest cursor rule - a page that does not reach the
+   *   held rows takes its own cursor, one that reaches them keeps
+   *   `held.cursor` (falling back to its own when that is null), and an empty
+   *   page keeps `held.cursor` - and it counts no prepend.
+   * A crossing whose cursor (older) or stamps (newest) do not validate is
+   * placed into position by origin, stamp and key and leaves the held cursor
+   * and prepend count alone.
+   *
+   * `settles` marks a landing that settles a `more` ask the COLUMN issued - a
+   * live answer or its own superseded tombstone's crossing - so the settlement
+   * count advances once even when the landing leaves `prepends` where it was.
    */
   private takePage(
     rows: unknown,
     cursor: string | null,
     direction: 'newest' | 'older',
     asked: boolean,
-  ): void {
-    if (this.abandoned > 0) {
-      // The answer to an ask the conversation stopped wanting: a seat that
-      // changed occupant under it cleared what was held and asked again, and a
-      // page carries neither an id nor an occupant - so a count of abandoned
-      // asks is the only thing that can tell this answer from the new one.
-      this.abandoned -= 1;
-      return;
+    answer: 'page' | 'snapshot' | 'seed' | 'settled' = 'page',
+    named = true,
+    crossing = false,
+    crossingBefore: string | null = null,
+    settles = false,
+  ): boolean {
+    if (answer === 'settled') return this.settlePage(rows);
+    if (!crossing) {
+      // A newest snapshot page is the newest-page read an evicted return owed.
+      if (answer === 'snapshot') this.evictedReturn = false;
+      // Supersede an in-flight ask with its direction and cursor so its late
+      // answer folds as an unasked crossing landing; a page answer already
+      // retired its token in `retireFor`, so `forgetAsk` is then a no-op
+      // (`ask-ledger.ts`).
+      if (this.inFlightToken !== null) {
+        const token = this.inFlightToken;
+        if (this.inFlight !== null) {
+          forgetAsk(this.connection, this.key, token, {
+            direction: this.inFlight,
+            before: this.askedBefore,
+          });
+        }
+      }
+      this.inFlight = null;
+      this.inFlightToken = null;
     }
-    this.inFlight = null;
     // A landed page is the refusal's ask answered: the timer that would ask
     // again is owed nothing, and the page's cursor is what the walk uses.
-    const askedBefore = this.askedBefore;
-    this.askedBefore = null;
-    this.clearRetry();
+    const askedBefore = crossing ? crossingBefore : this.askedBefore;
+    if (!crossing) {
+      this.askedBefore = null;
+      this.clearRetry();
+    }
     const pageRows = pageTurns(rows);
+    // **A newest landing answers the newest-page debt when it carries a
+    // usable handle.** A real page's rows answer it whatever its cursor; a
+    // snapshot names no handle when the server is older, so its rows load the
+    // conversation while the debt stays owed for the return's own ask. A
+    // crossing landing answers no ask this conversation is waiting on.
+    if (
+      !crossing &&
+      direction === 'newest' &&
+      pageRows.length > 0 &&
+      (answer === 'page' || named)
+    ) {
+      this.deferredAsk = false;
+    }
     // **No rows and no cursor is a read that failed, not an end.** The seat's
     // below-floor walk answers exactly this way when it cannot resolve an
     // anchor the window names; the merge below keeps the walk's cursor for it,
     // and this is the beat the retry is paced and widened by. A page of rows
     // that carry nothing to draw is the OTHER shape - the transcript answered
     // it, so its own cursor is taken, and a null one ends the walk as always.
-    const emptied = pageRows.length === 0 && cursor === null;
-    if (emptied) this.emptyBeats += 1;
-    else this.emptyBeats = 0;
-    this.emptyAt = emptied ? Date.now() : 0;
-    const reask = emptied
-      ? Date.now() + Math.min(RETRY_MS * 2 ** (this.emptyBeats - 1), EMPTY_RETRY_MAX_MS)
-      : null;
+    // **A subscribe snapshot is not a `more` answer**: an empty record loads
+    // the seat without spending an empty-page beat or arming the retry. A
+    // crossing landing is no `more` answer either, so it stamps no beat.
+    const emptied = answer === 'page' && pageRows.length === 0 && cursor === null;
+    if (!crossing) {
+      if (emptied) this.emptyBeats += 1;
+      else this.emptyBeats = 0;
+      this.emptyAt = emptied ? Date.now() : 0;
+    }
+    const reask =
+      !crossing && emptied
+        ? Date.now() + Math.min(RETRY_MS * 2 ** (this.emptyBeats - 1), EMPTY_RETRY_MAX_MS)
+        : null;
     // The page's frames, indexed once for everything below that asks what the
     // page carries: the heal, the ride, and the walk's own check.
     const fromPage = new Frames(pageRows.flatMap((row) => messagesOf(row)));
@@ -3182,7 +4095,11 @@ export class Chat {
             page,
             fromPage,
           );
-          const settled = messages === repeated.messages ? repeated : { ...repeated, messages };
+          // **A settled delta has its own settle-only path** (`settlePage`),
+          // which marks every row it carries settled even without a result
+          // frame on the wire; a page landing keeps the held row's flags.
+          const settled: Turn =
+            messages === repeated.messages ? repeated : { ...repeated, messages };
           named.push(settled);
           copies.push(settled.messages);
           namedTurn.push(repeated);
@@ -3452,7 +4369,11 @@ export class Chat {
         const grown = match.messages.filter((message) => !ownFrames.carries(message));
         drawn.push(
           settledRow(index) && grown.length === 0 && borrowed.length === 0
-            ? { ...row, key: match.key, also }
+            ? {
+                ...row,
+                key: match.key,
+                also,
+              }
             : {
                 key: match.key,
                 messages: outsidePage(pairHookRuns(merged), ownFrames, fromPage),
@@ -3567,7 +4488,7 @@ export class Chat {
       // either - the 2026-12-06 storm walked the whole history for one. The
       // walk's own reach is the turns a file writes rows for (`carriable`).
       // **An unasked page does not compute a walk.** Its direction is the
-      // default, not an answer, and a newest reading of a crossing page is
+      // default, not an answer, and a newest reading of an untracked page is
       // exactly what re-armed the walk mid-storm on 2026-12-06.
       //
       // **And a seat nobody is drawing walks nothing** (row 193d9eac): its
@@ -3597,7 +4518,15 @@ export class Chat {
       // **`drawn` counts rows, so a page whose split rows joined reads as
       // one** and may ask for a page it did not strictly need - a read rather
       // than a wrong row, and the guard is what keeps the history reachable.
-      walk.fill = direction === 'newest' && first && drawn.length <= 1 && cursor !== null;
+      // **An empty snapshot asks for its newest page instead** (its own
+      // branch calls `askOrSettle`), so it does not also walk a cursor.
+      walk.fill =
+        !crossing &&
+        direction === 'newest' &&
+        first &&
+        drawn.length <= 1 &&
+        cursor !== null &&
+        !(answer === 'snapshot' && pageRows.length === 0);
       walk.reached = inPage;
       // A turn being written that no row of this page accounts for is kept - a
       // page of OLDER turns, or one serialized before those frames landed -
@@ -3652,6 +4581,10 @@ export class Chat {
       // older than the live turn (a read serialized before its frames) does not.
       const pageNewest =
         direction === 'newest' ? newestStampMs(pageRows.flatMap((row) => messagesOf(row))) : null;
+      const heldNewest =
+        crossing && direction === 'newest'
+          ? newestStampMs(held.turns.flatMap((turn) => turn.messages))
+          : null;
       const loose: Turn[] = [];
       const overtaken: Turn[] = [];
       /**
@@ -3700,8 +4633,34 @@ export class Chat {
       const aboveHeld = healed.turns
         .map((turn) => keptByKey.get(turn.key))
         .filter((turn): turn is Turn => turn !== undefined);
-      const turns =
+      // **A superseded crossing's recorded direction is not trust enough to
+      // place it at the far side.** The cursor the ask went out for names the
+      // place just above the held window only if `held.cursor` still names
+      // it; a newest answer belongs at the end only when both sides carry
+      // stamps and the page's newest turn is not older than what is held. A
+      // newest crossing with a missing stamp on either side cannot be
+      // validated, so it takes the same in-position path and leaves the
+      // cursor alone rather than assuming the far side. When they disagree
+      // the page goes into position by origin, stamp and key, and it leaves
+      // the cursor and prepend count alone.
+      const crossingMismatch =
+        crossing &&
+        (direction === 'older'
+          ? askedBefore !== held.cursor
+          : pageNewest === null || heldNewest === null || pageNewest < heldNewest);
+      const heldForPage =
         direction === 'older'
+          ? this.walkTo !== null && this.walkBelow !== null
+            ? [
+                ...rest.filter((turn) => this.walkBelow?.has(turn.key) === true),
+                ...rest.filter((turn) => this.walkBelow?.has(turn.key) !== true),
+                ...loose,
+              ]
+            : [...rest, ...loose]
+          : [...aboveHeld, ...loose];
+      const turns = crossingMismatch
+        ? placeCrossing(heldForPage, drawn, healed.turns)
+        : direction === 'older'
           ? this.walkTo !== null && this.walkBelow !== null
             ? [
                 // **A walk page lands in the middle, not at the front.**
@@ -3725,9 +4684,9 @@ export class Chat {
       // **A cut's landing is a prepend to the column**: it restores rows above
       // the kept top, so the column's outstanding count drains on it like any
       // older page's.
-      // **Only an answered landing pays or clears a cut.** A page with no ask
-      // is a crossing: it is not the page the cut asked for, so a standing
-      // cut stays armed for the answer it is owed.
+      // **Only an answered landing pays or clears a cut.** An untracked page
+      // with no ask is not the page the cut asked for, so a standing cut
+      // stays armed for the answer it is owed.
       const paysCut =
         asked && direction === 'newest' && askedBefore === null && this.pageCut !== null;
       // **A failed cut re-fetch keeps the cut.** An empty answer restored
@@ -3737,11 +4696,11 @@ export class Chat {
       if (asked && direction === 'newest' && askedBefore === null && !(paysCut && emptied)) {
         this.pageCut = null;
       }
-      if (direction === 'newest' && drawn[0] !== undefined) {
+      if (!crossing && direction === 'newest' && drawn[0] !== undefined) {
         this.pageFloor = drawn[0].key;
         this.pageCursor = cursor;
       }
-      if (first && turns[0] !== undefined) this.seedFloor = turns[0].key;
+      if (!crossing && first && turns[0] !== undefined) this.seedFloor = turns[0].key;
       return this.answered({
         ...healed,
         loaded: true,
@@ -3755,15 +4714,15 @@ export class Chat {
         // A page that lands is the ask the refusal spoke for, answered - the
         // refusal is about THAT ask rather than about the conversation, and
         // one that outlived its ask leaves every later page undrawable.
-        refused: null,
+        refused: crossing ? held.refused : null,
         // The empty-page beat, on the record so a column that cannot scroll
         // can wait it out and ask again (#2411); a page with rows clears it.
-        reaskAt: reask,
+        reaskAt: crossing ? held.reaskAt : reask,
         // A page that answers with the cursor it was asked with is the
         // walk's stop, and the fill's with it; any other landing frees the
         // next read - moved, or empty and keeping the walk's cursor.
-        askedFor: cursor !== null && cursor === askedBefore ? cursor : null,
-        pages: held.pages + 1,
+        askedFor: asked && cursor !== null && cursor === askedBefore ? cursor : null,
+        pages: crossing ? held.pages : held.pages + 1,
         // The newest page's own handle names a place just above itself, which
         // is no use to a reader who has walked further back: taking it would
         // send the walk to the top of the conversation and fetch every page
@@ -3789,14 +4748,44 @@ export class Chat {
         // `conversation.cursor` (an older server, a cut page), and keeping
         // the null would leave `older()` refusing forever with the history
         // above unreachable.
-        cursor: emptied
-          ? held.cursor
-          : direction === 'older' || !held.loaded || !reachesHeld || paysCut
-            ? cursor
-            : (held.cursor ?? cursor),
-        prepends: held.prepends + (direction === 'older' || paysCut ? 1 : 0),
+        cursor: crossing
+          ? crossingMismatch
+            ? held.cursor
+            : emptied
+              ? held.cursor
+              : direction === 'older' || !held.loaded || !reachesHeld
+                ? cursor
+                : (held.cursor ?? cursor)
+          : emptied
+            ? held.cursor
+            : direction === 'older' || !held.loaded || !reachesHeld || paysCut
+              ? cursor
+              : (held.cursor ?? cursor),
+        prepends: crossing
+          ? crossingMismatch
+            ? held.prepends
+            : held.prepends + (direction === 'older' ? 1 : 0)
+          : held.prepends + (direction === 'older' || paysCut ? 1 : 0),
+        settledAsks: held.settledAsks + (settles ? 1 : 0),
       });
     });
+    this.pruneClientRows(this.held.turns);
+    // The restore reads its own older ask's landing outcome rather than
+    // comparing cursor values: a reconnect or catch-up page can land with the
+    // cursor unchanged without being the restore's answer.
+    if (!crossing && answer === 'page' && direction === 'older') {
+      const result: 'repeated' | 'failed' | 'progress' = emptied
+        ? 'failed'
+        : askedBefore !== null && this.held.cursor === askedBefore
+          ? 'repeated'
+          : 'progress';
+      this.lastOlderLanding = { before: askedBefore, result };
+    }
+    // A reread that waited for this load answers before the walk's own asks:
+    // its newest-page read serves the load, and the fills below see the slot
+    // held rather than starting a second read. A crossing landing answers no
+    // ask this conversation is waiting on, so it fires no reread either.
+    if (!crossing) this.fireReread();
     // The walk's own step, after the fold: the held tail is never dropped,
     // and when this landing did not cover the newest held turn the next page
     // down is asked now - one page per landing, so the socket is never
@@ -3882,13 +4871,448 @@ export class Chat {
     if (walk.fill && this.shown) {
       this.older();
     }
-    this.returnIfWanted();
+    this.drainSettled();
+    this.applyPendingReplay();
+    if (!crossing) this.returnIfWanted();
     // **A seat nobody is drawing settles on every landing.** A seat the reader
     // has left still receives its frames, and a page that lands while it is
     // away must not grow it past the window - nothing else would trim it until
     // the reader came back. The shown-and-following case is the column's,
     // which is what knows whether its whole conversation is on screen.
     if (!this.shown) this.trim();
+    if (!crossing) this.evictedReturnRead();
+    return true;
+  }
+
+  /**
+   * The key/alias and turn-to-index lookup over `turns`.
+   *
+   * Cached on the chat and kept current by `settlePage` for the rows a delta
+   * changes, so repeated deltas pay only for the rows they touch; any other
+   * path that replaces `held.turns` leaves a different array behind and the
+   * next delta rebuilds once.
+   */
+  private lookupOf(turns: readonly Turn[]): {
+    turns: readonly Turn[];
+    byName: Map<string, Turn>;
+    at: Map<Turn, number>;
+  } {
+    const cached = this.settleLookup;
+    if (cached !== null && cached.turns === turns) return cached;
+    const byName = new Map<string, Turn>();
+    const at = new Map<Turn, number>();
+    turns.forEach((turn, index) => {
+      at.set(turn, index);
+      byName.set(turn.key, turn);
+      for (const alias of turn.also ?? []) byName.set(alias, turn);
+    });
+    const built = { turns, byName, at };
+    this.settleLookup = built;
+    return built;
+  }
+
+  /**
+   * Fold a turn-end `settled_turns` delta into what is held.
+   *
+   * The delta is the server's folded turns, pushed at turn end (rule 32: one
+   * whole read per subscription, then updates and deltas). It is not an
+   * answer to any ask, so it leaves `inFlight`, `askedBefore`, `askedFor`,
+   * the refusal, the empty-page beat, the cursor, the page count, the
+   * floor/cursor handles and the walk untouched, and it folds even after an
+   * occupant swap while an old ask is still outstanding (the server guards
+   * the occupant; the delta answers no ask).
+   *
+   * **Only the matched turns are rebuilt.** Locating a held turn by the
+   * delta row's key or alias, or by the first frame id it shares, and merging
+   * only that turn keeps every unrelated held row the object it was and moves
+   * `bytes` by the changed turns' own messages instead of re-summing the
+   * window. Every row the delta carries is settled (`live: false`) even when
+   * the wire carries no result frame for it; `running` is preserved so the
+   * record's own `turn_in_flight` answer decides the mark.
+   *
+   * Returns whether the delta was accepted; a caller queuing deltas keeps an
+   * unaccepted one rather than losing it.
+   */
+  private settlePage(rows: unknown): boolean {
+    if (!this.held.loaded) return false;
+    const pageRows = pageTurns(rows);
+    if (pageRows.length === 0) return true;
+    const fromPage = new Frames(pageRows.flatMap((row) => messagesOf(row)));
+    const pageThrough = new Map<unknown[], unknown[]>();
+    {
+      let through: unknown[] = [];
+      for (const row of pageRows) {
+        through = [...through, ...messagesOf(row)];
+        pageThrough.set(messagesOf(row), through);
+      }
+    }
+    this.fold((held) => {
+      const healed = this.healedOf(held, fromPage);
+      let bytes = held.bytes;
+      if (healed !== held) {
+        for (let spot = 0; spot < healed.turns.length; spot += 1) {
+          const before = held.turns[spot];
+          const after = healed.turns[spot];
+          if (before !== undefined && after !== undefined && before !== after) {
+            bytes += turnBytes(after) - turnBytes(before);
+          }
+        }
+      }
+      const turns = healed.turns;
+      const lookup = this.lookupOf(turns);
+      const { byName, at: heldAt } = lookup;
+      // Copy-on-write: `working` aliases the held list until a row actually
+      // changes and only changed rows are replaced, so every unrelated turn
+      // keeps its object identity across a delta.
+      let working = turns;
+      const touched = new Set<number>();
+      const editable = (): Turn[] => {
+        if (working === turns) working = turns.slice();
+        return working;
+      };
+      const replaceAt = (index: number, next: Turn): void => {
+        const prev = working[index];
+        if (prev === undefined) {
+          editable()[index] = next;
+          bytes += turnBytes(next);
+          touched.add(index);
+          return;
+        }
+        if (prev === next) return;
+        if (prev.messages !== next.messages) bytes += turnBytes(next) - turnBytes(prev);
+        editable()[index] = next;
+        touched.add(index);
+      };
+      type Prepared = {
+        /** Stable identity for this row's place, shared by later same-key pieces. */
+        token: Turn;
+        /** The turn this row's name already resolved to, when it had one. */
+        named: Turn | undefined;
+        row: Turn;
+        copy: unknown[];
+        through: unknown[];
+      };
+      const overlay = new Map<string, Turn>();
+      const freshNames = new Set<string>();
+      const prepared: Prepared[] = [];
+      for (const raw of pageRows) {
+        const order = messagesOf(raw);
+        const through = pageThrough.get(order) ?? [];
+        const name = raw.key ?? nameOf(raw.messages);
+        const repeated = overlay.get(name) ?? byName.get(name);
+        if (repeated !== undefined) {
+          const existing = framesFor(repeated);
+          const page = new Frames(raw.messages);
+          const missed = repeated.messages.filter((message) => !page.carries(message));
+          const adds = raw.messages.filter((message) => !existing.carries(message));
+          const messages = outsidePage(
+            pairHookRuns(
+              adds.length === 0
+                ? repeated.messages
+                : missed.length === 0
+                  ? raw.messages
+                  : interleave(raw.messages, repeated.messages),
+            ),
+            page,
+            fromPage,
+          );
+          const settled: Turn =
+            messages === repeated.messages && !repeated.live
+              ? repeated
+              : { ...repeated, messages, live: false };
+          const copy = settled.messages.filter((message) => !this.heldBack(message));
+          if (copy.length === 0) continue;
+          const row =
+            copy.length === settled.messages.length ? settled : { ...settled, messages: copy };
+          prepared.push({ token: repeated, named: repeated, row, copy: row.messages, through });
+        } else {
+          const taken = {
+            has: (candidate: string): boolean => freshNames.has(candidate) || byName.has(candidate),
+          };
+          const key = nameIn(raw, taken);
+          freshNames.add(key);
+          const fresh: Turn = { key, messages: order, live: false };
+          const copy = fresh.messages.filter((message) => !this.heldBack(message));
+          if (copy.length === 0) continue;
+          const row = copy.length === fresh.messages.length ? fresh : { ...fresh, messages: copy };
+          overlay.set(key, row);
+          prepared.push({ token: row, named: undefined, row, copy: row.messages, through });
+        }
+      }
+      const placed = new Map<Turn, number>();
+      const slotToken = new Map<number, Turn>();
+      const drawnOrder: number[] = [];
+      const beforeOutside = new Map<number, unknown[]>();
+      const continues = (copy: unknown[], turn: Turn): boolean => {
+        const first = copy[0] === undefined ? null : counterStampMs(copy[0]);
+        if (first === null) return false;
+        const last = turn.messages[turn.messages.length - 1];
+        if (last === undefined) return false;
+        const run = foldedRunMs(last);
+        return run !== null && run.from <= first && first <= run.through;
+      };
+      const lastHeld = turns[turns.length - 1];
+      const mergeInto = (index: number, copy: unknown[], through: unknown[], row: Turn): void => {
+        const target = working[index];
+        if (target === undefined) return;
+        const messages = pairHookRuns(
+          rejoin(target.messages, copy, through, beforeOutside.get(index)),
+        );
+        const current = target.also ?? [];
+        const later = current.includes(row.key) ? current : [...current, row.key];
+        const next: Turn =
+          messages === target.messages && later === current
+            ? target
+            : {
+                ...target,
+                ...(messages === target.messages ? {} : { messages }),
+                ...(later === current ? {} : { also: later }),
+              };
+        replaceAt(index, next);
+      };
+      for (const item of prepared) {
+        const { token, named, row, copy, through } = item;
+        if (named !== undefined) {
+          // A same-key later piece resolves against where the prepared row
+          // itself was placed: an earlier piece may have matched a held live
+          // turn under a different key.
+          const placedAt = placed.get(named);
+          if (placedAt !== undefined) {
+            mergeInto(placedAt, copy, through, row);
+            placed.set(token, placedAt);
+            placed.set(named, placedAt);
+            continue;
+          }
+          const atNamed = heldAt.get(named);
+          if (atNamed !== undefined) {
+            replaceAt(atNamed, row);
+            placed.set(named, atNamed);
+            placed.set(token, atNamed);
+            slotToken.set(atNamed, named);
+            drawnOrder.push(atNamed);
+            continue;
+          }
+          // A named identity never placed (defensive): fall through to the
+          // frame scan like an unnamed row.
+        }
+        const carried = new Frames(copy);
+        const rowIds = new Set<string>();
+        for (const message of copy) {
+          const id = uuidOf(message);
+          if (id !== null) rowIds.add(id);
+        }
+        const foldedRow = copy.some((message) => foldedRunMs(message) !== null);
+        const shares = (turn: Turn): boolean =>
+          turn.messages.some((message) => carried.carries(message, false));
+        const hits = (turn: Turn): boolean => {
+          if (rowIds.size === 0) return false;
+          const ids = heldIds(turn);
+          for (const id of rowIds) if (ids.has(id)) return true;
+          return false;
+        };
+        type Found = { turn: Turn; index: number };
+        // Match against the working rows as well as the pre-delta turns: a
+        // distinct-key piece with no held match must join the row an earlier
+        // piece of this same delta placed.
+        const scan = (test: (turn: Turn) => boolean): Found | undefined => {
+          for (let spot = working.length - 1; spot >= 0; spot -= 1) {
+            const original = spot < turns.length ? turns[spot] : undefined;
+            if (original !== undefined && test(original)) return { turn: original, index: spot };
+            const current = working[spot];
+            if (current !== undefined && current !== original && test(current)) {
+              return { turn: current, index: spot };
+            }
+          }
+          return undefined;
+        };
+        let found = scan((turn) => turn.live && hits(turn) && shares(turn));
+        if (found === undefined) found = scan((turn) => hits(turn) && shares(turn));
+        if (found === undefined && foldedRow) {
+          found = scan((turn) => turn.live && shares(turn));
+          if (found === undefined) found = scan((turn) => shares(turn));
+        }
+        if (found === undefined && lastHeld !== undefined && continues(copy, lastHeld)) {
+          found = { turn: lastHeld, index: turns.length - 1 };
+        }
+        if (found === undefined) {
+          const index = working.length;
+          replaceAt(index, row);
+          placed.set(token, index);
+          slotToken.set(index, token);
+          drawnOrder.push(index);
+          continue;
+        }
+        const foundToken = slotToken.get(found.index);
+        const placedAt =
+          placed.get(found.turn) ?? (foundToken !== undefined ? found.index : undefined);
+        if (placedAt !== undefined) {
+          mergeInto(placedAt, copy, through, row);
+          placed.set(token, placedAt);
+          if (!slotToken.has(placedAt)) slotToken.set(placedAt, found.turn);
+          continue;
+        }
+        const match = found.turn;
+        const atHeld = heldAt.get(match);
+        if (atHeld === undefined) continue;
+        const borrowed = carriedBefore(copy, turns, match, placed);
+        const pieces = borrowed.length === 0 ? [] : splitCarried(copy, [...borrowed, match]);
+        const own = pieces.find((piece) => piece.turn === match)?.messages ?? copy;
+        const ownFrames = borrowed.length === 0 ? carried : new Frames(own);
+        for (const piece of pieces) {
+          if (piece.turn === match) continue;
+          const segment = new Frames(piece.messages);
+          const pieceTurn: Turn = {
+            ...piece.turn,
+            messages: outsidePage(
+              pairHookRuns(interleave(piece.messages, piece.turn.messages)),
+              segment,
+              fromPage,
+            ),
+            live: false,
+          };
+          const pieceAt = heldAt.get(piece.turn);
+          if (pieceAt !== undefined) {
+            replaceAt(pieceAt, pieceTurn);
+            placed.set(piece.turn, pieceAt);
+            slotToken.set(pieceAt, piece.turn);
+            drawnOrder.push(pieceAt);
+          } else {
+            const index = working.length;
+            replaceAt(index, pieceTurn);
+            placed.set(piece.turn, index);
+            slotToken.set(index, piece.turn);
+            drawnOrder.push(index);
+          }
+        }
+        const later = match.also ?? [];
+        const also = later.includes(row.key) ? later : [...later, row.key];
+        const merged = interleave(own, match.messages);
+        beforeOutside.set(atHeld, merged);
+        let next: Turn;
+        if (!match.live) {
+          next = {
+            ...match,
+            messages: outsidePage(pairHookRuns(merged), ownFrames, fromPage),
+            also,
+          };
+        } else {
+          const grown = match.messages.filter((message) => !ownFrames.carries(message));
+          if (grown.length === 0 && borrowed.length === 0) {
+            next = {
+              ...row,
+              key: match.key,
+              also,
+              live: false,
+              ...(match.before === undefined ? {} : { before: match.before }),
+              ...(match.held === undefined ? {} : { held: match.held }),
+              ...(match.running === undefined ? {} : { running: match.running }),
+            };
+          } else {
+            next = {
+              key: match.key,
+              messages: outsidePage(pairHookRuns(merged), ownFrames, fromPage),
+              live: false,
+              ...(match.before === undefined ? {} : { before: match.before }),
+              ...(match.held === undefined ? {} : { held: match.held }),
+              ...(match.running === undefined ? {} : { running: match.running }),
+              also,
+            };
+          }
+        }
+        replaceAt(atHeld, next);
+        placed.set(match, atHeld);
+        placed.set(token, atHeld);
+        slotToken.set(atHeld, match);
+        drawnOrder.push(atHeld);
+      }
+      if (this.unturned.length > 0) {
+        const lastDrawn = drawnOrder.length > 0 ? drawnOrder[drawnOrder.length - 1] : undefined;
+        const newest = lastDrawn === undefined ? undefined : working[lastDrawn];
+        const oldUnturnedBytes = this.unturned.reduce(
+          (sum: number, message: unknown) => sum + messageBytes(message),
+          0,
+        );
+        const riding: unknown[] = [];
+        let landed = newest;
+        for (const message of this.unturned) {
+          if (fromPage.carries(message)) continue;
+          const adopted = landed === undefined ? null : this.adoptInTurn(landed, message);
+          if (adopted !== null) {
+            landed = adopted.turn;
+            if (lastDrawn !== undefined) replaceAt(lastDrawn, landed);
+            continue;
+          }
+          riding.push(message);
+        }
+        if (newest === undefined) {
+          this.unturned = riding;
+        } else {
+          for (const frame of riding) this.ridden.add(frame);
+          const merged = landed ?? newest;
+          const withRiding: Turn = {
+            ...merged,
+            ...(riding.length > 0 ? { messages: [...merged.messages, ...riding] } : {}),
+          };
+          if (lastDrawn !== undefined) replaceAt(lastDrawn, withRiding);
+          this.unturned = [];
+        }
+        const newUnturnedBytes = this.unturned.reduce(
+          (sum: number, message: unknown) => sum + messageBytes(message),
+          0,
+        );
+        bytes += newUnturnedBytes - oldUnturnedBytes;
+      }
+      const block = (this.landing += 1);
+      for (const spot of drawnOrder) {
+        const placedTurn = working[spot];
+        if (placedTurn !== undefined) BLOCK.set(placedTurn, block);
+      }
+      // Keep the cached lookup current for the rows this delta changed, so the
+      // next delta does not rebuild it over the whole held window.
+      if (working !== turns) {
+        for (const index of touched) {
+          const before = turns[index];
+          const after = working[index];
+          if (before === after) continue;
+          if (before !== undefined) {
+            if (heldAt.get(before) === index) heldAt.delete(before);
+            for (const name of [before.key, ...(before.also ?? [])]) {
+              if (byName.get(name) === before) byName.delete(name);
+            }
+          }
+          if (after !== undefined) {
+            heldAt.set(after, index);
+            byName.set(after.key, after);
+            for (const alias of after.also ?? []) byName.set(alias, after);
+          }
+        }
+      }
+      lookup.turns = working;
+      return { ...held, turns: working, bytes, loaded: true };
+    });
+    this.pruneClientRows(this.held.turns);
+    if (!this.shown) this.trim();
+    return true;
+  }
+
+  /**
+   * Apply the turn-end deltas that arrived before the first page loaded.
+   *
+   * Called once an accepted landing has loaded the conversation, in arrival
+   * order. A delta `settlePage` does not accept stays queued for the next
+   * landing rather than being dropped with the rest of the batch. A swap
+   * clears the queue, so a previous occupant's delta never folds into the
+   * next conversation.
+   */
+  private drainSettled(): void {
+    if (!this.held.loaded || this.settledPending.length === 0) return;
+    const pending = this.settledPending;
+    this.settledPending = [];
+    const kept: unknown[][] = [];
+    for (const turns of pending) {
+      if (!this.settlePage(turns)) kept.push(turns);
+    }
+    if (kept.length > 0) this.settledPending = [...kept, ...this.settledPending];
   }
 
   /**
@@ -3916,9 +5340,13 @@ export class Chat {
     // apart. (The column's entry and its restore compare the ids too, for a
     // place taken before the record named one.)
     places.settle(this.key, nextId);
-    const held = this.inFlight !== null;
-    if (held) this.abandoned += 1;
+    const held = this.inFlight !== null || this.owed.size > 0;
     this.inFlight = null;
+    this.inFlightToken = null;
+    // The old occupant's outstanding asks are abandoned, tombstones included,
+    // so their late answers drop instead of folding into the successor
+    // (`ask-ledger.ts`).
+    abandonAsks(this.connection, this.key);
     // The occupant that left took its answer with it, and nothing about the new
     // one is known until its own record or frames say - the queue it held
     // included.
@@ -3935,6 +5363,14 @@ export class Chat {
     // never made.
     this.unturned = [];
     this.ridden.clear();
+    this.clientRowRefs = [];
+    this.clientRowSet = new Set();
+    // A turn-end delta queued for the occupant that left is not the next
+    // one's rows: it goes with the rest of the previous conversation.
+    this.settledPending = [];
+    this.pendingReread = false;
+    // A journal replay waiting for a load belongs to the occupant that left.
+    this.pendingReplay = null;
     // A walk was walking toward a turn of the conversation that is gone: it
     // closes with a line naming the swap, and the targets it spent its budget
     // on went with the rest of them.
@@ -3944,8 +5380,13 @@ export class Chat {
     this.walkCutPaid = false;
     this.walkSpent.clear();
     this.askedBefore = null;
+    this.lastOlderAsk = null;
+    this.lastOlderLanding = null;
     // A return's want is about a conversation that is gone.
     this.returnWanted = false;
+    this.deferredAsk = false;
+    // The swap's own newest-page ask is the evicted return's newest-page read.
+    this.evictedReturn = false;
     outputs.clear(this.key);
     // A swap is not a frame's draw: the reset lands now, whatever any paint
     // was waiting for. The fill's mark and landing count go with it - they
@@ -3956,15 +5397,20 @@ export class Chat {
     this.pageCut = null;
     this.seedFloor = null;
     // **A swap opens a new chat.** The successor's transcript is its own, so
-    // nothing the previous occupant drew is carried across.
-    this.held = NOTHING;
+    // nothing the previous occupant drew is carried across. The settlement and
+    // forgotten-ask counts survive the reset unchanged, so the reset reports
+    // no settlement by itself.
+    const settledAsks = this.held.settledAsks;
+    const dropped = this.held.dropped;
+    this.held = { ...NOTHING, settledAsks, dropped };
+    // The lookup indexed the turns that just left; drop it with them so its
+    // maps and turns are not held until the next delta rebuilds it.
+    this.settleLookup = null;
     this.flush();
-    // **The swap forgot an ask too, and it has to say so.** The reset above
-    // zeroes the count the column drains against, so a column that was holding
-    // an ask keeps holding it - the drain never fires, `compensating` stays on
-    // for the life of the seat, and the observer's restore never runs for a
-    // parked reader (measured: the offset left at 50 where the row above them
-    // had moved it to 290).
+    // **The swap forgets every ask the outgoing occupant still owed.** The
+    // reset above reports no settlement by itself, so `forgot` is what drains
+    // the column's count: it bumps `dropped` to reset the whole debt and
+    // advances `settledAsks` once when a column ask was still held.
     if (held) this.forgot();
     this.clearRetry();
     // **And the empty-page beat goes with it.** The backoff belonged to the
@@ -3981,7 +5427,13 @@ export class Chat {
     // own on the desktop) carries the record rather than a conversation page,
     // so this ask is the only way the new occupant's page arrives. It is
     // therefore `ask` rather than the guarded `refresh`.
-    this.ask(null);
+    // **Only a drawn seat asks now.** A hidden seat owes the new occupant's
+    // page to its next `showing()`, and both transports answer a replacement
+    // with a record read: `snapshotExpected` keeps that return from asking
+    // beside the snapshot, whose page is the one read that pays the debt.
+    this.snapshotExpected = true;
+    if (this.shown) this.ask(null);
+    else this.deferredAsk = true;
   }
 
   /**
@@ -3994,7 +5446,12 @@ export class Chat {
    * and carried as it grows, which leaves one lookup per turn.
    */
   private carries(update: SessionUpdate): boolean {
-    const id = uuidOf((update as { chat_appended?: { msg?: unknown } }).chat_appended?.msg);
+    return this.heldCarries((update as { chat_appended?: { msg?: unknown } }).chat_appended?.msg);
+  }
+
+  /** Whether a held turn already carries a row with this message's id. */
+  private heldCarries(message: unknown): boolean {
+    const id = uuidOf(message);
     if (id === null) return false;
     return this.held.turns.some((turn) => heldIds(turn).has(id));
   }
@@ -4002,13 +5459,14 @@ export class Chat {
   /**
    * One frame, folded into the turn it belongs to.
    *
-   * `repaired` says the frame is one this seat ASKED for - a stretch of the
-   * seat's own sequence that crossed while the reader was away - and it is not
-   * a send: the words may be the reader's own and still must not carry them to
-   * the foot, because they were written before the reader left and the repair
-   * is a filling-in, not news.
+   * `replayed` says the frame is one this seat's stream emitted earlier and is
+   * being folded in now - a repaired stretch from `seat_frames`, a journal
+   * frame replayed on return from eviction, or the store tail's `chat_appended`
+   * frames seeded on mount (`seedFromStore`). It is still unseen news (its echo
+   * settlement runs), but it is not a send arriving now: the words may be the
+   * reader's own and still must not carry them to the foot.
    */
-  private takeUpdate(update: SessionUpdate, repaired = false): void {
+  private takeUpdate(update: SessionUpdate, replayed = false): void {
     // An update naming a seat that is not this one is another conversation's.
     // **A KEYLESS update is everyone's** - the service report is app-level
     // and arrives on the connection's home read, which the shell always
@@ -4024,7 +5482,10 @@ export class Chat {
       if (uuid !== null) {
         // **The press this client made, not merely a person's words.** The
         // echo carries the prompt id minted where the send left, so a queued
-        // prompt from the reader's phone is `you` and not this client's.
+        // prompt from the reader's phone is `you` and not this client's. A
+        // replayed frame is still the reader's own send, so it keeps `mine`
+        // for a later live drain to arm the follow on, but it arms nothing
+        // itself: it is not the press arriving now.
         const mine = this.ownSend(uuid);
         this.waiting.set(uuid, { since: Date.now(), text: words ?? '', source: from, mine });
         // **The card is what carries a waiting prompt's words, so the send's
@@ -4034,7 +5495,9 @@ export class Chat {
         // "sending" over a card already showing them (the maintainer, 2026-10-04). Ids
         // only: two sends of the same text compare equal by words - and only
         // the echo this announcement names, or a send from another surface
-        // would clear the composer's mark and take its refusal.
+        // would clear the composer's mark and take its refusal. A replayed
+        // announcement is the only frame a still-pending send will get, so its
+        // echo settles on replay too.
         if (echoes.isPending(this.key, uuid)) echoes.take(this.key, uuid);
         // **A row the seat already drew is pulled back into the hold.** A page
         // read can carry a prompt's own row while the queue still lists it -
@@ -4058,7 +5521,7 @@ export class Chat {
         // the reader's own press from ANOTHER client is nobody here's**: it is
         // `you` on the wire, but the id is not the one this client minted, so
         // it stays where the reader is parked and the badge counts it.
-        if (mine) this.following(true, true);
+        if (mine && !replayed) this.following(true, true);
         this.retract(uuid);
       }
       return;
@@ -4066,7 +5529,7 @@ export class Chat {
     // The seat's rows are the pile's, and nothing about a lifecycle frame is
     // conversation - but its id is what lets a held row go.
     if (variant === 'prompt_lifecycle') {
-      this.advanced(update);
+      this.advanced(update, replayed);
       return;
     }
     // **A confirmed cancel settles the hold on its own.** The CLI's terminal
@@ -4080,7 +5543,7 @@ export class Chat {
       ).prompt_cancel_resolved;
       const uuid = typeof resolved?.uuid === 'string' ? resolved.uuid : null;
       if (uuid === null || resolved?.cancelled !== true) return;
-      echoes.take(this.key, uuid);
+      if (echoes.isPending(this.key, uuid)) echoes.take(this.key, uuid);
       this.waiting.delete(uuid);
       this.drained.delete(uuid);
       this.dropEmptied(uuid);
@@ -4122,7 +5585,7 @@ export class Chat {
       // phone carries its own. Only the former carries them to the foot; the
       // latter lands where they are parked and the badge counts it.
       const mine =
-        !repaired && textIn(update, 'chat_appended', 'source') === 'you' && this.ownSend(id);
+        !replayed && textIn(update, 'chat_appended', 'source') === 'you' && this.ownSend(id);
       this.append(message, mine);
       return;
     }
@@ -4175,7 +5638,7 @@ export class Chat {
       const failed = (update as { connection_failed?: { message?: unknown } }).connection_failed;
       const why = failed?.message;
       if (typeof why === 'string' && why !== '') {
-        this.append(
+        this.appendClient(
           rateLimitedFailure(why)
             ? {
                 type: 'system',
@@ -4200,33 +5663,38 @@ export class Chat {
     if (variant === 'service_status') {
       const report = reportFrom((update as { service_status?: unknown }).service_status);
       if (report !== null) {
-        this.appendOnce({
-          type: 'system',
-          subtype: 'forge_notice',
-          severity: report.severity,
-          text: report.message,
-        });
+        this.appendOnce(
+          {
+            type: 'system',
+            subtype: 'forge_notice',
+            severity: report.severity,
+            text: report.message,
+          },
+          true,
+        );
       }
       return;
     }
-    // A turn that has settled is the server's fold's to draw, and the frames
-    // that drew it were only ever a stand-in for it.
+    // A turn end is the server's fold's to draw, and the frames that drew it
+    // were only ever a stand-in for it.
     if (variant === 'turn_complete' || variant === 'turn_cancelled' || variant === 'turn_error') {
-      // **The record is the truth for a COMPLETION, not this frame.** The
+      // **The record is the truth for a turn_complete, not this frame.** The
       // CLI ends a turn per delivered prompt, so a mid-turn message turns one
-      // outward turn into several CLI turns - each completion fires here while
-      // the seat is still running - and a genuine end settles at once through
-      // the page the refresh below asks for. **A cancel is an end in itself.**
-      // **And an error asks the record**: `turn_error` names a dispatch that
-      // failed - a peer's row pressed into the chat before it was sent, a
-      // thread's kick - so it says nothing about the seat's own turn, and the
-      // turn that row opened has no mark to clear.
+      // outward turn into several CLI turns - each turn_complete fires here
+      // while the seat is still running, so the mark is kept from the record.
+      // **A turn_cancelled is an end in itself.** The settled rows for either
+      // turn end arrive as the server's `settled_turns` delta, never a page
+      // read (rule 32): neither frame asks a page. **`turn_error` is not a
+      // turn end**: it names a dispatch that failed - a peer's row pressed
+      // into the chat before it was sent, a thread's kick - so it says
+      // nothing about the seat's own turn, and the turn that row opened has no
+      // mark to clear; it gets neither the settled delta nor a page read. The
+      // record's own running answer is still read for the bar.
       if (variant === 'turn_cancelled') {
         this.heard(false);
       } else {
         this.heard(this.heldRunning());
       }
-      this.refresh();
       // The plan-limit next steps ride the turn's own failure (#1638), where
       // the core's class is known: the words and numbered steps of the view
       // this client replaced, reflowed onto the one line this page's notices
@@ -4241,12 +5709,15 @@ export class Chat {
       if (variant === 'turn_error' && failed?.class === 'plan_limit') {
         const why =
           typeof failed.message === 'string' && failed.message !== '' ? `: ${failed.message}` : '';
-        this.appendOnce({
-          type: 'system',
-          subtype: 'forge_notice',
-          severity: 'error',
-          text: `Turn blocked by account or plan limits${why}. Next steps: 1. Wait a few minutes and retry. 2. Reduce request size or request frequency. 3. Check quota/billing for your account or switch plans.`,
-        });
+        this.appendOnce(
+          {
+            type: 'system',
+            subtype: 'forge_notice',
+            severity: 'error',
+            text: `Turn blocked by account or plan limits${why}. Next steps: 1. Wait a few minutes and retry. 2. Reduce request size or request frequency. 3. Check quota/billing for your account or switch plans.`,
+          },
+          true,
+        );
       }
     }
     // The core's own line: a command's answer, or why one did not run. It is
@@ -4254,21 +5725,25 @@ export class Chat {
     // record's copy of the transcript is not. **The core holds the same line as
     // a message of the seat's conversation**, so this frame and the copy a
     // later read serves are one row: `uuid` is the notice's id, which is what
-    // keys both. A frame that names none is from a core older than the field,
-    // and it draws as the arrival it is.
+    // keys both. A notice with no id comes from a core older than the field or
+    // from this client's synthetic refusal (a refused dispatch journaled in
+    // `eviction-journal.ts`); both go through `appendOnce`, so adjacent
+    // identical lines stay one row.
     if (variant === 'notice') {
       const line = (update as { notice?: { id?: unknown; severity?: unknown; text?: unknown } })
         .notice;
       const text = line?.text;
       if (typeof text !== 'string' || text === '') return;
       const id = typeof line?.id === 'string' && line.id !== '' ? line.id : undefined;
-      this.append({
+      const notice = {
         type: 'system',
         subtype: 'forge_notice',
         severity: line?.severity,
         text,
         ...(id === undefined ? {} : { uuid: id }),
-      });
+      };
+      if (id === undefined) this.appendOnce(notice, true);
+      else this.append(notice);
       return;
     }
     // A thread's review turn ended and the core batched the tally onto this
@@ -4281,7 +5756,7 @@ export class Chat {
         .review_activity_notice;
       const text = notice?.message;
       if (typeof text !== 'string' || text === '') return;
-      this.append({ type: 'system', subtype: 'forge_notice', severity: 'info', text });
+      this.appendClient({ type: 'system', subtype: 'forge_notice', severity: 'info', text });
       return;
     }
     // A mode or a model the CLI refused. It answers through no frame of its
@@ -4295,7 +5770,7 @@ export class Chat {
       const asked = typeof payload.mode === 'string' ? payload.mode : payload.model;
       const why = typeof payload.message === 'string' ? payload.message : '';
       const what = typeof asked === 'string' && asked !== '' ? asked : 'the session';
-      this.append({
+      this.appendClient({
         type: 'system',
         subtype: 'forge_notice',
         severity: 'error',
@@ -4489,14 +5964,16 @@ export class Chat {
    * included, because a row that disappears silently reads as delivered.
    * Anything else keeps the hold.
    */
-  private advanced(update: SessionUpdate): void {
+  private advanced(update: SessionUpdate, replayed = false): void {
     const frame = promptLifecycleFrame(update);
     if (frame === null) return;
     const { uuid, state, origin } = frame;
     if (state.kind === 'unknown' || state.kind === 'queued') return;
     if (state.kind === 'not_sent') {
       // A send this client still holds and the core refused before the pile
-      // ever listed it: the pending row is where its reason lands.
+      // ever listed it: the pending row is where its reason lands. A replayed
+      // frame is the only frame a still-pending send will get, so its refusal
+      // runs too; `refuse` leaves a send already taken as it is.
       echoes.refuse(this.key, uuid, state.reason);
       this.waiting.delete(uuid);
       this.drained.delete(uuid);
@@ -4523,8 +6000,9 @@ export class Chat {
     // carries the reader to the foot. The fact is kept in the hold - the row
     // it draws may be built from the announcement's words alone, with no
     // frame to read an id off - and a phone's send is `you` without being it.
+    // A replayed lifecycle is not the press arriving now, so it arms nothing.
     const note = origin.kind === 'forge' ? origin.note : null;
-    this.append(this.noted(row, waited, note), entry?.mine === true, into);
+    this.append(this.noted(row, waited, note), !replayed && entry?.mine === true, into);
   }
 
   /**
@@ -4571,18 +6049,48 @@ export class Chat {
    *
    * Holding a frame that belongs to no turn loses nothing informative: a page
    * carries a turn's messages from its first, so the opening rows ride the
-   * first page. That page is `start`'s ask or a reconnect - the update that
-   * would ask for one when a turn settles is defined and never sent - so the
-   * window is a round trip rather than a turn.
+   * first page. That page is `start`'s ask, a reconnect, or the turn end's
+   * `settled_turns` delta - so the window is a round trip rather than a turn.
    */
   /**
    * The same line twice in a row is one row: a repeated plan-limited turn
    * reports the same incident, and the page keeps one line for it - the same
    * upsert the view this client replaced used, at the grain this page draws.
    */
-  private appendOnce(message: unknown): void {
+  private appendOnce(message: unknown, clientOnly = false): void {
     const last = this.held.turns.at(-1)?.messages.at(-1);
     if (last !== undefined && JSON.stringify(last) === JSON.stringify(message)) return;
+    if (clientOnly) this.markClient(message);
+    this.append(message);
+  }
+
+  /** Mark a row no page can restore, so an eviction carries it. */
+  private markClient(message: unknown): void {
+    if (typeof message !== 'object' || message === null) return;
+    if (this.clientRowSet.has(message)) return;
+    this.clientRowSet.add(message);
+    this.clientRowRefs.push(message);
+  }
+
+  /**
+   * Drop carried-row references whose messages are no longer in the kept
+   * turns, after a landing, delta or trim rebuilt the turns.
+   */
+  private pruneClientRows(turns: readonly Turn[]): void {
+    if (this.clientRowRefs.length === 0) return;
+    const present = new Set<unknown>();
+    for (const turn of turns) {
+      for (const message of turn.messages) present.add(message);
+    }
+    const kept = this.clientRowRefs.filter((message) => present.has(message));
+    if (kept.length === this.clientRowRefs.length) return;
+    this.clientRowRefs = kept;
+    this.clientRowSet = new Set(kept);
+  }
+
+  /** Append a client-only row: a notice, refusal or status line the page lacks. */
+  private appendClient(message: unknown): void {
+    this.markClient(message);
     this.append(message);
   }
 
@@ -4799,10 +6307,11 @@ export class Chat {
       // opened a row beside it would be one turn in two.
       //
       // **Being written is asked of the record as well as of `live`**
-      // (#1486, `inFlight`): a turn the frames built stays live for good, so a
-      // row that carries the frame it ended on is over whatever the flags say,
-      // and one the core has ended - with no Result in it - stops taking
-      // prompts, which is the transcript fold's own rule.
+      // (#1486, `inFlight`): a turn the frames built stays live until a page
+      // or a `settled_turns` delta settles it, so a row that carries the
+      // frame it ended on is over whatever the flags say, and one the core
+      // has ended - with no Result in it - stops taking prompts, which is the
+      // transcript fold's own rule.
       //
       // **And a compaction's continuation is the exception**, in the fold and
       // here alike: it belongs in the turn holding its boundary, so a turn of

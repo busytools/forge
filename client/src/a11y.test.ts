@@ -31,6 +31,7 @@ import {
   SLOT,
   take,
   vaultAsk,
+  vaultBatchAsk,
   wire,
 } from './composer/testing';
 import Turn from './chat/Turn.svelte';
@@ -314,6 +315,18 @@ describe('axe over the rendered pages', () => {
     expect(
       await idsOf(draw(record({ pending_asks: [vaultAsk({ needs_unlock: true })] }))),
       'a locked vault call with its masked fields',
+    ).toEqual([]);
+    expect(
+      await idsOf(draw(record({ pending_asks: [vaultBatchAsk()] }))),
+      'a held vault batch',
+    ).toEqual([]);
+    expect(
+      await idsOf(draw(record({ pending_asks: [vaultBatchAsk({ needs_unlock: true })] }))),
+      'a locked vault batch with its unlock fields',
+    ).toEqual([]);
+    expect(
+      await idsOf(draw(record({ pending_asks: [vaultBatchAsk({ actions: [] })] }))),
+      'a vault batch whose actions did not narrow',
     ).toEqual([]);
     expect(
       await idsOf(
@@ -688,7 +701,7 @@ describe('axe over the rendered pages', () => {
       shell: '/bin/zsh',
       cwd: '/tmp',
       alive: true,
-      state: { running: false, input_expected: null },
+      state: { running: false },
       held: true,
     };
     setTerminalRecord(SLOT, summary);
@@ -701,12 +714,12 @@ describe('axe over the rendered pages', () => {
     handOff.current = {
       id: 'ask-1',
       reason: 'the sudo password',
-      secret: true,
       respond: () => {},
     };
     const surfaceHtml = render(Terminal, {}).body;
     expect(await idsOf(surfaceHtml)).toEqual([]);
-    expect(surfaceHtml).toContain('typing is hidden');
+    expect(surfaceHtml).toContain('the sudo password');
+    expect(surfaceHtml).not.toContain('typing is hidden');
 
     // The row lives inside the session page's own landmarks; the fragment is
     // wrapped in one so the check is the row's markup, not its page.

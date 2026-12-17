@@ -485,6 +485,58 @@ describe('the terminal card', () => {
     }
   });
 
+  it('chips running and the exit code, and no inferred input state', () => {
+    const running = result(
+      JSON.stringify({
+        matched: true,
+        text: 'done',
+        cursor: 3,
+        state: { running: true, input_expected: { kind: 'password' }, exit: null },
+      }),
+    );
+    const live = forgeCardOf('mcp__forge__terminal__wait', { id: 2, until: 'exit' }, running);
+    expect(live?.chips).toEqual([
+      { text: 'running', tone: 'info' },
+      { text: 'matched', tone: 'ok' },
+    ]);
+
+    const exited = result(
+      JSON.stringify({
+        matched: true,
+        text: 'done',
+        cursor: 3,
+        state: {
+          running: false,
+          input_expected: { kind: 'confirm' },
+          exit: { code: 2, signal: null },
+        },
+      }),
+    );
+    const ended = forgeCardOf('mcp__forge__terminal__wait', { id: 2, until: 'exit' }, exited);
+    expect(ended?.chips).toEqual([
+      { text: 'exit 2', tone: 'bad' },
+      { text: 'matched', tone: 'ok' },
+    ]);
+
+    const clean = result(
+      JSON.stringify({
+        matched: true,
+        text: 'done',
+        cursor: 3,
+        state: {
+          running: false,
+          input_expected: { kind: 'confirm' },
+          exit: { code: 0, signal: null },
+        },
+      }),
+    );
+    const ok = forgeCardOf('mcp__forge__terminal__wait', { id: 2, until: 'exit' }, clean);
+    expect(ok?.chips).toEqual([
+      { text: 'exit 0', tone: 'plain' },
+      { text: 'matched', tone: 'ok' },
+    ]);
+  });
+
   it('shows what a write typed, its newline visible, and the keys it pressed', () => {
     const answered = result(JSON.stringify({ ok: true, state: {} }));
     const typed = forgeCardOf(
@@ -604,6 +656,285 @@ describe('the vault card', () => {
     );
     expect(card?.title).toBe('folders');
     expect(itemsOf(card)).toMatchObject([{ text: 'Money' }]);
+  });
+
+  it('names a held batch by its count while it waits', () => {
+    const actions = [
+      { tool: 'vault__update', args: { id: 'cipher-bank' } },
+      { tool: 'vault__trash', args: { id: 'cipher-forum' } },
+      { tool: 'vault__folder_create', args: { name: 'Finance' } },
+    ];
+    const card = forgeCardOf('mcp__forge__vault__batch', { actions }, undefined);
+    expect(card?.title, 'the count, not the tool').toBe('batching 3 vault actions');
+    expect(card?.chips).toEqual([{ text: 'waiting for your approval', tone: 'warn' }]);
+  });
+
+  it('draws an applied batch as the per-item results and the applied count', () => {
+    const card = forgeCardOf(
+      'mcp__forge__vault__batch',
+      {
+        actions: [
+          { tool: 'vault__update', args: {} },
+          { tool: 'vault__trash', args: {} },
+        ],
+      },
+      result(
+        JSON.stringify({
+          results: [
+            {
+              index: 1,
+              tool: 'vault__update',
+              summary: "change password on 'bank'",
+              outcome: 'applied',
+              result: { id: 'cipher-bank' },
+            },
+            {
+              index: 2,
+              tool: 'vault__trash',
+              summary: "move 'old forum' to the trash",
+              outcome: 'applied',
+              result: {},
+            },
+          ],
+        }),
+      ),
+    );
+    expect(card?.title).toBe('applied 2 vault actions');
+    expect(card?.chips).toEqual([{ text: '2 applied', tone: 'plain' }]);
+    expect(itemsOf(card)).toMatchObject([
+      {
+        state: { text: 'applied', tone: 'ok' },
+        text: "change password on 'bank'",
+        tag: 'vault__update',
+      },
+      {
+        state: { text: 'applied', tone: 'ok' },
+        text: "move 'old forum' to the trash",
+        tag: 'vault__trash',
+      },
+    ]);
+
+    const one = forgeCardOf(
+      'mcp__forge__vault__batch',
+      { actions: [{ tool: 'vault__trash', args: {} }] },
+      result(
+        JSON.stringify({
+          results: [
+            {
+              index: 1,
+              tool: 'vault__trash',
+              summary: "move 'old forum' to the trash",
+              outcome: 'applied',
+              result: {},
+            },
+          ],
+        }),
+      ),
+    );
+    expect(one?.title, 'a one-action batch stays singular').toBe('applied 1 vault action');
+  });
+
+  it('draws a partly failed batch from its error body, with the failed chip and reason', () => {
+    const card = forgeCardOf(
+      'mcp__forge__vault__batch',
+      { actions: [{ tool: 'vault__update', args: {} }] },
+      result(
+        JSON.stringify({
+          results: [
+            {
+              index: 1,
+              tool: 'vault__update',
+              summary: "change password on 'bank'",
+              outcome: 'applied',
+              result: {},
+            },
+            {
+              index: 2,
+              tool: 'vault__trash',
+              summary: "move 'old forum' to the trash",
+              outcome: 'failed',
+              error: 'vaultwarden answered 404',
+            },
+            {
+              index: 3,
+              tool: 'vault__folder_create',
+              summary: "create folder 'Finance'",
+              outcome: 'applied',
+              result: {},
+            },
+          ],
+        }),
+        true,
+      ),
+    );
+    expect(card, 'a partial failure still draws its card').not.toBeNull();
+    expect(card?.title).toBe('applied 2 of 3 vault actions');
+    expect(card?.chips).toEqual([
+      { text: '2 applied', tone: 'plain' },
+      { text: '1 failed', tone: 'bad' },
+    ]);
+    expect(itemsOf(card)).toMatchObject([
+      { state: { text: 'applied', tone: 'ok' }, tag: 'vault__update' },
+      {
+        state: { text: 'failed', tone: 'bad' },
+        text: "move 'old forum' to the trash: vaultwarden answered 404",
+        tag: 'vault__trash',
+      },
+      { state: { text: 'applied', tone: 'ok' }, tag: 'vault__folder_create' },
+    ]);
+
+    const one = forgeCardOf(
+      'mcp__forge__vault__batch',
+      { actions: [{ tool: 'vault__trash', args: {} }] },
+      result(
+        JSON.stringify({
+          results: [
+            {
+              index: 1,
+              tool: 'vault__trash',
+              summary: "move 'old forum' to the trash",
+              outcome: 'failed',
+              error: 'vaultwarden answered 404',
+            },
+          ],
+        }),
+        true,
+      ),
+    );
+    expect(one?.title, 'a one-action failed batch stays singular').toBe(
+      'applied 0 of 1 vault action',
+    );
+  });
+
+  it('draws an unknown or missing outcome plainly and never claims it applied', () => {
+    const card = forgeCardOf(
+      'mcp__forge__vault__batch',
+      {
+        actions: [
+          { tool: 'vault__update', args: {} },
+          { tool: 'vault__trash', args: {} },
+          { tool: 'vault__folder_create', args: {} },
+        ],
+      },
+      result(
+        JSON.stringify({
+          results: [
+            {
+              index: 1,
+              tool: 'vault__update',
+              summary: "change password on 'bank'",
+              outcome: 'applied',
+              result: {},
+            },
+            {
+              index: 2,
+              tool: 'vault__trash',
+              summary: "move 'old forum' to the trash",
+              outcome: 'skipped',
+            },
+            { index: 3, tool: 'vault__folder_create', summary: "create folder 'Finance'" },
+          ],
+        }),
+      ),
+    );
+    expect(card?.title, 'unknown outcomes do not count as applied').toBe(
+      'applied 1 of 3 vault actions',
+    );
+    expect(card?.chips).toEqual([{ text: '1 applied', tone: 'plain' }]);
+    expect(itemsOf(card)).toMatchObject([
+      { state: { text: 'applied', tone: 'ok' } },
+      { state: { text: 'skipped', tone: 'plain' }, text: "move 'old forum' to the trash" },
+      { state: { text: 'unknown', tone: 'plain' }, text: "create folder 'Finance'" },
+    ]);
+  });
+
+  it('narrows blank outcomes and missing row fields defensively', () => {
+    const card = forgeCardOf(
+      'mcp__forge__vault__batch',
+      { actions: [] },
+      result(
+        JSON.stringify({
+          results: [
+            { index: 1, outcome: '   ', tool: 'vault__folder_list', summary: 'list folders' },
+            { index: 2, outcome: 'applied' },
+          ],
+        }),
+      ),
+    );
+    expect(card?.title, 'a blank outcome is not an applied action').toBe(
+      'applied 1 of 2 vault actions',
+    );
+    expect(itemsOf(card)).toMatchObject([
+      { state: { text: 'unknown', tone: 'plain' }, tag: 'vault__folder_list' },
+      { state: { text: 'applied', tone: 'ok' }, text: '', tag: null },
+    ]);
+  });
+
+  it('draws an empty batch results list as having no results', () => {
+    const card = forgeCardOf(
+      'mcp__forge__vault__batch',
+      { actions: [] },
+      result(JSON.stringify({ results: [] })),
+    );
+    expect(card, 'an empty array still builds a card').not.toBeNull();
+    expect(JSON.stringify(card?.pieces)).toContain('no results');
+  });
+
+  it('keeps a second text block beside a failed vault batch results card', () => {
+    const card = forgeCardOf(
+      'mcp__forge__vault__batch',
+      {
+        actions: [
+          { tool: 'vault__update', args: {} },
+          { tool: 'vault__trash', args: {} },
+        ],
+      },
+      result(
+        JSON.stringify({
+          results: [
+            {
+              index: 1,
+              tool: 'vault__update',
+              summary: "change password on 'bank'",
+              outcome: 'applied',
+              result: {},
+            },
+            {
+              index: 2,
+              tool: 'vault__trash',
+              summary: "move 'old forum' to the trash",
+              outcome: 'failed',
+              error: 'vaultwarden answered 404',
+            },
+          ],
+        }),
+        true,
+        ['the run was cancelled after the failure'],
+      ),
+    );
+    expect(card, 'the results card still draws').not.toBeNull();
+    expect(card?.pieces, 'and the second text block is kept, not dropped').toContainEqual({
+      kind: 'text',
+      text: 'the run was cancelled after the failure',
+    });
+  });
+
+  it('keeps the failure tail for a declined batch, titled by its count', () => {
+    const actions = [
+      { tool: 'vault__update', args: {} },
+      { tool: 'vault__trash', args: {} },
+      { tool: 'vault__folder_create', args: {} },
+    ];
+    const card = forgeCardOf(
+      'mcp__forge__vault__batch',
+      { actions },
+      result('the reader declined the vault batch', true),
+    );
+    expect(card, 'a refusal body is not the per-item results').toBeNull();
+    expect(
+      forgeRowTitle('mcp__forge__vault__batch', { actions }, 'failed'),
+      'the no-card row title claims nothing was applied',
+    ).toBe('batch of 3 vault actions');
   });
 });
 

@@ -10,6 +10,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { get } from 'svelte/store';
 
 import { clearAsks, noteSnapshot, noteSubscribe, peekAsk } from './perf';
+import { noteAsk } from './ask-ledger';
+import { pendingAsksFor } from './ask-ledger.testing';
 import { ownSettingsFrame, settingsFrame } from './shell/settings-frame';
 import {
   connect,
@@ -23,7 +25,8 @@ import {
   type Connection,
   type ConnectionStatus,
 } from './socket';
-import { onRefusal, type Refusal } from './refusals';
+import { onRefusal, NOT_SENT, type Refusal } from './refusals';
+import { openJournal, takeJournal } from './eviction-journal';
 import {
   PROTOCOL_VERSION,
   RELEASED_BEFORE_ANSWER,
@@ -1213,6 +1216,80 @@ describe('the connection', () => {
     );
   });
 
+  it('journals a live-only update and a refused dispatch for an evicted seat', async () => {
+    const { server, conn } = await connected();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    openJournal(conn, key);
+    let seen = 0;
+    const off = conn.onMessage((message) => {
+      if (message.kind === 'update') seen += 1;
+    });
+    const queued = {
+      prompt_queued: { key: ORCHESTRATOR, uuid: 'p1', text: 'words', source: 'you' },
+    };
+    const status = { service_status: { severity: 'warning', message: 'slow' } };
+    server.send({ kind: 'update', update: queued });
+    server.send({ kind: 'update', update: status });
+    await until(() => seen === 2, 'both updates');
+    off();
+    conn.close();
+    expect(() => conn.dispatch({ cancel: { key: ORCHESTRATOR } }, ORCHESTRATOR)).toThrow(
+      'the socket is not open',
+    );
+
+    expect(takeJournal(conn, key)).toEqual({
+      frames: [queued, status, { notice: { severity: 'warning', text: NOT_SENT } }],
+      carry: undefined,
+    });
+  });
+
+  it('journals a closed dispatch refusal only while the seat journal is open', async () => {
+    const { server, conn } = await connected();
+    const key = subjectKey({ session: ORCHESTRATOR });
+
+    // An ordinary dispatch on an open socket leaves no notice in the journal.
+    openJournal(conn, key);
+    await expect(conn.dispatch({ cancel: { key: ORCHESTRATOR } })).resolves.toBeNull();
+    await until(() => commands(server.received).length === 1, 'the command to cross');
+    expect(takeJournal(conn, key), 'an open socket journals no refusal').toEqual({
+      frames: [],
+      carry: undefined,
+    });
+
+    // The closed socket's refused dispatch leaves the NOT_SENT notice.
+    openJournal(conn, key);
+    conn.close();
+    expect(() => conn.dispatch({ cancel: { key: ORCHESTRATOR } }, ORCHESTRATOR)).toThrow(
+      'the socket is not open',
+    );
+    expect(takeJournal(conn, key)).toEqual({
+      frames: [{ notice: { severity: 'warning', text: NOT_SENT } }],
+      carry: undefined,
+    });
+  });
+
+  it('adds no journal notice for a closed dispatch when the seat has no journal', async () => {
+    const { conn } = await connected();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const store = conn.subscribe({ session: ORCHESTRATOR });
+    const routed: string[] = [];
+    const off = conn.onMessage((message) => {
+      if (message.kind === 'update') routed.push(JSON.stringify(message.update));
+    });
+    conn.close();
+    expect(() => conn.dispatch({ cancel: { key: ORCHESTRATOR } }, ORCHESTRATOR)).toThrow(
+      'the socket is not open',
+    );
+    off();
+
+    expect(takeJournal(conn, key), 'no journal was opened for the seat').toEqual({
+      frames: [],
+      carry: undefined,
+    });
+    expect(store.updates(), 'no store update was pushed').toEqual([]);
+    expect(routed.filter((update) => update.includes(NOT_SENT))).toEqual([]);
+  });
+
   it('asks for more turns of one conversation', async () => {
     const { server, conn } = await connected();
 
@@ -2098,6 +2175,37 @@ describe('the connection', () => {
   });
 
   /**
+   * **The transport owns the `more` ask ledger.** A dropped socket takes every
+   * ask answer with it, so the ledger's pending asks go with the link, and an
+   * answer landing for a seat with no Chat listener still retires its token
+   * before any listener reads the message.
+   */
+  it('drops the ledger asks a connection had when it leaves open', async () => {
+    const { conn } = await connected();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    noteAsk(conn, key);
+    noteAsk(conn, key);
+    expect(pendingAsksFor(conn, key), 'precondition: two asks pending').toBe(2);
+
+    conn.close();
+
+    expect(pendingAsksFor(conn, key), 'the closed connection kept its pending asks').toBe(0);
+  });
+
+  it('retires a seat ask on a page and a more refusal without a chat listener', async () => {
+    const { server, conn } = await connected();
+    const key = subjectKey({ session: ORCHESTRATOR });
+
+    noteAsk(conn, key);
+    server.send({ kind: 'page', conversation: ORCHESTRATOR, turns: [], cursor: null });
+    await until(() => pendingAsksFor(conn, key) === 0, 'the page to retire the ask');
+
+    noteAsk(conn, key);
+    server.send({ kind: 'error', what: 'more', why: 'gone', seat: ORCHESTRATOR });
+    await until(() => pendingAsksFor(conn, key) === 0, 'the refusal to retire the ask');
+  });
+
+  /**
    * **A read that goes unanswered is asked again, once.** Every re-ask the
    * client makes before this bound is driven by something ARRIVING - a
    * reconnect, a page's own refresh, a patch that skipped a version - so a
@@ -2971,6 +3079,40 @@ describe('frames this client draws', () => {
       await until(() => heard.length === 1, 'the repair to arrive');
       expect(heard[0]?.kind, 'the frame still reaches the listeners, so the chat folds it').toBe(
         'seat_frames',
+      );
+      expect(
+        warned.mock.calls.flat().join(' '),
+        'a frame the client draws was reported as one it does not know',
+      ).not.toContain('does not know');
+    } finally {
+      warned.mockRestore();
+    }
+  });
+
+  /**
+   * **The turn-end delta is a frame the chat draws** (rule 32): the server
+   * pushes a turn end's settled turns right after the turn_complete update,
+   * and the socket hands it to the chat's listener like any page. Reported
+   * as unknown it would read as a frame the client cannot draw on every turn
+   * end.
+   */
+  it('knows the settled-turn delta the chat folds', async () => {
+    const { server, conn } = await connected();
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const heard: ServerMessage[] = [];
+    conn.onMessage((message) => heard.push(message));
+    try {
+      server.send({
+        kind: 'settled_turns',
+        slot: ORCHESTRATOR,
+        turns: [{ key: null, messages: [] }],
+        seq: 1,
+        reread: false,
+      });
+
+      await until(() => heard.length === 1, 'the delta to arrive');
+      expect(heard[0]?.kind, 'the frame still reaches the listeners, so the chat folds it').toBe(
+        'settled_turns',
       );
       expect(
         warned.mock.calls.flat().join(' '),
