@@ -1281,18 +1281,19 @@ mod tests {
         assert_eq!(rows[0].owner, SessionSlot::thread("TestOrg", "proj", "w"));
     }
 
-    /// A subscribe that says nothing about answering reads as one that cannot
-    /// answer: the browser and terminal hand-offs raise on an answering
-    /// client, so the default has to be the safe one.
+    /// A subscribe that declares nothing about `answering` reads as one that
+    /// cannot answer: the browser and terminal hand-offs raise on an
+    /// answering client, so the default has to be the safe one. The `ask` is
+    /// required at v51, so the frame here carries it.
     #[test]
-    fn a_subscribe_defaults_to_not_answering() {
-        let older: ClientMessage =
+    fn a_subscribe_omitting_answering_decodes_as_not_answering() {
+        let declared: ClientMessage =
             serde_json::from_str(r#"{"kind":"subscribe","what":"home","ask":1}"#)
-                .expect("a bare subscribe decodes");
-        let ClientMessage::Subscribe { answering, .. } = older else {
-            panic!("a bare subscribe is still a subscribe")
+                .expect("a subscribe that omits answering decodes");
+        let ClientMessage::Subscribe { answering, .. } = declared else {
+            panic!("a subscribe that omits answering is still a subscribe")
         };
-        assert!(!answering, "a client that says nothing cannot answer");
+        assert!(!answering, "a client that declares nothing about answering cannot answer");
     }
 
     /// **A page's fired prompt row carries its schedule on the row itself.**
