@@ -11,8 +11,9 @@
 //! semantics are the TS tests': a reconnect declares every held subject
 //! again with the role flags it carried - **except a seat, which is the
 //! page's own to re-open** and re-attaches on its next click - a refusal is
-//! attributed to the ask its error names, or to the oldest written subscribe
-//! still waiting when it names none, and a drop fails
+//! attributed to the ask its error names (the subscribe it refuses, or the
+//! raw ask an undecodable frame carried), or, when it names none, to the
+//! oldest written subscribe still waiting, and a drop fails
 //! whatever a command was holding. The web client at forge.example.com has no
 //! Tauri process behind it and keeps `socket.ts`; only the desktop selects
 //! this half.
@@ -2722,12 +2723,14 @@ fn receive(
             // **An unknown subject comes back as `client_message`**, because
             // the server could not read the frame that named it - a v8 server
             // and a `board` subscribe, above all. A subscribe refusal echoes
-            // the ask it refuses; a `client_message` error carries none, so
-            // it falls back to the oldest ask still waiting by WRITE order -
-            // the frame written earliest, not the smallest id, since mint
-            // order can invert wire order across a dial. Left as a plain
-            // frame the page would wait on an answer that is never coming
-            // (#2517).
+            // the ask it refuses, and a current server also echoes the raw
+            // frame's ask on an undecodable non-command frame. A
+            // `client_message` error that names no ask (an older server, or a
+            // frame that carried none) falls back to the oldest ask still
+            // waiting by WRITE order - the frame written earliest, not the
+            // smallest id, since mint order can invert wire order across a
+            // dial. Left as a plain frame the page would wait on an answer
+            // that is never coming (#2517).
             let what = value.get("what").and_then(Value::as_str);
             if matches!(what, Some("subscribe" | "client_message")) {
                 let asked = value.get("ask").and_then(Value::as_u64);
