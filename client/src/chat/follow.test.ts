@@ -94,6 +94,50 @@ const spoken = (key: string): unknown => ({
 });
 
 /**
+ * A turn the list takes apart, so its rows are several items.
+ *
+ * `calls` answered calls draw one row each in a single run, which is what
+ * crosses the split; the reader's own words stay one row of their own.
+ */
+const splitTurn = (key: string, calls: number): unknown => ({
+  key,
+  messages: [
+    {
+      type: 'user',
+      uuid: `u-${key}`,
+      message: { role: 'user', content: [{ type: 'text', text: `${key} said` }] },
+    },
+    ...Array.from({ length: calls }, (_, at) => [
+      {
+        type: 'assistant',
+        uuid: `a-${key}-${at}`,
+        message: {
+          id: `m-${key}-${at}`,
+          role: 'assistant',
+          model: 'claude-opus-5',
+          content: [
+            {
+              type: 'tool_use',
+              id: `toolu_${key}_${at}`,
+              name: 'Read',
+              input: { file_path: `src/${at}.rs` },
+            },
+          ],
+        },
+      },
+      {
+        type: 'user',
+        uuid: `r-${key}-${at}`,
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: `toolu_${key}_${at}`, content: `${at}` }],
+        },
+      },
+    ]).flat(),
+  ],
+});
+
+/**
  * One frame as the live path first had it: no id, so `fold` keys its row by
  * its position in the turn.
  */
@@ -4394,50 +4438,6 @@ describe('a return to the seat the reader left', () => {
    * the stub draws every row it holds.)
    */
   /**
-   * A turn the list takes apart, so its rows are several items.
-   *
-   * `calls` answered calls draw one row each in a single run, which is what
-   * crosses the split; the reader's own words stay one row of their own.
-   */
-  const splitTurn = (key: string, calls: number): unknown => ({
-    key,
-    messages: [
-      {
-        type: 'user',
-        uuid: `u-${key}`,
-        message: { role: 'user', content: [{ type: 'text', text: `${key} said` }] },
-      },
-      ...Array.from({ length: calls }, (_, at) => [
-        {
-          type: 'assistant',
-          uuid: `a-${key}-${at}`,
-          message: {
-            id: `m-${key}-${at}`,
-            role: 'assistant',
-            model: 'claude-opus-5',
-            content: [
-              {
-                type: 'tool_use',
-                id: `toolu_${key}_${at}`,
-                name: 'Read',
-                input: { file_path: `src/${at}.rs` },
-              },
-            ],
-          },
-        },
-        {
-          type: 'user',
-          uuid: `r-${key}-${at}`,
-          message: {
-            role: 'user',
-            content: [{ type: 'tool_result', tool_use_id: `toolu_${key}_${at}`, content: `${at}` }],
-          },
-        },
-      ]).flat(),
-    ],
-  });
-
-  /**
    * A place inside a LATER slice of a split turn is restored to that slice.
    *
    * The first item of a taken-apart turn is its head, tens of thousands of
@@ -6099,6 +6099,54 @@ describe('the remembered row heights and the composer reserve', () => {
       conversationsFor(server.connection).turnSizes.get(key)?.sizeOf('a1'),
       'the turn sizes survive the remount as well',
     ).toBe(140);
+  });
+
+  it('drops the whole-turn height from the row cache when the turn splits', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    const first = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    app = first;
+    flushSync();
+    // Under the fold threshold: the turn draws as one whole item.
+    server.page([splitTurn('t-big', 50)], ORCHESTRATOR);
+    await settle();
+    resized(480, (node) => node.getAttribute('data-t') !== 't-big');
+    await settle();
+    const heights = conversationsFor(server.connection).rowHeights.get(
+      subjectKey({ session: ORCHESTRATOR }),
+    );
+    expect(heights?.get('t-big'), 'precondition: the whole turn measured').toBe(480);
+
+    // The turn grows past the split, becoming parts whose head shares the
+    // whole row's key; no part has reported yet.
+    server.page([splitTurn('t-big', 130)], ORCHESTRATOR);
+    await settle();
+    expect(
+      document.querySelectorAll('.conv [data-t]').length,
+      'precondition: the turn is taken apart',
+    ).toBe(6);
+    expect(heights?.get('t-big'), 'the stale whole-row height is dropped').toBeUndefined();
+
+    // A remount inside that window seeds the head part unmeasured rather
+    // than at the whole turn's height.
+    await unmount(first);
+    app = null;
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
+    await settle();
+    expect(caches.length, 'the remount recorded its seed').toBeGreaterThanOrEqual(1);
+    expect(caches[0]?.[0], 'the head part is seeded unmeasured, not at the whole height').toBe(-1);
   });
 
   it('keeps a parked reader on their place through a switch and back', async () => {

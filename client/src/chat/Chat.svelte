@@ -432,6 +432,11 @@
     const fresh = turns.filter((turn) => !splitTurns.has(turn));
     splitTurns = new Set(turns);
     if (fresh.length === 0) return;
+    // **The whole row's item height is not the head part's.** Both share the
+    // turn's key, so an entry left under it would seed a remount inside this
+    // crossing with the whole turn's height; drop it and let the parts
+    // measure their own.
+    for (const turn of fresh) untrack(() => rowHeights).delete(turn);
     // **Only where the reader is at the foot.** A split anywhere else is an
     // estimate correcting above the reader, which the list's own anchoring
     // already holds - and mounting every part outside a window that is
