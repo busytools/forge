@@ -969,14 +969,14 @@ impl WholeFile {
 }
 
 /// The whole files an anchor needed, one per `(path, side)`.
-type WholeFiles = std::collections::HashMap<(String, ReviewSide), WholeFile>;
+type WholeFiles = std::collections::HashMap<(String, ReviewSide), Arc<WholeFile>>;
 
 /// One whole-file read's outcome, with the ceiling it was taken at and the
 /// tick it was last stored or hit at.
 #[derive(Clone)]
 struct WholeFileRead {
     ceiling: u64,
-    file: Option<WholeFile>,
+    file: Option<Arc<WholeFile>>,
     last_used: u64,
 }
 
@@ -1008,8 +1008,9 @@ struct WholeFileCache {
 
 impl WholeFileCache {
     /// The cached read for `key` taken at `ceiling`, refreshing the entry's
-    /// recency. `Some(None)` is a remembered failed attempt.
-    fn cached(&mut self, key: &(String, String), ceiling: u64) -> Option<Option<WholeFile>> {
+    /// recency. `Some(None)` is a remembered failed attempt. The file is an
+    /// `Arc` clone taken under the caller's brief lock.
+    fn cached(&mut self, key: &(String, String), ceiling: u64) -> Option<Option<Arc<WholeFile>>> {
         let held = self.reads.get_mut(key)?;
         if held.ceiling != ceiling {
             return None;
@@ -1024,12 +1025,12 @@ impl WholeFileCache {
     /// entry and byte bounds. A read whose file exceeds the byte bound on
     /// its own is not retained; otherwise least-recently-used entries are
     /// evicted until the new entry fits.
-    fn store(&mut self, key: (String, String), ceiling: u64, file: Option<WholeFile>) {
-        let bytes = file.as_ref().map_or(0, WholeFile::byte_len);
+    fn store(&mut self, key: (String, String), ceiling: u64, file: Option<Arc<WholeFile>>) {
+        let bytes = file.as_ref().map_or(0, |held| held.byte_len());
         let previous = self
             .reads
             .remove(&key)
-            .map_or(0, |held| held.file.as_ref().map_or(0, WholeFile::byte_len));
+            .map_or(0, |held| held.file.as_ref().map_or(0, |held| held.byte_len()));
         self.bytes = self.bytes.saturating_sub(previous);
         if bytes > WHOLE_FILE_CACHE_MAX_BYTES {
             return;
@@ -1049,7 +1050,7 @@ impl WholeFileCache {
             let evicted = self
                 .reads
                 .remove(&oldest)
-                .map_or(0, |held| held.file.as_ref().map_or(0, WholeFile::byte_len));
+                .map_or(0, |held| held.file.as_ref().map_or(0, |held| held.byte_len()));
             self.bytes = self.bytes.saturating_sub(evicted);
         }
         let tick = self.tick.saturating_add(1);
@@ -1182,7 +1183,7 @@ async fn whole_files_for(
         attempted.insert(key.clone());
         reads += 1;
         let read_key = (rev, path);
-        let cached: Option<Option<WholeFile>> = entry.and_then(|entry| {
+        let cached: Option<Option<Arc<WholeFile>>> = entry.and_then(|entry| {
             let mut cache = entry.whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             cache.cached(&read_key, ceiling)
         });
@@ -1193,7 +1194,7 @@ async fn whole_files_for(
             let file = read_file_lines(cwd, &read_key.0, &read_key.1, ceiling)
                 .await
                 .ok()
-                .map(|read| WholeFile { lines: read.lines, truncated: read.truncated });
+                .map(|read| Arc::new(WholeFile { lines: read.lines, truncated: read.truncated }));
             if let Some(entry) = entry {
                 let mut cache =
                     entry.whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -10446,8 +10447,10 @@ provider = "anthropic"
     fn a_whole_file_read_over_the_cache_budget_is_not_retained() {
         let mut cache = WholeFileCache::default();
         let key = ("HEAD".to_owned(), "big.txt".to_owned());
-        let over =
-            WholeFile { lines: vec!["x".repeat(WHOLE_FILE_CACHE_MAX_BYTES + 1)], truncated: false };
+        let over = Arc::new(WholeFile {
+            lines: vec!["x".repeat(WHOLE_FILE_CACHE_MAX_BYTES + 1)],
+            truncated: false,
+        });
         cache.store(key.clone(), 1 << 20, Some(over));
         assert!(cache.cached(&key, 1 << 20).is_none(), "an over-budget read is not retained");
         assert_eq!(cache.bytes, 0, "and its bytes are not counted");
@@ -10460,7 +10463,8 @@ provider = "anthropic"
     fn the_whole_file_cache_evicts_the_least_recently_used_read() {
         let mut cache = WholeFileCache::default();
         let key = |n: usize| ("HEAD".to_owned(), format!("f{n}.txt"));
-        let file = |n: usize| WholeFile { lines: vec![format!("file {n}")], truncated: false };
+        let file =
+            |n: usize| Arc::new(WholeFile { lines: vec![format!("file {n}")], truncated: false });
         for n in 0..WHOLE_FILE_CACHE_MAX_ENTRIES {
             cache.store(key(n), 1 << 20, Some(file(n)));
         }
@@ -10498,8 +10502,9 @@ provider = "anthropic"
         let mut cache = WholeFileCache::default();
         let half = WHOLE_FILE_CACHE_MAX_BYTES / 2 + 1;
         let key = |n: usize| ("HEAD".to_owned(), format!("f{n}.txt"));
-        let file =
-            |n: usize| WholeFile { lines: vec![format!("{n}").repeat(half)], truncated: false };
+        let file = |n: usize| {
+            Arc::new(WholeFile { lines: vec![format!("{n}").repeat(half)], truncated: false })
+        };
         cache.store(key(0), 1 << 20, Some(file(0)));
         cache.store(key(1), 1 << 20, Some(file(1)));
         assert!(
@@ -10509,6 +10514,18 @@ provider = "anthropic"
         assert!(cache.cached(&key(1), 1 << 20).is_some(), "the newer read is held");
         assert!(cache.bytes <= WHOLE_FILE_CACHE_MAX_BYTES, "the byte bound holds");
         assert_eq!(cache.reads.len(), 1, "only one half-budget read fits beside itself");
+    }
+
+    /// **A whole-file cache hit hands back the cached `Arc`, not a copy of
+    /// its lines**, so an ordinary encode's hit is O(1).
+    #[test]
+    fn a_whole_file_cache_hit_shares_the_cached_arc() {
+        let mut cache = WholeFileCache::default();
+        let key = ("HEAD".to_owned(), "wide.txt".to_owned());
+        let file = Arc::new(WholeFile { lines: vec!["wide 1".to_owned()], truncated: false });
+        cache.store(key.clone(), 1 << 20, Some(Arc::clone(&file)));
+        let hit = cache.cached(&key, 1 << 20).flatten().expect("the read hits");
+        assert!(Arc::ptr_eq(&hit, &file), "a hit shares the cached allocation");
     }
 
     /// The review read carries the changed files' hunks, bounded and flagged:
@@ -11529,7 +11546,7 @@ provider = "anthropic"
         };
         let cut = WholeFiles::from([(
             ("wide.txt".to_owned(), ReviewSide::New),
-            WholeFile { lines: vec!["wide 1".to_owned()], truncated: true },
+            Arc::new(WholeFile { lines: vec!["wide 1".to_owned()], truncated: true }),
         )]);
         assert!(
             resolution_wire(&anchor, &[], true, Some(&cut)).is_none(),
@@ -11537,7 +11554,7 @@ provider = "anthropic"
         );
         let whole = WholeFiles::from([(
             ("wide.txt".to_owned(), ReviewSide::New),
-            WholeFile { lines: vec!["wide 1".to_owned()], truncated: false },
+            Arc::new(WholeFile { lines: vec!["wide 1".to_owned()], truncated: false }),
         )]);
         assert!(
             matches!(
@@ -11555,7 +11572,10 @@ provider = "anthropic"
         let anchor = wide_thread("commit", ReviewSide::New, 2, "wide 2", &["wide 1"], None).anchor;
         let whole = WholeFiles::from([(
             ("wide.txt".to_owned(), ReviewSide::New),
-            WholeFile { lines: vec!["wide 1".to_owned(), "wide 2".to_owned()], truncated: false },
+            Arc::new(WholeFile {
+                lines: vec!["wide 1".to_owned(), "wide 2".to_owned()],
+                truncated: false,
+            }),
         )]);
         assert!(
             matches!(
