@@ -751,11 +751,11 @@ impl Bridge {
     /// lowers**, since a raise that named no tab resolved to the asking
     /// seat's own current one.
     pub async fn browser_view(&self, seat: Value, tab: Option<u16>) -> Result<Value, String> {
-        let socket = self.socket().ok_or_else(|| "the socket is not open".to_owned())?;
+        let (socket_id, socket, generation) = self.attach_start()?;
         let attached = match socket.browser_view(seat.clone(), tab).await {
             Ok(attached) => attached,
             Err(why) => {
-                self.drop_attach(&why);
+                self.drop_attach(socket_id, generation, &why);
                 return Err(why);
             }
         };
@@ -766,8 +766,13 @@ impl Bridge {
         let resolved =
             attached.get("tab").and_then(Value::as_u64).and_then(|tab| u16::try_from(tab).ok());
         let mut state = self.lock();
-        state.attach = Some(Attach { seat, tab: resolved, page: None });
-        state.attach_generation = state.attach_generation.wrapping_add(1);
+        // **The answer belongs to the connection and attach generation it
+        // started under**: a connect, a lower or a newer attach that landed
+        // while this was in flight owns the surface now.
+        if state.socket_id == socket_id && state.attach_generation == generation {
+            state.attach = Some(Attach { seat, tab: resolved, page: None });
+            state.attach_generation = state.attach_generation.wrapping_add(1);
+        }
         Ok(attached)
     }
 
@@ -776,30 +781,48 @@ impl Bridge {
     /// **The page is what a reconnect asks for**: a tab number survives a
     /// host replacement in name only.
     pub async fn browser_view_page(&self, seat: Value, target: String) -> Result<Value, String> {
-        let socket = self.socket().ok_or_else(|| "the socket is not open".to_owned())?;
+        let (socket_id, socket, generation) = self.attach_start()?;
         let attached = match socket.browser_view_page(seat.clone(), target.clone()).await {
             Ok(attached) => attached,
             Err(why) => {
-                self.drop_attach(&why);
+                self.drop_attach(socket_id, generation, &why);
                 return Err(why);
             }
         };
         let resolved =
             attached.get("tab").and_then(Value::as_u64).and_then(|tab| u16::try_from(tab).ok());
         let mut state = self.lock();
-        state.attach = Some(Attach { seat, tab: resolved, page: Some(target) });
-        state.attach_generation = state.attach_generation.wrapping_add(1);
+        if state.socket_id == socket_id && state.attach_generation == generation {
+            state.attach = Some(Attach { seat, tab: resolved, page: Some(target) });
+            state.attach_generation = state.attach_generation.wrapping_add(1);
+        }
         Ok(attached)
+    }
+
+    /// The live socket and the attach generation an attach starts under,
+    /// captured in one guard so its answer can be pinned to both.
+    fn attach_start(&self) -> Result<(u64, Socket, u64), String> {
+        let state = self.lock();
+        let socket = state.socket.clone().ok_or_else(|| "the socket is not open".to_owned())?;
+        Ok((state.socket_id, socket, state.attach_generation))
     }
 
     /// A refused attach is the surface's failure, not the last tab's picture
     /// left standing over it: the old attachment is dropped, and the overlay
     /// is lowered under the sentence.
-    fn drop_attach(&self, why: &str) {
+    ///
+    /// **Pinned to the socket and attach generation the attach started
+    /// under**: a refusal that lands after a lower, a newer attach or a
+    /// connection swap reaches nothing - the surface now belongs to that
+    /// later owner. The check, the drop, the lower, the failure frame and
+    /// the forward share one guard.
+    fn drop_attach(&self, socket_id: u64, generation: u64, why: &str) {
         let mut state = self.lock();
+        if state.socket_id != socket_id || state.attach_generation != generation {
+            return;
+        }
         state.attach = None;
         state.attach_generation = state.attach_generation.wrapping_add(1);
-        drop(state);
         if let Some(app) = &self.app {
             crate::browser::lost(app);
         }
@@ -11179,6 +11202,169 @@ mod tests {
         let ClientEvent::Inbound(frame) = caught else { unreachable!("filtered to inbound") };
         assert_eq!(frame["reason"], json!("tab 9 is not open"));
         assert!(bridge.lock().attach.is_none(), "the dead tab is not asked for again");
+    }
+
+    /// **An attach answer belongs to the connection and attach generation it
+    /// started under.** Two raises in flight, the later's answer landing
+    /// first: the earlier answer must not overwrite the attachment the later
+    /// one owns, though its caller still receives its own answer.
+    #[tokio::test]
+    async fn an_attach_answer_is_pinned_to_the_generation_it_started_under() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        let generation = bridge.lock().attach_generation;
+        drain(&mut rx);
+
+        let early = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(4)).await }
+        });
+        let asked = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let early_id = asked["reply_to"].as_u64().expect("the early asker minted a reply id");
+        let late = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(7)).await }
+        });
+        let asked = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let late_id = asked["reply_to"].as_u64().expect("the late asker minted a reply id");
+
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": late_id,
+                "body": { "ok": true, "profile": "Busytools/work", "tab": 7 },
+            }))
+            .expect("broadcast");
+        late.await.expect("the late task joins").expect("the late attach landed");
+        {
+            let state = bridge.lock();
+            assert_eq!(
+                state.attach.as_ref().and_then(|attach| attach.tab),
+                Some(7),
+                "the late attach landed its own tab",
+            );
+            assert_eq!(
+                state.attach_generation,
+                generation + 1,
+                "the landed attach bumped the generation once",
+            );
+        }
+
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": early_id,
+                "body": { "ok": true, "profile": "Busytools/work", "tab": 4 },
+            }))
+            .expect("broadcast");
+        let answered =
+            early.await.expect("the early task joins").expect("the early attach answered");
+        assert_eq!(answered["tab"], json!(4), "the caller still receives its own answer");
+        {
+            let state = bridge.lock();
+            assert_eq!(
+                state.attach.as_ref().and_then(|attach| attach.tab),
+                Some(7),
+                "a superseded attach answer overwrote the live attach",
+            );
+            assert_eq!(
+                state.attach_generation,
+                generation + 1,
+                "a superseded attach answer moved the generation",
+            );
+        }
+    }
+
+    /// **A refused attach belongs to the connection and attach generation it
+    /// started under.** A refusal for a superseded generation, or one naming
+    /// a superseded socket, must not clear the live attach, move its
+    /// generation, lower the overlay or reach the page.
+    #[tokio::test]
+    async fn a_refused_attach_is_pinned_to_its_socket_and_generation() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        let generation = bridge.lock().attach_generation;
+        drain(&mut rx);
+
+        let early = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(4)).await }
+        });
+        let asked = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let early_id = asked["reply_to"].as_u64().expect("the early asker minted a reply id");
+        let late = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(7)).await }
+        });
+        let asked = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let late_id = asked["reply_to"].as_u64().expect("the late asker minted a reply id");
+
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": late_id,
+                "body": { "ok": true, "profile": "Busytools/work", "tab": 7 },
+            }))
+            .expect("broadcast");
+        late.await.expect("the late task joins").expect("the late attach landed");
+        drain(&mut rx);
+
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": early_id,
+                "body": { "ok": false, "why": "tab 4 is not open" },
+            }))
+            .expect("broadcast");
+        assert!(
+            early.await.expect("the early task joins").is_err(),
+            "the refusal is the caller's answer",
+        );
+        {
+            let state = bridge.lock();
+            assert_eq!(
+                state.attach.as_ref().and_then(|attach| attach.tab),
+                Some(7),
+                "a superseded attach's refusal cleared the live attach",
+            );
+            assert_eq!(
+                state.attach_generation,
+                generation + 1,
+                "a superseded attach's refusal moved the generation",
+            );
+        }
+        assert!(
+            inbound_frames(&mut rx).is_empty(),
+            "a superseded attach's refusal reached the page",
+        );
+
+        let live = bridge.lock().socket_id;
+        bridge.drop_attach(live.wrapping_add(999), generation + 1, "the old socket went");
+        {
+            let state = bridge.lock();
+            assert_eq!(
+                state.attach.as_ref().and_then(|attach| attach.tab),
+                Some(7),
+                "a superseded socket's refusal cleared the live attach",
+            );
+            assert_eq!(
+                state.attach_generation,
+                generation + 1,
+                "a superseded socket's refusal moved the generation",
+            );
+        }
+        assert!(
+            inbound_frames(&mut rx).is_empty(),
+            "a superseded socket's refusal reached the page",
+        );
     }
 
     /// **A lowered takeover stays lowered across a reconnect.** The re-attach
