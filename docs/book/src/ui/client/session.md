@@ -539,7 +539,7 @@ composer sits anchored at the foot and grows upward over the conversation,
 and the scroller reserves only the composer's resting height - the live row
 and the field line, with the surface's border and foot padding - as bottom
 padding. Composer chrome therefore never
-resizes the viewport: a dock ask card, a take's bar, a notice, pasted images,
+resizes the viewport: a dock ask card, a take's card, a notice, pasted images,
 an open menu or the queue pile draws over the column without moving the
 conversation. The resting height is measured from the resting rows alone, so
 a take's card does not change it; a seat opened straight into a dock ask or a
