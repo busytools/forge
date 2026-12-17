@@ -1587,6 +1587,12 @@ impl Bridge {
 
     fn refresh_in(state: &mut State, what: &Value, review: Option<bool>) {
         let key = records::subject_key(what);
+        // **A malformed subject must not mint a wire ask**: the socket drops
+        // its frame, so an ask recorded here would never be answered, and
+        // the map would grow for a subscription nothing holds.
+        if key.is_empty() {
+            return;
+        }
         // **A refresh that states no scope keeps the held one.** The page's
         // own re-ask says which read it wants; a bound's retry for a store
         // still loading says nothing, and turning it into an ordinary record
@@ -8246,6 +8252,30 @@ mod tests {
         let again = server.heard_until(|v| v["kind"] == "subscribe").await;
         assert_eq!(again["what"], seat(), "the same subject comes back");
         assert_eq!(again["answering"], false, "with the declaration it was held under");
+    }
+
+    /// **A refresh for an unkeyable subject is dropped whole.** A malformed
+    /// subject keys empty, and minting an ask for a frame the socket will drop
+    /// would leave a ledger entry nothing ever answers.
+    #[tokio::test]
+    async fn an_empty_key_refresh_records_no_ask() {
+        let mut server = stub().await;
+        let (bridge, _rx) = bridge();
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        let before = {
+            let state = bridge.lock();
+            (state.asks.len(), state.known.len())
+        };
+        bridge.refresh(&json!(""), None);
+        bridge.refresh(&json!({}), None);
+        let after = {
+            let state = bridge.lock();
+            (state.asks.len(), state.known.len())
+        };
+        assert_eq!(after, before, "an empty-key refresh grew the ask ledger");
+        let heard = heard_quiet(&mut server).await;
+        assert!(heard.is_empty(), "an empty-key refresh crossed the wire: {heard:?}");
     }
 
     /// **An ask frame is answered by the home patch, not by a whole roster
