@@ -549,8 +549,8 @@ column's, so the composer's own chrome - a dock ask card, a take's card, a
 notice, pasted images, an open menu - covers both the follow circle and the
 queue pile; the queue pile sits inside the conversation column, and while a
 pile or ending line is drawn the follow circle lifts above the pile's extent
-- the pile's own height above the composer's live box - so the pile never
-covers it; the composer stays above both. Neither the composer's chrome nor
+- the pile's own height plus the 8px gap above the composer's live box - so
+the pile never covers it; the composer stays above both. Neither the composer's chrome nor
 the queue pile resizes the viewport: both draw over the column without
 moving the conversation. The queue pile hangs above the composer's whole live box -
 every transient lane included, with the resting height as fallback - and its
