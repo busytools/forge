@@ -400,16 +400,33 @@ export class StreamGate {
         if (slot === null) return [message];
         const key = subjectKey({ session: slot });
         const state = stateOf(this.streams, key);
+        // **Every numbered seal restarts the count, not only a new occupant.**
+        // The server resets its counter for every `Connected`/`SessionReplaced`
+        // whatever the id says (a restart under the same occupant counts
+        // from 1 again), so this expects 1 after one - holding only on an
+        // id change would read the restarted run's frames as already drawn
+        // and never hold a hole in it. It runs in every anchor state, so a
+        // refused seat re-anchors at 1 and the seal's old-run number is never
+        // counted into the owed stretch.
+        const seq = typeof message.seq === 'number' ? message.seq : null;
+        const seal = replacer(message.update);
+        if (seal !== null && seq !== null) {
+          const occupant = seal['session_id'];
+          const next = typeof occupant === 'string' ? occupant : state.epoch;
+          this.resetRun(state, next, 1);
+          // The seal is the wipe signal itself: it goes out at once.
+          return [message];
+        }
         // A seat this connection has not been told the standing of: the
         // frame is news riding a coarser watch, and ordering it would ask
         // for a history nobody opened. Arrival order is what it gets; a
         // seat a refusal left unanchored counts the highest number it saw
-        // so the anchoring answer can owe the stretch above its count.
+        // so the anchoring answer can owe the stretch above its count. A
+        // never-anchored seat owes nothing: its frames were news, not a run.
         if (!state.anchored) {
-          const numbered = typeof message.seq === 'number' ? message.seq : null;
-          if (numbered !== null) {
+          if (state.unanchoredByRefusal && seq !== null) {
             const width = typeof message.span === 'number' && message.span > 0 ? message.span : 1;
-            state.unanchoredSeen = Math.max(state.unanchoredSeen, numbered + width - 1);
+            state.unanchoredSeen = Math.max(state.unanchoredSeen, seq + width - 1);
           }
           return [message];
         }
@@ -418,25 +435,9 @@ export class StreamGate {
         // through the `seq === null` path below: the server leaves the family
         // unnumbered on purpose, which is what lets it ride the connection's
         // `dictate` subject without leaving a hole in the seat's run.
-        const seq = typeof message.seq === 'number' ? message.seq : null;
-        const seal = replacer(message.update);
-        if (seal !== null && seq !== null) {
-          // **Every numbered seal restarts the count, not only a new occupant.**
-          // The server resets its counter for every `Connected`/`SessionReplaced`
-          // whatever the id says (a restart under the same occupant counts
-          // from 1 again), so this expects 1 after one - holding only on an
-          // id change would read the restarted run's frames as already drawn
-          // and never hold a hole in it.
-          const occupant = seal['session_id'];
-          const next = typeof occupant === 'string' ? occupant : state.epoch;
-          this.resetRun(state, next, 1);
-          // The seal is the wipe signal itself: it goes out at once.
-          return [message];
-        }
         // **A seq-less seal is the parked shell's copy**: the shell stripped
         // its number while parked and folded the reset itself. It resets
         // nothing here; the anchors and the hand-off carry the parked reset.
-
         if (seq === null) return [message];
         const span = typeof message.span === 'number' && message.span > 0 ? message.span : 1;
         const reach = seq + span - 1;

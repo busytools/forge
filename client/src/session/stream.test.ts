@@ -41,6 +41,27 @@ function seal(occupant: string, seq: number): ServerMessage {
   } as unknown as ServerMessage;
 }
 
+function connected(occupant: string, seq: number): ServerMessage {
+  return {
+    kind: 'update',
+    seq,
+    span: 1,
+    update: {
+      connected: {
+        key: ORCHESTRATOR,
+        session_id: occupant,
+        cwd: '/tmp',
+        current_model: null,
+        available_models: [],
+        mode: null,
+        history: [],
+        dropped: 0,
+        compaction_count: 0,
+      },
+    },
+  } as unknown as ServerMessage;
+}
+
 function seqlessSeal(name: 'connected' | 'session_replaced', occupant: string): ServerMessage {
   return {
     kind: 'update',
@@ -1164,6 +1185,88 @@ describe('the stream gate', () => {
     expect(asked, 'the tracked answer did not owe the frozen frame').toEqual([{ from: 8, to: 9 }]);
     expect(gate.inbound(update(8)), 'the anchored successor passes').toHaveLength(1);
     expect(gate.inbound(update(10)), 'a hole above the anchored count is held').toHaveLength(0);
+  });
+
+  /**
+   * **A numbered seal anchors a refused seat at one and restarts the run.**
+   * The seal counted on the old run's counter lands while a refusal has the
+   * seat unanchored: it runs the reset in every anchor state, so the
+   * generation bumps, the seat sequences from one again, and the seal's
+   * old-run number is not counted into the owed stretch.
+   */
+  it('a numbered seal on a refused seat resets the run anchored at one', () => {
+    for (const [name, numbered] of [
+      ['session_replaced', seal('A', 4)],
+      ['connected', connected('A', 4)],
+    ] as const) {
+      const { gate, asked } = aGate();
+      gate.inbound(snap('A', 1));
+      gate.inbound(update(1));
+      gate.inbound(update(3));
+      expect(asked, `${name}: precondition: the hole asked for its range`).toEqual([
+        { from: 2, to: 2 },
+      ]);
+      gate.rangeAskSent(ORCHESTRATOR, 21);
+      gate.inbound(refusal(21));
+      const refused = gate.generation(ORCHESTRATOR);
+      // A subscribe ask sent after the refusal, before the seal.
+      gate.askSent(ORCHESTRATOR, 22);
+
+      expect(gate.inbound(numbered), `${name}: the seal passes through`).toHaveLength(1);
+      expect(gate.generation(ORCHESTRATOR), `${name}: the seal bumps the generation`).toBe(
+        refused + 1,
+      );
+      // New-run frames sequence from one: 1 applies, 4 opens [2,3].
+      expect(gate.inbound(update(1)), `${name}: the new-run successor applies`).toHaveLength(1);
+      // The pre-seal ask's answer at seq 2 is pre-reset: ignored, no phantom
+      // range from the seal's old-run number.
+      expect(
+        gate.inbound(snap('A', 2, { ask: 22 })),
+        `${name}: the pre-seal answer passes through`,
+      ).toHaveLength(1);
+      expect(asked, `${name}: the pre-seal answer asked a phantom range`).toEqual([
+        { from: 2, to: 2 },
+      ]);
+      // A fresh tracked answer anchors at the seal's run and asks nothing.
+      gate.askSent(ORCHESTRATOR, 23);
+      expect(gate.inbound(snap('A', 2, { ask: 23 }))).toHaveLength(1);
+      expect(asked, `${name}: the fresh answer asked a phantom range`).toEqual([
+        { from: 2, to: 2 },
+      ]);
+      expect(gate.inbound(update(2)), `${name}: the answer's successor applies`).toHaveLength(1);
+      expect(gate.inbound(update(4)), `${name}: the hole above it is held`).toHaveLength(0);
+      expect(asked, `${name}: the new-run hole asked exactly`).toEqual([
+        { from: 2, to: 2 },
+        { from: 3, to: 3 },
+      ]);
+    }
+  });
+
+  it('a seq-less seal on a refused seat leaves it unanchored', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('A', 1));
+    gate.inbound(update(1));
+    gate.inbound(update(3));
+    gate.rangeAskSent(ORCHESTRATOR, 21);
+    gate.inbound(refusal(21));
+    const before = gate.generation(ORCHESTRATOR);
+    expect(
+      gate.inbound(seqlessSeal('connected', 'A')),
+      'the parked seal passes through',
+    ).toHaveLength(1);
+    expect(gate.generation(ORCHESTRATOR), 'the parked seal reset nothing').toBe(before);
+    // Still unanchored: a number passes through and opens no ask.
+    expect(gate.inbound(update(9))).toHaveLength(1);
+    expect(asked, 'the parked seal anchored the refused seat').toEqual([{ from: 2, to: 2 }]);
+  });
+
+  it('a never-anchored seat does not count frames towards an owed stretch', () => {
+    const { gate, asked } = aGate();
+    // Fleet news for a seat this connection has never followed.
+    gate.inbound(update(5));
+    gate.askSent(ORCHESTRATOR, 1);
+    gate.inbound(snap(null, 2, { ask: 1 }));
+    expect(asked, 'a never-anchored seat owed its fleet news').toEqual([]);
   });
 
   /**
