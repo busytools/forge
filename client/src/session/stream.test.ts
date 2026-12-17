@@ -1081,7 +1081,7 @@ describe('the stream gate', () => {
     expect(batch.frames.map((frame) => frame.seq)).toEqual([3, 4]);
   });
 
-  it('a refusal voids the old ask marks so the next snapshot anchors freely', () => {
+  it('a post-refusal tracked answer anchors the seat at its own count', () => {
     const { gate, asked } = aGate();
     gate.inbound(snap('occ', 1));
     gate.inbound(update(1));
@@ -1091,6 +1091,14 @@ describe('the stream gate', () => {
     gate.rangeAskSent(ORCHESTRATOR, 2);
     gate.inbound(update(4));
     gate.inbound(refusal(2));
+    // A refusal keeps the old marks as pre-reset: an answer to the
+    // pre-refusal ask id cannot anchor the refused seat.
+    const beforeGen = gate.generation(ORCHESTRATOR);
+    expect(gate.inbound(snap('occ', 8, { ask: 1 }))).toHaveLength(1);
+    expect(gate.generation(ORCHESTRATOR), 'the pre-reset answer reset the run').toBe(beforeGen);
+    const askedBefore = asked.length;
+    expect(gate.inbound(update(7)), 'an unanchored frame passes through').toHaveLength(1);
+    expect(asked, 'the pre-reset answer anchored the refused seat').toHaveLength(askedBefore);
     // A fresh tracked ask after the refusal is current generation; the old
     // pre-reset mark does not block it.
     gate.askSent(ORCHESTRATOR, 22);
