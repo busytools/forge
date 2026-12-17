@@ -6,6 +6,18 @@ card, or the reason it cannot take input. The queued prompts that pile above it 
 queue](./queue.md)'s page. The drawing it is held against is
 [web-composer.html](./web-composer.html), beside this page.
 
+**The surface is anchored at the column's foot and grows upward over the
+conversation.** On the session page the composer and the conversation share
+one grid cell, so the composer's height never resizes the conversation's
+viewport: the conversation reserves only the resting row - the live row and
+the field line, with the surface's border and foot padding - as bottom
+padding, and every transient state (an ask's dock, a take's card, a notice,
+pasted images, the queue pile) overlays the column above it. A seat opened straight into a dock ask or a blocker keeps
+the last resting height measured this run, and reserves nothing on a cold
+start, until its own field row mounts. So composer chrome moves no
+conversation row: at the bottom the column follows the foot, and scrolled
+up it stays on its row.
+
 The draft is the reader's own state and this client holds it, per seat: a draft follows the
 seat, comes back when the reader does, and never walks into the seat being moved to. Nothing the
 card shows is a bundled default; every list it opens is a live read.
@@ -395,7 +407,8 @@ record, so the body does not come alive under it.
 
 The card is drawn and checked on the session page's column, at 1600 and at
 430. At 1600 the idle band measures 83px, or 46px on a seat with nothing to
-report; an open menu does not move it. At 430 it measures 121px: every control
+report, and that resting band is the height the conversation reserves when the
+composer is at rest; an open menu does not move it. At 430 it measures 121px: every control
 a finger reaches takes a 44px target under a coarse pointer, keyed on the
 pointer rather than the width - the phone has no push-to-talk key, so the mic
 is the only way into dictation there - and the key hints stand down because a

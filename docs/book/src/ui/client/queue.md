@@ -44,8 +44,9 @@ smudge, and every queued prompt keeps a strip of its own.
 
 **The arithmetic has no cap.** A pile deeper than the room draws deeper
 than the room, on purpose: a cap would hide waiting prompts, which is the
-opposite of what the pile is for. The chat column above shrinks by exactly
-the pile's height, so nothing paints over it.
+opposite of what the pile is for. The pile overlays the bottom of the
+conversation column above the resting composer surface and never resizes
+the list; the conversation sits under it.
 
 **The source chip names where a prompt came from**, in its own colour:
 you, `cron`, `gotify`, `slack`, `board` for the task board's chase, and

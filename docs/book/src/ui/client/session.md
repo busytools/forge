@@ -455,6 +455,15 @@ through fresh history reads as moving content instead of a black column.
 The correction is the list's, and the column's foot and parked anchor
 absorb it, so the place the reader holds does not move under the reader.
 
+**A seat's measured heights outlast the column.** Row heights are remembered
+per seat in the connection's conversation store, and the list mounts per
+seat seeded with them: a seat the reader switches away from and back finds
+the rows it already measured at their heights, so a following return lands at
+the foot once rather than stepping through fresh estimates, and rows it has
+never measured still measure in and are followed. A parked return places its
+saved row and stays on it while the rows above report their heights. A
+released conversation drops its remembered heights with it.
+
 **A turn too tall to draw as one item is drawn as several.** The list
 virtualises its items, so a turn of tens of thousands of pixels handed over
 as one item is laid out in full whenever any part of it is on screen, which
@@ -521,15 +530,32 @@ where they are and joins the count, and a nudge from a page that does not
 draw the column, such as filing a review or answering a document, leaves
 their place to reopen.
 
+**The composer overlays the column's foot, and the column reserves only its
+resting row.** The composer and the conversation share one grid cell rather
+than sitting in two rows: the conversation fills the column's height, the
+composer sits anchored at the foot and grows upward over the conversation,
+and the scroller reserves only the composer's resting height - the live row
+and the field line, with the surface's border and foot padding - as bottom
+padding. Composer chrome therefore never
+resizes the viewport: a dock ask card, a take's bar, a notice, pasted images,
+an open menu or the queue pile draws over the column without moving the
+conversation. The resting height is measured from the resting rows alone, so
+a take's card does not change it; a seat opened straight into a dock ask or a
+blocker keeps the last resting height measured this run until its own field
+row mounts, and a cold start straight onto one reserves nothing until then.
+A change to the resting height while following lands the foot at the new
+reserve; while parked it writes no scroll and leaves the reader's row and
+anchor alone.
+
 **A following column glides to the foot.** Every append - a row, a card,
 the reader's own message - lands the measured bottom over a short ease of
 about 160ms, a streamed line and a row that measures taller included, with
 the glide repeated until the content settles. **An end that comes UP under a
-running ease is settled on where it now is**: the composer under the column
-takes room for a prompt and gives it back when the prompt is answered, and a
-row can correct itself shorter, so a tween the browser clamps to the shorter
-column lands on the end that is there - a following reader is never left
-reading as parked on their own last pixel. An end that moves DOWN is the
+running ease is settled on where it now is**: a row can correct itself
+shorter, and the composer's resting height can settle as its rows measure,
+so a tween the browser clamps to the shorter column lands on the end that is
+there - a following reader is never left reading as parked on their own last
+pixel. An end that moves DOWN is the
 next pass's: the tween keeps the target it set out for and the column pins
 again when the growth reports. A first pin, a switch's or a return's, lands
 at once, and so does an entry's settle until the list has measured the rows
@@ -537,9 +563,8 @@ already in the element. The circle's jump lands at once as well.
 `prefers-reduced-motion: reduce` makes every landing instant.
 
 **A layout move is not the reader leaving.** The column's own corrections -
-a row measured shorter, the composer taking room for a prompt and giving it
-back - can carry a reader a few tens of pixels away from the foot with no
-hand behind the move. That is the column moving under them, not them
+a row measured shorter, the composer's resting height settling - can carry a
+reader a few tens of pixels away from the foot with no hand behind the move. That is the column moving under them, not them
 scrolling away, so the follow survives it: a following column lands the foot
 again rather than switch the follow off and draw the way back over an end it
 never left. Only the reader's own hand - a wheel, a touch, a key, a press on
@@ -671,9 +696,11 @@ seat cannot read as running the CLI.
 oldest first with the latest at the bottom - the conversation's own
 direction - each a summary line and a tally of its threads' states; under
 it a thread collapses to its file, its line and its toned state, and a
-click opens the commented code (the branch diff around the line the
-server resolved the anchor to, or the lines captured with the comment
-where it has moved on) beside the whole thread, its turns in order.
+click opens the commented code - the `excerpt` the server's thread row
+carries, the branch hunks around the line it placed the anchor at, or the
+lines captured with the comment when it carries none (an outdated or
+commit-scoped thread, or one numbered against another base) - beside the
+whole thread, its turns in order.
 
 ## The states the page can be in
 

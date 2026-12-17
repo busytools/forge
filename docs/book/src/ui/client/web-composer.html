@@ -58,8 +58,11 @@
 
   /* ---------- the card ---------- */
   /* One bar: a live row of what this seat is doing, and one body slot holding
-     exactly one of the field, an ask, a take's card or a blocked line. */
-  .comp { display: flex; flex-direction: column; gap: 2px; }
+     exactly one of the field, an ask, a take's card or a blocked line. On the
+     session page the composer sits in the chat's grid cell over the column's
+     foot, so only the card takes the pointer. */
+  .comp { position: relative; display: flex; flex-direction: column; gap: 2px;
+    pointer-events: auto; }
   .surf { position: relative; container-type: inline-size;
     border: 1.5px solid var(--ctl); border-radius: 16px;
     background: linear-gradient(180deg, rgba(20,25,38,.72), rgba(13,17,26,.78));
@@ -440,7 +443,17 @@
     color: transparent; animation: shimmer 1.4s cubic-bezier(.37, 0, .63, 1) infinite; }
 
   /* ---------- the queued pile above the bar ---------- */
-  .queue-pile { display: flex; flex-direction: column; gap: 4px; margin-bottom: 4px; }
+  /* The pile overlays the conversation above the resting surface: positioned
+     absolutely against the column's bottom reserve, so opening or closing it
+     never resizes the conversation list. The ending-only line (a cancelled or
+     refused prompt's) rides the same overlay rule in the app. */
+  .queue-pile { position: absolute; left: 0; right: 0;
+    bottom: calc(var(--composer-rest, 0px) + 8px); z-index: 2;
+    margin-top: 0; margin-bottom: 0;
+    display: flex; flex-direction: column; gap: 4px; }
+  /* Drawing room only: the specimen leaves empty column above the card for
+     the overlaid pile to draw into, as the session page's conversation does. */
+  .pilecol .comp { --composer-rest: 82px; margin-top: 84px; }
   .qrow { display: flex; align-items: center; gap: 9px; padding: 5px 12px;
     border: 1px solid var(--line); border-radius: 10px; background: var(--s1);
     font-size: var(--fs-data); color: var(--muted); }
@@ -516,8 +529,10 @@
 <p class="lede">The composer's band is one bar. A live row at its top carries the running
 turn's figures and the seat's segments; one body slot below holds exactly one of the field, an
 ask, a take's card or the reason it cannot take input. The autocomplete leaves the bar for a
-popover, and every ask folds to a single line. Each state below is drawn at 1258px with its
-measured height.</p>
+popover, and every ask folds to a single line. On a session page the band is anchored at the
+column's foot and grows upward over the conversation; the conversation reserves only the resting
+row, so a dock, a take, a notice, a menu or the queue pile draws over the column rather than
+resizing it. Each state below is drawn at 1258px with its measured height.</p>
 
 <h2>The bar</h2>
 <p class="note"><b>The body is one slot, not a stack.</b> What is drawn there is one thing at a
@@ -1825,8 +1840,8 @@ stands above it; the order the states are read in is the one a reader has to be 
           <span class="b2">Quit forge and start it again to recover this session.</span></div></div>
       </div></div>
     </div>
-    <div class="col">
-      <div class="lab">a prompt queued, and a cron's <span class="h">82px + pile</span></div>
+    <div class="col pilecol">
+      <div class="lab">a prompt queued, and a cron's <span class="h">82px + overlay pile</span></div>
       <div class="comp">
         <div class="queue-pile">
           <div class="qrow"><span class="src cron">cron</span><span>nightly sweep: re-run the bench suite</span><span class="pos">2nd</span></div>
@@ -1844,6 +1859,9 @@ stands above it; the order the states are read in is the one a reader has to be 
           </div></div>
         </div>
       </div>
+      <p class="note" style="margin:8px 0 0">The pile (and the ending-only line a
+      cancelled or refused prompt draws) overlays the conversation above the
+      resting bar; neither adds height to the column.</p>
     </div>
     <div class="col">
       <div class="lab">a send that never left <span class="h">120px</span></div>

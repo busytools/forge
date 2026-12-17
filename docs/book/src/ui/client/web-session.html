@@ -165,8 +165,15 @@
 
   /* ---------- panes: checked is COLLAPSED, and the handle lives in the
      chat header so it stays clickable while the pane is gone ---------- */
+  /* One cell: the chat fills it, and the composer sits over its foot
+     (align-self: end) so its chrome never resizes the conversation. The
+     column reserves only the composer's resting height as bottom padding
+     (web.css's --composer-rest on the session page), so a dock card, a
+     take, a notice, pasted images or the queue pile overlays the column
+     instead of moving it. */
   .session-page { display: grid; grid-template-columns: minmax(0,1fr);
-    grid-template-rows: minmax(0, 1fr) auto;
+    grid-template-rows: minmax(0, 1fr);
+    --composer-rest: 83px;
     gap: var(--ins);
     padding: calc(var(--ins) + var(--safe-top)) calc(var(--ins) + var(--safe-right))
       calc(var(--ins) + var(--safe-bottom)) calc(var(--ins) + var(--safe-left));
@@ -192,8 +199,16 @@
     transform: none; visibility: visible; transition: none;
     grid-column: 1; grid-row: 1 / -1;
   }
-  .session-page.rail-static main.chat { grid-column: 2; }
+  .session-page main.chat { grid-column: 1; grid-row: 1; }
+  .session-page.rail-static main.chat { grid-column: 2; grid-row: 1; }
+  .session-page .composer { grid-column: 1; grid-row: 1; align-self: end;
+    pointer-events: none; padding: 0 0 2px; }
   .session-page.rail-static .composer { grid-column: 2; }
+  /* The card takes the pointer; the transparent wrapper lets a click on the
+     bare column reach the conversation. The drawing's mock state switcher
+     stays clickable beside it. */
+  .comp, .session-page .composer .surf, .session-page .composer .cstates {
+    pointer-events: auto; }
 
   .dot { width: 11px; height: 11px; flex: 0 0 11px; }
   .dot.live { border: 1.6px solid rgba(244,118,0,.3); border-top-color: var(--accent);
@@ -369,8 +384,8 @@
     transform: translateX(min(0px, calc(100cqw - 100%))); }
 
   /* ---------- chat ---------- */
-  /* min-height:0 or the column refuses to shrink below its content and the
-   composer is pushed past the viewport, where overflow:hidden eats it. */
+  /* The column fills its grid cell; the composer sits over the same cell's
+     foot, so min-height:0 lets the conversation scroller shrink to the cell. */
   main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   /* One row, never two. The seat and its facts are a single line, and what does
      not fit is DROPPED by priority rather than wrapped - the terminal's own
@@ -530,7 +545,10 @@
     /* The conversation's own container: the width guard on a stacked table
        asks the column, and this element holds the chat and nothing else. */
     container-type: inline-size; }
-  .conv { overflow-y: auto; flex: 1; padding: 2px 8px 0 0; scrollbar-gutter: stable;
+  /* The bottom padding is the resting composer's height: the composer
+     overlays the column's foot, and its chrome never resizes this box. */
+  .conv { overflow-y: auto; flex: 1;
+    padding: 2px 8px var(--composer-rest, 0px) 0; scrollbar-gutter: stable;
     line-height: 1.35; }
   /* The older-history ask, said at the column's top edge: the wheel is clamped
      at the top while a page is in flight, so the wait is drawn. */
@@ -1256,14 +1274,17 @@
   .leaf.running > summary { color: var(--text); }
   .leaf.running .tn::after { content: ""; }
 
-  /* The foot sits flush here as it does in the app. No margin: the drawing's
-     composer is a child of the chat column, which has no grid row gap to
-     cancel - the shipped composer's cancels the app grid's, which the drawing
-     does not carry. */
+  /* The foot sits flush here as it does in the app: the composer is a grid
+     item of the session page in the chat's own row, anchored to the bottom
+     (`.session-page .composer` above), with no row gap to cancel. It sits
+     over the conversation's bottom reserve rather than beside it. */
   .composer { padding: 0 0 2px; }
-  /* One slot, several states. The chips pick which one the box is in. */
-  .cstates { display: flex; align-items: center; gap: 6px; padding-left: 2px;
-    margin-bottom: 7px; flex-wrap: wrap; }
+  /* One slot, several states. The chips pick which one the box is in. A
+     drawing-only strip floating above the overlaid card, on a ground of its
+     own so it reads over the conversation. */
+  .cstates { display: flex; width: fit-content; align-items: center; gap: 6px;
+    padding: 4px 8px; margin-bottom: 7px; flex-wrap: wrap;
+    background: rgba(4,5,10,.88); border-radius: 10px; }
   .cstates .cl { font-family: var(--mono); font-size: var(--fs-label);
     letter-spacing: .1em; text-transform: uppercase; color: var(--dim);
     margin-right: 4px; }
@@ -3662,8 +3683,9 @@ branch main, nothing to commit</div>
         </div>
       </div>
     </div>
+  </main>
 
-    <div class="composer">
+  <div class="composer">
       <div class="cstates" data-mock-ignore>
         <span class="cl">composer</span>
         <button class="cs on" data-cs="idle">idle</button>
@@ -3867,8 +3889,7 @@ branch main, nothing to commit</div>
       </div>
       </div>
       </div>
-    </div>
-  </main>
+  </div>
 
   <!-- The inspector is gone. Its sections live on the live row's chips above -
        the git, tasks and monitors chips - and the panel it was has no
