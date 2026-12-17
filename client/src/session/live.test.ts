@@ -988,7 +988,7 @@ describe('the session page over a socket', () => {
    *
    * The shell's catch-up, owed when a switch draws a seat the page has to
    * open itself, joins that ask instead of reading the seat a second time
-   * (`client/src-tauri/src/bridge.rs`, `State::page_asks`). The join needs
+   * (`client/src-tauri/src/bridge.rs`, its ask ledger). The join needs
    * the ask still outstanding when the `showing` lands, and this case pins
    * the page's own half of that order: its session page asks for the seat
    * before its router names the seat shown. **Both transports share this
@@ -6002,10 +6002,10 @@ describe('the seat sequence', () => {
   });
 
   /**
-   * **A seat_range refusal that predates the anchor is spent.** No range ask
-   * has gone out since the anchor, so the refusal does not clear the floor or
-   * buy a read; a low unmarked snapshot behind the anchor is still dropped
-   * and the anchored successor applies.
+   * **A seat_range refusal that predates the anchor is spent.** The anchor
+   * reset the run and cleared its range-ask entries, so the refusal is spent
+   * and buys no read or reset; a pre-reset snapshot behind the anchor is
+   * still dropped and the anchored successor applies.
    */
   it('ignores a seat_range refusal that predates the anchor', () => {
     const connection = drivable();
@@ -6217,7 +6217,7 @@ describe('the seat sequence', () => {
     expect(connection.ranges, 'the hole above the anchor was not asked exactly').toEqual([
       { slot: ORCHESTRATOR, epoch: 'occ', from: 7, to: 7 },
     ]);
-    // The seat store kept its floor: a stale snapshot behind it is dropped.
+    // The seat store kept its anchor baseline: a stale snapshot behind it is dropped.
     inbound(
       snapshotOf(
         ORCHESTRATOR,
@@ -6285,9 +6285,10 @@ describe('the seat sequence', () => {
   });
 
   /**
-   * **A replacement answer behind the anchor floor is dropped.** The shell's
-   * anchor names the record at 7, so an answer encoded at 1 predates it: it
-   * must not rewind the seat or owe a range for numbers the anchor covers.
+   * **A pre-reset answer behind the anchor's baseline is dropped.** The
+   * shell's anchor resets the run to its record at 7; the read's mark
+   * predates that reset, so its answer encoded at 1 is not adopted: it must
+   * not rewind the seat or owe a range for numbers the anchor covers.
    */
   it('drops an answer that predates the anchor floor', () => {
     const connection = drivable();
@@ -6339,8 +6340,8 @@ describe('the seat sequence', () => {
   });
 
   /**
-   * **The anchor floor is the floor for the hole above it.** An anchor at 3
-   * says the record holds numbers 1..2; a frame at 6 owes only 3..5.
+   * **The anchor's reset baseline is where the hole starts.** An anchor at 3
+   * sets the record at numbers 1..2; a frame at 6 owes only 3..5.
    */
   it('opens only the hole above the anchored floor', () => {
     const connection = drivable();
@@ -6637,9 +6638,10 @@ describe('the seat sequence', () => {
   });
 
   /**
-   * **A fresh snapshot is authority for its epoch and count.** The shell marks
-   * its catch-up `reconciled` and a reset folded record `restarted`; either
-   * lowers the anchored count and lands the record.
+   * **A fresh shell snapshot is authority for its epoch and count.** A
+   * `replacement` or `catch_up` answer with `fresh: true` runs the shared run
+   * reset to its epoch and count, lowering the anchored count and landing the
+   * record.
    */
   it('a fresh snapshot after an anchor adopts a lowered count', () => {
     for (const kind of ['replacement', 'catch_up'] as const) {
@@ -6854,10 +6856,10 @@ describe('the seat sequence', () => {
   });
 
   /**
-   * **A fresh null-epoch snapshot is authority below the anchor floor too.**
-   * The shell's reconciled or restarted catch-up replaces the stale previous
-   * occupant record and clears the stale mark, letting the restarted count
-   * from one draw.
+   * **A fresh null-epoch snapshot is authority below the anchor baseline too.**
+   * The shell's fresh `replacement` or `catch_up` snapshot runs the run reset
+   * to the null epoch and its count, replaces the stale previous occupant
+   * record and clears the stale mark so the count from one draws on it.
    */
   it('a fresh null-epoch snapshot clears the stale record below the anchor floor', () => {
     for (const kind of ['replacement', 'catch_up'] as const) {
@@ -7038,9 +7040,9 @@ describe('the seat sequence', () => {
   });
 
   /**
-   * **A same-epoch restarted snapshot the frames outran is stale.**
-   * Frames delivered past its number mean the answer was encoded before
-   * them; adopting it rewinds `lastSeq` and opens a phantom ask.
+   * **A same-epoch answer the frames outran is stale.** Frames delivered past
+   * its number mean the answer was encoded before them; adopting it rewinds
+   * `lastSeq` and opens a phantom ask.
    */
   it('a same-epoch restarted snapshot outrun by frames does not rewind the seat', () => {
     const connection = drivable();
@@ -7129,11 +7131,10 @@ describe('the seat sequence', () => {
   });
 
   /**
-   * **A restarted snapshot answering an ask that predates an anchor is not
-   * adopted.** The anchor reset the run while the subscribe ask was in
-   * flight; the answer to that pre-reset ask cannot be the restarted run's
-   * fresh authority, so the seat keeps the anchor's count and asks for the
-   * real hole above it.
+   * **An answer to an ask that predates an anchor is not adopted.** The
+   * anchor reset the run while the subscribe ask was in flight; its mark is
+   * pre-reset, so the answer cannot judge the new run: the seat keeps the
+   * anchor's count and asks for the real hole above it.
    */
   it('does not adopt a restarted snapshot answering an ask that predates an anchor', () => {
     const connection = drivable();
@@ -7159,13 +7160,12 @@ describe('the seat sequence', () => {
   });
 
   /**
-   * **A pre-reset restarted answer above the anchor floor is still not
-   * adopted.** On a fresh seat the anchor sets the floor at 6 and the
-   * pre-reset restarted answer carries seq 10 above it, ahead of the record's
-   * count of 5. The floor drop does not touch an answer at or above the
-   * floor and the stale check does not touch an answer above the record, so
-   * without the pre-reset drop it would fall to ordinary adoption and hide
-   * the new run's frames.
+   * **A pre-reset answer above the anchor's baseline is still not adopted.**
+   * On a fresh seat the anchor resets the run at 6 and the pre-reset answer
+   * carries seq 10, ahead of the record's count of 5. Nothing in the seq
+   * check refuses an answer above the record, so without the pre-reset mark
+   * judgment it would fall to ordinary adoption and hide the new run's
+   * frames.
    */
   it('does not adopt a restarted snapshot above the anchor floor answering a pre-reset ask', () => {
     const connection = drivable();
@@ -7221,7 +7221,7 @@ describe('the seat sequence', () => {
     // A read wanted while the ask is still in flight latches, not launches.
     rereadSeat(connection, ORCHESTRATOR);
     expect(connection.refreshes, 'precondition: the wanted read latched').toHaveLength(sent);
-    // The pre-reset restarted answer carries read-only slices and a later seq.
+    // The pre-reset answer carries read-only slices and a later seq.
     page.land(
       snapshotOf(
         ORCHESTRATOR,
@@ -7253,7 +7253,7 @@ describe('the seat sequence', () => {
       ask: 'reread',
     });
     // The anchor's count did not move to the dropped answer's: the successor
-    // at the anchor floor applies.
+    // at the anchor baseline applies.
     page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
     paint();
     expect(spoken(page), 'the dropped answer moved the count').toContain('six');
@@ -7261,10 +7261,9 @@ describe('the seat sequence', () => {
   });
 
   /**
-   * **A pre-reset restarted answer after a numbered seal is not adopted.**
-   * The seal restarts the run at 1 with no floor; a same-epoch restarted
-   * answer carrying a higher number than the old run must not skip the new
-   * run's first frames.
+   * **A pre-reset answer after a numbered seal is not adopted.** The seal
+   * resets the run at 1; an answer to the pre-seal ask carrying a higher
+   * number than the old run must not skip the new run's first frames.
    */
   it('does not adopt a restarted snapshot above the seal count answering a pre-reset ask', () => {
     for (const name of ['connected', 'session_replaced'] as const) {
@@ -7292,8 +7291,8 @@ describe('the seat sequence', () => {
 
   /**
    * **A numbered seal marks an ask already in flight as pre-reset.** The
-   * same-epoch `restarted` answer to that ask was encoded for the run the
-   * seal ended, so it is not adopted fresh over the restarted run.
+   * same-epoch answer to that ask was encoded for the run the seal ended,
+   * so it is not adopted fresh over the restarted run.
    */
   it('a numbered seal refuses a restarted answer to an ask already in flight', () => {
     for (const name of ['connected', 'session_replaced'] as const) {
@@ -7327,10 +7326,11 @@ describe('the seat sequence', () => {
 
   /**
    * **A desktop shell's replacement answer is not pre-reset.** The shell
-   * answers a replacement itself and forwards its answer marked `restarted`;
-   * a page read ask in flight when the numbered seal landed does not make
-   * that answer the page ask's pre-reset answer, so the replacement snapshot
-   * is adopted fresh instead of leaving the seat stale on its old occupant.
+   * answers a replacement itself and forwards it with `replacement`
+   * provenance and `fresh: true`; a page read ask in flight when the
+   * numbered seal landed does not make that answer the page ask's pre-reset
+   * answer, so the replacement snapshot is adopted fresh instead of leaving
+   * the seat stale on its old occupant.
    */
   it('adopts a desktop shell replacement snapshot after a numbered seal with a read ask in flight', () => {
     const connection = drivable(false, false, true);
@@ -7362,7 +7362,7 @@ describe('the seat sequence', () => {
     expect(page.read().wire?.work.branch, 'the shell replacement was dropped as pre-reset').toBe(
       'after',
     );
-    // The snapshot's count and floor moved: the successor at 3 applies with
+    // The snapshot's count and baseline moved: the successor at 3 applies with
     // no phantom hole.
     page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
     paint();
@@ -7372,9 +7372,9 @@ describe('the seat sequence', () => {
   });
 
   /**
-   * **An ask-ending refusal clears a stale pre-reset flag.** The anchor
-   * marked the subscribe ask as pre-reset; the refusal ended that ask, so a
-   * later same-epoch `restarted` answer is judged normally and admitted
+   * **An ask-ending refusal ends the pre-reset mark.** The anchor reset the
+   * run past the subscribe ask; the refusal's lost event drops its mark, so
+   * a later answer on the current generation is judged normally and admitted
    * fresh rather than treated as predating a reset.
    */
   it('a refusal ends the pre-reset ask so a later restarted answer is admitted', () => {
@@ -7389,8 +7389,8 @@ describe('the seat sequence', () => {
     refuseSeat(connection);
     expect(page.read().refused, 'precondition: the refusal was published').toBe(NO_SESSION);
     connection.ready();
-    // A same-epoch restarted answer is admitted fresh: the stale pre-reset
-    // flag did not survive the refusal.
+    // A same-epoch answer is admitted fresh: the dropped pre-reset mark did
+    // not survive the refusal.
     page.land(
       snapshotOf(
         ORCHESTRATOR,
@@ -7483,10 +7483,11 @@ describe('the seat sequence', () => {
   });
 
   /**
-   * **A fresh restarted adoption re-baselines the stale-answer guard.** After
-   * the seq-less parked seal and its `restarted` snapshot land, frames moving
-   * the restored run must read as movement: a second outrun `restarted`
-   * snapshot is stale and dropped rather than rewinding the record.
+   * **A fresh adoption re-baselines the stale-answer guard.** After the
+   * seq-less parked seal and its snapshot land, the next ask's mark records
+   * the adopted `seen` baseline, so frames moving the restored run read as
+   * movement: a second outrun answer is stale and dropped rather than
+   * rewinding the record.
    */
   it('adopting a seq-less seal restarted snapshot re-baselines the stale-answer guard', () => {
     const connection = drivable(false, false, true);
@@ -7504,9 +7505,9 @@ describe('the seat sequence', () => {
       );
     }
     paint();
-    // A read at the drawn count puts askedAt at 5, so an adoption that drops
-    // seen to 0 without re-baselining askedAt would misread the restarted
-    // frames as no movement.
+    // A read at the drawn count records its mark with seen at 5; the
+    // restarting answer resets seen to 0, and the read after it records its
+    // mark there, so the restarted frames read as movement.
     rereadSeat(connection, ORCHESTRATOR);
     page.land(updateOf(occupant('occ')));
     page.land(
@@ -7567,9 +7568,9 @@ describe('the seat sequence', () => {
 
   /**
    * **A fresh adoption behind an anchor re-baselines the guard off the anchor.**
-   * The anchor leaves askedAt at 5; the restarted snapshot at 1 adopts fresh,
-   * so frames 1..5 must read as movement rather than a stale answer matching
-   * the anchor's baseline.
+   * The anchor resets the run at 6; the answer at 1 adopts through the restart
+   * reset to seen 0, and the read after it records its mark there, so frames
+   * 1..5 read as movement rather than a stale answer matching the old baseline.
    */
   it('a fresh restarted adoption re-baselines the stale-answer guard against the anchor', () => {
     const connection = drivable(false, false, true);
@@ -7787,7 +7788,7 @@ describe('the seat sequence', () => {
     );
     paint();
     expect(page.read().wire?.work.branch, 'the handoff catch-up was not adopted').toBe('catch-up');
-    // The pending ask's real answer carries a restarted run's lower count.
+    // The pending ask's real answer carries a lower count for the run the handoff replaced.
     page.land(
       snapshotOf(
         ORCHESTRATOR,
@@ -8456,7 +8457,7 @@ describe('the seat sequence', () => {
       frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('ordinary row', 'u7') } }, 7),
     );
     expect(note, 'an ordinary chat row noted the strip').not.toHaveBeenCalled();
-    // The catch-up record for the same epoch lands at the anchor floor.
+    // The snapshot for the same epoch lands at the anchor's reset baseline.
     page.land(
       snapshotOf(
         ORCHESTRATOR,
@@ -9265,9 +9266,9 @@ describe('the seat sequence', () => {
   });
 
   /**
-   * **A FRESH same-epoch `restarted` snapshot clears held moments.** The
-   * restarted run does not inherit moments tagged with the epoch it
-   * restarted; a stale outrun answer does not clear them.
+   * **A FRESH same-epoch replacement snapshot clears held moments.** The run
+   * reset to its epoch and count does not inherit moments tagged with the
+   * epoch it replaced; a stale outrun answer does not clear them.
    */
   it('clears held moments when a fresh same-epoch restarted snapshot lands', () => {
     const connection = drivable();
@@ -9351,9 +9352,9 @@ describe('the seat sequence', () => {
   });
 
   /**
-   * **A null-epoch snapshot behind a null anchor floor is dropped.** The
-   * anchor names the record at 5; an answer at 2 predates it and must not
-   * rewind the count or open a phantom ask.
+   * **A null-epoch snapshot behind a null anchor baseline is dropped.** The
+   * anchor resets the record to 5; a stale catch_up at 2 predates it and must
+   * not rewind the count or open a phantom ask.
    */
   it('a null-epoch snapshot behind a null anchor floor is dropped', () => {
     const connection = drivable();
