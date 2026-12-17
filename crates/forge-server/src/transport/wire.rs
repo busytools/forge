@@ -1183,20 +1183,20 @@ async fn whole_files_for(
             let mut cache = entry.whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             cache.cached(&read_key, ceiling)
         });
-        let read = match cached {
-            Some(file) => Some(file),
-            None => {
-                note_whole_file_work();
-                let file = read_file_lines(cwd, &read_key.0, &read_key.1, ceiling).await.ok().map(
-                    |read| Arc::new(WholeFile { lines: read.lines, truncated: read.truncated }),
-                );
-                if let (Some(entry), Some(file)) = (entry, file.as_ref()) {
-                    let mut cache =
-                        entry.whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    cache.store(read_key, ceiling, Arc::clone(file));
-                }
-                file
+        let read = if let Some(file) = cached {
+            Some(file)
+        } else {
+            note_whole_file_work();
+            let file = read_file_lines(cwd, &read_key.0, &read_key.1, ceiling)
+                .await
+                .ok()
+                .map(|read| Arc::new(WholeFile { lines: read.lines, truncated: read.truncated }));
+            if let (Some(entry), Some(file)) = (entry, file.as_ref()) {
+                let mut cache =
+                    entry.whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                cache.store(read_key, ceiling, Arc::clone(file));
             }
+            file
         };
         if let Some(file) = read {
             whole.insert(key, file);
@@ -11576,7 +11576,7 @@ provider = "anthropic"
         let repo = tempfile::tempdir().expect("a repository directory");
         init_repo(repo.path());
         let line = "x".repeat(1024);
-        let contents: String = (1..=600).map(|_| format!("{line}\n")).collect();
+        let contents = format!("{line}\n").repeat(600);
         std::fs::write(repo.path().join("big.txt"), &contents).expect("write");
         git_in(repo.path(), &["add", "-A"]);
         git_in(repo.path(), &["commit", "-qm", "base"]);
