@@ -50,7 +50,9 @@ carries its line:
   its own commit's view still draws it where it was written.
 - An all-changes thread sits where the server's landing puts it. The record
   carries, per thread, the resolver's own answer against the content it
-  ships - placed at a line (with the line it moved from, when it moved), or
+  ships - placed at a line (with the line it moved from, when it moved; a
+  commit-scoped landing names no `moved_from`, its recorded number counting
+  in the commit's numbering), or
   outdated with the resolver's reason. A thread with no landing carried -
   a read that answered none - is parked rather than guessed onto its
   recorded line.
