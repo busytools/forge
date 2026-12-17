@@ -14,12 +14,14 @@ the field line, with the surface's border and foot padding - as bottom
 padding, and every transient state (an ask's dock, a take's card, a notice,
 pasted images, the queue pile) overlays the column above it. The composer's
 wrapper leaves the scrollbar's 8px gutter clear with its right padding, so
-the overlay never covers or intercepts the column's scrollbar, and the
-composer is its own stacking context above the conversation column's, so
-transient chrome covers the follow circle rather than the reverse. The queue
-pile hangs above the composer's whole live box - every transient lane
-included, with the resting height as fallback - with its right edge stopping
-at the scrollbar's gutter. A seat opened straight into a dock ask or a
+the overlay never covers or intercepts the column's scrollbar. The composer
+is its own stacking context above the conversation column's, so the
+composer's own chrome (a dock ask card, a take's card, a notice, pasted
+images, an open menu) covers the follow circle and the queue pile; the queue
+pile sits inside the column above the follow circle, and the composer stays
+above both. The queue pile hangs above the composer's whole live box - every
+transient lane included, with the resting height as fallback - with its
+right edge stopping at the scrollbar's gutter. A seat opened straight into a dock ask or a
 blocker keeps its own last resting height when it has one, else the last
 resting height any seat measured this run - the store's process-wide
 fallback - and reserves nothing on a cold start, until its own field row

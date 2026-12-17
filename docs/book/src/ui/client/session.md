@@ -544,12 +544,13 @@ and the scroller reserves only the composer's resting height - the live row
 and the field line, with the surface's border and foot padding - as bottom
 padding. The composer's wrapper leaves the scrollbar's 8px gutter clear with
 its right padding, so the overlay never covers or intercepts the column's
-scrollbar, and the composer is its own stacking context above the
-conversation column's, so transient chrome covers the follow circle rather
-than the circle drawing over it. Composer chrome therefore never
-resizes the viewport: a dock ask card, a take's card, a notice, pasted images,
-an open menu or the queue pile draws over the column without moving the
-conversation. The queue pile hangs above the composer's whole live box -
+scrollbar. The composer is its own stacking context above the conversation
+column's, so the composer's own chrome - a dock ask card, a take's card, a
+notice, pasted images, an open menu - covers both the follow circle and the
+queue pile; the queue pile sits inside the conversation column above the
+follow circle, and the composer stays above both. Neither the composer's
+chrome nor the queue pile resizes the viewport: both draw over the column
+without moving the conversation. The queue pile hangs above the composer's whole live box -
 every transient lane included, with the resting height as fallback - and its
 right edge stops at the scrollbar's gutter. The resting height is measured from the resting rows alone, so
 a take's card does not change it; a seat opened straight into a dock ask or a
