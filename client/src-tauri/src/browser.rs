@@ -423,6 +423,22 @@ pub fn attached(app: &tauri::AppHandle, id: u16, tab: u16, token: u64) {
     }
 }
 
+/// A new attach claimed the bridge attach generation `token`, before its
+/// `browser_view` push named the pair: advance the viewer's own token so a
+/// stale lower pinned to an older attach already sees the newer owner.
+pub fn attach_claimed(app: &tauri::AppHandle, token: u64) {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(viewer) = app.try_state::<std::sync::Arc<Viewer>>() {
+            viewer.attach_claimed(token);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, token);
+    }
+}
+
 /// The viewed profile's browser stopped: the overlay goes with it. **The
 /// window is left alone** - the takeover never took its title bar, so there
 /// is no full screen to give back, and a person's own full screen must not be

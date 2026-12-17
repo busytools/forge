@@ -145,6 +145,22 @@ impl State {
         }
     }
 
+    /// Stamp the token of an attach already claimed, before its push names
+    /// the pair. The pair, kept frame and visibility stay as they are until
+    /// the push lands, so a stale lower pinned to an older token refuses; the
+    /// token only advances, and the new attach starts a fresh frame sequence
+    /// so a frame decoding across the claim cannot reinstate the old one.
+    fn claim_token(&mut self, token: u64) {
+        if newer_than(self.token, token) {
+            return;
+        }
+        if self.token != Some(token) {
+            self.frame_seq = None;
+            self.generation = self.generation.wrapping_add(1);
+        }
+        self.token = Some(token);
+    }
+
     /// Take a first frame's pair as this viewer's.
     fn adopt(&mut self, profile: u16, tab: u16) {
         self.id = Some(profile);
@@ -242,6 +258,15 @@ impl Viewer {
     pub fn attached(&self, id: u16, tab: u16, token: u64) {
         let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         state.attach(id, tab, token);
+    }
+
+    /// A new attach claimed the bridge generation `token`, before its
+    /// `browser_view` push named the pair: advance the viewer's token so a
+    /// stale lower from an older attach already sees the newer owner and
+    /// refuses even while the viewer still holds the old pair.
+    pub fn attach_claimed(&self, token: u64) {
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.claim_token(token);
     }
 
     /// Whether a sound packet belongs to the tab this viewer shows. A packet
@@ -629,6 +654,71 @@ mod tests {
             "a new attach token kept the old sequence and dropped frame 1",
         );
         assert_eq!(state.frame_seq, Some(1), "frame 1 is the new attach's kept sequence");
+    }
+
+    /// **A claimed attach stamps the viewer's token before its push lands.**
+    /// A stale lower whose guard check passed before the claim runs off the
+    /// bridge guard: the viewer already holds the newer token, so the lower
+    /// refuses even while the pair and kept frame are still the old
+    /// attach's, or while no pair has been named yet.
+    #[test]
+    fn a_claimed_attach_stamps_its_token_before_the_push() {
+        let mut state = State::fresh();
+        state.attach(5, 2, 3);
+        state.frame = Some(empty_frame(5, 2));
+        state.frame_seq = Some(4);
+        state.shown = true;
+
+        state.claim_token(4);
+        assert_eq!(state.token, Some(4), "the claim advances the viewer's attach token");
+        assert_eq!((state.id, state.tab), (Some(5), Some(2)), "the claim keeps the old pair");
+        assert!(state.frame.is_some(), "the claim keeps the kept frame");
+        assert!(state.shown, "the claim keeps the takeover up");
+        assert!(!state.clear_if_token(3), "a stale lower cleared a claimed attach before its push");
+        assert_eq!(
+            (state.id, state.tab, state.token, state.shown),
+            (Some(5), Some(2), Some(4), true),
+            "the refused stale lower moved the viewer",
+        );
+        assert!(state.frame.is_some(), "the refused stale lower dropped the kept frame");
+
+        // The claim also guards an attach that has not named a pair yet.
+        let mut unpaired = State::fresh();
+        unpaired.claim_token(4);
+        assert_eq!(unpaired.token, Some(4), "the claim stamps a token with no pair");
+        unpaired.claim_token(3);
+        assert_eq!(unpaired.token, Some(4), "an older claim moved the token back");
+        assert!(!unpaired.clear_if_token(3), "a stale lower cleared a claimed attach with no pair");
+        assert!(unpaired.clear_if_token(4), "the attach's own lower still clears it");
+        assert_eq!(unpaired.token, None, "the attach's own lower cleared the viewer");
+    }
+
+    /// **A claim resets the frame sequence for the new attach.** The attach
+    /// push carries the token the claim already stamped, so a same-pair
+    /// reattach that keeps the old high sequence would still drop the new
+    /// server's frame 1.
+    #[test]
+    fn a_claimed_attach_resets_the_kept_frame_sequence() {
+        let mut state = State::fresh();
+        state.attach(5, 2, 3);
+        let ticket = match state.begin_frame(5, 2) {
+            FrameStart::Decode(ticket) => ticket,
+            FrameStart::Other => panic!("the viewed tab decodes"),
+        };
+        let stored = state.commit_frame(ticket, 5, 2, 500, empty_frame(5, 2));
+        assert!(matches!(stored, FrameCommit::Stored { draw: false }), "the high frame stores");
+
+        state.claim_token(4);
+        state.attach(5, 2, 4);
+        let ticket = match state.begin_frame(5, 2) {
+            FrameStart::Decode(ticket) => ticket,
+            FrameStart::Other => panic!("the viewed tab decodes"),
+        };
+        let outcome = state.commit_frame(ticket, 5, 2, 1, empty_frame(5, 2));
+        assert!(
+            matches!(outcome, FrameCommit::Stored { draw: false }),
+            "a claimed same-pair reattach kept the old sequence and dropped frame 1",
+        );
     }
 
     /// **A failure's lower leaves another tab's viewer and a newer attach's

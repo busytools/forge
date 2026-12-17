@@ -874,6 +874,7 @@ impl Bridge {
             let mut state = self.lock();
             let socket = state.socket.clone().ok_or_else(|| "the socket is not open".to_owned())?;
             let token = claim_attach(&mut state, AttachOp::Attach, tab);
+            self.attach_claimed(token);
             // **The request goes out under the guard that claimed its
             // token**: a newer attach or lower that starts after this one is
             // enqueued after it on the wire, so the server's viewer ends on
@@ -922,6 +923,7 @@ impl Bridge {
             let mut state = self.lock();
             let socket = state.socket.clone().ok_or_else(|| "the socket is not open".to_owned())?;
             let token = claim_attach(&mut state, AttachOp::Attach, None);
+            self.attach_claimed(token);
             let request = socket.begin_browser_view_page(seat.clone(), target.clone());
             (state.socket_id, token, request)
         };
@@ -985,6 +987,15 @@ impl Bridge {
         // checks the attach token under its own lock, so a newer attach that
         // installed in the gap keeps its viewer.
         self.lower_viewer(ViewerLower::IfToken(token));
+    }
+
+    /// Stamp a newly claimed attach's token into the viewer under the bridge
+    /// guard that claimed it, so a stale lower pinned to an older token
+    /// already sees the newer owner before the attach's push lands.
+    fn attach_claimed(&self, token: u64) {
+        if let Some(app) = &self.app {
+            crate::browser::attach_claimed(app, token);
+        }
     }
 
     /// Ask the viewer to lower, outside the bridge guard. **The pin lives in
@@ -2786,6 +2797,7 @@ impl Bridge {
                 {
                     let expected = if attach.page.is_some() { None } else { attach.tab };
                     let token = claim_attach(&mut state, AttachOp::Reattach, expected);
+                    self.attach_claimed(token);
                     // **A hand-off's open asks by page.** The tab number it
                     // landed on can name a different tab after a host
                     // replacement.
