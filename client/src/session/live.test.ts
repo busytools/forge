@@ -3259,7 +3259,19 @@ describe('the record a page holds over an update stream', () => {
     connection.land(
       snapshotOf(
         ORCHESTRATOR,
-        { conversation: { turns: [], compaction_count: 0 }, diff: null },
+        {
+          conversation: { turns: [], compaction_count: 0 },
+          diff: null,
+          reviews: {
+            threads: { outcome: 'failed', value: 'reviews from the outrun answer' },
+            reviews: { outcome: 'read', value: [] },
+          },
+          tree_reviews: {
+            threads: { outcome: 'failed', value: 'tree reviews from the outrun answer' },
+            reviews: { outcome: 'read', value: [] },
+          },
+          resume_sessions: ['outrun-session'],
+        },
         { epoch: 'one', seq: 1 },
       ),
     );
@@ -3269,6 +3281,18 @@ describe('the record a page holds over an update stream', () => {
       state: 'local',
     });
     expect(get(view).wire?.diff?.branchAhead.state, 'and kept its layer').toBe('populated');
+    expect(
+      get(view).wire?.reviews.threads,
+      'the outrun answer was dropped rather than absorbed for its reviews slice',
+    ).toEqual({ outcome: 'failed', value: 'reviews from the outrun answer' });
+    expect(
+      get(view).wire?.tree_reviews.threads,
+      'the outrun answer was dropped rather than absorbed for its tree reviews slice',
+    ).toEqual({ outcome: 'failed', value: 'tree reviews from the outrun answer' });
+    expect(
+      get(view).wire?.resume_sessions,
+      'the outrun answer was dropped rather than absorbed for its resume list',
+    ).toEqual(['outrun-session']);
     stop();
   });
 
