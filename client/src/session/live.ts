@@ -1109,7 +1109,7 @@ function createSeat(
     if (
       typeof document !== 'undefined' &&
       !document.hidden &&
-      (seat.held?.state().kind === 'refused' || !connection.holds(subject))
+      (seat.held?.state().kind === 'refused' || !connection.holds(subject) || seat.unanchored)
     ) {
       retrySeat();
     }
@@ -1546,7 +1546,9 @@ function createSeat(
         open();
         return;
       }
-      if (seat.held?.state().kind === 'refused') reread();
+      if (seat.held?.state().kind === 'refused' || (seat.unanchored && !seat.asking)) {
+        reread();
+      }
     }, REFUSED_RETRY_MS);
   }
 
@@ -2330,6 +2332,56 @@ function createSeat(
           // want here would launch a second whole encode beside the answer
           // already on its way; the answer's own landing serves it.
           if (!seat.asking && !pendingMarks()) serveWanted();
+          return;
+        }
+        // **A page answer the shell judged stale seeds nothing.** The shell
+        // keeps its folded record and merges only the four read-only slices
+        // into the store; adopting from the unseeded store would republish
+        // the old record and revert drawn rows, and on a loading seat it
+        // would advance the count for a record the store never received. It
+        // still answers its ask: the mark is consumed, the asking wait is
+        // retargeted or ended, a latched want is served, and a refused seat
+        // stays unanchored, asking again on the beat rather than in a tight
+        // loop.
+        if (prov?.kind === 'page' && prov.fresh === false) {
+          const mark = takeMark(message.ask);
+          const preReset = mark !== undefined && mark.generation !== seat.generation;
+          if (mark === undefined) {
+            if (seat.asking) {
+              if (seat.askingAsk !== null) takeMark(seat.askingAsk);
+              clearAsking();
+            }
+          } else {
+            if (seat.asking && seat.askingAsk === mark.ask) clearAsking();
+            if (!preReset && seat.asking) {
+              const pending = seat.marks.filter((entry) => entry.generation === seat.generation);
+              if (pending.length === 0) {
+                clearAsking();
+              } else if (!pending.some((entry) => entry.ask === seat.askingAsk)) {
+                const newest = pending[pending.length - 1];
+                if (newest !== undefined) seat.askingAsk = newest.ask;
+              }
+            }
+          }
+          // A seat with no run yet still learns its occupant for a hole a
+          // later frame opens; the count itself is not advanced from an
+          // answer the shell kept out of the store.
+          if (seat.epoch === null && reach.epoch !== null) seat.epoch = reach.epoch;
+          absorbSameEpoch(reach.epoch);
+          if (!seat.unanchored) {
+            if (!seat.asking && !pendingMarks()) serveWanted();
+            return;
+          }
+          // **The refused seat stays unanchored** until a tracked fresh
+          // answer anchors it. Its read is owed again, on the beat or at
+          // once for a want already latched, never as a synchronous re-ask.
+          if (!seat.asking && !pendingMarks()) {
+            if (seat.wanted !== null) {
+              serveWanted();
+            } else {
+              retrySeat();
+            }
+          }
           return;
         }
         // **The answer is matched to its ask by id.** A snapshot naming no

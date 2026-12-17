@@ -314,6 +314,15 @@ export class StreamGate {
           }
           return [message];
         }
+        // **A page answer the shell judged stale anchors nothing.** The
+        // shell kept its folded record and only merged read-only slices; the
+        // answer consumes its own ask but must not anchor a refused seat or
+        // move the run - page frames in the gap would be asked for here while
+        // the seat store is still unanchored.
+        if (prov?.kind === 'page' && prov.fresh === false) {
+          takeMark(state, message.ask);
+          return [message];
+        }
         // **The answer is matched to its ask by id.** A snapshot naming no
         // tracked ask and no provenance is a cancelled or duplicate answer: on
         // an anchored seat it is ignored, and on an unanchored seat it is the

@@ -2238,7 +2238,36 @@ function drivable(
   const echoMessage = (message: ServerMessage): ServerMessage => {
     let out = message;
     if (message.kind === 'snapshot') {
-      snapshot.set(subjectKey(message.subject), message.data);
+      const snapshotKey = subjectKey(message.subject);
+      if (message.provenance?.fresh === false) {
+        // **A stale shell answer seeds nothing** (rust.ts's rule): the held
+        // snapshot stays and only the four read-only slices merge when the
+        // occupants match.
+        const epochOf = (value: unknown): string | null => {
+          const header = (value as { header?: { session_id?: unknown } } | null)?.header;
+          return typeof header?.session_id === 'string' ? header.session_id : null;
+        };
+        const heldSnapshot = snapshot.get(snapshotKey);
+        if (
+          heldSnapshot !== null &&
+          heldSnapshot !== undefined &&
+          typeof heldSnapshot === 'object' &&
+          message.data !== null &&
+          typeof message.data === 'object' &&
+          epochOf(heldSnapshot) === epochOf(message.data)
+        ) {
+          const merged: Record<string, unknown> = {
+            ...(heldSnapshot as Record<string, unknown>),
+          };
+          const data = message.data as Record<string, unknown>;
+          for (const field of ['diff', 'reviews', 'tree_reviews', 'resume_sessions']) {
+            if (field in data) merged[field] = data[field];
+          }
+          snapshot.set(snapshotKey, merged);
+        }
+      } else {
+        snapshot.set(snapshotKey, message.data);
+      }
       // A shell-origin snapshot (provenance named) answers no page ask: its
       // ask is not consumed from the page's pending asks.
       if (message.provenance !== undefined) return out;
@@ -6870,6 +6899,275 @@ describe('the seat sequence', () => {
     expect(page.read().wire?.work.branch, 'an old-epoch patch replayed').toBe('B');
     expect(page.read().wire?.composer.take, 'an old-epoch take replayed').toBeNull();
     expect(page.read().wire?.mcp_operation_error, 'an old-epoch moment replayed').toBeNull();
+    page.stop();
+  });
+
+  /**
+   * **A desktop page answer the shell judged stale never reverts the drawn
+   * rows.** The shell does not seed the page store from a `fresh: false`
+   * answer - it merges only the four read-only slices - so adopting it from
+   * the store would republish the old record and walk the rows back. The seat
+   * keeps its own record and takes the slices instead.
+   */
+  it('keeps the drawn rows when a shell-judged stale page answer lands', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        {
+          conversation: {
+            turns: [{ key: 'a', messages: [spoke('one', 'u1')] }],
+            compaction_count: 0,
+          },
+        },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    paint();
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('two', 'u2') } }, 1));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 2));
+    paint();
+    expect(spoken(page), 'precondition: the rows drew').toEqual(['one', 'two', 'three']);
+
+    rereadSeat(connection, ORCHESTRATOR);
+    const ask = connection.asks.at(-1)?.ask;
+    expect(ask, 'precondition: the page ask went out').toBeDefined();
+    const before = page.reads();
+
+    // The shell's folded record has outrun this answer, so it forwards the
+    // older record with `fresh: false` and seeds nothing.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        {
+          conversation: {
+            turns: [{ key: 'a', messages: [spoke('older', 'u0')] }],
+            compaction_count: 0,
+          },
+          diff: { truncated: true },
+        },
+        { epoch: 'A', seq: 1 },
+        { ask: ask ?? 0, provenance: { kind: 'page', fresh: false } },
+      ),
+    );
+    paint();
+    expect(spoken(page), 'the drawn rows were reverted by a stale shell answer').toEqual([
+      'one',
+      'two',
+      'three',
+    ]);
+    expect(page.read().wire?.diff.truncated, 'the stale answer slices were not absorbed').toBe(
+      true,
+    );
+    expect(page.reads(), 'a stale shell answer bought another read').toBe(before);
+    page.stop();
+  });
+
+  /**
+   * **A loading seat keeps its count and its empty record on a stale shell
+   * page answer.** Adopting it would advance the seen mark to a record the
+   * store never received; the seat waits for the fresh answer instead.
+   */
+  it('keeps a loading seat unadvanced on a stale shell page answer', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    expect(page.read().wire, 'precondition: the seat has no record').toBeNull();
+    const ask = connection.asks.at(-1)?.ask;
+    expect(ask, 'precondition: the open subscribe went out').toBeDefined();
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        {
+          conversation: {
+            turns: [{ key: 'a', messages: [spoke('ghost', 'u0')] }],
+            compaction_count: 0,
+          },
+        },
+        { epoch: 'A', seq: 5 },
+        { ask: ask ?? 0, provenance: { kind: 'page', fresh: false } },
+      ),
+    );
+    paint();
+    expect(page.read().wire, 'a stale shell answer seeded a loading seat').toBeNull();
+    expect(page.reads(), 'a stale shell answer bought a read').toBe(0);
+
+    // The count did not advance to the stale answer's seq: a frame at 4 opens
+    // the hole 1..3 rather than reading as already drawn.
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('four', 'u4') } }, 4));
+    expect(connection.ranges.at(-1), 'the stale answer advanced the seen mark').toEqual({
+      slot: ORCHESTRATOR,
+      epoch: 'A',
+      from: 1,
+      to: 3,
+    });
+    page.stop();
+  });
+
+  /**
+   * **A refused seat keeps waiting on a stale shell page answer, and re-asks
+   * on the beat instead of a tight loop.** The stale answer seeds nothing and
+   * anchors nothing; the next fresh answer anchors it and the beat stops.
+   */
+  it('stays unanchored on a stale shell page answer and re-asks on a beat', () => {
+    vi.useFakeTimers({
+      toFake: ['requestAnimationFrame', 'cancelAnimationFrame', 'setTimeout', 'clearTimeout'],
+    });
+    try {
+      const connection = drivable();
+      const page = watch(connection);
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          {
+            conversation: {
+              turns: [{ key: 'a', messages: [spoke('one', 'u1')] }],
+              compaction_count: 0,
+            },
+            work: { branch: 'A' },
+          },
+          { epoch: 'A', seq: 1 },
+        ),
+      );
+      paint();
+      page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+      expect(connection.ranges, 'precondition: the hole asked for its range').toHaveLength(1);
+      page.land(rangeRefusal());
+      const staleAsk = connection.asks.at(-1)?.ask;
+      expect(staleAsk, 'precondition: the refusal read went out').toBeDefined();
+      const asked = connection.reads();
+      expect(asked, 'precondition: the refusal bought a read').toBe(1);
+
+      // Streaming frames arrive while unanchored: frozen, no reads.
+      page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('four', 'u4') } }, 4));
+      page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('five', 'u5') } }, 5));
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          {
+            conversation: {
+              turns: [{ key: 'a', messages: [spoke('older', 'u0')] }],
+              compaction_count: 0,
+            },
+            work: { branch: 'old' },
+          },
+          { epoch: 'A', seq: 1 },
+          { ask: staleAsk ?? 0, provenance: { kind: 'page', fresh: false } },
+        ),
+      );
+      paint();
+      expect(connection.reads(), 'a stale page answer bought a read synchronously').toBe(asked);
+      expect(spoken(page), 'the stale answer changed the drawn rows').toEqual(['one']);
+
+      // The beat re-asks once; streaming frames do not multiply it.
+      vi.advanceTimersByTime(1_900);
+      expect(connection.reads(), 'the unanchored seat was asked before the beat').toBe(asked);
+      vi.advanceTimersByTime(200);
+      expect(connection.reads(), 'the unanchored seat was stranded with no next read').toBe(
+        asked + 1,
+      );
+      page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
+      page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('seven', 'u7') } }, 7));
+      vi.advanceTimersByTime(1_000);
+      expect(connection.reads(), 'streaming frames multiplied the read beat').toBe(asked + 1);
+
+      // A fresh page answer anchors the seat and clears unanchored; the beat
+      // stops.
+      const freshAsk = connection.asks.at(-1)?.ask;
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          {
+            conversation: {
+              turns: [{ key: 'a', messages: [spoke('one', 'u1')] }],
+              compaction_count: 0,
+            },
+            work: { branch: 'fresh' },
+          },
+          { epoch: 'A', seq: 8 },
+          { ask: freshAsk ?? 0, provenance: { kind: 'page', fresh: true } },
+        ),
+      );
+      paint();
+      expect(page.read().wire?.work.branch, 'the fresh answer did not anchor').toBe('fresh');
+      vi.advanceTimersByTime(10_000);
+      expect(connection.reads(), 'the beat kept asking after the seat anchored').toBe(asked + 1);
+      page.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /**
+   * **A stale page answer on a streaming seat serves a latched want once and
+   * opens no loop.** The mark is consumed by the answer, the latched review
+   * read goes out once at its own scope, and further frames keep folding into
+   * the drawn record with no further ask.
+   */
+  it('serves a latched want once on a stale page answer without looping', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'start' } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } }, 1));
+    paint();
+    expect(spoken(page), 'precondition: the first row drew').toEqual(['one']);
+
+    rereadSeat(connection, ORCHESTRATOR);
+    const ask = connection.asks.filter((entry) => entry.kind === 'subscribe').at(-1)?.ask;
+    expect(ask, 'precondition: the page ask went out').toBeDefined();
+    const asked = connection.refreshes.length;
+    rereadSeat(connection, ORCHESTRATOR, { review: true });
+    expect(connection.refreshes, 'precondition: the review want latched').toHaveLength(asked);
+
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('two', 'u2') } }, 2));
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'stale' } },
+        { epoch: 'occ', seq: 1 },
+        { ask: ask ?? 0, provenance: { kind: 'page', fresh: false } },
+      ),
+    );
+    paint();
+    expect(spoken(page), 'the stale page answer reverted the drawn rows').toEqual(['one', 'two']);
+    expect(page.read().wire?.work.branch, 'the stale page answer was adopted').toBe('start');
+    expect(connection.refreshes, 'the latched want was not served once').toHaveLength(asked + 1);
+    expect(connection.refreshes.at(-1), 'the latched want lost its scope').toEqual({
+      review: true,
+      ask: 'reread',
+    });
+
+    // Frames keep folding, and nothing asks again: no tight loop.
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('four', 'u4') } }, 4));
+    paint();
+    expect(spoken(page), 'a frame stopped drawing after the stale answer').toEqual([
+      'one',
+      'two',
+      'three',
+      'four',
+    ]);
+    expect(connection.refreshes, 'a streaming seat asked again on its own').toHaveLength(asked + 1);
+
+    // The served read answers fresh and is adopted, without serving the want twice.
+    const next = connection.asks.filter((entry) => entry.kind === 'subscribe').at(-1)?.ask;
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'fresh' } },
+        { epoch: 'occ', seq: 5 },
+        { ask: next ?? 0, provenance: { kind: 'page', fresh: true } },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the served want answer was not adopted').toBe('fresh');
+    expect(connection.refreshes, 'the stale answer served the want twice').toHaveLength(asked + 1);
     page.stop();
   });
 

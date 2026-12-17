@@ -1133,4 +1133,37 @@ describe('the stream gate', () => {
     expect(asked, 'the untracked snapshot opened a phantom ask').toEqual([{ from: 6, to: 6 }]);
     expect(epochs, 'the ask carries the null epoch').toEqual([null]);
   });
+
+  /**
+   * **A page answer the shell judged stale anchors nothing.** An unanchored
+   * gate whose tracked page ask comes back with `provenance.fresh === false`
+   * keeps waiting for a fresh answer: the stale frame passes through, and
+   * frames in the gap open no ask until a tracked fresh answer arrives.
+   */
+  it('a stale page answer leaves an unanchored gate unanchored', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    gate.inbound(update(3));
+    expect(asked, 'precondition: the hole asked for its range').toEqual([{ from: 2, to: 2 }]);
+    gate.rangeAskSent(ORCHESTRATOR, 21);
+    gate.inbound(refusal(21));
+    gate.askSent(ORCHESTRATOR, 22);
+    expect(gate.inbound(update(4)), 'an unanchored frame passes through').toHaveLength(1);
+    expect(
+      gate.inbound(snap('occ', 1, { ask: 22, provenance: { kind: 'page', fresh: false } })),
+      'the stale page answer passes through',
+    ).toHaveLength(1);
+    expect(gate.inbound(update(5)), 'the stale answer anchored the gate').toHaveLength(1);
+    expect(asked, 'the stale page answer opened an ask').toEqual([{ from: 2, to: 2 }]);
+
+    // A tracked fresh answer still anchors and owes the frames frozen above it.
+    gate.askSent(ORCHESTRATOR, 23);
+    expect(gate.inbound(snap('occ', 3, { ask: 23 }))).toHaveLength(1);
+    expect(asked, 'the fresh answer did not owe the frozen stretch').toEqual([
+      { from: 2, to: 2 },
+      { from: 3, to: 5 },
+    ]);
+    expect(gate.inbound(update(3)), 'the anchored successor passes').toHaveLength(1);
+  });
 });
