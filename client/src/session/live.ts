@@ -2254,6 +2254,12 @@ function createSeat(
         // is from before it: the answer the reconnect brings is the whole
         // record, so one is wanted.
         clearAsking();
+        // **Every ask still outstanding on the dead socket is gone**, not
+        // only the one `asking` tracked: no answer can arrive for their marks
+        // or range-ask entries, so they are dropped with the socket. Mirrors
+        // the transports' own ask-lost sweep on a drop.
+        seat.marks.length = 0;
+        seat.rangeAsks.clear();
         // **The run is unknown while the socket is down.** A reconnect's
         // seat answer can beat the home answer that names the new run, and a
         // stored proof must not be compared against the run it left.

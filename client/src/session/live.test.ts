@@ -5316,6 +5316,54 @@ describe('the read, and the answer a frame has outrun', () => {
    * `connecting` is the status a real drop reports (`socket.ts`'s close
    * handler), so it is the one this must not miss.
    */
+  /**
+   * **A socket drop clears the seat's outstanding asks.** Every subscribe
+   * mark and range-ask entry died with the socket, so a pre-drop range
+   * refusal is spent and a latched want is not blocked behind an ask whose
+   * answer cannot arrive. A stale shell answer after the reconnect serves the
+   * latched want once no mark or asking wait stands.
+   */
+  it('a socket drop clears the seat marks and range asks', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 1 }));
+    // A subscribe ask is in flight and a read latches behind it.
+    rereadSeat(connection, ORCHESTRATOR);
+    expect(connection.refreshes, 'precondition: the read went out').toHaveLength(1);
+    // A hole opens a range ask in the same run.
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    const rangeAsk = connection.asks.filter((entry) => entry.kind === 'range').at(-1)?.ask;
+    expect(rangeAsk, 'precondition: the hole asked for its range').toBeDefined();
+    rereadSeat(connection, ORCHESTRATOR, { review: true });
+    expect(connection.refreshes, 'precondition: the want latched').toHaveLength(1);
+
+    page.wentTo('connecting');
+
+    // The range-ask entry went with the socket: its refusal is spent.
+    const refreshes = connection.refreshes.length;
+    page.land(rangeRefusal(rangeAsk));
+    expect(connection.refreshes, 'a pre-drop range ask refusal bought a read').toHaveLength(
+      refreshes,
+    );
+
+    // The reconnect leaves the seat held; a stale shell answer then serves the
+    // latched want because the drop cleared both marks and asking.
+    page.wentTo('open');
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'stale' } },
+        { epoch: 'occ', seq: 1 },
+        { provenance: { kind: 'replacement', fresh: false } },
+      ),
+    );
+    expect(connection.refreshes, 'the latched want was not served after the drop').toHaveLength(
+      refreshes + 1,
+    );
+    expect(connection.refreshes.at(-1)).toEqual({ review: true, ask: 'reread' });
+    page.stop();
+  });
+
   it('drops the folded take when the socket leaves open', () => {
     const connection = drivable();
     const page = watch(connection);
