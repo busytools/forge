@@ -2147,7 +2147,9 @@ function createSeat(
           return;
         }
         // Current generation: the answer judges the run.
-        if (reach.epoch !== seat.epoch) {
+        // **Only a different non-null occupant is a wipe**: a header naming no
+        // occupant keeps the epoch the seat holds, matching the gate's rule.
+        if (reach.epoch !== null && reach.epoch !== seat.epoch) {
           // **An occupant change is a wipe, not a merge.** A `/new` or a
           // `/resume` starts the seat's count again at 1, so a frame this
           // record holds numbers belongs to a stream that is gone - and the

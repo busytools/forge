@@ -9803,6 +9803,43 @@ describe('the seat sequence', () => {
     page.stop();
   });
 
+  /**
+   * **A tracked answer whose header names no occupant does not wipe the seat's
+   * epoch.** The occupant-change reset is for a different non-null occupant;
+   * a null header keeps the epoch the seat holds, so a later range ask still
+   * names it.
+   */
+  it('a null-occupant answer does not reset the seat epoch', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'occ' } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    connection.emitAsk({ seat: ORCHESTRATOR, ask: 50, kind: 'subscribe', state: 'sent' });
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'null-answer' } },
+        { epoch: null, seq: 2 },
+        { ask: 50 },
+      ),
+    );
+    paint();
+    // The successor range ask names the epoch the seat held.
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('four', 'u4') } }, 4));
+    expect(connection.ranges.at(-1), 'the null-occupant answer reset the seat epoch').toEqual({
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      from: 2,
+      to: 3,
+    });
+    page.stop();
+  });
+
   it('a stale replacement snapshot leaves the run and absorbs read-only slices', () => {
     const connection = drivable();
     const page = watch(connection);
