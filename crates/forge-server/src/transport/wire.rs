@@ -818,10 +818,13 @@ pub enum FileContentWire {
 }
 
 /// One review thread as a record carries it: the stored thread, and where
-/// its anchor sits in the content the record ships beside it.
+/// its anchor sits in the content this read scanned - the review read ships
+/// that content as `diff`, while an ordinary read scans the branch layer and
+/// drops the hunks.
 ///
 /// **The landing is resolved here because only the server can resolve
-/// it.** A client draws the bounded content it is sent and has no working
+/// it.** A client draws what this record sends - the bounded content on a
+/// review read, placements and excerpts on any read - and has no working
 /// tree to re-scan; the server's own resolver is the one answer to
 /// whether an anchor still lands, so the record carries that answer
 /// rather than a second implementation deriving one a language away.
@@ -841,7 +844,7 @@ pub enum FileContentWire {
 pub struct ReviewedThreadWire {
     #[serde(flatten)]
     pub thread: ReviewThread,
-    /// Where the anchor sits in the content this answer carries, or `None`
+    /// Where the anchor sits in the content this read scanned, or `None`
     /// when the read has no lines to place against - a document whose bytes
     /// are not text.
     pub resolution: Option<ThreadResolutionWire>,
@@ -1050,11 +1053,12 @@ async fn whole_files_for(
     whole
 }
 
-/// One anchor placed against the bounded content the record carries. With
-/// `trusted` the line number is evidence too, because the branch-ahead
-/// layer is the numbering the anchor was written in - the same trust a
-/// view's overlay extends to its own home scope. Untrusted, the placement
-/// is earned by content and neighbours alone.
+/// One anchor placed against the bounded content this read scanned - the
+/// review read ships that content as `diff`, while an ordinary read scans the
+/// branch layer and drops the hunks. With `trusted` the line number is
+/// evidence too, because the branch-ahead layer is the numbering the anchor
+/// was written in - the same trust a view's overlay extends to its own home
+/// scope. Untrusted, the placement is earned by content and neighbours alone.
 ///
 /// `whole` is the file held for a line the hunks do not carry, and `None`
 /// for a commit-scoped thread, whose numbering belongs to its own commit and
