@@ -1198,7 +1198,7 @@ describe('the stream gate', () => {
   /**
    * **A numbered seal anchors a refused seat at one and restarts the run.**
    * The seal counted on the old run's counter lands while a refusal has the
-   * seat unanchored: it runs the reset in every anchor state, so the
+   * seat unanchored: it resets the run on an anchored or refused seat, so the
    * generation bumps, the seat sequences from one again, and the seal's
    * old-run number is not counted into the owed stretch.
    */
@@ -1247,6 +1247,55 @@ describe('the stream gate', () => {
         { from: 2, to: 2 },
         { from: 3, to: 3 },
       ]);
+    }
+  });
+
+  /**
+   * **A numbered seal on a never-anchored seat is fleet news, not an anchor.**
+   * A client holding the home watch sees the seat's numbered seal on its own
+   * stream; anchoring there would open the whole history below the next fleet
+   * frame for a seat this connection never subscribed to.
+   */
+  it('a numbered seal on a never-anchored seat anchors nothing and passes frames as news', () => {
+    for (const [name, numbered] of [
+      ['session_replaced', seal('A', 4)],
+      ['connected', connected('A', 4)],
+    ] as const) {
+      const { gate, asked } = aGate();
+      const before = gate.generation(ORCHESTRATOR);
+      expect(gate.inbound(numbered), `${name}: the seal passes through`).toHaveLength(1);
+      expect(gate.generation(ORCHESTRATOR), `${name}: the seal bumped the generation`).toBe(before);
+      // Fleet news for the seat passes through in arrival order and asks for
+      // nothing; an anchor at the seal's old-run number would ask 1..11 here.
+      expect(gate.inbound(update(12)), `${name}: fleet news passes through`).toHaveLength(1);
+      expect(asked, `${name}: the never-anchored seat opened a range ask`).toEqual([]);
+      expect(gate.inbound(update(20)), `${name}: a later fleet frame passes through`).toHaveLength(
+        1,
+      );
+      expect(asked, `${name}: a later fleet frame opened a range ask`).toEqual([]);
+    }
+  });
+
+  /**
+   * **A numbered seal does not re-anchor a released seat.** The seat was let
+   * go and its state cleared; the seal on the old stream is fleet news, so
+   * frames keep passing through and no range ask opens.
+   */
+  it('a numbered seal on a released seat anchors nothing and passes frames as news', () => {
+    for (const [name, numbered] of [
+      ['session_replaced', seal('occ', 4)],
+      ['connected', connected('occ', 4)],
+    ] as const) {
+      const { gate, asked } = aGate();
+      gate.inbound(snap('occ', 1));
+      gate.inbound(update(1));
+      gate.releaseSeat(ORCHESTRATOR);
+      const before = gate.generation(ORCHESTRATOR);
+      expect(asked, `${name}: precondition: no asks before the seal`).toEqual([]);
+      expect(gate.inbound(numbered), `${name}: the seal passes through`).toHaveLength(1);
+      expect(gate.generation(ORCHESTRATOR), `${name}: the seal bumped the generation`).toBe(before);
+      expect(gate.inbound(update(12)), `${name}: fleet news passes through`).toHaveLength(1);
+      expect(asked, `${name}: the released seat opened a range ask`).toEqual([]);
     }
   });
 

@@ -404,20 +404,23 @@ export class StreamGate {
         if (slot === null) return [message];
         const key = subjectKey({ session: slot });
         const state = stateOf(this.streams, key);
-        // **Every numbered seal restarts the count, not only a new occupant.**
-        // The server resets its counter for every `Connected`/`SessionReplaced`
-        // whatever the id says (a restart under the same occupant counts
-        // from 1 again), so this expects 1 after one - holding only on an
-        // id change would read the restarted run's frames as already drawn
-        // and never hold a hole in it. It runs in every anchor state, so a
-        // refused seat re-anchors at 1 and the seal's old-run number is never
-        // counted into the owed stretch.
+        // **Every numbered seal on a sequenced seat restarts the count, not
+        // only a new occupant.** The server resets its counter for every
+        // `Connected`/`SessionReplaced` whatever the id says (a restart under
+        // the same occupant counts from 1 again), so this expects 1 after one
+        // - holding only on an id change would read the restarted run's frames
+        // as already drawn and never hold a hole in it. An anchored seat and a
+        // refused seat reset; a never-anchored or released seat's seal is
+        // fleet news and passes through without anchoring, and its old-run
+        // number is not counted into an owed stretch.
         const seq = typeof message.seq === 'number' ? message.seq : null;
         const seal = replacer(message.update);
         if (seal !== null && seq !== null) {
-          const occupant = seal['session_id'];
-          const next = typeof occupant === 'string' ? occupant : state.epoch;
-          this.resetRun(state, next, 1);
+          if (state.anchored || state.unanchoredByRefusal) {
+            const occupant = seal['session_id'];
+            const next = typeof occupant === 'string' ? occupant : state.epoch;
+            this.resetRun(state, next, 1);
+          }
           // The seal is the wipe signal itself: it goes out at once.
           return [message];
         }
