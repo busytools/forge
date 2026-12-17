@@ -846,7 +846,7 @@ pub struct ReviewedThreadWire {
     pub resolution: Option<ThreadResolutionWire>,
     /// Up to five lines from the branch hunks around the placed line, the
     /// window the chat review excerpt draws; absent when this read placed
-    /// nothing in a hunk.
+    /// nothing in a hunk, and on a commit-scoped thread even when placed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub excerpt: Option<Vec<String>>,
 }
