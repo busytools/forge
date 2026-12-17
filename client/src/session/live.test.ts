@@ -4733,8 +4733,9 @@ describe('the read, and the answer a frame has outrun', () => {
    * seal before the open's answer resets the run to the new occupant; the
    * open answer is pre-reset and buys the replacement read, which frames 1-2
    * outrun while the seat still holds no record. There is no record for those
-   * frames to have carried forward, so the answer is adopted and the next
-   * frame draws on it rather than the seat staying blank.
+   * frames to have carried forward, so the answer is adopted, the stretch
+   * above its encode point is asked back, and the next frame draws after the
+   * repair rather than the seat staying blank.
    */
   it('adopts an outrun answer when no record has landed yet', () => {
     const connection = drivable();
@@ -4770,10 +4771,95 @@ describe('the read, and the answer a frame has outrun', () => {
     ).toBe('B');
     expect(page.read().wire?.work.branch).toBe('B');
 
-    // A subsequent frame draws on the adopted occupant record.
+    // The stretch the frames outran the answer on is asked back, and a
+    // subsequent frame draws on the adopted record once the repair lands.
+    expect(connection.ranges, 'the outrun frames were not asked back').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'B', from: 1, to: 2 },
+    ]);
     page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
     paint();
-    expect(spoken(page), 'the frame after adoption drew nothing').toContain('three');
+    expect(spoken(page), 'a frame drew above the unrepaired stretch').toEqual([]);
+    page.land(
+      repairOf(ORCHESTRATOR, [
+        { seq: 1, update: { chat_appended: { key: ORCHESTRATOR, msg: spoke('one', 'u1') } } },
+        { seq: 2, update: { chat_appended: { key: ORCHESTRATOR, msg: spoke('two', 'u2') } } },
+      ]),
+    );
+    paint();
+    expect(spoken(page), 'the repaired frames and successor did not draw').toEqual([
+      'one',
+      'two',
+      'three',
+    ]);
+    page.stop();
+  });
+
+  /**
+   * **An outrun answer adopted on a blank seat still recovers the stretch
+   * the frames lost.** With no record yet, frames 1 and 2 advanced the
+   * sequence without drawing; the answer covers only up to its own encode
+   * point, so the stretch above it is asked back like any outrun take and
+   * the frames draw once the repair lands - then the successor draws.
+   */
+  it('recovers the frames an outrun answer lost on a blank seat', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    // A numbered seal resets the run before the open's answer.
+    page.land(frameOf(occupant('B'), 2));
+    // The open's answer is pre-reset; the replacement read for B goes out.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'pre' } },
+        { epoch: 'old', seq: 1 },
+      ),
+    );
+    expect(connection.refreshes, 'precondition: the replacement read went out').toHaveLength(1);
+    // Frames 1 and 2 arrive while no record has landed.
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('line 1', 'u1') } }, 1));
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('two', 'u2') } }, 2));
+    paint();
+    expect(page.read().wire, 'precondition: no record had landed').toBeNull();
+    expect(spoken(page), 'precondition: nothing drew without a record').toEqual([]);
+    expect(connection.ranges, 'precondition: no range ask went out').toEqual([]);
+
+    // The replacement answer is outrun by those frames.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'B' } },
+        { epoch: 'B', seq: 1 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.header.session_id, 'the outrun answer was not adopted').toBe('B');
+    expect(spoken(page), 'the outrun frames drew before the repair').toEqual([]);
+    expect(connection.ranges, 'the outrun frames were never asked back').toEqual([
+      { slot: ORCHESTRATOR, epoch: 'B', from: 1, to: 2 },
+    ]);
+
+    // The repair lands frames 1 and 2 in order.
+    page.land(
+      repairOf(ORCHESTRATOR, [
+        {
+          seq: 1,
+          update: { chat_appended: { key: ORCHESTRATOR, msg: spoke('line 1', 'u1') } },
+        },
+        { seq: 2, update: { chat_appended: { key: ORCHESTRATOR, msg: spoke('two', 'u2') } } },
+      ]),
+    );
+    paint();
+    expect(spoken(page), 'the repaired outrun frames did not draw').toEqual(['line 1', 'two']);
+
+    // The successor after them draws.
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    paint();
+    expect(spoken(page), 'the frame after the repair did not draw').toEqual([
+      'line 1',
+      'two',
+      'three',
+    ]);
+    expect(connection.ranges, 'the repaired run asked for more range').toHaveLength(1);
     page.stop();
   });
 

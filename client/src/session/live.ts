@@ -2259,9 +2259,16 @@ function createSeat(
             // **With no record yet, there is nothing the frames carried
             // forward.** The answer is the first record the seat can draw, so
             // it is adopted rather than judged an outrun of a record that
-            // does not exist.
+            // does not exist - and the frames that outran it were never drawn
+            // (there was no record to draw onto), so the stretch above its
+            // encode point is asked back the way a swap's outrun stretch is.
             if (seat.wire === null) {
+              const above = seat.seen;
+              seat.repairHeld.length = 0;
+              seat.owed.length = 0;
+              seat.lastSeq = reach.seq - 1;
               answeredRead();
+              owe(reach.seq, above);
               return;
             }
             // **An answer the frames have outrun is not taken.** The record
