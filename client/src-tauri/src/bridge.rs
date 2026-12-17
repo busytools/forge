@@ -10674,6 +10674,96 @@ mod tests {
         assert_eq!(inbound.len(), cases.len(), "each arm forwards its frame: {inbound:?}");
     }
 
+    /// **Payload-sized browser and terminal frames still cross under one
+    /// guard.** The frame the page listens for is cloned or built before the
+    /// guard, so a large payload adds no second acquisition, and the whole
+    /// payload reaches both the shell event and the forwarded frame.
+    #[test]
+    fn payload_sized_browser_and_terminal_frames_cross_under_one_guard() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        let id = bridge.lock().socket_id;
+        drain(&mut rx);
+        let big = "x".repeat(64 * 1024);
+        let cases = [
+            (
+                json!({ "kind": "browser_view", "id": 1, "tab": 2, "profile": "p", "pad": big }),
+                "browser_view",
+                true,
+            ),
+            (json!({ "kind": "browser_tabs", "tabs": [{ "pad": big }] }), "browser_tabs", true),
+            (json!({ "kind": "terminal_view", "id": 1, "screen": big }), "terminal_view", true),
+            (
+                json!({ "kind": "terminal_control", "id": 1, "take": true, "pad": big }),
+                "terminal_control",
+                true,
+            ),
+            (
+                json!({
+                    "kind": "browser_nav_state",
+                    "can_back": true,
+                    "can_forward": false,
+                    "pad": big,
+                }),
+                "browser_nav_state",
+                false,
+            ),
+            (
+                json!({
+                    "kind": "browser_surface_failed",
+                    "id": 1,
+                    "tab": 2,
+                    "reason": "stopped",
+                    "pad": big,
+                }),
+                "browser_surface_failed",
+                false,
+            ),
+            (
+                json!({ "kind": "error", "what": "browser_view", "why": "no", "pad": big }),
+                "browser_surface_failed",
+                false,
+            ),
+        ];
+        for (message, expected, mirrors) in &cases {
+            let before = bridge.locks.load(Ordering::Relaxed);
+            bridge.message(id, message.clone(), 0, 0.0);
+            assert_eq!(
+                bridge.locks.load(Ordering::Relaxed) - before,
+                1,
+                "the {} arm took more than one guard on a payload-sized frame",
+                message["kind"],
+            );
+            let shell = rx.try_recv().expect("the shell event crossed the sink");
+            match &shell.event {
+                ClientEvent::Shell { event, payload } => {
+                    assert_eq!(
+                        *event, *expected,
+                        "the arm's shell event is named: {}",
+                        message["kind"]
+                    );
+                    if *mirrors {
+                        assert_eq!(
+                            payload, message,
+                            "the {} arm's shell payload was altered",
+                            message["kind"],
+                        );
+                    }
+                }
+                other => panic!("expected a shell event, got {other:?}"),
+            }
+            let frame = rx.try_recv().expect("the frame crossed after the shell event");
+            match &frame.event {
+                ClientEvent::Inbound(forwarded) => assert_eq!(
+                    forwarded, message,
+                    "the {} arm altered its forwarded frame",
+                    message["kind"],
+                ),
+                other => panic!("expected an inbound frame, got {other:?}"),
+            }
+        }
+    }
+
     /// **A shell event is queued under the connection epoch, not emitted
     /// under the state guard.** The browser and terminal frames the page
     /// listens for by name leave through the fenced sink: the guard only
