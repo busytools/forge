@@ -7715,6 +7715,127 @@ mod tests {
         assert_eq!(inbound[2]["provenance"]["kind"], json!("handoff"));
     }
 
+    /// **A shell read issued before a park is stale after the return's
+    /// anchors.** The anchors bump the seat's run, so a replacement read
+    /// minted in the old run answers `fresh: false` even though no frame
+    /// folded past its count, and the folded record is kept.
+    #[tokio::test]
+    async fn a_shell_read_issued_before_a_park_is_stale_after_the_anchors() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.heartbeat(Some(true));
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ-a", "seq": 1, "context": { "percent": 0.1 } },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        let key = records::subject_key(&seat());
+
+        // A numbered seal starts the shell's replacement read before the park.
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 2,
+                "span": 1,
+                "update": {
+                    "session_replaced": { "key": seat()["session"], "session_id": "occ-b" },
+                },
+            }),
+        )
+        .await;
+        let replacement_ask = wait_for_ask(&bridge, &key).await;
+        {
+            let state = bridge.lock();
+            assert_eq!(state.runs.get(&key).copied().unwrap_or(0), 1, "the seal starts run 1");
+            assert!(
+                matches!(
+                    state.asks.get(&replacement_ask).map(|wire| &wire.origin),
+                    Some(AskOrigin::Replacement { occupant })
+                        if occupant.as_deref() == Some("occ-b")
+                ),
+                "the seal asked for its occupant",
+            );
+            assert_eq!(state.records.moved(&key), 0, "the replacement read is the first read");
+        }
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+
+        // The page parks and a numbered frame crosses, owing the anchors.
+        park(&bridge);
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 3,
+                "span": 1,
+                "update": {
+                    "context_usage_snapshot": { "percentage": 0.5, "key": seat()["session"] },
+                },
+            }),
+        )
+        .await;
+        assert!(bridge.lock().stream_gap, "precondition: the parked number owes anchors");
+        assert!(inbound_frames(&mut rx).is_empty(), "nothing reached the parked page");
+
+        // The return's anchors bump the run the replacement read was issued in.
+        bridge.heartbeat(Some(true));
+        let inbound = inbound_frames(&mut rx);
+        assert_eq!(
+            inbound.first().map(|frame| frame["kind"].clone()),
+            Some(json!("seat_anchors")),
+            "the return opens with anchors: {inbound:?}",
+        );
+        assert_eq!(
+            bridge.lock().runs.get(&key).copied().unwrap_or(0),
+            2,
+            "the anchors bumped the run",
+        );
+        assert!(
+            bridge.lock().asks.contains_key(&replacement_ask),
+            "precondition: the replacement read is still outstanding",
+        );
+
+        // Its answer now lands: issued in run 1, it is stale in run 2.
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ-b", "seq": 1 },
+                "conversation": { "turns": ["late"] },
+            })),
+        )
+        .await;
+        let ClientEvent::Inbound(late) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound")
+        };
+        assert_eq!(late["ask"], json!(replacement_ask));
+        assert_eq!(late["provenance"]["kind"], json!("replacement"));
+        assert_eq!(
+            late["provenance"]["fresh"],
+            json!(false),
+            "the anchors' run bump marked the pre-park read stale: {late}",
+        );
+        let state = bridge.lock();
+        let record = state.records.read(&key).expect("held").expect("record");
+        assert_eq!(
+            record["header"]["session_id"],
+            json!("occ-a"),
+            "the folded record was kept, not replaced: {record}",
+        );
+        assert_eq!(record["conversation"]["turns"], json!([]), "the folded frames stood: {record}");
+        assert_eq!(record["header"]["seq"], json!(4), "the folded number stood: {record}");
+        assert_eq!(record["header"]["context"]["percent"], json!(0.5));
+    }
+
     /// **An unnumbered update is parked as it is.** A voice clip and a take
     /// frame carry no seat number to strip, so the hidden beat flushes them
     /// with their payloads intact and the park owes no anchors.
