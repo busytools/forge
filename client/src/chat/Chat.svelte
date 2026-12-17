@@ -36,6 +36,7 @@
     type Place,
   } from './conversations';
   import { composerRest } from '../composer/rest.svelte';
+  import { pileExtent } from './pile-extent.svelte';
   import { readCallOutput } from './call-read';
   import { glideTo as glideToward, wantsMotion } from './glide';
   import { outputs } from './outputs.svelte';
@@ -893,6 +894,17 @@
    * landed while they read.
    */
   const parked = $derived(!held.following || !pinning());
+  /** The queue pile's height for this seat, which the follow circle clears. */
+  const pileHeight = $derived(pileExtent.of(seat));
+  /**
+   * Lifts the follow circle above a queue pile drawn in its band: the pile's
+   * top sits its own height above the composer's live box plus the 8px gap,
+   * and the circle keeps the 14px gap it uses above the composer. No pile
+   * drawn leaves the stylesheet's own `bottom` in charge.
+   */
+  const followLift = $derived(
+    pileHeight > 0 ? `bottom: ${composerRest.liveOf(seat) + 8 + pileHeight + 14}px` : undefined,
+  );
 
   /** Stop the glide in flight, if any, without touching where it reached. */
   function stopGlide(): void {
@@ -3789,6 +3801,7 @@
         : `back to the latest, ${badge >= 9 ? '9 or more' : badge} new ${
             badge === 1 ? 'turn' : 'turns'
           }`}
+      style={followLift}
       onclick={() => {
         // The press is a jump, so the finish the column was gliding to is not
         // the reader's: the write below takes the viewport at once.

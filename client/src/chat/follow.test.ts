@@ -60,6 +60,7 @@ const { echoes } = await import('./echoes.svelte');
 const { noteScrollMove } = await import('../perf');
 const { subjectKey } = await import('../protocol');
 const { composerRest } = await import('../composer/rest.svelte');
+const { pileExtent } = await import('./pile-extent.svelte');
 const { default: Chat } = await import('./Chat.svelte');
 const { default: Seats } = await import('./testing/Seats.svelte');
 const { default: SeatSwitch } = await import('./testing/seat-switch.svelte');
@@ -6596,5 +6597,47 @@ describe('the remembered row heights and the composer reserve', () => {
     expect(pinned(), 'a parked reader is not moved by the composer reserve').toEqual([]);
     expect(element.offset, 'the reader stays where they were').toBe(50);
     expect(places.of(key)?.anchor, 'and their place is the same row').toEqual(before);
+  });
+
+  it('lifts the follow circle above a drawn queue pile and leaves the stylesheet offset otherwise', async () => {
+    const server = stub();
+    await draw(server);
+    readerAt(0);
+    await settle();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const button = document.querySelector<HTMLButtonElement>('button.follow');
+    if (button === null) throw new Error('the parked reader drew no follow circle');
+    try {
+      expect(
+        button.getAttribute('style') ?? '',
+        'no pile leaves the stylesheet offset in charge',
+      ).toBe('');
+
+      composerRest.set(key, 92);
+      composerRest.setLive(key, 148);
+      pileExtent.set(key, 60);
+      flushSync();
+      expect(button.style.bottom, 'a drawn pile lifts the circle above its top').toBe(
+        `${148 + 8 + 60 + 14}px`,
+      );
+
+      // The ending-only pile is shorter than the circle and lifts it too.
+      pileExtent.set(key, 25);
+      flushSync();
+      expect(button.style.bottom, 'the ending-only pile lifts the circle too').toBe(
+        `${148 + 8 + 25 + 14}px`,
+      );
+
+      // No pile drawn returns to the stylesheet rule with no inline offset.
+      pileExtent.clear(key);
+      flushSync();
+      expect(
+        button.getAttribute('style') ?? '',
+        'no pile drawn leaves the stylesheet offset in charge again',
+      ).toBe('');
+    } finally {
+      pileExtent.clear(key);
+      composerRest.reset();
+    }
   });
 });

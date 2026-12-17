@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 
 import axe from 'axe-core';
 import { JSDOM } from 'jsdom';
-import { flushSync, mount } from 'svelte';
+import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { subjectKey } from '../protocol';
@@ -14,6 +14,7 @@ import { echoes } from './echoes.svelte';
 import Queue from './Queue.svelte';
 import { faceAt, NO_WORD_AFTER_MS, walk } from './queue';
 import Composed from './testing/Composed.svelte';
+import { pileExtent } from './pile-extent.svelte';
 
 /**
  * The pile: the rows the core holds, the walk's arithmetic, and what this
@@ -674,6 +675,130 @@ describe('the queue pile', () => {
     const found = await axe.run(document.body);
 
     expect(found.violations.map((violation) => violation.id)).toEqual([]);
+  });
+});
+
+describe('the queue pile extent', () => {
+  const seat = subjectKey({ session: SLOT });
+
+  /** What the pile's own ResizeObserver watches, and whether it is live. */
+  class WatchingResizeObserver {
+    static all: WatchingResizeObserver[] = [];
+    run: () => void;
+    nodes: Element[] = [];
+    active = true;
+    constructor(run: () => void) {
+      this.run = run;
+      WatchingResizeObserver.all.push(this);
+    }
+    observe(node: Element): void {
+      this.nodes.push(node);
+    }
+    disconnect(): void {
+      this.active = false;
+    }
+  }
+
+  function fire(node: Element): void {
+    for (const watcher of WatchingResizeObserver.all) {
+      if (watcher.active && watcher.nodes.includes(node)) watcher.run();
+    }
+  }
+
+  function heightOf(node: Element | null, get: () => number): void {
+    if (!(node instanceof HTMLElement)) throw new Error('the pile drew no node to measure');
+    node.getBoundingClientRect = () => ({
+      top: 0,
+      bottom: get(),
+      height: get(),
+      width: 0,
+      left: 0,
+      right: 0,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+  }
+
+  const original: unknown = Reflect.get(globalThis, 'ResizeObserver');
+
+  beforeEach(() => {
+    WatchingResizeObserver.all = [];
+    Reflect.set(globalThis, 'ResizeObserver', WatchingResizeObserver);
+    pileExtent.clear(seat);
+  });
+
+  afterEach(() => {
+    Reflect.set(globalThis, 'ResizeObserver', original);
+    pileExtent.clear(seat);
+  });
+
+  it('keeps a height per seat and clears at zero or on an explicit clear', () => {
+    pileExtent.set('pile-a', 60);
+    pileExtent.set('pile-b', 90);
+    expect(pileExtent.of('pile-a'), 'each seat keeps its own extent').toBe(60);
+    expect(pileExtent.of('pile-b')).toBe(90);
+    expect(pileExtent.of('never-measured'), 'no pile reads 0').toBe(0);
+    pileExtent.set('pile-a', 0);
+    expect(pileExtent.of('pile-a'), 'a zero clears the seat extent').toBe(0);
+    pileExtent.clear('pile-b');
+    expect(pileExtent.of('pile-b'), 'an explicit clear forgets it').toBe(0);
+  });
+
+  it('publishes the drawn pile height and clears it when the pile leaves', async () => {
+    const { connection } = recording();
+    const app = mount(Composed, {
+      target: host,
+      props: { rows: rows('one'), slot: SLOT, connection },
+    });
+    flushSync();
+    const root = host.querySelector('.pile');
+    if (root === null) throw new Error('the pile did not draw');
+    let height = 120;
+    heightOf(root, () => height);
+    fire(root);
+    flushSync();
+    expect(pileExtent.of(seat), 'the drawn pile publishes its rendered height').toBe(120);
+
+    height = 180;
+    fire(root);
+    flushSync();
+    expect(pileExtent.of(seat), 'a pile that grows moves the extent').toBe(180);
+
+    pageOf(app).rows = [];
+    flushSync();
+    expect(host.querySelector('.pile'), 'the pile left the DOM').toBeNull();
+    expect(pileExtent.of(seat), 'an empty queue clears the seat extent').toBe(0);
+
+    await unmount(app);
+  });
+
+  it('publishes an ending-only pile and clears it on unmount', async () => {
+    const { connection } = recording();
+    const app = mount(Queue, {
+      target: host,
+      props: {
+        rows: [],
+        ended: {
+          text: 'the lost one',
+          state: 'not_sent',
+          reason: 'the session ended before this prompt ran',
+          source: 'you',
+        },
+        slot: SLOT,
+        connection,
+      },
+    });
+    flushSync();
+    const root = host.querySelector('.pile.endings');
+    if (root === null) throw new Error('the ending-only pile did not draw');
+    heightOf(root, () => 25);
+    fire(root);
+    flushSync();
+    expect(pileExtent.of(seat), 'the ending-only pile publishes its height').toBe(25);
+
+    await unmount(app);
+    expect(pileExtent.of(seat), 'unmounting the pile clears the seat extent').toBe(0);
   });
 });
 

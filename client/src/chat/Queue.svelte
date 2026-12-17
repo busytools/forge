@@ -11,6 +11,7 @@
   import { echoes } from './echoes.svelte';
   import { wantsMotion } from './glide';
   import { appear, drawnAt } from './motion';
+  import { pileExtent } from './pile-extent.svelte';
   import { renderInlineProse } from './prose';
   import {
     drawnRows,
@@ -134,6 +135,35 @@
   let cursor = $state<string | null>(null);
 
   let pile = $state<HTMLElement | null>(null);
+  /** The pile's root element, whichever branch draws it, measured for the follow lift. */
+  let pileRoot = $state<HTMLElement | null>(null);
+
+  /**
+   * The pile's rendered height, published per seat so the conversation's
+   * follow circle can clear it. A pile that leaves the DOM - either branch
+   * ending, or this component unmounting - clears the seat's extent.
+   */
+  $effect(() => {
+    const el = pileRoot;
+    const key = seat;
+    if (el === null) {
+      pileExtent.clear(key);
+      return;
+    }
+    const read = (): void => {
+      pileExtent.set(key, el.getBoundingClientRect().height);
+    };
+    read();
+    if (typeof ResizeObserver === 'undefined') {
+      return () => pileExtent.clear(key);
+    }
+    const observer = new ResizeObserver(read);
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      pileExtent.clear(key);
+    };
+  });
 
   /**
    * Every card's position on the pass just drawn.
@@ -340,7 +370,7 @@
 </script>
 
 {#if drawn.length > 0}
-  <div class="pile">
+  <div class="pile" bind:this={pileRoot}>
     <!-- The head is OUTSIDE the listbox: a listbox holds options and nothing
          else, so the cancel control - the mouse's way to the same act as
          backspace - sits beside it rather than inside an option. -->
@@ -434,7 +464,7 @@
        the pile was, because a row that vanishes silently reads as one that was
        delivered. It rides the same absolute overlay as the pile so its
        appearing never resizes the conversation list. -->
-  <div class="pile endings">
+  <div class="pile endings" bind:this={pileRoot}>
     {#each refused as ending, at (`refused-${at}`)}
       <!-- A retry needs words to send, here as on the drawn pile above. -->
       {#if retryable(ending.source) && ending.text !== ''}
@@ -474,8 +504,10 @@
      above the box; no flow margin is spent above or below. Its right edge
      stops at the scrollbar gutter so the column's scrollbar stays clear. The
      conv-body is its containing block. It paints above the follow circle
-     (z-index 6) so the parked reader's button never covers the pile; the
-     composer's own stacking context (z-index 7) is above both. */
+     (z-index 6) so the parked reader's button never covers the pile, and the
+     conversation lifts that circle above the pile's published height so the
+     pile never covers it either; the composer's own stacking context
+     (z-index 7) is above both. */
   .pile {
     position: absolute;
     left: 0;
