@@ -75,8 +75,9 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let mut reply_to = 1_u64;
+    let mut ask = 1_u64;
     for line in lines {
-        let message = parse_line(line, &mut reply_to)?;
+        let message = parse_line(line, &mut reply_to, &mut ask)?;
         let text = serde_json::to_string(&message)?;
         socket.send(Message::Text(text.into())).await?;
     }
@@ -118,7 +119,7 @@ async fn next_within(
 /// The lines name what the protocol has rather than inventing a second
 /// vocabulary: a verb and its subject, and raw JSON where a message carries a
 /// payload, so the instrument sends what a client would send.
-fn parse_line(line: &str, reply_to: &mut u64) -> anyhow::Result<ClientMessage> {
+fn parse_line(line: &str, reply_to: &mut u64, ask: &mut u64) -> anyhow::Result<ClientMessage> {
     let (verb, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
     let rest = rest.trim();
     match verb {
@@ -126,12 +127,26 @@ fn parse_line(line: &str, reply_to: &mut u64) -> anyhow::Result<ClientMessage> {
         // declares itself able to answer: a client that cannot show a prompt
         // must not be counted as one, but this one walks the reply path.
         "subscribe" => {
-            Ok(ClientMessage::Subscribe { what: subject(rest)?, answering: true, review: false })
+            let next = *ask;
+            *ask += 1;
+            Ok(ClientMessage::Subscribe {
+                what: subject(rest)?,
+                answering: true,
+                review: false,
+                ask: next,
+            })
         }
         // A read-only watch: it is told the truth but never handed a prompt,
         // so a probe that cannot show one never parks a turn.
         "subscribe-mirror" => {
-            Ok(ClientMessage::Subscribe { what: subject(rest)?, answering: false, review: false })
+            let next = *ask;
+            *ask += 1;
+            Ok(ClientMessage::Subscribe {
+                what: subject(rest)?,
+                answering: false,
+                review: false,
+                ask: next,
+            })
         }
         "unsubscribe" => Ok(ClientMessage::Unsubscribe { what: subject(rest)? }),
         "more" => {
@@ -243,7 +258,8 @@ mod tests {
 
     fn subscribe_answering(line: &str) -> Option<bool> {
         let mut reply_to = 1;
-        match parse_line(line, &mut reply_to) {
+        let mut ask = 1;
+        match parse_line(line, &mut reply_to, &mut ask) {
             Ok(ClientMessage::Subscribe { answering, .. }) => Some(answering),
             _ => None,
         }
@@ -254,8 +270,9 @@ mod tests {
         assert_eq!(subscribe_answering("subscribe home"), Some(true));
         assert_eq!(subscribe_answering("subscribe-mirror home"), Some(false));
         let mut reply_to = 1;
+        let mut ask = 1;
         assert!(matches!(
-            parse_line("unsubscribe home", &mut reply_to),
+            parse_line("unsubscribe home", &mut reply_to, &mut ask),
             Ok(ClientMessage::Unsubscribe { .. })
         ));
     }
@@ -264,15 +281,16 @@ mod tests {
     #[test]
     fn a_board_subject_names_its_project() {
         let mut reply_to = 1;
+        let mut ask = 1;
         assert!(matches!(
-            parse_line("subscribe board Busytools/forge", &mut reply_to),
+            parse_line("subscribe board Busytools/forge", &mut reply_to, &mut ask),
             Ok(ClientMessage::Subscribe {
                 what: Subject::Board { ref org, ref name },
                 ..
             }) if org == "Busytools" && name == "forge"
         ));
         assert!(
-            parse_line("subscribe board", &mut reply_to).is_err(),
+            parse_line("subscribe board", &mut reply_to, &mut ask).is_err(),
             "a board subject with no project is refused",
         );
     }

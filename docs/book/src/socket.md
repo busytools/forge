@@ -126,7 +126,7 @@ for anything:
 ```json
 {
   "kind": "greeting",
-  "version": 50,
+  "version": 51,
   "forge_version": "1.1.25 · abc1234",
   "forge_version_short": "1.1.25+abc1234",
   "settings": {
@@ -142,7 +142,9 @@ for anything:
 }
 ```
 
-`version` is the protocol the server speaks. It is fixed rather than
+`version` is the protocol the server speaks; this revision is v51, which adds
+an explicit `ask` id to `subscribe` and `seat_range` and echoes it on their
+answers. It is fixed rather than
 negotiated, because the server changes far more slowly than a client's
 visuals do. **Nothing is refused over it**: the client records the server's
 number beside its own, and a difference is a fact the surface draws - the
@@ -388,8 +390,13 @@ is never asked**: its answer is a `client_message` error, which a client
 books as a subscribe refusal, and the greeting already said which server it
 is.
 
-**`subscribe {what, answering, review}`** - answered with a `snapshot` of the
-whole subject and the `version` it is at. **That is the subscription's only
+**`subscribe {what, answering, review, ask}`** - answered with a `snapshot` of the
+whole subject and the `version` it is at. `ask` is the client's own id for
+this read: unique per connection and monotonic from 1. The `snapshot`
+answering it carries the same `ask`, and every error answering it (a
+refusal, a bound refusal and a `RELEASED_BEFORE_ANSWER` alike) echoes it in
+the error's `ask`, so a client matches each answer to the ask it sent by id
+rather than by position. **That is the subscription's only
 whole read**: from there it hears `patch` frames carrying only the fields
 that moved, each the next version. **A patch that lands before the
 subscription's first answer is not a gap**: it is held with the store and
@@ -681,8 +688,11 @@ a row no schedule produced carries none, and the description is absent for a
 schedule registered without one. The same field rides the session snapshot's
 `conversation` below.
 
-**`seat_range {slot, epoch, from, to}`** - the frames a seat's stream emitted
-between two numbers, for a client that read a gap in them. Every numbered
+**`seat_range {slot, epoch, from, to, ask}`** - the frames a seat's stream emitted
+between two numbers, for a client that read a gap in them. `ask` is the
+client's id for this read, from the same per-connection counter as
+`subscribe`'s: the `seat_frames` answer echoes it, and so does a
+`seat_range` error. Every numbered
 frame the workspace emits for a seat is numbered on that seat's own counter
 (the unsequenced seat-bearing frames the workspace fanout emits are the
 `voice_audio` clip and the five take frames - `dictate_started`,
@@ -697,7 +707,9 @@ answer is `seat_frames`, and a range the seat's own window no longer holds is
 answered from the session's transcript instead. **An `error` naming
 `seat_range` means read the seat again**: a seat forge holds no session for,
 or one whose occupant has changed since those numbers were minted - a repair
-across two epochs would splice one conversation onto another.
+across two epochs would splice one conversation onto another. That error
+echoes the range ask's `ask` and the `epoch` that ask named (absent when the
+ask named none), so a client judges which of its asks the refusal answers.
 
 **A page that cannot be answered is REFUSED rather than answered empty.** An
 empty page carries `cursor: null`, which a client reads as "nothing above" and
@@ -1113,8 +1125,9 @@ of prose on either side.
 - **`pong`** - the answer to a `ping`, with no fields. It is the client's
   proof that the link carries frames in both directions, and a client draws
   nothing of it.
-- **`snapshot {subject, version, data}`** - a subject in full, in answer to a
-  `subscribe`, with the number the record is at. It is the only whole record
+- **`snapshot {subject, version, data, ask}`** - a subject in full, in answer to a
+  `subscribe`, with the number the record is at and the `ask` id the
+  subscribe carried. It is the only whole record
   a subscription is sent.
 - **`patch {subject, version, data}`** - one subject's change, as the
   record type's own patch: **an absent field means unchanged**, a present
@@ -1215,10 +1228,11 @@ of prose on either side.
 - **`page {conversation, turns, cursor}`** - in answer to `more`. A fired
   prompt's row in `turns` carries its own `cron` block, as the session
   snapshot's rows do.
-- **`seat_frames {slot, epoch, frames}`** - in answer to `seat_range`: the
+- **`seat_frames {slot, epoch, frames, ask}`** - in answer to `seat_range`: the
   frames numbered in `from..=to`, oldest first, each `{seq, update}` with the
   update in the same shape a live `update` carries - so a repaired frame folds
-  through the same pipeline a live one does. **The range is answered from the
+  through the same pipeline a live one does - and the `ask` id the range ask
+  carried. **The range is answered from the
   seat's own window while it holds the frames, and from the session's
   transcript below that**: the transcript's own newest rows cross, numbered to
   END at the range's end, because what a frame was numbered is minted in
@@ -1314,12 +1328,15 @@ content_hash, threads, reviews}`** - in answer to `document_read`: the
   the controller of `tab` for a save, and of its own tab for a profile-level
   notice - and the server's own copy is removed once it has crossed, whether
   or not a viewer took it.
-- **`error {what, why, seat, dispatch_id}`** - `what` failed and `why`, in
+- **`error {what, why, seat, dispatch_id, ask, epoch}`** - `what` failed and `why`, in
   the core's own words. `seat` names the conversation a refusal belongs to
   where it belongs to one - a refused `subscribe` names the seat it refused
   as well as a refused `more` - and `dispatch_id` the dispatch the refused
   press made, so only that press hears its own refusal; both are `null` where
-  they do not apply.
+  they do not apply. `ask` rides only a subscribe or `seat_range` error and
+  echoes the ask id that failed; `epoch` rides only a `seat_range` error and
+  echoes the epoch that ask named (absent when the ask named none). Every
+  other error omits both fields.
 
 ## What a subject carries
 

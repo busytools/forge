@@ -24,7 +24,7 @@ import type { ClientSettings, SessionSlot } from './wire/types';
  * rail footer carries both halves' build and socket numbers, and a mismatch
  * raises the notice beside it. Nothing refuses a connection over it.
  */
-export const PROTOCOL_VERSION = 50;
+export const PROTOCOL_VERSION = 51;
 
 /**
  * The protocol that added `vault_enrolment_claim`.
@@ -43,8 +43,10 @@ export const VAULT_ENROLMENT_CLAIM_PROTOCOL = 40;
  * A refresh or an unsubscribe releases the ask already outstanding, and the
  * server answers that superseded read with this sentence. It is bookkeeping
  * rather than a fault of the subject: never a refusal of the seat the read
- * was for, and the subject's own answer may still be on its way. The shell
- * filters the same sentence from its own refusal path.
+ * was for, and the subject's own answer may still be on its way. Both
+ * transports and the page compare it: the shell filters it from its refusal
+ * path, and the web socket and the ordering layers treat it as bookkeeping
+ * rather than a refusal.
  */
 export const RELEASED_BEFORE_ANSWER = 'the seat was released before its read answered';
 
@@ -284,6 +286,33 @@ export interface SeatAnchor {
 }
 
 /**
+ * What a snapshot the desktop shell forwards is: the kind of read that
+ * answered it, and for a shell-initiated read whether the answer is current
+ * or stale. The web build never sees it; the shell stamps it on every
+ * snapshot it forwards.
+ */
+export interface SnapshotProvenance {
+  kind: 'page' | 'replacement' | 'catch_up' | 'handoff';
+  /** For a shell-initiated read: whether the answer is current or stale. */
+  fresh?: boolean;
+  /** For a replacement read: the occupant it was asked for (null for spawning). */
+  occupant?: string | null;
+}
+
+/**
+ * One subscribe or seat_range ask's lifecycle, reported by a transport to the
+ * ordering layers: `sent` when its wire frame is written, `lost` when the ask
+ * is cancelled or superseded before it is answered.
+ */
+export interface AskEvent {
+  seat: SessionSlot;
+  ask: number;
+  /** 'subscribe' asks get marks; 'range' asks get range-ask entries. */
+  kind: 'subscribe' | 'range';
+  state: 'sent' | 'lost';
+}
+
+/**
  * The seat an update is addressed to, or `null` for one addressed to no seat.
  *
  * This is the core's own `SessionUpdate::slot`, which is `Some(key)` for the
@@ -400,6 +429,8 @@ export type ClientMessage =
        * stores and never checks the base.
        */
       review: boolean;
+      /** Client-minted ask id, unique per connection and monotonic from 1. */
+      ask: number;
     }
   | { kind: 'unsubscribe'; what: Subject }
   /**
@@ -431,7 +462,15 @@ export type ClientMessage =
    * across the two is refused rather than answered - so an `error` naming
    * `seat_range` means read the seat again.
    */
-  | { kind: 'seat_range'; slot: SessionSlot; epoch: string | null; from: number; to: number }
+  | {
+      kind: 'seat_range';
+      slot: SessionSlot;
+      epoch: string | null;
+      from: number;
+      to: number;
+      /** Client-minted ask id, from the same per-connection counter. */
+      ask: number;
+    }
   /**
    * One commit's own diff, for a review page's commit scopes.
    *
@@ -595,40 +634,20 @@ export type ServerMessage =
    * only a patch numbered `version + 1`, and treats anything else as a gap -
    * one more whole read, never a loop.
    *
-   * `reconciled` is the desktop's own mark: the Rust half's catch-up hands the
-   * drawn seat its whole record after a park, and the mark says the record's
-   * own page lands as the newest window whether or not the frames the page
-   * holds have outrun it - a park can kill an ask while its "in flight"
-   * bookkeeping survives, and an unmarked answer would be spliced as an older
-   * page or dropped as stale. The web build never sees it.
+   * `ask` is the wire ask id the subscribe carried, echoed so the page
+   * matches the answer to the ask it minted by id rather than by position.
    *
-   * `restarted` is the desktop's own mark too: the shell marks a snapshot
-   * `restarted` when its folded record saw an explicit run reset - a folded
-   * `connected`/`session_replaced` seal pending, or an epoch change between
-   * snapshots - so this snapshot carries the restarted run's epoch and count
-   * as fresh authority. A snapshot merely behind frames already folded is
-   * not marked `restarted`. The ordering gate and the seat store treat a
-   * snapshot as fresh when it is `reconciled`; or when it is `restarted` and
-   * either its epoch changed, a seq-less parked-seal witness was seen, or no
-   * frame moved since the baseline or the ask the answer consumes (the
-   * ordering gate judges the oldest pending ask mark it consumes: fresh when
-   * that mark is current-generation at the same `framesSeen`, or absent with
-   * `framesSeen === framesAtBaseline`; the seat store compares `seen` against
-   * `askedAt`). A mark from an older generation - its ask predates a reset -
-   * is refused fresh. An ask that receives no snapshot - a refused subscribe,
-   * a failed send, a superseded ask, a dropped socket - drops its pending
-   * mark so the queue stays aligned with the answers that come. A same-epoch
-   * `restarted` snapshot with frames moved since the baseline or the ask it
-   * answers, an old-generation mark, and no witness, yields to the
-   * stale-answer judgement: it must not rewind the count or open an ask. The
-   * web build never sees it.
+   * `provenance` is the desktop shell's own mark on a snapshot it forwards:
+   * the kind of read that answered (`page`, `replacement`, `catch_up` or
+   * `handoff`) and, for a shell-initiated read, whether the answer is fresh
+   * or stale. The web build never sees it.
    */
   | {
       kind: 'snapshot';
       subject: Subject;
       version?: number;
-      reconciled?: boolean;
-      restarted?: boolean;
+      ask: number;
+      provenance?: SnapshotProvenance;
       data: unknown;
     }
   /**
@@ -658,9 +677,16 @@ export type ServerMessage =
   /**
    * A repaired stretch, in answer to `seat_range`: the frames numbered in
    * `from..=to`, oldest first, each carrying the number it was minted under
-   * and the update in the same shape a live `update` carries.
+   * and the update in the same shape a live `update` carries. `ask` is the
+   * range ask's id, echoed so the page matches the answer to its ask.
    */
-  | { kind: 'seat_frames'; slot: SessionSlot; epoch: string | null; frames: SeatFrame[] }
+  | {
+      kind: 'seat_frames';
+      slot: SessionSlot;
+      epoch: string | null;
+      frames: SeatFrame[];
+      ask: number;
+    }
   /**
    * The desktop shell's resume anchors: after a park (the shell withholding a
    * hidden or stale page's frames), each held seat (a seat the shell keeps a
@@ -768,6 +794,16 @@ export type ServerMessage =
        */
       subject?: Subject;
       dispatch_id?: number | null;
+      /**
+       * The ask id a subscribe or `seat_range` error answers, echoed from the
+       * ask that failed; absent on every other error.
+       */
+      ask?: number;
+      /**
+       * For a `seat_range` error: the epoch the refused ask named, or `null`
+       * when the ask named none; absent on every other error.
+       */
+      epoch?: string | null;
     }
   /**
    * A profile's viewer state: which viewer controls it, and how many are

@@ -466,6 +466,15 @@ pub mod wire;
 /// nothing missing from any page. `baselines/socket/48/` is the record a
 /// v48 server emits.
 ///
+/// **v51 is explicit ask identity.** `subscribe` and `seat_range` carry a
+/// client-minted `ask` id (unique per connection, monotonic from 1); the
+/// `snapshot` and `seat_frames` answers echo it, and an `error` echoes it
+/// (`ask`) for a subscribe or `seat_range` refusal - beside the `epoch` a
+/// `seat_range` ask named. A v50 subscribe carries no `ask` and no longer
+/// decodes; it is answered as a `client_message` refusal and the skew notice
+/// names the halves. `baselines/socket/51/` is the record a v51 server
+/// emits.
+///
 /// **v50 adds the person flag to a tab row.** A popup is now a person's
 /// window - a host tab no session's calls drive - and the row says so. The
 /// bytes are additive, but the meaning is not: a v49 client would read that
@@ -489,7 +498,7 @@ pub mod wire;
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 50;
+pub const PROTOCOL_VERSION: u32 = 51;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long

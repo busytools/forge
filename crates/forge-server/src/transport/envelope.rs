@@ -330,6 +330,13 @@ pub enum ClientMessage {
         /// state beside that diff belongs to the moment it was read.
         #[serde(default)]
         review: bool,
+        /// The client-minted ask id: unique per connection and monotonic
+        /// from 1. The snapshot answering this subscribe echoes it, and so
+        /// does every error answering it - a refusal, a
+        /// `RELEASED_BEFORE_ANSWER` and a bound refusal alike - so a client
+        /// matches each answer to the ask it sent by id rather than by
+        /// position.
+        ask: u64,
     },
     Unsubscribe {
         what: Subject,
@@ -386,6 +393,10 @@ pub enum ClientMessage {
         epoch: Option<forge_primitives::SessionId>,
         from: u64,
         to: u64,
+        /// The client-minted ask id, minted by the same per-connection
+        /// counter as `subscribe`'s. The `seat_frames` answer echoes it, and
+        /// so does a `seat_range` error - beside the epoch this ask named.
+        ask: u64,
     },
     /// One commit's own diff, for the review canvas' commit scopes.
     ///
@@ -609,7 +620,14 @@ pub enum ServerMessage {
     /// gap, answered by one more whole read. A reconnect resets the store and
     /// the number together, so a patch can never apply over a base from
     /// another connection.
-    Snapshot { subject: Subject, version: StreamVersion, data: serde_json::Value },
+    Snapshot {
+        subject: Subject,
+        version: StreamVersion,
+        data: serde_json::Value,
+        /// The ask id the subscribe carried, echoed so a client matches the
+        /// whole read to the ask it minted.
+        ask: u64,
+    },
     /// One subject's change: the typed patch its record's twin defines.
     ///
     /// **Only the fields that moved cross.** An absent field means unchanged,
@@ -703,6 +721,9 @@ pub enum ServerMessage {
         slot: SessionSlot,
         epoch: Option<forge_primitives::SessionId>,
         frames: Vec<SeatFrameWire>,
+        /// The ask id the `seat_range` carried, echoed so a client matches
+        /// the repaired stretch to the ask that asked for it.
+        ask: u64,
     },
     /// The answer to `commit_diff`: one commit's own bounded diff, in the
     /// same layer shape the record's content read carries, so a client
@@ -841,6 +862,14 @@ pub enum ServerMessage {
         /// press minted: a client that holds a draft until its own dispatch
         /// answers tells this refusal from any other by it.
         dispatch_id: Option<u64>,
+        /// Echoed for a subscribe error (refusal, `RELEASED_BEFORE_ANSWER`,
+        /// bound refusal) and for a `seat_range` error; absent for every
+        /// other error.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ask: Option<u64>,
+        /// For a `seat_range` error: the epoch the refused ask named.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<forge_primitives::SessionId>,
     },
     /// One document, as the read answered: the seat it was read for, the
     /// path it resolved to, the bytes, the detected kind, the flag the
@@ -1256,8 +1285,9 @@ mod tests {
     /// client, so the default has to be the safe one.
     #[test]
     fn a_subscribe_defaults_to_not_answering() {
-        let older: ClientMessage = serde_json::from_str(r#"{"kind":"subscribe","what":"home"}"#)
-            .expect("a bare subscribe decodes");
+        let older: ClientMessage =
+            serde_json::from_str(r#"{"kind":"subscribe","what":"home","ask":1}"#)
+                .expect("a bare subscribe decodes");
         let ClientMessage::Subscribe { answering, .. } = older else {
             panic!("a bare subscribe is still a subscribe")
         };
@@ -1384,16 +1414,22 @@ mod tests {
 
     #[test]
     fn a_subscribe_round_trips_through_json() {
-        let sent = ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false };
+        let sent = ClientMessage::Subscribe {
+            what: Subject::Home,
+            answering: true,
+            review: false,
+            ask: 5,
+        };
         let json = serde_json::to_string(&sent).expect("encode");
         assert!(json.contains("\"kind\":\"subscribe\""), "{json}");
 
         let back: ClientMessage = serde_json::from_str(&json).expect("decode");
-        let ClientMessage::Subscribe { what, answering, .. } = back else {
+        let ClientMessage::Subscribe { what, answering, ask, .. } = back else {
             panic!("{json} decoded into another message");
         };
         assert_eq!(what, Subject::Home, "the subject survives the round trip");
         assert!(answering, "and so does the capability the client declared");
+        assert_eq!(ask, 5, "and the ask id the client minted");
     }
 
     /// **The exact frames Dock.svelte writes for a vault answer decode.** The
