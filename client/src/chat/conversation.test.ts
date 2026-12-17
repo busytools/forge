@@ -2592,6 +2592,176 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
+   * **A fresh handoff naming a previously-left occupant is a return.** A
+   * conversation that left A for B and comes back to A with its
+   * `session_replaced` frame lost must swap to A: the handoff is the shell's
+   * current record, so a left id it names is the successor, not a straggler.
+   */
+  it('swaps back to a previously-left occupant named by a handoff', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('t1', 'old words')], null));
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'occupant-B' } });
+    server.send(recordOf('occupant-B', [turn('t2', 'current words')], null));
+    const asked = server.more().length;
+
+    server.send(handoffOf('occupant-A', [turn('t3', 'returned words')], null, true));
+
+    expect(get(chat.value).sessionId, 'the returned occupant is noted').toBe('occupant-A');
+    expect(server.more().length, 'the swap arms its page ask').toBe(asked + 1);
+    expect(server.more().at(-1)?.before, 'for the newest page').toBe(null);
+    expect(words(chat), 'the crossed occupant is gone').not.toContain('current words');
+    server.send(page([turn('t3', 'returned words')], null));
+    expect(words(chat), 'the returned occupant draws its own page').toContain('returned words');
+    expect(get(chat.value).turns.at(-1)?.running, 'and the running state is kept').toBe(true);
+    stop();
+  });
+
+  /**
+   * **A fresh catch-up read naming a previously-left occupant is a return.**
+   * The shell's `catch_up` marked current is its read of the seat, so the
+   * occupant it names is the successor even when this conversation held it
+   * before and left it.
+   */
+  it('swaps back to a previously-left occupant named by a fresh catch-up', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('t1', 'old words')], null));
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'occupant-B' } });
+    server.send(recordOf('occupant-B', [turn('t2', 'current words')], null));
+    const asked = server.more().length;
+
+    server.send(freshCatchUpOf('occupant-A', [turn('t3', 'returned words')], null, true));
+
+    expect(get(chat.value).sessionId, 'the returned occupant is noted').toBe('occupant-A');
+    expect(server.more().length, 'the swap arms its page ask').toBe(asked + 1);
+    expect(server.more().at(-1)?.before, 'for the newest page').toBe(null);
+    expect(words(chat), 'the crossed occupant is gone').not.toContain('current words');
+    server.send(page([turn('t3', 'returned words')], null));
+    expect(words(chat), 'the returned occupant draws its own page').toContain('returned words');
+    expect(get(chat.value).turns.at(-1)?.running, 'and the fresh running state is kept').toBe(true);
+    stop();
+  });
+
+  /**
+   * **A fresh replacement read naming a previously-left occupant is a
+   * return.** The shell's replacement answer is its current read of the seat,
+   * so its occupant swaps even when it is a left id.
+   */
+  it('swaps back to a previously-left occupant named by a fresh replacement', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('t1', 'old words')], null));
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'occupant-B' } });
+    server.send(recordOf('occupant-B', [turn('t2', 'current words')], null));
+    const asked = server.more().length;
+
+    server.send(replacementOf('occupant-A', [turn('t3', 'returned words')], null, true, true));
+
+    expect(get(chat.value).sessionId, 'the returned occupant is noted').toBe('occupant-A');
+    expect(server.more().length, 'the swap arms its page ask').toBe(asked + 1);
+    expect(server.more().at(-1)?.before, 'for the newest page').toBe(null);
+    expect(words(chat), 'the crossed occupant is gone').not.toContain('current words');
+    server.send(page([turn('t3', 'returned words')], null));
+    expect(words(chat), 'the returned occupant draws its own page').toContain('returned words');
+    stop();
+  });
+
+  /**
+   * **A return leaves the occupant it crossed, not the one it returned to.**
+   * After A -> B -> A the page holds A and B is the left occupant; a stale
+   * answer naming B, catch-up or replacement, must not swap back to it.
+   */
+  it('does not swap back to the occupant a return A -> B -> A left', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('t1', 'first run')], null));
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'occupant-B' } });
+    server.send(recordOf('occupant-B', [turn('t2', 'middle run')], null));
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'occupant-A' } });
+    server.send(recordOf('occupant-A', [turn('t3', 'returned run')], null));
+    const asked = server.more().length;
+
+    server.send(staleCatchUpOf('occupant-B', [turn('t4', 'stale words')], null, true));
+    server.send(replacementOf('occupant-B', [turn('t4', 'stale words')], null, true, false));
+
+    expect(get(chat.value).sessionId, 'the returned occupant stays').toBe('occupant-A');
+    expect(words(chat), 'with its own conversation').toContain('returned run');
+    expect(words(chat), 'and the stale record draws nothing').not.toContain('stale words');
+    expect(server.more().length, 'and no read is asked').toBe(asked);
+    stop();
+  });
+
+  /**
+   * **The left-occupant set is a bounded ring.** Once more than the kept
+   * window of occupants has been left, the oldest is forgotten and a stale
+   * answer naming it is treated like one naming a new occupant (the swap
+   * runs); the recent left occupants still block a stale swap back.
+   */
+  it('forgets the oldest left occupant once the ring is full', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-0', [turn('t0', 'start')], null));
+    // Leave nine occupants (0..8) across the swaps: the ring keeps the most
+    // recent eight (1..8), evicting 0.
+    for (let i = 1; i <= 9; i += 1) {
+      server.update({
+        session_replaced: { key: ORCHESTRATOR, session_id: `occupant-${i}` },
+      });
+    }
+    const asked = server.more().length;
+
+    // The most recent left occupant (8) still blocks a stale swap back.
+    server.send(staleCatchUpOf('occupant-8', [turn('t8', 'stale words')], null, true));
+    expect(get(chat.value).sessionId, 'the occupant stays').toBe('occupant-9');
+    expect(server.more().length, 'and the stale answer asks nothing').toBe(asked);
+
+    // The oldest left occupant (0) was evicted, so it reads as the successor.
+    server.send(staleCatchUpOf('occupant-0', [turn('t0', 'old words')], null, true));
+    expect(get(chat.value).sessionId, 'the evicted id is taken as the successor').toBe(
+      'occupant-0',
+    );
+    expect(server.more().length, 'and the swap arms its page ask').toBe(asked + 1);
+    expect(server.more().at(-1)?.before, 'for the newest page').toBe(null);
+    expect(words(chat), 'and the stale page is not folded').not.toContain('old words');
+    stop();
+  });
+
+  /**
+   * **Adopting a left occupant frees its slot in the ring.** A fresh handoff
+   * returning to an occupant in the middle of a full left set must remove
+   * that id before recording the one the swap just left, so the oldest
+   * genuinely-left id keeps its place and still blocks a stale swap back.
+   */
+  it('keeps the oldest left occupant when a returning occupant is adopted', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-0', [turn('t0', 'start')], null));
+    for (let i = 1; i <= 8; i += 1) {
+      server.update({
+        session_replaced: { key: ORCHESTRATOR, session_id: `occupant-${i}` },
+      });
+    }
+    // Held is occupant-8; the left ring holds all eight earlier ids (0..7).
+    server.send(handoffOf('occupant-4', [turn('t4', 'returned words')], null));
+    expect(get(chat.value).sessionId, 'the handoff returns to the left occupant').toBe(
+      'occupant-4',
+    );
+
+    const asked = server.more().length;
+    server.send(staleCatchUpOf('occupant-0', [turn('t0', 'stale words')], null, true));
+    expect(get(chat.value).sessionId, 'the oldest left occupant still blocks').toBe('occupant-4');
+    expect(server.more().length, 'and no read is asked').toBe(asked);
+    stop();
+  });
+
+  /**
    * **A handoff record naming another occupant is still the swap**, with its
    * running state noted and its page asked for as before.
    */
