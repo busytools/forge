@@ -6078,10 +6078,16 @@ mod tests {
             },
         );
         let mut refused = false;
+        let mut lost = 0;
         while let Ok(tagged) = rx.try_recv() {
-            refused |= matches!(tagged.event, ClientEvent::Refused { .. });
+            match tagged.event {
+                ClientEvent::Refused { .. } => refused = true,
+                ClientEvent::AskLost { .. } => lost += 1,
+                _ => {}
+            }
         }
         assert!(!refused, "the released sentence draws no refusal on the page");
+        assert_eq!(lost, 0, "a released catch-up ask is not a page ask-lost");
         assert!(
             bridge.lock().records.read(&key).is_some_and(|held| held.is_ok()),
             "the seat keeps its record"
@@ -8085,6 +8091,143 @@ mod tests {
         );
     }
 
+    /// **A withheld replacement snapshot emits no page ask-lost.** The page
+    /// never minted the replacement read's mark, so withholding its answer
+    /// must not announce `AskLost`; the page-origin positive is pinned
+    /// elsewhere.
+    #[tokio::test]
+    async fn a_withheld_replacement_snapshot_emits_no_ask_lost() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.heartbeat(Some(true));
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ-a", "seq": 1, "context": { "percent": 0.1 } },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        let key = records::subject_key(&seat());
+
+        // A numbered seal asks the shell's replacement read.
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 2,
+                "span": 1,
+                "update": { "session_replaced": { "key": slot(), "session_id": "occ-b" } },
+            }),
+        )
+        .await;
+        let replacement_ask = wait_for_ask(&bridge, &key).await;
+        let _ = heard_quiet(&mut server).await;
+        drain(&mut rx);
+
+        // The answer lands while the page is parked and is withheld.
+        park(&bridge);
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ-b", "seq": 1, "context": { "percent": 0.2 } },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        let mut lost = Vec::new();
+        let mut snapshots = 0;
+        while let Ok(tagged) = rx.try_recv() {
+            match tagged.event {
+                ClientEvent::AskLost { ask, .. } => lost.push(ask),
+                ClientEvent::Inbound(message) if message["kind"] == json!("snapshot") => {
+                    snapshots += 1;
+                }
+                _ => {}
+            }
+        }
+        assert!(lost.is_empty(), "a withheld replacement snapshot announced ask-lost: {lost:?}");
+        assert_eq!(snapshots, 0, "the parked page was handed the replacement snapshot");
+        assert!(
+            !bridge.lock().asks.contains_key(&replacement_ask),
+            "the withheld answer took its ask off the ledger",
+        );
+        assert!(
+            bridge.lock().withheld_snapshots.contains(&key),
+            "precondition: the replacement snapshot was withheld",
+        );
+    }
+
+    /// **A withheld catch-up snapshot emits no page ask-lost.** The catch-up
+    /// read is the shell's own ask; withholding its answer leaves the page's
+    /// marks alone.
+    #[tokio::test]
+    async fn a_withheld_catch_up_snapshot_emits_no_ask_lost() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024))).await;
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        let key = records::subject_key(&seat());
+        // A frame lands, so the return below reads the over-bound seat.
+        bridge.lock().catch_up_interval = Duration::ZERO;
+        sent(&bridge, context_usage(0.2)).await;
+        drain(&mut rx);
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let _ = heard_quiet(&mut server).await;
+        let catch_up_ask = bridge
+            .lock()
+            .asks
+            .iter()
+            .find(|(_, wire)| wire.key == key && matches!(wire.origin, AskOrigin::CatchUp))
+            .map(|(ask, _)| *ask)
+            .expect("precondition: the catch-up read's ask is in the ledger");
+        drain(&mut rx);
+
+        // The catch-up answer lands while the page is parked again and is withheld.
+        park(&bridge);
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 2, "context": { "percent": 0.2 } },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        let mut lost = Vec::new();
+        let mut snapshots = 0;
+        while let Ok(tagged) = rx.try_recv() {
+            match tagged.event {
+                ClientEvent::AskLost { ask, .. } => lost.push(ask),
+                ClientEvent::Inbound(message) if message["kind"] == json!("snapshot") => {
+                    snapshots += 1;
+                }
+                _ => {}
+            }
+        }
+        assert!(lost.is_empty(), "a withheld catch-up snapshot announced ask-lost: {lost:?}");
+        assert_eq!(snapshots, 0, "the parked page was handed the catch-up snapshot");
+        assert!(
+            !bridge.lock().asks.contains_key(&catch_up_ask),
+            "the withheld answer took its ask off the ledger",
+        );
+        assert!(
+            bridge.lock().withheld_snapshots.contains(&key),
+            "precondition: the catch-up snapshot was withheld",
+        );
+    }
+
     /// **A released sentence names the ask it is for, not the oldest out.**
     /// Two page asks are out; the NEWER one is released, and only its mark is
     /// lost while the older ask stays outstanding. A real refusal naming a
@@ -8246,10 +8389,16 @@ mod tests {
             },
         );
         let mut refused = false;
+        let mut lost = 0;
         while let Ok(tagged) = rx.try_recv() {
-            refused |= matches!(tagged.event, ClientEvent::Refused { .. });
+            match tagged.event {
+                ClientEvent::Refused { .. } => refused = true,
+                ClientEvent::AskLost { .. } => lost += 1,
+                _ => {}
+            }
         }
         assert!(!refused, "the released sentence draws no refusal on the page");
+        assert_eq!(lost, 0, "a released replacement ask is not a page ask-lost");
         {
             let state = bridge.lock();
             assert!(!state.asks.contains_key(&in_flight), "the released ask left the ledger");
