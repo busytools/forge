@@ -30,7 +30,7 @@ use forge_workspace::bench::{
 use forge_workspace::board::FleetRow;
 use forge_workspace::catalogue::{CatalogueCheck, CatalogueRow, InUseModel, ModelUpdate};
 use forge_workspace::env::git_diff::content::{
-    DiffContent, FileContent, scan as scan_content, scan_branch,
+    DiffContent, FileContent, MAX_TOTAL_BYTES, scan as scan_content, scan_branch,
 };
 use forge_workspace::env::git_diff::file::{merge_base, read_file_lines};
 use forge_workspace::env::git_diff::resolver::{
@@ -960,23 +960,103 @@ struct WholeFile {
     truncated: bool,
 }
 
+impl WholeFile {
+    /// The content bytes this read holds, the measure the whole-file cache
+    /// is bounded on.
+    fn byte_len(&self) -> usize {
+        self.lines.iter().map(String::len).sum()
+    }
+}
+
 /// The whole files an anchor needed, one per `(path, side)`.
 type WholeFiles = std::collections::HashMap<(String, ReviewSide), WholeFile>;
 
-/// One whole-file read's outcome, with the ceiling it was taken at.
+/// One whole-file read's outcome, with the ceiling it was taken at and the
+/// tick it was last stored or hit at.
 #[derive(Clone)]
 struct WholeFileRead {
     ceiling: u64,
     file: Option<WholeFile>,
+    last_used: u64,
 }
+
+/// The whole-file cache's bounds for one seat's cached branch scan: the most
+/// entries it keeps and the most whole-file content they may hold between
+/// them. `MAX_TOTAL_BYTES` caps the scan's own diff content; the whole-file
+/// reads taken to place anchors the hunks do not carry are held on that same
+/// scale, so the cached reads cannot grow with every file review threads
+/// have ever touched.
+const WHOLE_FILE_CACHE_MAX_BYTES: usize = MAX_TOTAL_BYTES;
+const WHOLE_FILE_CACHE_MAX_ENTRIES: usize = 16;
 
 /// Whole-file resolution remembered beside a cached branch scan: each
 /// old-side base's merge-base resolve and each `(rev, path)` file read,
 /// including a failed attempt so a failure is not re-spawned on every encode.
+///
+/// **Bounded per seat's cached scan**: at most `WHOLE_FILE_CACHE_MAX_ENTRIES`
+/// reads holding `WHOLE_FILE_CACHE_MAX_BYTES` of whole-file content between
+/// them, with the least-recently-used read evicted to fit a new one. A read
+/// whose file alone exceeds the byte bound is not retained at all; the
+/// encode that took it still receives it.
 #[derive(Default)]
 struct WholeFileCache {
     merge_bases: HashMap<String, Option<String>>,
     reads: HashMap<(String, String), WholeFileRead>,
+    bytes: usize,
+    tick: u64,
+}
+
+impl WholeFileCache {
+    /// The cached read for `key` taken at `ceiling`, refreshing the entry's
+    /// recency. `Some(None)` is a remembered failed attempt.
+    fn cached(&mut self, key: &(String, String), ceiling: u64) -> Option<Option<WholeFile>> {
+        let held = self.reads.get_mut(key)?;
+        if held.ceiling != ceiling {
+            return None;
+        }
+        let tick = self.tick.saturating_add(1);
+        self.tick = tick;
+        held.last_used = tick;
+        Some(held.file.clone())
+    }
+
+    /// Remember `file` for `key` at `ceiling`, keeping the cache within its
+    /// entry and byte bounds. A read whose file exceeds the byte bound on
+    /// its own is not retained; otherwise least-recently-used entries are
+    /// evicted until the new entry fits.
+    fn store(&mut self, key: (String, String), ceiling: u64, file: Option<WholeFile>) {
+        let bytes = file.as_ref().map_or(0, WholeFile::byte_len);
+        let previous = self
+            .reads
+            .remove(&key)
+            .map_or(0, |held| held.file.as_ref().map_or(0, WholeFile::byte_len));
+        self.bytes = self.bytes.saturating_sub(previous);
+        if bytes > WHOLE_FILE_CACHE_MAX_BYTES {
+            return;
+        }
+        while !self.reads.is_empty()
+            && (self.reads.len() >= WHOLE_FILE_CACHE_MAX_ENTRIES
+                || self.bytes.saturating_add(bytes) > WHOLE_FILE_CACHE_MAX_BYTES)
+        {
+            let oldest = self
+                .reads
+                .iter()
+                .min_by_key(|(_, held)| held.last_used)
+                .map(|(held_key, _)| held_key.clone());
+            let Some(oldest) = oldest else {
+                break;
+            };
+            let evicted = self
+                .reads
+                .remove(&oldest)
+                .map_or(0, |held| held.file.as_ref().map_or(0, WholeFile::byte_len));
+            self.bytes = self.bytes.saturating_sub(evicted);
+        }
+        let tick = self.tick.saturating_add(1);
+        self.tick = tick;
+        self.reads.insert(key, WholeFileRead { ceiling, file, last_used: tick });
+        self.bytes = self.bytes.saturating_add(bytes);
+    }
 }
 
 /// At most this many distinct `(path, side)` files outside the hunks are read
@@ -1021,7 +1101,8 @@ fn line_carried(anchor: &ReviewAnchor, files: &[FileContent]) -> bool {
 /// scan or found no populated branch layer, which needs no whole-file read
 /// either. A cached branch-scan `entry` remembers each merge-base and each
 /// `(rev, path)` read (a failed attempt included), so an ordinary cache hit
-/// spawns no git subprocess for a file it already read.
+/// spawns no git subprocess for a file it already read and the cache still
+/// holds.
 async fn whole_files_for(
     cwd: &std::path::Path,
     ceiling: u64,
@@ -1100,29 +1181,23 @@ async fn whole_files_for(
         };
         attempted.insert(key.clone());
         reads += 1;
+        let read_key = (rev, path);
         let cached: Option<Option<WholeFile>> = entry.and_then(|entry| {
-            let cache = entry.whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            cache
-                .reads
-                .get(&(rev.clone(), path.clone()))
-                .filter(|held| held.ceiling == ceiling)
-                .map(|held| held.file.clone())
+            let mut cache = entry.whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache.cached(&read_key, ceiling)
         });
         let read = if let Some(file) = cached {
             file
         } else {
             note_whole_file_work();
-            let file = read_file_lines(cwd, &rev, &path, ceiling)
+            let file = read_file_lines(cwd, &read_key.0, &read_key.1, ceiling)
                 .await
                 .ok()
                 .map(|read| WholeFile { lines: read.lines, truncated: read.truncated });
             if let Some(entry) = entry {
-                entry
-                    .whole
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .reads
-                    .insert((rev, path), WholeFileRead { ceiling, file: file.clone() });
+                let mut cache =
+                    entry.whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                cache.store(read_key, ceiling, file.clone());
             }
             file
         };
@@ -4089,8 +4164,10 @@ fn needs_diff_content(
 /// How many seats' branch-layer content scans the cache may hold.
 ///
 /// **Bounded so a fleet's slots cannot grow it without bound**: one seat's
-/// scan is capped at `MAX_TOTAL_BYTES` of diff content, and only seats whose
-/// reads actually scanned the branch layer hold an entry.
+/// scan is capped at `MAX_TOTAL_BYTES` of diff content, the whole-file cache
+/// beside it at `WHOLE_FILE_CACHE_MAX_ENTRIES` reads holding
+/// `WHOLE_FILE_CACHE_MAX_BYTES` of content between them, and only seats
+/// whose reads actually scanned the branch layer hold an entry.
 const BRANCH_SCAN_CACHE_SLOTS: usize = 16;
 
 /// The branch-layer content scan a seat last took, held so an ordinary read
@@ -4104,7 +4181,9 @@ const BRANCH_SCAN_CACHE_SLOTS: usize = 16;
 /// changed file for content that cannot have moved. A read whose branch
 /// identity matches the held entry reuses it without a scan, and reuses the
 /// whole-file reads it already took for the same `(revision, path)` and the
-/// merge-base it resolved. A moved identity
+/// merge-base it resolved. The whole-file cache it reuses is bounded and
+/// evicts the least-recently-used read to fit a new one (see
+/// [`WholeFileCache`]). A moved identity
 /// (a branch switch, a new commit, a changed base or default branch, or a
 /// changed layer state) replaces it. **Bounded by recency**: when the cache
 /// is full a store evicts the least-recently-used seat, and a cache hit
@@ -10361,6 +10440,77 @@ provider = "anthropic"
         );
     }
 
+    /// **A whole-file read larger than the cache's byte bound is not
+    /// cached**, so one big file cannot pin the whole budget on its own.
+    #[test]
+    fn a_whole_file_read_over_the_cache_budget_is_not_retained() {
+        let mut cache = WholeFileCache::default();
+        let key = ("HEAD".to_owned(), "big.txt".to_owned());
+        let over =
+            WholeFile { lines: vec!["x".repeat(WHOLE_FILE_CACHE_MAX_BYTES + 1)], truncated: false };
+        cache.store(key.clone(), 1 << 20, Some(over));
+        assert!(cache.cached(&key, 1 << 20).is_none(), "an over-budget read is not retained");
+        assert_eq!(cache.bytes, 0, "and its bytes are not counted");
+    }
+
+    /// **Whole-file cache eviction drops the least-recently-used read**, not
+    /// an arbitrary one: a read touched by a hit outlives an untouched one,
+    /// and the entry bound holds after a store past it.
+    #[test]
+    fn the_whole_file_cache_evicts_the_least_recently_used_read() {
+        let mut cache = WholeFileCache::default();
+        let key = |n: usize| ("HEAD".to_owned(), format!("f{n}.txt"));
+        let file = |n: usize| WholeFile { lines: vec![format!("file {n}")], truncated: false };
+        for n in 0..WHOLE_FILE_CACHE_MAX_ENTRIES {
+            cache.store(key(n), 1 << 20, Some(file(n)));
+        }
+        assert_eq!(
+            cache.reads.len(),
+            WHOLE_FILE_CACHE_MAX_ENTRIES,
+            "the cache fills to its entry bound",
+        );
+        assert!(cache.cached(&key(0), 1 << 20).is_some(), "the oldest read is still held");
+        cache.store(
+            key(WHOLE_FILE_CACHE_MAX_ENTRIES),
+            1 << 20,
+            Some(file(WHOLE_FILE_CACHE_MAX_ENTRIES)),
+        );
+        assert_eq!(
+            cache.reads.len(),
+            WHOLE_FILE_CACHE_MAX_ENTRIES,
+            "the entry bound holds after eviction",
+        );
+        assert!(
+            cache.cached(&key(1), 1 << 20).is_none(),
+            "the least-recently-used read was evicted"
+        );
+        assert!(cache.cached(&key(0), 1 << 20).is_some(), "the read touched by a hit survived");
+        assert!(
+            cache.cached(&key(WHOLE_FILE_CACHE_MAX_ENTRIES), 1 << 20).is_some(),
+            "the read just stored is held",
+        );
+    }
+
+    /// **The cache also evicts by bytes**: entries that fit one at a time
+    /// cannot both stay, and the total held stays within the byte bound.
+    #[test]
+    fn the_whole_file_cache_evicts_oldest_reads_to_fit_its_byte_bound() {
+        let mut cache = WholeFileCache::default();
+        let half = WHOLE_FILE_CACHE_MAX_BYTES / 2 + 1;
+        let key = |n: usize| ("HEAD".to_owned(), format!("f{n}.txt"));
+        let file =
+            |n: usize| WholeFile { lines: vec![format!("{n}").repeat(half)], truncated: false };
+        cache.store(key(0), 1 << 20, Some(file(0)));
+        cache.store(key(1), 1 << 20, Some(file(1)));
+        assert!(
+            cache.cached(&key(0), 1 << 20).is_none(),
+            "the older read was evicted so the new one fits",
+        );
+        assert!(cache.cached(&key(1), 1 << 20).is_some(), "the newer read is held");
+        assert!(cache.bytes <= WHOLE_FILE_CACHE_MAX_BYTES, "the byte bound holds");
+        assert_eq!(cache.reads.len(), 1, "only one half-budget read fits beside itself");
+    }
+
     /// The review read carries the changed files' hunks, bounded and flagged:
     /// a review surface has no other read of them.
     ///
@@ -11290,6 +11440,79 @@ provider = "anthropic"
             !whole.contains_key(&("f9.txt".to_owned(), ReviewSide::New)),
             "and the threads past it keep the bounded content's answer",
         );
+    }
+
+    /// **An over-budget whole-file read is still answered to the encode that
+    /// took it.** The cache does not retain it, but the record's own
+    /// `WholeFiles` keeps the file the anchor was placed against.
+    #[tokio::test]
+    async fn an_over_budget_whole_file_read_still_answers_its_own_encode() {
+        let repo = tempfile::tempdir().expect("a repository directory");
+        init_repo(repo.path());
+        let line = "x".repeat(1024);
+        let contents: String = (1..=600).map(|_| format!("{line}\n")).collect();
+        std::fs::write(repo.path().join("big.txt"), &contents).expect("write");
+        git_in(repo.path(), &["add", "-A"]);
+        git_in(repo.path(), &["commit", "-qm", "base"]);
+        let files = vec![FileContent {
+            path: "big.txt".to_owned(),
+            old_path: None,
+            status: forge_workspace::env::git_diff::hunks::FileStatus::Modified,
+            binary: false,
+            submodule: false,
+            truncated: false,
+            hunks: vec![forge_workspace::env::git_diff::hunks::Hunk {
+                old_start: 1,
+                old_count: 1,
+                new_start: 1,
+                new_count: 1,
+                lines: vec![forge_workspace::env::git_diff::hunks::DiffLine {
+                    kind: forge_workspace::env::git_diff::hunks::DiffLineKind::Context,
+                    text: line.clone(),
+                    old_line: Some(1),
+                    new_line: Some(1),
+                }],
+            }],
+        }];
+        let thread = ReviewThread {
+            id: "big".to_owned(),
+            anchor: ReviewAnchor {
+                path: "big.txt".to_owned(),
+                side: ReviewSide::New,
+                line: 500,
+                content_hash: forge_workspace::env::git_diff::resolver::anchor_hash(&line),
+                context: vec![line.clone(), line.clone()],
+                base_ref: "main".to_owned(),
+            },
+            comments: Vec::new(),
+            status: forge_primitives::review::ReviewStatus::Open,
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+            updated_at: "2026-01-01T00:00:00Z".to_owned(),
+            commit: None,
+        };
+        let entry = BranchScanEntry {
+            key: scan_key(repo.path(), BranchLayerKey::Clean),
+            layer: Arc::new(LayerState::Clean),
+            whole: std::sync::Mutex::new(WholeFileCache::default()),
+        };
+        reset_whole_file_work();
+        let whole = whole_files_for(
+            repo.path(),
+            10 * 1024 * 1024,
+            &[thread],
+            Some(&files),
+            Some("main"),
+            Some("main"),
+            Some(&entry),
+        )
+        .await;
+        let key = ("big.txt".to_owned(), ReviewSide::New);
+        assert!(whole.contains_key(&key), "the encode still gets the freshly read file");
+        assert_eq!(whole[&key].lines.len(), 600, "all of it, past the cache budget");
+        assert_eq!(whole_file_work(), 1, "one whole-file read ran");
+        let cache = entry.whole.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(cache.reads.is_empty(), "but the over-budget read is not cached");
+        assert_eq!(cache.bytes, 0, "and holds no cached bytes");
     }
 
     /// A read cut before the anchored line cannot answer: the record carries
