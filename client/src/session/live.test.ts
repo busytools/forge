@@ -7551,6 +7551,84 @@ describe('the seat sequence', () => {
   });
 
   /**
+   * **A latched want is served at once on an untracked snapshot for a refused
+   * seat with no pending ask.** The refused seat stays unanchored, but its
+   * asking wait ended when the last pending mark was lost, so the untracked
+   * answer finds a latched want and serves it immediately rather than waiting
+   * on the retry beat.
+   */
+  it('serves a latched want at once on an untracked snapshot for a refused seat', () => {
+    vi.useFakeTimers({
+      toFake: ['requestAnimationFrame', 'cancelAnimationFrame', 'setTimeout', 'clearTimeout'],
+    });
+    try {
+      const connection = drivable();
+      const page = watch(connection);
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'A' } },
+          { epoch: 'A', seq: 1 },
+        ),
+      );
+      page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+      page.land(rangeRefusal());
+      const askingAsk = connection.asks.filter((entry) => entry.kind === 'subscribe').at(-1)?.ask;
+      expect(askingAsk, 'precondition: the refusal read ask went out').toBeDefined();
+      const asked = connection.refreshes.length;
+      expect(asked, 'precondition: the refusal bought a read').toBe(1);
+
+      // A review want latches behind the refusal's read.
+      rereadSeat(connection, ORCHESTRATOR, { review: true });
+      expect(connection.refreshes, 'precondition: the want latched').toHaveLength(asked);
+
+      // A renewal ask joins the wait; losing it ends the asking wait while the
+      // refusal read's mark still stands, so the want stays latched.
+      connection.emitAsk({ seat: ORCHESTRATOR, ask: 901, kind: 'subscribe', state: 'sent' });
+      connection.emitAsk({ seat: ORCHESTRATOR, ask: 901, kind: 'subscribe', state: 'lost' });
+      expect(connection.refreshes, 'the lost renewal served the want early').toHaveLength(asked);
+      // Losing the last pending mark leaves nothing asking and the want latched.
+      connection.emitAsk({
+        seat: ORCHESTRATOR,
+        ask: askingAsk ?? 0,
+        kind: 'subscribe',
+        state: 'lost',
+      });
+      expect(connection.refreshes, 'losing the last ask served the want').toHaveLength(asked);
+
+      // The untracked snapshot cannot anchor the refused seat, so with nothing
+      // pending it serves the latched want at once instead of re-arming the
+      // beat.
+      page.land(
+        snapshotOf(
+          ORCHESTRATOR,
+          { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'untracked' } },
+          { epoch: 'A', seq: 2 },
+          { ask: 999 },
+        ),
+      );
+      expect(
+        connection.refreshes,
+        'the untracked snapshot did not serve the latched want immediately',
+      ).toHaveLength(asked + 1);
+      expect(connection.refreshes.at(-1), 'the served want lost its scope').toEqual({
+        review: true,
+        ask: 'reread',
+      });
+      vi.advanceTimersByTime(10_000);
+      expect(connection.refreshes, 'the retry beat fired another read').toHaveLength(asked + 1);
+      paint();
+      expect(
+        page.read().wire?.work.branch,
+        'the untracked snapshot anchored the refused seat',
+      ).toBe('A');
+      page.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /**
    * **A numbered seal and a seat anchor both anchor a refused seat.** Each
    * runs the shared run reset anchored: the successor after it draws and a
    * later jump opens a range ask instead of the seat staying unanchored.
