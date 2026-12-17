@@ -465,10 +465,15 @@
   /** Whether the call failed, which a forge row states on the row itself. */
   const failed = $derived(call.status === 'failed' || call.status === 'killed');
 
-  /** The card the chips and figure draw from: none while the row says it failed. */
-  const forge = $derived(failed ? null : (call.forge ?? null));
+  /**
+   * The card the chips and figure draw from. The fold builds no card for a
+   * settled call with no result, so a failed call carries none and draws its
+   * reason as the tail - except a partial-failure vault batch, whose `is_error`
+   * result still carries its results card and draws with its chips.
+   */
+  const forge = $derived(call.forge ?? null);
 
-  /** The decision the row's own words draw from, under the same rule. */
+  /** The decision the row's own words draw from: none while the row says it failed. */
   const decided = $derived(failed ? null : call.decision);
 
   /**
@@ -476,11 +481,15 @@
    * error the fold unwrapped, with the detail left to the body that keeps it.
    *
    * Read off the ROW's kind rather than the card, which a failed call has none
-   * of by construction - the reason is what a failure draws AS. `null` for a
-   * row that did not fail and for one whose failure said nothing: a mark with
-   * no words after it is a word a reader cannot act on.
+   * of by construction - the reason is what a failure draws AS - except a
+   * partial-failure vault batch whose results card draws its chips and title
+   * on the row instead of the first line of the results JSON. `null` for a row
+   * that did not fail and for one whose failure said nothing: a mark with no
+   * words after it is a word a reader cannot act on.
    */
-  const failure = $derived(call.row.kind !== 'forge' || !failed ? null : reasonOf(call.body));
+  const failure = $derived(
+    call.row.kind !== 'forge' || !failed || forge !== null ? null : reasonOf(call.body),
+  );
 
   /**
    * The row's tail: the failed call's reason, or the card's own when the call
@@ -775,7 +784,8 @@
     <!-- The result's own JSON is the same facts undressed; the card is how
          they read, and an unreadable result never reaches this branch. A
          failed forge call carries no card, so its reason draws below the way
-         every failure draws. -->
+         every failure draws - except a partial-failure vault batch, whose
+         results card draws here with its chips. -->
     <div class="body">
       <Forge card={call.forge} {glyph} />
     </div>

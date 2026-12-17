@@ -335,7 +335,7 @@ census!(SessionUpdate,
         DictateModelsChanged struct,
         DocumentHandOffPending struct, DocumentHandOffResolved struct,
         SettingsWritePending struct, SettingsWriteResolved struct,
-        VaultAskPending struct, VaultAskResolved struct,
+        VaultAskPending struct, VaultBatchAskPending struct, VaultAskResolved struct,
         BiometricEnrolmentsChanged struct, VaultRotated struct, VaultLockChanged struct,
         VoiceAudio struct, VoiceModeState struct,
     ],
@@ -1357,6 +1357,49 @@ fn frames_record() -> Value {
             update: Box::new(forge_server::surface::SessionUpdate::VaultAskPending {
                 key: seat.clone(),
                 draft: vault_draft,
+            }),
+            seq: Some(9),
+            span: 0,
+        }),
+    );
+    // **A held vault batch's own shape.** The dock reads `id`, `summary`,
+    // `actions` and `needs_unlock`, and each action's `tool`, `summary`,
+    // `item_id`, `item_name`, `field`, `destination`, `masked_diff` and
+    // `attachment`; a rename here fails no census line while the batch card
+    // draws empty rows.
+    let batch_draft = forge_primitives::vault::VaultBatchDraft::new(vec![
+        forge_primitives::vault::VaultBatchItem {
+            tool: forge_primitives::vault::VaultTool::Update,
+            summary: "change password on 'bank'".to_owned(),
+            item_id: Some("cipher-id".to_owned()),
+            item_name: Some("bank".to_owned()),
+            field: Some("password".to_owned()),
+            destination: None,
+            masked_diff: Some("password changed".to_owned()),
+            attachment: Some(forge_primitives::vault::VaultAttachmentDraft {
+                name: "notes.txt".to_owned(),
+                size: 97,
+                replaces: Some("old-attachment".to_owned()),
+            }),
+        },
+        forge_primitives::vault::VaultBatchItem {
+            tool: forge_primitives::vault::VaultTool::Get,
+            summary: "read the password for 'bank'".to_owned(),
+            item_id: Some("cipher-id".to_owned()),
+            item_name: Some("bank".to_owned()),
+            field: Some("password".to_owned()),
+            destination: Some("/tmp/forge-vault-sample/a-1/password".to_owned()),
+            masked_diff: None,
+            attachment: None,
+        },
+    ])
+    .with_unlock_state(true);
+    payload_sampled.insert(
+        "VaultBatchAskPending".to_owned(),
+        shape_of(&ServerMessage::Update {
+            update: Box::new(forge_server::surface::SessionUpdate::VaultBatchAskPending {
+                key: seat.clone(),
+                draft: batch_draft,
             }),
             seq: Some(9),
             span: 0,

@@ -112,6 +112,7 @@ export const REDRAWS = new Set([
   // A held vault call parks the same way: its seat moves into the needs-you
   // group while the card waits, and back out when the reader answers.
   'vault_ask_pending',
+  'vault_batch_ask_pending',
   'vault_ask_resolved',
   'thread_status_changed',
   // The project's task set, its schedules and its connector subscriptions

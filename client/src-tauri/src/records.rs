@@ -600,6 +600,7 @@ fn seat_update(record: &mut Value, name: &str, payload: &Value) -> bool {
         }
         "settings_write_pending" => parked(record, "settings_write", payload.get("ask")),
         "vault_ask_pending" => parked(record, "vault", payload.get("draft")),
+        "vault_batch_ask_pending" => parked(record, "vault_batch", payload.get("draft")),
         "prompt_queued" => {
             let (Some(uuid), Some(words)) = (
                 payload.get("uuid").and_then(Value::as_str),
@@ -1011,7 +1012,8 @@ fn parked(record: &mut Map<String, Value>, kind: &str, request: Option<&Value>) 
         || kind == "browser_hand_off"
         || kind == "document_hand_off"
         || kind == "settings_write"
-        || kind == "vault";
+        || kind == "vault"
+        || kind == "vault_batch";
     if leads {
         // Behind the leaders already there, ahead of everything else.
         let first_other = asks
@@ -1023,6 +1025,7 @@ fn parked(record: &mut Map<String, Value>, kind: &str, request: Option<&Value>) 
                     && name != "document_hand_off"
                     && name != "settings_write"
                     && name != "vault"
+                    && name != "vault_batch"
             })
             .unwrap_or(asks.len());
         asks.insert(first_other, ask);
@@ -1053,7 +1056,7 @@ fn ask_key(ask: &Value) -> Option<String> {
     if kind == "settings_write" {
         return request.get("id").and_then(Value::as_str).map(|id| format!("settings:{id}"));
     }
-    if kind == "vault" {
+    if kind == "vault" || kind == "vault_batch" {
         return request.get("id").and_then(Value::as_str).map(|id| format!("vault:{id}"));
     }
     let id = ask_tool_id(ask)?;
@@ -1504,9 +1507,42 @@ mod tests {
         assert_eq!(asks[0]["kind"], json!("question"));
     }
 
+    /// A held vault batch parks under its own kind, leads like a single
+    /// vault call, and is keyed and cleared on the shared `vault:` prefix.
+    #[test]
+    fn a_vault_batch_leads_and_clears_by_its_id() {
+        let mut records = open();
+        let question = json!({ "tool_call": { "tool_call_id": "t1" }, "question_index": 0 });
+        records.apply(&seated("question_request", json!({ "request": question })));
+        let draft = json!({
+            "id": "vb1",
+            "summary": "2 vault actions, applied in order",
+            "actions": [
+                { "tool": "vault__trash", "summary": "move 'old forum' to the trash" }
+            ],
+            "needs_unlock": true
+        });
+        records.apply(&seated("vault_batch_ask_pending", json!({ "draft": draft })));
+        let asks = held(&records)["pending_asks"].as_array().expect("asks").clone();
+        assert_eq!(asks[0]["kind"], json!("vault_batch"), "the batch leads");
+        assert_eq!(asks[1]["kind"], json!("question"));
+
+        records.apply(&seated("vault_ask_resolved", json!({ "id": "vb2" })));
+        assert_eq!(
+            held(&records)["pending_asks"].as_array().expect("asks").len(),
+            2,
+            "another id's resolution leaves this batch parked"
+        );
+        records.apply(&seated("vault_ask_resolved", json!({ "id": "vb1" })));
+        let asks = held(&records)["pending_asks"].as_array().expect("asks").clone();
+        assert_eq!(asks.len(), 1, "its own resolution clears it");
+        assert_eq!(asks[0]["kind"], json!("question"));
+    }
+
     /// A restamped frame for a vault call already parked updates it in place:
     /// another call's unlock makes every other card an ordinary approve card,
-    /// and the record must not keep demanding the password.
+    /// and the record must not keep demanding the password. The same rule
+    /// holds for a held vault batch.
     #[test]
     fn a_restamped_vault_call_updates_in_place() {
         let mut records = open();
@@ -1528,6 +1564,33 @@ mod tests {
         let asks = held(&records)["pending_asks"].as_array().expect("asks").clone();
         assert_eq!(asks.len(), 1, "the restamp does not park a second card");
         assert_eq!(asks[0]["request"]["needs_unlock"], json!(false), "the card re-bases");
+
+        let batch = json!({
+            "id": "vb1",
+            "summary": "2 vault actions, applied in order",
+            "actions": [
+                { "tool": "vault__trash", "summary": "move 'old forum' to the trash" }
+            ],
+            "needs_unlock": true
+        });
+        records.apply(&seated("vault_batch_ask_pending", json!({ "draft": batch })));
+        let batch_restamped = json!({
+            "id": "vb1",
+            "summary": "2 vault actions, applied in order",
+            "actions": [
+                { "tool": "vault__trash", "summary": "move 'old forum' to the trash" }
+            ],
+            "needs_unlock": false
+        });
+        records.apply(&seated("vault_batch_ask_pending", json!({ "draft": batch_restamped })));
+
+        let asks = held(&records)["pending_asks"].as_array().expect("asks").clone();
+        assert_eq!(asks.len(), 2, "the restamp does not park a second batch card");
+        let parked = asks
+            .iter()
+            .find(|ask| ask["kind"] == json!("vault_batch"))
+            .expect("the batch stays parked");
+        assert_eq!(parked["request"]["needs_unlock"], json!(false), "the batch re-bases");
     }
 
     /// The round as well as the call: a resolution naming a later round does

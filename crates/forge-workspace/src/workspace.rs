@@ -956,6 +956,11 @@ pub struct Workspace {
     /// test can prove the whole retirement happens under the pool lock.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) release_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// A test probe run at the start of [`Self::abandon_asks_for`], before the
+    /// asks are swept, so a test can prove the seat's command sender is gone
+    /// when its cards end.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) sweep_probe: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// The runtime's progress stamp, which the boot's watchdog samples from
     /// an OS thread outside the runtime. Created with the workspace so the
     /// clock a reported elapsed is measured on starts at construction.
@@ -2924,6 +2929,8 @@ impl Workspace {
             domain_handles: Mutex::new(HashMap::new()),
             #[cfg(any(test, feature = "testing"))]
             release_probe: Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            sweep_probe: Mutex::new(None),
             progress: Arc::new(crate::progress::ProgressWatch::new()),
             review_origin: Mutex::new(HashMap::new()),
             review_activity: Mutex::new(HashMap::new()),
@@ -9512,6 +9519,10 @@ impl Workspace {
         // what leaves the PTY, its shell and its scrollback untouched.
         self.close_terminal(session_key);
         crate::dictate::teardown_for_closed_session(&self.dictate, session_key);
+        // **The seat stops reading live before its asks are swept.** The
+        // command sender leaves first, so a call that checks liveness after
+        // the sweep cannot see a seat whose cards have already ended.
+        let _ = self.command_senders.lock().remove(session_key);
         // **Every tool ask the gone session was holding ends with it**: the
         // settings write, vault call, Slack draft and document hand-off
         // registries. The blocked handlers are detached control tasks, so
@@ -9527,7 +9538,6 @@ impl Workspace {
         self.domain_handles.lock().remove(session_key);
         let removed = self.pool.lock().remove(session_key);
         drop(removed);
-        let _ = self.command_senders.lock().remove(session_key);
         // The task this signal belonged to is exiting (its command channel
         // just closed). Its teardown entry stays: the task's drop is what
         // answers it, and a shutdown may still be waiting on that answer.
@@ -9544,6 +9554,10 @@ impl Workspace {
     /// and keeps a later occupant of the slot from inheriting an ask it never
     /// raised.
     pub(crate) fn abandon_asks_for(&self, slot: &SessionSlot) {
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(probe) = self.sweep_probe.lock().clone() {
+            probe();
+        }
         self.abandon_settings_writes(slot);
         self.vault_asks.abandon(slot);
         self.slack.abandon_drafts_for(slot);
@@ -9670,9 +9684,10 @@ impl Workspace {
         // **The child's death ends the asks it was holding.** Its tool
         // handlers are detached control tasks, so nothing else answers them;
         // the identity check above is what keeps a superseded task from
-        // sweeping its successor's.
-        self.abandon_asks_for(session_key);
+        // sweeping its successor's. The command sender leaves before the
+        // sweep, so the seat is never reported live after its cards ended.
         let _ = self.command_senders.lock().remove(session_key);
+        self.abandon_asks_for(session_key);
         // The teardown entry stays, as on the release path: this task's
         // drop answers it, and a shutdown may still be waiting. A
         // superseded predecessor stopped above, so the successor's entry
@@ -13401,6 +13416,130 @@ mod tests {
             Some("successor-id"),
             "and its live session id is not wiped",
         );
+    }
+
+    /// The workspace's `VaultHost::seat_live` delegate reads the command
+    /// sender registry: a seat is live only while its sender exists.
+    #[test]
+    fn the_workspace_host_reports_a_seat_live_only_while_its_sender_exists() {
+        let (ws, _rx) = Workspace::testing_stub();
+        let key = SessionSlot::from_str_for_test("host-seat-live");
+        let (tx, _cmd_rx) = mpsc::unbounded_channel::<Command>();
+        ws.command_senders.lock().insert(key.clone(), tx);
+        assert!(
+            <Workspace as forge_tools::vault::VaultHost>::seat_live(ws.as_ref(), &key),
+            "a registered sender makes the seat live",
+        );
+        ws.command_senders.lock().remove(&key);
+        assert!(
+            !<Workspace as forge_tools::vault::VaultHost>::seat_live(ws.as_ref(), &key),
+            "the seat is not live once its sender leaves",
+        );
+    }
+
+    /// **A release retires the seat's sender before the asks are swept.** A
+    /// vault tool handler blocked on a parked card checks `seat_live` after
+    /// the sweep; if the sweep ran first it could park a fresh card for a seat
+    /// already gone. The probe runs at the start of `abandon_asks_for` and
+    /// must find the sender removed already.
+    #[test]
+    fn a_release_retires_the_seat_before_sweeping_its_asks() {
+        let (ws, _rx) = Workspace::testing_stub();
+        let key = SessionSlot::from_str_for_test("release-before-sweep");
+        let (handle, _handle_rx) = Workspace::testing_stub_handle();
+        let handle = Arc::new(handle);
+        ws.pool.lock().insert(
+            key.clone(),
+            PooledAgent {
+                handle: Arc::clone(&handle),
+                account: AccountKey("Acct".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "pooled-session".to_owned(),
+            },
+        );
+        let _domain = ws.register_domain_session(key.clone(), Some(Arc::clone(&handle)));
+        let (tx, _cmd_rx) = mpsc::unbounded_channel::<Command>();
+        ws.command_senders.lock().insert(key.clone(), tx);
+        let (vault_id, _vault) = ws.vault_asks.register(
+            &key,
+            forge_primitives::vault::VaultDraft::new(
+                forge_primitives::vault::VaultTool::Search,
+                "search for 'bank'",
+            ),
+            false,
+        );
+        assert_eq!(ws.pending_asks(&key).len(), 1, "the control: the ask is parked");
+
+        let probe_ws = Arc::clone(&ws);
+        let probe_key = key.clone();
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let probe_ran = Arc::clone(&ran);
+        *ws.sweep_probe.lock() = Some(Arc::new(move || {
+            assert!(
+                !probe_ws.session_is_live(&probe_key),
+                "the seat's command sender leaves before its asks are swept",
+            );
+            probe_ran.store(true, std::sync::atomic::Ordering::SeqCst);
+        }));
+        ws.release_session(&key);
+        *ws.sweep_probe.lock() = None;
+
+        assert!(ran.load(std::sync::atomic::Ordering::SeqCst), "the sweep probe ran");
+        assert!(!ws.session_is_live(&key), "the released seat is not live");
+        assert!(ws.pending_asks(&key).is_empty(), "the released seat holds no ask");
+        assert!(!ws.vault_asks.is_waiting(vault_id, &key), "the vault ask ended");
+    }
+
+    /// The `release_session_if_current` door removes the sender before the
+    /// same ask sweep; the probe must find the seat already not live there.
+    #[test]
+    fn a_release_if_current_retires_the_seat_before_sweeping_its_asks() {
+        let (ws, _rx) = Workspace::testing_stub();
+        let key = SessionSlot::from_str_for_test("release-if-current-before-sweep");
+        let (handle, _handle_rx) = Workspace::testing_stub_handle();
+        let handle = Arc::new(handle);
+        ws.pool.lock().insert(
+            key.clone(),
+            PooledAgent {
+                handle: Arc::clone(&handle),
+                account: AccountKey("Acct".to_owned()),
+                permission_mode: None,
+                registration: None,
+                session_id: "pooled-session".to_owned(),
+            },
+        );
+        let _domain = ws.register_domain_session(key.clone(), Some(Arc::clone(&handle)));
+        let (tx, _cmd_rx) = mpsc::unbounded_channel::<Command>();
+        ws.command_senders.lock().insert(key.clone(), tx);
+        let (vault_id, _vault) = ws.vault_asks.register(
+            &key,
+            forge_primitives::vault::VaultDraft::new(
+                forge_primitives::vault::VaultTool::Search,
+                "search for 'bank'",
+            ),
+            false,
+        );
+        assert_eq!(ws.pending_asks(&key).len(), 1, "the control: the ask is parked");
+
+        let probe_ws = Arc::clone(&ws);
+        let probe_key = key.clone();
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let probe_ran = Arc::clone(&ran);
+        *ws.sweep_probe.lock() = Some(Arc::new(move || {
+            assert!(
+                !probe_ws.session_is_live(&probe_key),
+                "the seat's command sender leaves before its asks are swept",
+            );
+            probe_ran.store(true, std::sync::atomic::Ordering::SeqCst);
+        }));
+        ws.release_session_if_current(&key, &handle);
+        *ws.sweep_probe.lock() = None;
+
+        assert!(ran.load(std::sync::atomic::Ordering::SeqCst), "the sweep probe ran");
+        assert!(!ws.session_is_live(&key), "the released seat is not live");
+        assert!(ws.pending_asks(&key).is_empty(), "the released seat holds no ask");
+        assert!(!ws.vault_asks.is_waiting(vault_id, &key), "the vault ask ended");
     }
 
     /// The board's reserve toggle reaches the store through the command bus
@@ -23098,6 +23237,7 @@ mod thread_activity_tests {
         DocumentHandOff => DocumentHandOff,
         SettingsWrite => SettingsWrite,
         Vault => Vault,
+        Vault => VaultBatch,
     }
 
     /// Park one ask of `kind` on a seat of its own and answer the seat.

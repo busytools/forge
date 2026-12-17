@@ -540,10 +540,18 @@ pub mod wire;
 /// client rejects a v52 project that states no `last_activity` the same way.
 /// `baselines/socket/53/` is the record a v53 server emits.
 ///
+/// **v54 holds a vault batch for the reader.** `vault_batch_ask_pending`
+/// carries a `VaultBatchDraft` (the headline, the ordered actions and the
+/// live lock stamp) and the `pending_asks` record gains the `vault_batch`
+/// ask kind. A v53 client's `askFrom` returns null for an unknown kind, so
+/// it would draw no card and the agent's batch would wait on a dock nobody
+/// draws; the two halves move together. `baselines/socket/54/` is the record
+/// a v54 server emits.
+///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 53;
+pub const PROTOCOL_VERSION: u32 = 54;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long
