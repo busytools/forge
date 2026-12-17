@@ -3896,8 +3896,8 @@ fn stated_base<'a>(
 }
 
 /// Counts the content scans this process ran, so a test can prove that an
-/// ordinary read with no branch thread skips the scan the review page alone
-/// needs.
+/// ordinary read without a branch thread skips the scan a review read or a
+/// branch thread needs.
 #[cfg(any(test, feature = "testing"))]
 static CONTENT_SCANS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
