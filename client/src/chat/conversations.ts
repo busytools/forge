@@ -35,6 +35,29 @@ export interface HeldChat {
   stop: () => void;
 }
 
+/**
+ * The split/whole turn tracking one seat had at the column's last pass.
+ *
+ * **Held on the connection, not in the column**, because the column unmounts
+ * when the reader leaves the session page while the seat's measured heights
+ * persist beside it - so a fresh column has to restore which turns were whole
+ * rows at that last pass and which were already parts.
+ */
+export interface SeatSplits {
+  /** The turns that were already parts at the seat's last pass. */
+  split: Set<string>;
+  /**
+   * The turns that were whole rows at the seat's last pass. A turn that
+   * appears as parts is a crossing when it was whole here; a turn that was
+   * already parts at the last pass leaves the head part's (the first
+   * slice, which keeps the turn's key) remembered height in `rowHeights`
+   * untouched and arms no seed - a remounted column or an emptied record
+   * forgetting the seat's split history does not turn the head part's
+   * height into a whole turn's total.
+   */
+  whole: Set<string>;
+}
+
 /** What one connection holds for its seats. */
 export interface Conversations {
   /** Each seat's last drawn conversation, so a return paints it at once. */
@@ -45,6 +68,8 @@ export interface Conversations {
   turnSizes: Map<string, RowSizes>;
   /** Each seat's measured item heights by row key, for the list's cache seed. */
   rowHeights: Map<string, Map<string, number>>;
+  /** Each seat's split/whole turn tracking at its last pass; survives unmounts. */
+  splitTracking: Map<string, SeatSplits>;
 }
 
 /**
@@ -133,6 +158,7 @@ export function conversationsFor(connection: Connection): Conversations {
     live: new SvelteMap(),
     turnSizes: new Map(),
     rowHeights: new Map(),
+    splitTracking: new Map(),
   };
   HELD.set(connection, fresh);
   return fresh;
@@ -160,6 +186,17 @@ export function rowHeightsFor(connection: Connection, key: string): Map<string, 
   return heights;
 }
 
+/** The seat's split/whole turn tracking at the column's last pass. */
+export function splitsFor(connection: Connection, key: string): SeatSplits {
+  const held = conversationsFor(connection);
+  let splits = held.splitTracking.get(key);
+  if (splits === undefined) {
+    splits = { split: new Set<string>(), whole: new Set<string>() };
+    held.splitTracking.set(key, splits);
+  }
+  return splits;
+}
+
 /**
  * Release one seat's conversation: its column's listeners stop with it, and
  * nothing is left to fold a successor's frames into.
@@ -177,4 +214,5 @@ export function releaseConversation(connection: Connection, key: string): void {
   held.kept.delete(key);
   held.turnSizes.delete(key);
   held.rowHeights.delete(key);
+  held.splitTracking.delete(key);
 }

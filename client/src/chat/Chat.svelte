@@ -32,6 +32,7 @@
     conversationsFor,
     places,
     rowHeightsFor,
+    splitsFor,
     turnSizesFor,
     type Place,
   } from './conversations';
@@ -415,38 +416,6 @@
     px: Record<string, number>;
   }
   let splitSeed = $state<SplitSeed | null>(null);
-  /**
-   * The split/whole turn tracking one seat had at its last pass.
-   *
-   * **Per seat, not one slot for the component.** The column stays mounted
-   * across a switch while each seat's measured heights persist, so one shared
-   * set overwritten by the other seat made a returning seat's already-split
-   * turn read as fresh.
-   */
-  interface SeatSplits {
-    /** The turns that were already parts at the seat's last pass. */
-    split: Set<string>;
-    /**
-     * The turns that were whole rows at the seat's last pass. A turn that
-     * appears as parts is a crossing when it was whole here; a turn that was
-     * already parts at the last pass leaves the head part's (the first
-     * slice, which keeps the turn's key) remembered height in `rowHeights`
-     * untouched and arms no seed - a remounted column or an emptied record
-     * forgetting the seat's split history does not turn the head part's
-     * height into a whole turn's total.
-     */
-    whole: Set<string>;
-  }
-  /** The split/whole tracking for the seats the column has passed through. */
-  const seatSplits: Array<[string, SeatSplits]> = [];
-  /** The tracking state of `seatKey`, created empty on first use. */
-  function seatSplitsFor(seatKey: string): SeatSplits {
-    const found = seatSplits.find(([seat]) => seat === seatKey);
-    if (found !== undefined) return found[1];
-    const fresh: SeatSplits = { split: new Set<string>(), whole: new Set<string>() };
-    seatSplits.push([seatKey, fresh]);
-    return fresh;
-  }
   /** How many frames a seed holds for before it starts asking whether to let go. */
   const SEED_FRAMES = 2;
   /** The most frames a seed waits for parts that have not reported yet. */
@@ -458,8 +427,20 @@
 
   // **Before the DOM updates**, so a seat return drops a stale whole-turn
   // height from the row cache before the remounted list reads its cache seed.
+  //
+  // **Not before the seat effect hands the kept conversation over.** On a mount
+  // or remount the first flush runs with `held` still `NOTHING` and `heldSeat`
+  // null; writing that empty pass would forget the connection's split/whole
+  // tracking before the kept turns land - the same reason the height prune
+  // below waits for the handover. Once `heldSeat` is set the handover has
+  // landed, and an emptied record after it still resets the tracking through
+  // the empty pass below.
   $effect.pre(() => {
-    const state = seatSplitsFor(shownSeat);
+    if (heldSeat === null) return;
+    // The split/whole tracking is per seat on the connection, beside the
+    // measured heights, so a fresh column restores which turns were whole rows
+    // and which were already parts at the seat's last pass.
+    const state = splitsFor(connection, shownSeat);
     const slices: Record<string, ChatRow<HeldTurn>[]> = {};
     const whole = wholeTurnKeys(rows);
     for (const row of rows) {

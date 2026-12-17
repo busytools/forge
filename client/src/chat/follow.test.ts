@@ -54,7 +54,7 @@ const {
   setMeasured,
   setModel,
 } = await import('./testing/records');
-const { conversationsFor, places, releaseConversation, rowHeightsFor, turnSizesFor } =
+const { conversationsFor, places, releaseConversation, rowHeightsFor, splitsFor, turnSizesFor } =
   await import('./conversations');
 const { echoes } = await import('./echoes.svelte');
 const { noteScrollMove } = await import('../perf');
@@ -4691,14 +4691,20 @@ describe('a saved place outliving the connection', () => {
     const other = subjectKey({ session: OTHER });
     held.kept.set(other, get(live.chat.value));
     held.live.set(other, { connection: server.connection, chat: live.chat, stop: () => undefined });
+    const splits = splitsFor(server.connection, key);
+    expect(held.splitTracking.get(key), 'precondition: the seat tracks its turns').toBe(splits);
+    expect(splits.whole.size, 'precondition: the seat recorded its whole turns').toBeGreaterThan(0);
+    const otherSplits = splitsFor(server.connection, other);
 
     releaseConversation(server.connection, key);
 
     expect(held.live.get(key), "the released seat's entry is gone").toBeUndefined();
     expect(held.kept.get(key), 'the conversation went with the seat').toBeUndefined();
+    expect(held.splitTracking.get(key), 'the split tracking went with the seat').toBeUndefined();
     expect(places.of(key), 'the place stays for a reconnect').toBeDefined();
     expect(held.kept.get(other), "another seat's conversation stays").toBeDefined();
     expect(held.live.get(other), 'and its open conversation too').toBeDefined();
+    expect(held.splitTracking.get(other), 'and its split tracking stays').toBe(otherSplits);
 
     // **The listeners stop with it, which is what `stop` is for.** A frame on
     // the seat must not move the released conversation: without the call it
@@ -6398,6 +6404,59 @@ describe('the remembered row heights and the composer reserve', () => {
     await settle();
 
     expect(caches.length, 'the returning seat mounted its own list').toBeGreaterThanOrEqual(1);
+    expect(caches[0]?.sizes, 'the head part is not seeded with the stale whole height').toEqual([
+      -1, -1, -1, -1, -1, -1,
+    ]);
+    expect(remembered.get('t-big'), 'the stale entry was deleted').toBeUndefined();
+    const seeded = reserved();
+    const sum = seeded.reduce((total, at) => total + at, 0);
+    expect(
+      seeded.some((at) => at > 0),
+      'the crossing seeded the parts',
+    ).toBe(true);
+    expect(Math.abs(sum - 480), 'the parts reserve the whole height it had').toBeLessThanOrEqual(
+      seeded.length,
+    );
+  });
+
+  it('seeds a turn that split while the column was unmounted from its whole height and drops the stale entry', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    const first = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    app = first;
+    flushSync();
+    server.page([splitTurn('t-big', 50)], ORCHESTRATOR);
+    await settle();
+    resized(480, (node) => node.getAttribute('data-t') !== 't-big');
+    await settle();
+    const seat = subjectKey({ session: ORCHESTRATOR });
+    const remembered = rowHeightsFor(server.connection, seat);
+    expect(remembered.get('t-big'), 'precondition: the whole turn measured').toBe(480);
+
+    // Leaving the route unmounts the column; the seat keeps folding while the
+    // reader is away, and the turn grows past the split into parts.
+    await unmount(first);
+    app = null;
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    server.page([splitTurn('t-big', 130)], ORCHESTRATOR);
+    await settle();
+
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
+    await settle();
+    await settle();
+
+    expect(caches.length, 'the returning column mounted its own list').toBeGreaterThanOrEqual(1);
     expect(caches[0]?.sizes, 'the head part is not seeded with the stale whole height').toEqual([
       -1, -1, -1, -1, -1, -1,
     ]);
