@@ -3901,6 +3901,15 @@ fn stated_base<'a>(
     }
 }
 
+/// Which scan a content read ran: a review read scans both layers, an ordinary
+/// read the branch layer alone.
+#[cfg(any(test, feature = "testing"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ContentScanKind {
+    Full,
+    Branch,
+}
+
 // Counts the content scans this thread ran, so a test can prove that an
 // ordinary read with no review thread anchored against the diff's default
 // branch skips the scan a review read or such a thread needs. **Thread-local,
@@ -3911,16 +3920,34 @@ fn stated_base<'a>(
 #[cfg(any(test, feature = "testing"))]
 thread_local! {
     static CONTENT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static CONTENT_SCAN_KINDS: std::cell::RefCell<Vec<ContentScanKind>> =
+        const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Record one diff-content scan. Production compiles to nothing.
+/// Record one diff-content scan and its kind. Production compiles to nothing.
+#[cfg(any(test, feature = "testing"))]
+fn note_scan(kind: ContentScanKind) {
+    CONTENT_SCANS.with(|scans| scans.set(scans.get().saturating_add(1)));
+    CONTENT_SCAN_KINDS.with(|kinds| kinds.borrow_mut().push(kind));
+}
+
+/// Record one full diff-content scan. Production compiles to nothing.
 #[cfg(any(test, feature = "testing"))]
 fn note_content_scan() {
-    CONTENT_SCANS.with(|scans| scans.set(scans.get().saturating_add(1)));
+    note_scan(ContentScanKind::Full);
 }
 
 #[cfg(not(any(test, feature = "testing")))]
 fn note_content_scan() {}
+
+/// Record one branch-layer content scan. Production compiles to nothing.
+#[cfg(any(test, feature = "testing"))]
+fn note_branch_scan() {
+    note_scan(ContentScanKind::Branch);
+}
+
+#[cfg(not(any(test, feature = "testing")))]
+fn note_branch_scan() {}
 
 #[cfg(test)]
 fn content_scans() -> usize {
@@ -3928,8 +3955,14 @@ fn content_scans() -> usize {
 }
 
 #[cfg(test)]
+fn scan_kinds() -> Vec<ContentScanKind> {
+    CONTENT_SCAN_KINDS.with(|kinds| kinds.borrow().clone())
+}
+
+#[cfg(test)]
 fn reset_content_scans() {
     CONTENT_SCANS.with(|scans| scans.set(0));
+    CONTENT_SCAN_KINDS.with(|kinds| kinds.borrow_mut().clear());
 }
 
 /// Whether this read needs the diff content scanned: the review page's own
@@ -4326,7 +4359,7 @@ async fn session(
             let layer = if let Some(held_layer) = state.branch_scans.cached(slot, &key) {
                 held_layer
             } else {
-                note_content_scan();
+                note_branch_scan();
                 let scanned = Arc::new(scan_branch(&held.cwd, &held.diff, base_ref).await);
                 state.branch_scans.store(slot, key, Arc::clone(&scanned));
                 scanned
@@ -9671,6 +9704,52 @@ provider = "anthropic"
         assert_eq!(
             reviewed_threads[0]["excerpt"], ordinary_threads[0]["excerpt"],
             "and the review read carries the same excerpt",
+        );
+    }
+
+    /// **An ordinary read that needs content scans the branch layer alone; a
+    /// review read scans both layers.** The read picks which scan runs, and
+    /// the counter records the kind.
+    #[tokio::test]
+    async fn an_ordinary_read_scans_the_branch_layer_only_and_a_review_read_scans_both() {
+        let root = fixture_dir();
+        let state = fixture_state_seeded(root.path(), |fleet| {
+            assert!(
+                fleet.workspace().upsert_review_thread("proj", "worktree-pr", branch_thread()),
+                "the review thread anchored against the diff's default branch stores",
+            );
+        })
+        .await;
+        let seat = fixture_seat();
+
+        reset_content_scans();
+        let ordinary = encode_subject(&state, &Subject::Session(seat.clone()))
+            .await
+            .expect("the seat encodes");
+        assert!(ordinary["diff"].is_null(), "an ordinary read carries no diff: {ordinary}");
+        assert_eq!(content_scans(), 1, "the ordinary read scans once");
+        assert_eq!(
+            scan_kinds(),
+            vec![ContentScanKind::Branch],
+            "an ordinary read scans the branch layer alone (full 0)",
+        );
+
+        reset_content_scans();
+        let (reviewed, _) = encode_subject_timed(&state, &Subject::Session(seat), true)
+            .await
+            .expect("the review read encodes");
+        assert_eq!(content_scans(), 1, "the review read scans once");
+        assert_eq!(
+            scan_kinds(),
+            vec![ContentScanKind::Full],
+            "a review read scans both layers in one full scan",
+        );
+        let ahead = reviewed["diff"]["branch_ahead"]["populated"]
+            .as_array()
+            .expect("the review read carries the branch hunks");
+        assert!(
+            ahead.iter().any(|file| file["path"] == "branch.txt"),
+            "the branch file crosses: {reviewed}",
         );
     }
 
