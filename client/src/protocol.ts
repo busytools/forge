@@ -293,11 +293,10 @@ export interface SeatAnchor {
 export interface SnapshotProvenance {
   kind: 'page' | 'replacement' | 'catch_up' | 'handoff';
   /**
-   * Whether the answer is current or stale. Present on a shell-initiated
-   * read (`replacement`, `catch_up`) and on a page-origin answer the shell
-   * judged stale or fresh for its folded record; the page layer judges its
-   * own view by its ask marks. Absent on `handoff`, which carries the folded
-   * record itself.
+   * Whether the answer is current or stale. Present for all shell-stamped
+   * origins, `page` included; absent on `handoff`, which carries the folded
+   * record itself. Alongside its ask marks, the page uses `fresh === false`
+   * to withhold store seeding, read-bound clearing and stale-record adoption.
    */
   fresh?: boolean;
   /** For a replacement read: the occupant it was asked for (null for spawning). */
