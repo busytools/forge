@@ -39,6 +39,7 @@ vi.mock('../perf', async (importOriginal) => {
 });
 
 const {
+  cacheChanges,
   caches,
   clear,
   element,
@@ -6147,6 +6148,16 @@ describe('the remembered row heights and the composer reserve', () => {
     await settle();
     expect(caches.length, 'the remount recorded its seed').toBeGreaterThanOrEqual(1);
     expect(caches[0]?.[0], 'the head part is seeded unmeasured, not at the whole height').toBe(-1);
+  });
+
+  it('builds the list cache seed once per mount, not on every publish', async () => {
+    const server = stub();
+    await draw(server);
+
+    server.page([spoken('t1'), spoken('t2'), spoken('t3')], ORCHESTRATOR);
+    await settle();
+    expect(document.querySelectorAll('.conv [data-t]').length, 'rows changed').toBe(3);
+    expect(cacheChanges.length, 'a publish rebuilt the mount cache seed').toBe(0);
   });
 
   it('keeps a parked reader on their place through a switch and back', async () => {

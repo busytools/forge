@@ -4,6 +4,7 @@
 
   import {
     boxes,
+    cacheChanges,
     caches,
     element,
     gate,
@@ -90,6 +91,22 @@
   // so this records exactly the seed this mount laid out with.
   onMount(() => {
     caches.push(cache?.[0] ?? null);
+  });
+
+  // A replacement seed a parent hands after mount. Reading `cache` in an
+  // effect tracks the prop, so a column that rebuilds the seed on a publish
+  // lands a fresh array here.
+  let seedSeen = false;
+  let seedShown: unknown = null;
+  $effect(() => {
+    if (!seedSeen) {
+      seedSeen = true;
+      seedShown = cache;
+      return;
+    }
+    if (cache === seedShown) return;
+    seedShown = cache;
+    cacheChanges.push(cache);
   });
 
   /** What a row is keyed by: the list's own keyer, or its position without one. */

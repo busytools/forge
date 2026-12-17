@@ -966,6 +966,26 @@
   const rowHeights = $derived(rowHeightsFor(connection, shownSeat));
   /** The resting composer height per seat, which the scroller reserves. */
   const reserve = $derived(composerRest.of(seat));
+  /**
+   * The cache seed for the current list mount, built once per list key.
+   *
+   * **`virtua` reads `cache` once at mount**, so rebuilding the per-row array
+   * and map lookups on every conversation publish is waste. The key is the
+   * list's own (`shownSeat` and `listEpoch`); the rows and heights are read
+   * untracked only when that key changes.
+   */
+  let seedKey: string | null = null;
+  let listSeed: [number[], number] = [[], ROW_ESTIMATE_PX];
+  function cacheSeedFor(key: string): [number[], number] {
+    if (seedKey === key) return listSeed;
+    seedKey = key;
+    listSeed = seedSizes(
+      untrack(() => rows),
+      untrack(() => rowHeights),
+      ROW_ESTIMATE_PX,
+    );
+    return listSeed;
+  }
   // The measured heights belong to the turns this conversation holds.
   // **Not before the arriving seat's conversation is handed over.** On a
   // mount or remount the first effect flush runs while `held` is still
@@ -3597,7 +3617,7 @@
       data={rows}
       keepMounted={mountedForSeed}
       getKey={(row: ChatRow<HeldTurn>) => row.key}
-      cache={seedSizes(rows, rowHeights, ROW_ESTIMATE_PX)}
+      cache={cacheSeedFor(`${shownSeat}:${listEpoch}`)}
       itemProps={() => ({
         // **A row the list has not measured is drawn, not hidden.** virtua
         // paints the slot and sets `visibility: hidden` until a row reports its

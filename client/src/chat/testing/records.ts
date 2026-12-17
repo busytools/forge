@@ -35,6 +35,15 @@ export const keptMounted: string[] = [];
 export const caches: (number[] | null)[] = [];
 
 /**
+ * Every replacement cache seed a mounted list was handed after its mount seed.
+ *
+ * `virtua` reads `cache` once at mount, so a column that builds the seed once
+ * per mount keeps handing the same array; an entry here means the column
+ * rebuilt the seed on a publish.
+ */
+export const cacheChanges: unknown[] = [];
+
+/**
  * One scroll the column asked the list for.
  *
  * The follow is a decision about the reader's place rather than a prop, so the
@@ -88,6 +97,7 @@ export function clear(): void {
   records.length = 0;
   keptMounted.length = 0;
   caches.length = 0;
+  cacheChanges.length = 0;
   pins.length = 0;
   moves.length = 0;
   layout.reads = 0;
