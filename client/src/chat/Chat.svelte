@@ -414,14 +414,35 @@
     px: Record<string, number>;
   }
   let splitSeed = $state<SplitSeed | null>(null);
-  /** The turns that were already parts at the last pass. */
-  let splitTurns = new Set<string>();
   /**
-   * The turns that were whole rows at the last pass. A turn that appears as
-   * parts is a crossing only when it was whole here; a seat switch back to a
-   * turn already taken apart returns its measured head height untouched.
+   * The split/whole turn tracking one seat had at its last pass.
+   *
+   * **Per seat, not one slot for the component.** The column stays mounted
+   * across a switch while each seat's measured heights persist, so one shared
+   * set overwritten by the other seat made a returning seat's already-split
+   * turn read as fresh.
    */
-  let wholeTurns = new Set<string>();
+  interface SeatSplits {
+    /** The turns that were already parts at the seat's last pass. */
+    split: Set<string>;
+    /**
+     * The turns that were whole rows at the seat's last pass. A turn that
+     * appears as parts is a crossing only when it was whole here; a seat
+     * switch back to a turn already taken apart returns its measured head
+     * height untouched.
+     */
+    whole: Set<string>;
+  }
+  /** The split/whole tracking for the seats the column has passed through. */
+  const seatSplits: Array<[string, SeatSplits]> = [];
+  /** The tracking state of `seatKey`, created empty on first use. */
+  function seatSplitsFor(seatKey: string): SeatSplits {
+    const found = seatSplits.find(([seat]) => seat === seatKey);
+    if (found !== undefined) return found[1];
+    const fresh: SeatSplits = { split: new Set<string>(), whole: new Set<string>() };
+    seatSplits.push([seatKey, fresh]);
+    return fresh;
+  }
   /** How many frames a seed holds for before it starts asking whether to let go. */
   const SEED_FRAMES = 2;
   /** The most frames a seed waits for parts that have not reported yet. */
@@ -431,7 +452,10 @@
   /** An empty mount list with an identity of its own, for an idle list. */
   const NO_MOUNTED: readonly number[] = [];
 
-  $effect(() => {
+  // **Before the DOM updates**, so a seat return drops a stale whole-turn
+  // height from the row cache before the remounted list reads its cache seed.
+  $effect.pre(() => {
+    const state = seatSplitsFor(shownSeat);
     const slices: Record<string, ChatRow<HeldTurn>[]> = {};
     const whole = new SvelteSet<string>();
     for (const row of rows) {
@@ -442,16 +466,33 @@
       (slices[row.turn.key] ??= []).push(row);
     }
     const turns = Object.keys(slices);
-    const fresh = turns.filter((turn) => !splitTurns.has(turn));
-    const crossed = fresh.filter((turn) => wholeTurns.has(turn));
-    splitTurns = new Set(turns);
-    wholeTurns = whole;
+    const fresh = turns.filter((turn) => !state.split.has(turn));
+    state.split = new Set(turns);
+    state.whole = whole;
     if (fresh.length === 0) return;
     // **The whole row's item height is not the head part's.** Both share the
     // turn's key, so an entry left under it when a whole row becomes parts
     // would seed a remount inside this crossing with the whole turn's height;
     // drop it for a turn that crossed and let the parts measure their own.
-    for (const turn of crossed) untrack(() => rowHeights).delete(turn);
+    //
+    // **A part-turn whose tail parts have remembered heights was already
+    // split and measured**, so it is not a crossing: it keeps every height it
+    // has and arms no seed. One with a remembered entry under the turn's key
+    // and no tail part key is a crossing - even on a seat returned to after
+    // the turn split elsewhere - and that whole-row height is its total.
+    const heights = untrack(() => rowHeights);
+    const crossings: Array<[string, number]> = [];
+    for (const turn of fresh) {
+      const slice = slices[turn] ?? [];
+      const measuredTail = slice.some((row) => row.key !== turn && heights.has(row.key));
+      if (measuredTail) continue;
+      const remembered = heights.get(turn);
+      if (!state.whole.has(turn) && remembered === undefined) continue;
+      const total = remembered ?? untrack(() => rowSizes).sizeOf(turn);
+      if (remembered !== undefined) heights.delete(turn);
+      if (total !== undefined) crossings.push([turn, total]);
+    }
+    if (crossings.length === 0) return;
     // **Only where the reader is at the foot.** A split anywhere else is an
     // estimate correcting above the reader, which the list's own anchoring
     // already holds - and mounting every part outside a window that is
@@ -459,10 +500,9 @@
     if (!untrack(() => pinning())) return;
     // **One crossing at a time**: only the newest turn grows, so only it can
     // become parts on a pass, and a second seed would replace the first.
-    for (const turn of fresh) {
-      const total = untrack(() => rowSizes.sizeOf(turn));
+    for (const [turn, total] of crossings) {
       const slice = slices[turn] ?? [];
-      if (total === undefined || slice.length === 0) continue;
+      if (slice.length === 0) continue;
       splitSeed = { turn, px: seedOf(total, slice) };
       armSeedExpiry();
       break;

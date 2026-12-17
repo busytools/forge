@@ -214,6 +214,13 @@ function layOut(height: number, leader = height): void {
 /** How many row boxes the column has read, reset with the suite's records. */
 let rectReads = 0;
 
+/** What each drawn row's wrapper reserves as a min-height, in row order. */
+function reserved(): number[] {
+  return [...document.querySelectorAll<HTMLElement>('.conv [data-t]')].map(
+    (row) => Number.parseFloat(row.style.minHeight) || 0,
+  );
+}
+
 /**
  * A console a thousand pixels tall, so a reader can be anywhere in it.
  *
@@ -6293,6 +6300,96 @@ describe('the remembered row heights and the composer reserve', () => {
 
     expect(caches.length, 'the returning seat mounted its own list').toBe(1);
     expect(caches[0]?.sizes, 'each part lands at its own height in row order').toEqual(heights);
+  });
+
+  it('returns to a split turn with its part heights and arms no crossing seed', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    const column = mount(SeatSwitch, {
+      target: document.body,
+      props: { connection: server.connection, first: ORCHESTRATOR, second: OTHER },
+    }) as unknown as { flip: () => void };
+    app = column;
+    flushSync();
+    server.page([splitTurn('t-big', 130)], ORCHESTRATOR);
+    await settle();
+    const parts = [...document.querySelectorAll('.conv [data-t="t-big"]')];
+    expect(parts.length, 'precondition: the turn is taken apart').toBe(6);
+    const heights = [211, 223, 235, 247, 259, 271];
+    for (const [at, node] of parts.entries()) {
+      resized(heights[at] ?? 0, (other) => other !== node);
+    }
+    await settle();
+    const seat = subjectKey({ session: ORCHESTRATOR });
+    const remembered = rowHeightsFor(server.connection, seat);
+    expect([...remembered.values()], 'precondition: each part measured').toEqual(heights);
+
+    column.flip();
+    flushSync();
+    server.page([spoken('b1')], OTHER);
+    await settle();
+    clear();
+
+    column.flip();
+    flushSync();
+    await settle();
+    await settle();
+
+    expect(reserved(), 'no crossing seed stretches the returned parts').toEqual([0, 0, 0, 0, 0, 0]);
+    expect([...remembered.values()], 'the remembered part heights are kept untouched').toEqual(
+      heights,
+    );
+  });
+
+  it('seeds a turn that split on another seat from its whole height and drops the stale entry', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    const column = mount(SeatSwitch, {
+      target: document.body,
+      props: { connection: server.connection, first: ORCHESTRATOR, second: OTHER },
+    }) as unknown as { flip: () => void };
+    app = column;
+    flushSync();
+    server.page([splitTurn('t-big', 50)], ORCHESTRATOR);
+    await settle();
+    resized(480, (node) => node.getAttribute('data-t') !== 't-big');
+    await settle();
+    const seat = subjectKey({ session: ORCHESTRATOR });
+    const remembered = rowHeightsFor(server.connection, seat);
+    expect(remembered.get('t-big'), 'precondition: the whole turn measured').toBe(480);
+
+    column.flip();
+    flushSync();
+    server.page([spoken('b1')], OTHER);
+    await settle();
+    // The turn grows past the split while the reader is on the other seat.
+    server.page([splitTurn('t-big', 130)], ORCHESTRATOR);
+    await settle();
+    clear();
+
+    column.flip();
+    flushSync();
+    await settle();
+    await settle();
+
+    expect(caches.length, 'the returning seat mounted its own list').toBeGreaterThanOrEqual(1);
+    expect(caches[0]?.sizes, 'the head part is not seeded with the stale whole height').toEqual([
+      -1, -1, -1, -1, -1, -1,
+    ]);
+    expect(remembered.get('t-big'), 'the stale entry was deleted').toBeUndefined();
+    const seeded = reserved();
+    const sum = seeded.reduce((total, at) => total + at, 0);
+    expect(
+      seeded.some((at) => at > 0),
+      'the crossing seeded the parts',
+    ).toBe(true);
+    expect(Math.abs(sum - 480), 'the parts reserve the whole height it had').toBeLessThanOrEqual(
+      seeded.length,
+    );
   });
 
   it('keeps a parked reader on their place through a switch and back', async () => {
