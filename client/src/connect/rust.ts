@@ -366,8 +366,8 @@ class RustConnection implements Connection {
    * does not clear the fresh marks reported in between.
    */
   private clearedOnNotice = false;
-  /** Connection state reads, run one at a time in the order their notices came. */
-  private moving: Promise<void> = Promise.resolve();
+  /** The connection state read in flight, if one is; the next waits behind it. */
+  private moving: Promise<void> | null = null;
   /**
    * The subjects the shell has taken a subscription for, by key, with the
    * declaration each was last asked with.
@@ -624,13 +624,16 @@ class RustConnection implements Connection {
 
   /** One state read after another, in the order their notices were taken. */
   private scheduleStateMoved(epoch: number): Promise<void> {
-    const next = this.moving.then(() => this.stateMoved(epoch));
-    this.moving = next.then(
-      () => {},
-      (why: unknown) => {
-        report('a connection state read failed', why);
-      },
-    );
+    const run = (): Promise<void> => this.stateMoved(epoch);
+    const next = this.moving === null ? run() : this.moving.then(run);
+    this.moving = next;
+    const settle = (): void => {
+      if (this.moving === next) this.moving = null;
+    };
+    void next.then(settle, (why: unknown) => {
+      settle();
+      report('a connection state read failed', why);
+    });
     return next;
   }
 
