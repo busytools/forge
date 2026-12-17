@@ -1132,9 +1132,11 @@ answers file-gone. Nothing is parsed out of prose on either side.
   sequence is a gap answered by one whole read, and a patch for a subject the
   client never subscribed has no store to apply into and is reported with its
   payload rather than answered. **A seat's patch
-  carries no `version` and only the fields its frames do not**: the resolved
-  composer (`machine_turn`'s abort says only "not a handoff"), the review
-  rows and their tree placements, and `/resume`'s list. `diff` is not a patch
+  carries no `version` and only the fields its frames do not**: `composer`
+  (the resolved composer, where `machine_turn`'s abort says only "not a
+  handoff"), `reviews` (the branch's review rows), `tree_reviews` (the
+  seat-tree rows the files page draws) and `resume_sessions` (`/resume`'s
+  list). `diff` is not a patch
   field: the review page's own read (`review: true`) is the only answer that
   carries it. The server watches the four slices' movers and answers with
   this patch - a machine turn's change, and a landed take's words (the
