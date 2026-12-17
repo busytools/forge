@@ -531,6 +531,13 @@ struct State {
     /// The attach operation that claimed the current generation and is still
     /// in flight; `None` once it landed, failed or was lowered.
     attach_in_flight: Option<AttachOp>,
+    /// The tab the in-flight attach asked for, when it named one. A page
+    /// attach or a resolved default names none, and its push names the pair.
+    attach_expect_tab: Option<u16>,
+    /// The `(profile id, tab)` the current attach's `browser_view` push
+    /// named. Relayed frames and later pushes must match it; cleared when an
+    /// attach starts or a lower or failure ends it.
+    viewer_pair: Option<(u16, u16)>,
     /// The profile the viewed page belongs to, from the last `browser_view`:
     /// **the perf marks name it**, so two profiles' tab 2s are not one page
     /// in the log (#2645).
@@ -679,6 +686,10 @@ pub struct Bridge {
     /// the token each failure path passes to the viewer's own check.
     #[cfg(test)]
     lowers: Mutex<Vec<ViewerLower>>,
+    /// How many relayed browser frames passed the attach gate, so a test can
+    /// pin that a kept frame sent before the attach reply was kept or dropped.
+    #[cfg(test)]
+    frames_passed: AtomicU64,
 }
 
 /// Clears the picker flag however the picker ends, a panic included.
@@ -756,6 +767,8 @@ impl Bridge {
                 attach: None,
                 attach_generation: 0,
                 attach_in_flight: None,
+                attach_expect_tab: None,
+                viewer_pair: None,
                 view_profile: None,
                 awaiting_paint: None,
                 shown: None,
@@ -775,6 +788,8 @@ impl Bridge {
             locks: AtomicU64::new(0),
             #[cfg(test)]
             lowers: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            frames_passed: AtomicU64::new(0),
         })
     }
 
@@ -847,7 +862,7 @@ impl Bridge {
         let (socket_id, token, request) = {
             let mut state = self.lock();
             let socket = state.socket.clone().ok_or_else(|| "the socket is not open".to_owned())?;
-            let token = claim_attach(&mut state, AttachOp::Attach);
+            let token = claim_attach(&mut state, AttachOp::Attach, tab);
             // **The request goes out under the guard that claimed its
             // token**: a newer attach or lower that starts after this one is
             // enqueued after it on the wire, so the server's viewer ends on
@@ -882,6 +897,7 @@ impl Bridge {
         if state.socket_id == socket_id && state.attach_generation == token {
             state.attach = Some(Attach { seat, tab: resolved, page: None });
             state.attach_in_flight = None;
+            state.attach_expect_tab = None;
         }
         Ok(attached)
     }
@@ -894,7 +910,7 @@ impl Bridge {
         let (socket_id, token, request) = {
             let mut state = self.lock();
             let socket = state.socket.clone().ok_or_else(|| "the socket is not open".to_owned())?;
-            let token = claim_attach(&mut state, AttachOp::Attach);
+            let token = claim_attach(&mut state, AttachOp::Attach, None);
             let request = socket.begin_browser_view_page(seat.clone(), target.clone());
             (state.socket_id, token, request)
         };
@@ -918,6 +934,7 @@ impl Bridge {
         if state.socket_id == socket_id && state.attach_generation == token {
             state.attach = Some(Attach { seat, tab: resolved, page: Some(target) });
             state.attach_in_flight = None;
+            state.attach_expect_tab = None;
         }
         Ok(attached)
     }
@@ -943,6 +960,8 @@ impl Bridge {
             }
             state.attach = None;
             state.attach_in_flight = None;
+            state.attach_expect_tab = None;
+            state.viewer_pair = None;
             self.emit(ClientEvent::Inbound(json!({
                 "kind": "browser_surface_failed",
                 "reason": why,
@@ -1006,6 +1025,8 @@ impl Bridge {
         let mut state = self.lock();
         let held = take_attach(&mut state);
         let pending = state.attach_in_flight.take();
+        state.attach_expect_tab = None;
+        state.viewer_pair = None;
         state.attach_generation = state.attach_generation.wrapping_add(1);
         // **An attach in flight has its request out ahead of this lower**, so
         // the server can hold a viewer for it even with nothing landed here
@@ -1229,6 +1250,28 @@ impl Bridge {
         }
     }
 
+    /// One relayed browser frame from the socket: the viewer (or the page's
+    /// canvas) sees it only while the attach it belongs to is current.
+    fn relay_browser_frame(&self, bytes: &[u8]) {
+        if !self.accepts_browser_frame(bytes) {
+            return;
+        }
+        #[cfg(test)]
+        self.frames_passed.fetch_add(1, Ordering::Relaxed);
+        if let Some(app) = &self.app {
+            crate::browser::frame(app, bytes);
+        }
+        self.browser_painted(bytes);
+    }
+
+    /// Whether a relayed frame belongs to the attach this bridge is running
+    /// or holding. **A frame whose header cannot be read is still handed on**
+    /// so the platform logs it as undecodable.
+    fn accepts_browser_frame(&self, bytes: &[u8]) -> bool {
+        let Some(frame) = crate::browser::split_frame(bytes) else { return true };
+        self.lock().browser_frame_allowed(frame.profile, frame.tab)
+    }
+
     /// Take the controller role, or give it back.
     pub fn browser_control(&self, take: bool) {
         if let Some(socket) = self.socket() {
@@ -1333,18 +1376,11 @@ impl Bridge {
         // generation or writing to the fresh connection's state.
         let socket_id = mint_socket_id();
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let frames: crate::socket::FrameSink = match &self.app {
-            Some(app) => {
-                let app = app.clone();
-                let bridge = Arc::clone(self);
-                Arc::new(move |bytes: &[u8]| {
-                    // The socket routes kind 1 here and kind 4 to the terminal
-                    // sink, so a chunk is never a malformed browser frame.
-                    crate::browser::frame(&app, bytes);
-                    bridge.browser_painted(bytes);
-                })
-            }
-            None => Arc::new(|_: &[u8]| {}),
+        let frames: crate::socket::FrameSink = {
+            let bridge = Arc::clone(self);
+            // The socket routes kind 1 here and kind 4 to the terminal sink,
+            // so a chunk is never a malformed browser frame.
+            Arc::new(move |bytes: &[u8]| bridge.relay_browser_frame(bytes))
         };
         let sound: crate::socket::AudioSink = match &self.app {
             Some(app) => {
@@ -1414,6 +1450,8 @@ impl Bridge {
             // completion is pinned to the old socket id, and the fresh
             // connection's open re-attaches whatever landed here.
             state.attach_in_flight = None;
+            state.attach_expect_tab = None;
+            state.viewer_pair = None;
             let mut wanted = Vec::with_capacity(state.order.len());
             let mut spent = Vec::new();
             // The order is copied out so each watch can be spent or marked
@@ -2738,7 +2776,8 @@ impl Bridge {
                     && let (Some(attach), Some(socket)) =
                         (state.attach.clone(), state.socket.clone())
                 {
-                    let token = claim_attach(&mut state, AttachOp::Reattach);
+                    let expected = if attach.page.is_some() { None } else { attach.tab };
+                    let token = claim_attach(&mut state, AttachOp::Reattach, expected);
                     // **A hand-off's open asks by page.** The tab number it
                     // landed on can name a different tab after a host
                     // replacement.
@@ -2792,7 +2831,7 @@ impl Bridge {
     ) {
         match request {
             Ok(pending) => match pending.wait().await {
-                Ok(_) => self.reattach_landed(socket_id, token),
+                Ok(attached) => self.reattach_landed(socket_id, token, &attached),
                 Err(why) => self.reattach_failed(socket_id, token, &why),
             },
             Err(why) => self.reattach_failed(socket_id, token, &why),
@@ -2802,10 +2841,19 @@ impl Bridge {
     /// A re-attach that landed clears the in-flight mark only while its token
     /// is still the current one: a newer attach or lower that started while
     /// it was in flight owns the surface now.
-    fn reattach_landed(&self, socket_id: u64, token: u64) {
+    fn reattach_landed(&self, socket_id: u64, token: u64, attached: &Value) {
         let mut state = self.lock();
         if state.socket_id == socket_id && state.attach_generation == token {
             state.attach_in_flight = None;
+            state.attach_expect_tab = None;
+            // **The resolve's tab is the one the server attached.** A
+            // page-addressed re-attach can land on a different tab of a
+            // replaced host, and later pushes and frames are keyed to it.
+            let resolved =
+                attached.get("tab").and_then(Value::as_u64).and_then(|tab| u16::try_from(tab).ok());
+            if let (Some(attach), Some(tab)) = (state.attach.as_mut(), resolved) {
+                attach.tab = Some(tab);
+            }
         }
     }
 
@@ -2821,6 +2869,8 @@ impl Bridge {
         }
         state.attach = None;
         state.attach_in_flight = None;
+        state.attach_expect_tab = None;
+        state.viewer_pair = None;
         let emit = json!({ "id": null, "tab": null, "reason": why });
         let message = json!({ "kind": "browser_surface_failed", "reason": why });
         self.surface_failed_locked(&mut state, None, None, emit, message);
@@ -3139,10 +3189,29 @@ impl Bridge {
                 if state.socket_id != socket_id {
                     return;
                 }
+                // **A push belongs to the attach this connection is running
+                // or holding.** A lower bumps the generation and clears the
+                // attach, so a late push from a lowered attach is dropped
+                // rather than repopulating the viewer; a push naming another
+                // tab is a superseded attach's.
+                let allowed = match attached {
+                    Some((id, tab)) => state.browser_view_allowed(id, tab),
+                    None => state.attach_active(),
+                };
+                if !allowed {
+                    tauri_plugin_log::log::debug!(
+                        "a browser_view push for a superseded attach was dropped (event_name \
+                         bridge_browser_view_stale, attached {attached:?})"
+                    );
+                    return;
+                }
+                let token = state.attach_generation;
+                if let Some((id, tab)) = attached {
+                    state.viewer_pair = Some((id, tab));
+                }
                 if let Some(profile) = profile {
                     state.view_profile = Some(profile);
                 }
-                let token = state.attach_generation;
                 if let Some((id, tab)) = attached
                     && let Some(app) = &self.app
                 {
@@ -4012,12 +4081,69 @@ fn take_attach(state: &mut State) -> Option<Attach> {
     state.attach.take()
 }
 
-/// Claim the next attach generation for an operation that starts now, and
-/// record which kind of operation owns it while in flight.
-fn claim_attach(state: &mut State, op: AttachOp) -> u64 {
+/// Claim the next attach generation for an operation that starts now, record
+/// which kind of operation owns it while in flight, and note the tab it asked
+/// for when it named one.
+fn claim_attach(state: &mut State, op: AttachOp, expected_tab: Option<u16>) -> u64 {
     state.attach_generation = state.attach_generation.wrapping_add(1);
     state.attach_in_flight = Some(op);
+    state.attach_expect_tab = expected_tab;
+    state.viewer_pair = None;
     state.attach_generation
+}
+
+impl State {
+    /// Whether the connection has an attach request in flight or a viewer
+    /// held on it.
+    fn attach_active(&self) -> bool {
+        self.attach_in_flight.is_some() || self.attach.is_some()
+    }
+
+    /// The tab the current attach pins, when it knows one: the request's tab
+    /// while in flight, or a tab-addressed attach's landed tab after. A
+    /// page-addressed attach lets the server resolve its tab, so it pins none
+    /// until its own push names the pair.
+    fn pinned_tab(&self) -> Option<u16> {
+        if self.attach_in_flight.is_some() {
+            return self.attach_expect_tab;
+        }
+        self.attach
+            .as_ref()
+            .and_then(|attach| if attach.page.is_some() { None } else { attach.tab })
+    }
+
+    /// Whether a server `browser_view` push names the tab this connection is
+    /// attaching to or viewing. **A push after a lower, or for another tab,
+    /// is a superseded attach's and is dropped.**
+    fn browser_view_allowed(&self, id: u16, tab: u16) -> bool {
+        if !self.attach_active() {
+            return false;
+        }
+        if self.attach_in_flight.is_some() {
+            // While an attach is in flight its push is the freshest word on
+            // the pair: a named tab must match, an unnamed one accepts what
+            // arrives so an earlier superseded push cannot freeze the pair.
+            return self.pinned_tab().is_none_or(|expected| expected == tab);
+        }
+        match self.viewer_pair {
+            Some(pair) => pair == (id, tab),
+            None => self.pinned_tab().is_none_or(|expected| expected == tab),
+        }
+    }
+
+    /// Whether a relayed frame for `(profile, tab)` belongs to the attach
+    /// this connection is running or holding.
+    fn browser_frame_allowed(&self, profile: u16, tab: u16) -> bool {
+        if !self.attach_active() {
+            return false;
+        }
+        if self.attach_in_flight.is_none()
+            && let Some(pair) = self.viewer_pair
+        {
+            return pair == (profile, tab);
+        }
+        self.pinned_tab().is_none_or(|expected| expected == tab)
+    }
 }
 
 /// Whether a browser message is for the tab this connection views, read
@@ -10894,6 +11020,8 @@ mod tests {
         let (bridge, mut rx) = bridge();
         bridge.heartbeat(Some(true));
         let id = bridge.lock().socket_id;
+        // A browser_view push is only accepted while an attach is active.
+        bridge.lock().attach = Some(Attach { seat: seat(), tab: Some(2), page: None });
         drain(&mut rx);
         let cases = [
             json!({ "kind": "browser_view", "id": 1, "tab": 2, "profile": "p" }),
@@ -10929,6 +11057,8 @@ mod tests {
         let (bridge, mut rx) = bridge();
         bridge.heartbeat(Some(true));
         let id = bridge.lock().socket_id;
+        // A browser_view push is only accepted while an attach is active.
+        bridge.lock().attach = Some(Attach { seat: seat(), tab: Some(2), page: None });
         drain(&mut rx);
         let big = "x".repeat(64 * 1024);
         let cases = [
@@ -11787,6 +11917,23 @@ mod tests {
             .expect("broadcast");
     }
 
+    /// One relayed browser frame on the socket's binary wire: the kind tag,
+    /// the host's header and the encoded pixels.
+    fn relayed_frame(profile: u16, tab: u16, seq: u32) -> Vec<u8> {
+        let mut bytes = vec![1_u8];
+        bytes.extend_from_slice(&profile.to_le_bytes());
+        bytes.extend_from_slice(&tab.to_le_bytes());
+        bytes.extend_from_slice(&seq.to_le_bytes());
+        bytes.extend_from_slice(&2_u16.to_le_bytes());
+        bytes.extend_from_slice(&2_u16.to_le_bytes());
+        bytes.push(1);
+        bytes.push(1);
+        bytes.extend_from_slice(&2_u16.to_le_bytes());
+        bytes.extend_from_slice(&2_u16.to_le_bytes());
+        bytes.extend_from_slice(&[4, 3, 2, 1]);
+        bytes
+    }
+
     /// **A live takeover's viewer dies with the socket it attached on.** The
     /// server drops a viewer with its connection, so a reconnect that said
     /// nothing left the surface drawing the page's last frame while every
@@ -12614,6 +12761,147 @@ mod tests {
         assert_eq!(landed["tab"], json!(5), "the caller receives its own answer");
         assert!(bridge.lock().attach.is_none(), "a lowered attach came back");
         assert!(inbound_frames(&mut rx).is_empty(), "a lowered attach reached the page");
+    }
+
+    /// **A lowered attach's late push and kept frame are dropped.** The
+    /// server sends its `browser_view` push and the kept frame before the
+    /// reply; a lower that landed while the attach was in flight owns the
+    /// viewer, so both are dropped even though they arrive before the reply.
+    #[tokio::test]
+    async fn a_lowered_attachs_push_and_kept_frame_are_dropped() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        drain(&mut rx);
+        let opening = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(4)).await }
+        });
+        let asked = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let id = asked["reply_to"].as_u64().expect("the asker minted a reply id");
+        bridge.browser_detach();
+        server.heard_until(|v| v["kind"] == "browser_detach").await;
+
+        server
+            .say
+            .send(json!({
+                "kind": "browser_view",
+                "id": 1,
+                "tab": 4,
+                "profile": "Busytools/work",
+                "controller": null,
+                "viewers": 1,
+                "viewer": 1,
+                "editable": false,
+            }))
+            .expect("broadcast");
+        server.send_binary(&relayed_frame(1, 4, 1));
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": id,
+                "body": { "ok": true, "profile": "Busytools/work", "tab": 4 },
+            }))
+            .expect("broadcast");
+        // A later push is the pump's barrier: everything the socket read
+        // before it has been processed once this reaches the page.
+        server.say.send(json!({ "kind": "browser_tabs", "tabs": [] })).expect("broadcast");
+        let landed =
+            opening.await.expect("the task joins").expect("the reply is still the caller's");
+        assert_eq!(landed["tab"], json!(4), "the caller receives its own answer");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut seen = Vec::new();
+        loop {
+            let tagged = tokio::time::timeout_at(deadline, rx.recv())
+                .await
+                .expect("an event within the bound")
+                .expect("the bridge still feeding");
+            if matches!(
+                &tagged.event,
+                ClientEvent::Inbound(message) if message["kind"] == json!("browser_tabs")
+            ) {
+                break;
+            }
+            seen.push(tagged.event);
+        }
+        assert!(
+            seen.iter().all(|event| {
+                !matches!(
+                    event,
+                    ClientEvent::Inbound(message) if message["kind"] == json!("browser_view")
+                ) && !matches!(
+                    event,
+                    ClientEvent::Shell { event, .. } if *event == "browser_view"
+                )
+            }),
+            "a lowered attach's push reached the page: {seen:?}",
+        );
+        assert_eq!(
+            bridge.frames_passed.load(Ordering::Relaxed),
+            0,
+            "a lowered attach's kept frame passed the attach gate",
+        );
+        assert!(bridge.lock().attach.is_none(), "a lowered attach came back");
+    }
+
+    /// **A live attach accepts the push and kept frame that precede its
+    /// reply.** The push names the requested tab and the kept frame belongs
+    /// to it, so both pass the attach gate while the attach is in flight.
+    #[tokio::test]
+    async fn a_live_attach_accepts_its_push_and_kept_frame_before_the_reply() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        drain(&mut rx);
+        let opening = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(4)).await }
+        });
+        let asked = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let id = asked["reply_to"].as_u64().expect("the asker minted a reply id");
+        server
+            .say
+            .send(json!({
+                "kind": "browser_view",
+                "id": 1,
+                "tab": 4,
+                "profile": "Busytools/work",
+                "controller": null,
+                "viewers": 1,
+                "viewer": 1,
+                "editable": false,
+            }))
+            .expect("broadcast");
+        server.send_binary(&relayed_frame(1, 4, 1));
+        let caught = event(&mut rx, is_inbound_kind("browser_view")).await;
+        let ClientEvent::Inbound(frame) = caught else { unreachable!("filtered to inbound") };
+        assert_eq!(frame["tab"], json!(4), "the push names the attached tab");
+        // The kept frame is read on the socket task before the barrier push
+        // that follows it, so by the time the barrier lands the gate has run.
+        server.say.send(json!({ "kind": "browser_tabs", "tabs": [] })).expect("broadcast");
+        let _ = event(&mut rx, is_inbound_kind("browser_tabs")).await;
+        assert_eq!(
+            bridge.frames_passed.load(Ordering::Relaxed),
+            1,
+            "the kept frame passed the attach gate",
+        );
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": id,
+                "body": { "ok": true, "profile": "Busytools/work", "tab": 4 },
+            }))
+            .expect("broadcast");
+        opening.await.expect("the task joins").expect("the attach landed");
+        assert_eq!(
+            bridge.lock().attach.as_ref().and_then(|attach| attach.tab),
+            Some(4),
+            "the attach landed its tab",
+        );
     }
 
     /// **A download or a file ask belongs to the tab on screen.** The shell
