@@ -1879,6 +1879,46 @@ describe('frames from the bridge', () => {
   });
 
   /**
+   * **A stale shell answer naming another occupant merges nothing.** The
+   * shell folds a record only when the answer's header names the same
+   * occupant, and the page's store holds the same line: the four read-only
+   * slices of another occupant are not merged over this record, and the
+   * record stays exactly as it was.
+   */
+  it('does not merge read-only slices from a stale answer naming another occupant', async () => {
+    const connection = await opened();
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const store = connection.subscribe(subject);
+    const held = {
+      header: { session_id: 'occ', seq: 4 },
+      conversation: { turns: [{ key: 'current' }], cursor: null },
+      branch: 'feat/current',
+      diff: { files: [{ path: 'current.ts' }] },
+      reviews: [],
+      tree_reviews: { threads: { outcome: 'read', value: [] } },
+      resume_sessions: null,
+    };
+    fire('client://inbound', { kind: 'snapshot', subject, ask: 1, version: 7, data: held });
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 99,
+      version: 1,
+      provenance: { kind: 'catch_up', fresh: false },
+      data: {
+        header: { session_id: 'other', seq: 1 },
+        conversation: { turns: [{ key: 'older' }], cursor: null },
+        branch: 'feat/other',
+        diff: { files: [{ path: 'other.ts' }] },
+        reviews: [{ id: 'other-review' }],
+        tree_reviews: { threads: { outcome: 'read', value: ['other-tree'] } },
+        resume_sessions: [{ session_id: 'another' }],
+      },
+    });
+    expect(store.snapshot(), 'another occupant slices were merged into the record').toEqual(held);
+  });
+
+  /**
    * **A stale shell answer does not replace the record or disarm its bound.**
    * The shell forwards its own over-bound catch-up or replacement read with
    * `provenance.fresh === false` when the frames have outrun it. The record

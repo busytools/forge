@@ -122,7 +122,10 @@ export interface Store {
    * is older than the record the page holds, but its four slices have no
    * frame of their own and are the server's own read of those stores. The
    * record, the update tail, held patches, state and version stay; a store
-   * with no record yet is left untouched.
+   * with no record yet is left untouched. **Only the same occupant's slices
+   * merge**: the held and incoming headers must name the same
+   * `header.session_id` (missing and null both read as none), the check the
+   * shell's own fold makes before it merges.
    *
    * Optional on the interface so hand-built test doubles still satisfy it;
    * every store this module creates carries it.
@@ -254,6 +257,12 @@ function compactedTail(updates: SessionUpdate[]): SessionUpdate[] {
 /** The four fields a whole read carries that no frame can move. */
 const READ_ONLY_FIELDS = ['diff', 'reviews', 'tree_reviews', 'resume_sessions'] as const;
 
+/** The occupant a record's header names; missing and null both read as none. */
+function epochOf(record: unknown): string | null {
+  const header = (record as { header?: { session_id?: unknown } } | null)?.header;
+  return typeof header?.session_id === 'string' ? header.session_id : null;
+}
+
 function createStore(subject: Subject, state: StoreState = { kind: 'loading' }): Store {
   const inner = writable<StoreValue>({
     snapshot: null,
@@ -306,6 +315,10 @@ function createStore(subject: Subject, state: StoreState = { kind: 'loading' }):
       inner.update((held) => {
         if (held.snapshot === null || typeof held.snapshot !== 'object') return held;
         if (data === null || typeof data !== 'object') return held;
+        // **The slices are one occupant's.** A stale answer naming another
+        // occupant is not merged over this record; missing and null
+        // `session_id` both read as none, as the shell's fold reads them.
+        if (epochOf(held.snapshot) !== epochOf(data)) return held;
         const slices = data as Record<string, unknown>;
         const merged: Record<string, unknown> = {
           ...(held.snapshot as Record<string, unknown>),
