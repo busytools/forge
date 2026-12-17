@@ -316,11 +316,37 @@ pub enum Status {
     Closed,
 }
 
+/// Who asked for a wire read, carried beside the ask id from the frame that
+/// was written through the socket task to the bridge's ask ledger.
+///
+/// **The page's own reads and the shell's own reads are the same kind of
+/// frame on the wire**, each with an ask id minted for it (at issue, or at
+/// the write for a reconnect re-ask); the origin is what tells the bridge
+/// how to stamp the answer and whether the page's ordering layers need the
+/// ask reported. `Range` names a `seat_range` ask, which no snapshot answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AskOrigin {
+    /// The page's own subscribe, relist or refresh.
+    Page,
+    /// The shell's read answering a REPLACES frame, for the occupant it
+    /// named (`None` for a `spawning` frame that names none).
+    Replacement { occupant: Option<String> },
+    /// The shell's own over-bound catch-up read.
+    CatchUp,
+    /// A `seat_range` repair ask.
+    Range,
+}
+
 /// One thing the socket has to say to its owner.
 #[derive(Clone, Debug)]
 pub enum SocketEvent {
     /// The connection opened, dropped, or was closed by our own hand.
     Status(Status),
+    /// One subscribe or `seat_range` frame was written, carrying an ask id
+    /// minted for it. The bridge tells the page's ordering layers about the
+    /// page's own asks and range repairs, and records an ask it did not issue
+    /// at this write (a reconnect re-ask, or a subscribe made with no socket).
+    Ask { key: String, ask: u64, origin: AskOrigin },
     /// A server frame, verbatim: the greeting, snapshots, updates, pages,
     /// browser state and errors alike. The receiver reads `kind`. `bytes` is
     /// the JSON length this side walked - a compressed frame reports its
@@ -332,9 +358,11 @@ pub enum SocketEvent {
     /// half (the queue plus the write) - the page's perf log times the switch
     /// to it (#2513).
     Written { key: String, declared: bool, waited_ms: f64 },
-    /// A subscribe the core refused, attributed to the oldest ask still
-    /// waiting, exactly as `socket.ts`'s queue does.
-    Refused { key: String, why: String },
+    /// A subscribe the core refused, attributed to the ask its error echoed,
+    /// or to the oldest ask still waiting when a `client_message` error
+    /// carried none. `ask` is the id the refused ask was written with, when
+    /// the frame named one.
+    Refused { key: String, why: String, ask: Option<u64> },
     /// A frame that could not be read as JSON. Reading goes on: a frame we
     /// cannot parse is not a reason to lose the ones after it.
     Malformed(String),
@@ -365,6 +393,7 @@ impl SocketEvent {
     fn kind(&self) -> &'static str {
         match self {
             Self::Status(_) => "status",
+            Self::Ask { .. } => "ask",
             Self::Message { .. } => "message",
             Self::Written { .. } => "written",
             Self::Refused { .. } => "refused",
@@ -390,17 +419,22 @@ struct Held {
     /// dropped must not come back as an ordinary record that labels its base
     /// unverified.
     review: bool,
+    /// Who asked for the held read last. A reconnect re-asks it with the
+    /// same origin, so the bridge's ledger stamps the answer the same way it
+    /// would have stamped the answer the drop took.
+    origin: AskOrigin,
     count: usize,
 }
 
 impl Held {
-    fn subscribe_frame(&self) -> Message {
+    fn subscribe_frame(&self, ask: u64) -> Message {
         Message::Text(
             json!({
                 "kind": "subscribe",
                 "what": self.what,
                 "answering": self.answering,
                 "review": self.review,
+                "ask": ask,
             })
             .to_string()
             .into(),
@@ -412,7 +446,13 @@ impl Held {
 /// flags in place and adds to its count, an unsubscribe takes one off. Both
 /// the connected loop and the disconnected wait fold through here, so their
 /// bookkeeping cannot drift.
-fn hold(held: &mut Vec<Held>, what: Value, answering: bool, review: bool) -> Option<String> {
+fn hold(
+    held: &mut Vec<Held>,
+    what: Value,
+    answering: bool,
+    review: bool,
+    origin: AskOrigin,
+) -> Option<String> {
     let key = subject_key(&what);
     if key.is_empty() {
         return None;
@@ -424,9 +464,10 @@ fn hold(held: &mut Vec<Held>, what: Value, answering: bool, review: bool) -> Opt
             // its review read go must be able to take the declaration back;
             // a role only rises, this one follows the page holding the seat.
             h.review = review;
+            h.origin = origin;
             h.count += 1;
         }
-        None => held.push(Held { key: key.clone(), what, answering, review, count: 1 }),
+        None => held.push(Held { key: key.clone(), what, answering, review, origin, count: 1 }),
     }
     Some(key)
 }
@@ -435,7 +476,13 @@ fn hold(held: &mut Vec<Held>, what: Value, answering: bool, review: bool) -> Opt
 /// flags rise in place, and a subject this connection has not held yet (a
 /// fresh socket the page re-attaches on) starts at one - the one the page's
 /// own store is, not a second reader.
-fn relist(held: &mut Vec<Held>, what: Value, answering: bool, review: bool) -> Option<String> {
+fn relist(
+    held: &mut Vec<Held>,
+    what: Value,
+    answering: bool,
+    review: bool,
+    origin: AskOrigin,
+) -> Option<String> {
     let key = subject_key(&what);
     if key.is_empty() {
         return None;
@@ -444,8 +491,9 @@ fn relist(held: &mut Vec<Held>, what: Value, answering: bool, review: bool) -> O
         Some(h) => {
             h.answering |= answering;
             h.review = review;
+            h.origin = origin;
         }
-        None => held.push(Held { key: key.clone(), what, answering, review, count: 1 }),
+        None => held.push(Held { key: key.clone(), what, answering, review, origin, count: 1 }),
     }
     Some(key)
 }
@@ -459,9 +507,11 @@ fn declare(held: &mut [Held], what: &Value, review: bool) {
     }
 }
 
-/// One subscription given back: the count comes off, and the entry - with
-/// the key still outstanding for a refusal - goes only with the last one.
-fn unhold(held: &mut Vec<Held>, awaiting: &mut Vec<String>, what: &Value) {
+/// One subscription given back: the count comes off, and the entry goes only
+/// with the last one. **An outstanding ask stays on the books**: the server
+/// answers it by id (a released sentence, a refusal, or a snapshot that raced
+/// the cancel), and that answer is what takes it off.
+fn unhold(held: &mut Vec<Held>, what: &Value) {
     let key = subject_key(what);
     let gone = match held.iter_mut().find(|h| h.key == key) {
         Some(h) => {
@@ -472,7 +522,6 @@ fn unhold(held: &mut Vec<Held>, awaiting: &mut Vec<String>, what: &Value) {
     };
     if gone {
         held.retain(|h| h.key != key);
-        awaiting.retain(|k| k != &key);
     }
 }
 
@@ -481,6 +530,10 @@ enum Outbound {
         what: Value,
         answering: bool,
         review: bool,
+        origin: AskOrigin,
+        /// The ask id minted for this frame. A subscribe held while the link
+        /// is down never goes with it: the reconnect re-ask mints its own.
+        ask: u64,
         /// When the page's command reached this half: the write's own wait is
         /// measured from here, so a subscribe queued behind a frame the loop
         /// is parsing is on the record (#2513).
@@ -515,6 +568,8 @@ enum Outbound {
         what: Value,
         answering: bool,
         review: bool,
+        origin: AskOrigin,
+        ask: u64,
     },
     /// The held declaration only: nothing is sent, no reader is counted. A
     /// page that lets its review read go says so here, so the next reconnect
@@ -536,6 +591,7 @@ enum Outbound {
         epoch: Option<String>,
         from: u64,
         to: u64,
+        ask: u64,
     },
     CommitDiff {
         session: Value,
@@ -700,6 +756,10 @@ enum Outbound {
 pub struct Socket {
     tx: mpsc::UnboundedSender<Outbound>,
     next_reply: Arc<AtomicU64>,
+    /// The next ask id this connection mints, monotonic from one: every
+    /// subscribe and `seat_range` frame written carries a fresh id from here,
+    /// shared with the connection task that writes the frames.
+    next_ask: Arc<AtomicU64>,
     reply_bound: Duration,
     /// How long one write may take before the link is called dead. The
     /// shipping figure is [`WRITE_BOUND`]; tests inject a short one.
@@ -766,16 +826,28 @@ impl Socket {
     ) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let next_reply = Arc::new(AtomicU64::new(1));
+        let next_ask = Arc::new(AtomicU64::new(1));
         let poisoned = Arc::new(AtomicBool::new(false));
         let socket = Self {
             tx: tx.clone(),
             next_reply: Arc::clone(&next_reply),
+            next_ask: Arc::clone(&next_ask),
             reply_bound,
             write_bound,
             crossing_slack,
             poisoned: Arc::clone(&poisoned),
         };
-        tokio::spawn(run(url, events, rx, frames, audio, terminal, poisoned, write_bound));
+        tokio::spawn(run(
+            url,
+            events,
+            rx,
+            frames,
+            audio,
+            terminal,
+            poisoned,
+            write_bound,
+            next_ask,
+        ));
         socket
     }
 
@@ -783,12 +855,30 @@ impl Socket {
     /// The flag only ever rises while the connection lives, and what is
     /// stated here is what a reconnect re-asks with.
     pub fn subscribe(&self, what: Value, answering: bool, review: bool) {
+        let _ = self.subscribe_with_origin(what, answering, review, AskOrigin::Page);
+    }
+
+    /// Watch a subject for one of the shell's own reads: the wire frame is
+    /// the same subscribe, and the origin rides the ask so the bridge stamps
+    /// the answer by the read that asked for it. Answers the ask id minted
+    /// for the frame, so the bridge can record the ask at issue.
+    pub fn subscribe_with_origin(
+        &self,
+        what: Value,
+        answering: bool,
+        review: bool,
+        origin: AskOrigin,
+    ) -> u64 {
+        let ask = self.next_ask.fetch_add(1, Ordering::Relaxed);
         let _ = self.tx.send(Outbound::Subscribe {
             what,
             answering,
             review,
+            origin,
+            ask,
             queued: tokio::time::Instant::now(),
         });
+        ask
     }
 
     /// Give one subscription back.
@@ -823,8 +913,16 @@ impl Socket {
     /// Ask again for a subject this half already holds, without counting a
     /// reader - the page's own store and this half's record are still here,
     /// and only the wire's subscription died with the socket.
-    pub fn relist(&self, what: Value, answering: bool, review: bool) {
-        let _ = self.tx.send(Outbound::Relist { what, answering, review });
+    pub fn relist(&self, what: Value, answering: bool, review: bool) -> u64 {
+        let ask = self.next_ask.fetch_add(1, Ordering::Relaxed);
+        let _ = self.tx.send(Outbound::Relist {
+            what,
+            answering,
+            review,
+            origin: AskOrigin::Page,
+            ask,
+        });
+        ask
     }
 
     /// Change a held subscription's declaration **without asking for
@@ -840,7 +938,8 @@ impl Socket {
 
     /// Ask a seat for the frames its stream emitted between two numbers.
     pub fn seat_range(&self, slot: Value, epoch: Option<String>, from: u64, to: u64) {
-        let _ = self.tx.send(Outbound::SeatRange { slot, epoch, from, to });
+        let ask = self.next_ask.fetch_add(1, Ordering::Relaxed);
+        let _ = self.tx.send(Outbound::SeatRange { slot, epoch, from, to, ask });
     }
 
     /// One commit's own diff, answered by a `commit_diff` frame.
@@ -1204,21 +1303,21 @@ fn reply_bound_for(command: &Value, bound: Duration) -> Option<Duration> {
 /// list (the reconnect re-asks it), a dispatch is refused, and everything
 /// else has nowhere to go and is dropped - which is what `socket.ts`'s own
 /// `isOpen()` guards do. Answers `true` when the task should end.
-fn apply_offline(next: Outbound, held: &mut Vec<Held>, awaiting: &mut Vec<String>) -> bool {
+fn apply_offline(next: Outbound, held: &mut Vec<Held>) -> bool {
     match next {
         Outbound::Close => true,
-        Outbound::Subscribe { what, answering, review, .. } => {
+        Outbound::Subscribe { what, answering, review, origin, .. } => {
             // The key is NOT queued here: nothing is outstanding until the
             // frame really goes, which is the reconnect's own re-ask. Queuing
             // it here as well would push it twice, and the extra entry would
             // let one refusal pop the key belonging to the next ask.
-            hold(held, what, answering, review);
+            hold(held, what, answering, review, origin);
             false
         }
         // The entry is already held; only its declaration rises, and no
         // reader is counted - the reconnect then asks exactly what was held.
-        Outbound::Relist { what, answering, review } => {
-            relist(held, what, answering, review);
+        Outbound::Relist { what, answering, review, origin, .. } => {
+            relist(held, what, answering, review, origin);
             false
         }
         Outbound::Declare { what, review } => {
@@ -1226,7 +1325,7 @@ fn apply_offline(next: Outbound, held: &mut Vec<Held>, awaiting: &mut Vec<String
             false
         }
         Outbound::Unsubscribe { what } => {
-            unhold(held, awaiting, &what);
+            unhold(held, &what);
             false
         }
         // **A release while down is a local drop**: the reconnect asks for
@@ -1455,7 +1554,7 @@ fn frame_not_sent_line(what: &str) {
 /// **A record subject stays**, the project's board included: it is an object
 /// on the wire like a seat, and the reconnect's own re-ask is what restores
 /// it (`socket.ts` keeps the same set).
-fn dropped(held: &mut Vec<Held>, awaiting: &mut Vec<String>) {
+fn dropped(held: &mut Vec<Held>, awaiting: &mut HashMap<u64, String>) {
     awaiting.clear();
     held.retain(|h| h.what.get("session").is_none());
 }
@@ -1470,6 +1569,7 @@ async fn run(
     terminal: TerminalSink,
     poisoned: Arc<AtomicBool>,
     write_bound: Duration,
+    next_ask: Arc<AtomicU64>,
 ) {
     // Declared once, on the address: every dial and every retry after it
     // carries the capability this half can read back.
@@ -1487,9 +1587,11 @@ async fn run(
     // it, and an initial `None` would be dead on every path (a death needs a
     // successful dial first).
     let mut peer: Option<std::net::SocketAddr>;
-    // The subscribes sent over the wire and not yet answered, oldest first -
-    // what a refusal from the core is attributed to.
-    let mut awaiting: Vec<String> = Vec::new();
+    // The subscribes sent over the wire and not yet answered, by ask id:
+    // what a snapshot or a refusal is attributed to. The map's key is the
+    // id the frame carried, which the server echoes; the oldest entry is the
+    // smallest id.
+    let mut awaiting: HashMap<u64, String> = HashMap::new();
     // **The cadence is `socket.ts`'s exactly**: the first dial goes at once,
     // a retry waits the current delay and only then doubles, and an open
     // resets it (its `scheduleRetry` schedules at the delay and doubles
@@ -1509,7 +1611,7 @@ async fn run(
                     () = tokio::time::sleep_until(deadline) => break false,
                     next = outbound.recv() => {
                         let Some(next) = next else { return };
-                        if apply_offline(next, &mut held, &mut awaiting) {
+                        if apply_offline(next, &mut held) {
                             break true;
                         }
                     }
@@ -1582,17 +1684,21 @@ async fn run(
                 // Each frame's own wait, so the first one's send is not
                 // reported again as every later frame's (#2513).
                 let queued = tokio::time::Instant::now();
-                if writer.send(h.subscribe_frame()).await.is_err() {
+                let ask = next_ask.fetch_add(1, Ordering::Relaxed);
+                if writer.send(h.subscribe_frame(ask)).await.is_err() {
                     // **A re-ask that cannot be written leaves the link.**
                     // The writer has poisoned it; the rest of the list is
                     // the next dial's to ask, not this dead socket's.
                     break 'reask;
                 }
-                // **One outstanding key per frame sent.** The server answers
-                // per subscription, and one splice per answer is what keeps
-                // this list the same length as the wire's (`socket.ts`'s
-                // `askFor` and `answered` are the pair being mirrored).
-                awaiting.push(h.key.clone());
+                // **One outstanding entry per frame sent, by its own ask id.**
+                // The server answers per subscription, and one removal per
+                // answer is what keeps this map the same size as the wire's.
+                awaiting.insert(ask, h.key.clone());
+                say(
+                    &events,
+                    SocketEvent::Ask { key: h.key.clone(), ask, origin: h.origin.clone() },
+                );
                 say(
                     &events,
                     SocketEvent::Written {
@@ -1754,22 +1860,29 @@ async fn run(
                             let _ = writer.send(Message::Close(None)).await;
                             break;
                         }
-                        Outbound::Subscribe { what, answering, review, queued } => {
-                            if let Some(key) = hold(&mut held, what, answering, review) {
-                                if let Some(h) = held.iter().find(|h| h.key == key)
-                                    && writer.send(h.subscribe_frame()).await.is_ok()
-                                {
-                                    *live.entry(key.clone()).or_default() += 1;
-                                    say(
-                                        &events,
-                                        SocketEvent::Written {
-                                            key: key.clone(),
-                                            declared: false,
-                                            waited_ms: queued.elapsed().as_secs_f64() * 1000.0,
-                                        },
-                                    );
-                                }
-                                awaiting.push(key);
+                        Outbound::Subscribe { what, answering, review, origin, ask, queued } => {
+                            if let Some(key) = hold(&mut held, what, answering, review, origin)
+                                && let Some(h) = held.iter().find(|h| h.key == key)
+                                && writer.send(h.subscribe_frame(ask)).await.is_ok()
+                            {
+                                *live.entry(key.clone()).or_default() += 1;
+                                awaiting.insert(ask, key.clone());
+                                say(
+                                    &events,
+                                    SocketEvent::Ask {
+                                        key: key.clone(),
+                                        ask,
+                                        origin: h.origin.clone(),
+                                    },
+                                );
+                                say(
+                                    &events,
+                                    SocketEvent::Written {
+                                        key: key.clone(),
+                                        declared: false,
+                                        waited_ms: queued.elapsed().as_secs_f64() * 1000.0,
+                                    },
+                                );
                             }
                         }
                         Outbound::Declare { what, review } => {
@@ -1777,18 +1890,27 @@ async fn run(
                             // for, and the reconnect's own re-ask carries it.
                             declare(&mut held, &what, review);
                         }
-                        Outbound::Relist { what, answering, review } => {
+                        Outbound::Relist { what, answering, review, origin, ask } => {
                             // **One frame, and no reader added**: the entry is
                             // held from the visit that opened it, or starts at
                             // one on a fresh connection, and counting again
                             // would leave an unsubscribe one short.
-                            let key = relist(&mut held, what, answering, review);
+                            let key = relist(&mut held, what, answering, review, origin);
                             if let Some(key) = key
                                 && let Some(h) = held.iter().find(|h| h.key == key)
                             {
                                 let queued = tokio::time::Instant::now();
-                                if writer.send(h.subscribe_frame()).await.is_ok() {
+                                if writer.send(h.subscribe_frame(ask)).await.is_ok() {
                                     *live.entry(key.clone()).or_default() += 1;
+                                    awaiting.insert(ask, key.clone());
+                                    say(
+                                        &events,
+                                        SocketEvent::Ask {
+                                            key: key.clone(),
+                                            ask,
+                                            origin: h.origin.clone(),
+                                        },
+                                    );
                                     say(
                                         &events,
                                         SocketEvent::Written {
@@ -1798,7 +1920,6 @@ async fn run(
                                         },
                                     );
                                 }
-                                awaiting.push(key);
                             }
                         }
                         Outbound::Showing { seat } => {
@@ -1859,7 +1980,7 @@ async fn run(
                             // gave back: `dropped()` keeps the string
                             // subjects for a resume, so an un-removed entry
                             // here is a subscription the person cancelled.
-                            unhold(&mut held, &mut awaiting, &what);
+                            unhold(&mut held, &what);
                             if !sent {
                                 continue;
                             }
@@ -1918,16 +2039,29 @@ async fn run(
                                 frame_not_sent_line("more");
                             }
                         }
-                        Outbound::SeatRange { slot, epoch, from, to } => {
+                        Outbound::SeatRange { slot, epoch, from, to, ask } => {
+                            let key = subject_key(&json!({ "session": &slot }));
                             if writer
                                 .send(Message::Text(
-                                    json!({ "kind": "seat_range", "slot": slot, "epoch": epoch, "from": from, "to": to })
+                                    json!({
+                                        "kind": "seat_range",
+                                        "slot": slot,
+                                        "epoch": epoch,
+                                        "from": from,
+                                        "to": to,
+                                        "ask": ask,
+                                    })
                                         .to_string()
                                         .into(),
                                 ))
                                 .await
-                                .is_err()
+                                .is_ok()
                             {
+                                say(
+                                    &events,
+                                    SocketEvent::Ask { key, ask, origin: AskOrigin::Range },
+                                );
+                            } else {
                                 frame_not_sent_line("seat_range");
                             }
                         }
@@ -2449,8 +2583,8 @@ enum AttachKind {
 /// channel the verdict goes back on.
 type AttachWaiter = (AttachKind, oneshot::Sender<Result<Value, String>>);
 
-/// One server frame: replies are correlated here, a refusal goes to the
-/// oldest subscribe still waiting, the role frame becomes an event, and
+/// One server frame: replies are correlated here, a snapshot or refusal is
+/// matched to the ask its id names, the role frame becomes an event, and
 /// everything else crosses verbatim.
 fn receive(
     value: &Value,
@@ -2458,7 +2592,7 @@ fn receive(
     parse_ms: f64,
     pending: &mut HashMap<u64, oneshot::Sender<Result<Value, String>>>,
     attaches: &mut HashMap<u64, AttachWaiter>,
-    awaiting: &mut Vec<String>,
+    awaiting: &mut HashMap<u64, String>,
     events: &mpsc::UnboundedSender<SocketEvent>,
 ) {
     match value.get("kind").and_then(Value::as_str) {
@@ -2520,33 +2654,41 @@ fn receive(
             }
         }
         Some("snapshot") => {
-            // **A snapshot answers ONE subscription**, so one of its keys
-            // comes off the outstanding list: without this a refusal pops
-            // the OLDEST key ever queued - one already answered - and lands
-            // on the wrong store while the refused one reads as loading
-            // forever. One, not all: a subject two callers hold has two asks
-            // outstanding and the second answer is still owed.
-            if let Some(subject) = value.get("subject") {
-                let key = subject_key(subject);
-                if let Some(at) = awaiting.iter().position(|held| *held == key) {
-                    awaiting.remove(at);
-                }
+            // **A snapshot answers ONE subscription, named by its ask id.**
+            // The server echoes the id the subscribe was written with, so the
+            // answer removes exactly its own ask - a cancelled ask's snapshot
+            // that raced the cancel included - and never another store's.
+            if let Some(ask) = value.get("ask").and_then(Value::as_u64) {
+                awaiting.remove(&ask);
             }
             say(events, SocketEvent::Message { value: value.clone(), bytes, parse_ms });
         }
         Some("error") => {
             // **An unknown subject comes back as `client_message`**, because
             // the server could not read the frame that named it - a v8 server
-            // and a `board` subscribe, above all. The refused subscription is
-            // the one this side is still waiting on, so the refusal is
-            // attributed to it; left as a plain frame the page would wait on
-            // an answer that is never coming (#2517).
+            // and a `board` subscribe, above all. A subscribe refusal echoes
+            // the ask it refuses; a `client_message` error carries none, so
+            // it falls back to the oldest ask still waiting (the smallest id,
+            // since asks are minted monotonically). Left as a plain frame the
+            // page would wait on an answer that is never coming (#2517).
             let what = value.get("what").and_then(Value::as_str);
-            if matches!(what, Some("subscribe" | "client_message")) && !awaiting.is_empty() {
-                let key = awaiting.remove(0);
-                let why = value.get("why").and_then(Value::as_str).unwrap_or_default().to_owned();
-                say(events, SocketEvent::Refused { key, why });
-                return;
+            if matches!(what, Some("subscribe" | "client_message")) {
+                let asked = value.get("ask").and_then(Value::as_u64);
+                let found = match asked {
+                    Some(ask) => awaiting.remove(&ask).map(|key| (key, Some(ask))),
+                    None if what == Some("client_message") => {
+                        let oldest =
+                            awaiting.iter().min_by_key(|(ask, _)| **ask).map(|(ask, _)| *ask);
+                        oldest.and_then(|ask| awaiting.remove(&ask).map(|key| (key, Some(ask))))
+                    }
+                    None => None,
+                };
+                if let Some((key, ask)) = found {
+                    let why =
+                        value.get("why").and_then(Value::as_str).unwrap_or_default().to_owned();
+                    say(events, SocketEvent::Refused { key, why, ask });
+                    return;
+                }
             }
             say(events, SocketEvent::Message { value: value.clone(), bytes, parse_ms });
         }
@@ -3382,7 +3524,7 @@ pub(crate) mod tests {
     }
 
     /// The declaration rides every subscribe, and a refusal goes to the
-    /// OLDEST subscribe still waiting - `socket.ts`'s `awaiting` queue.
+    /// ask its error echoes.
     #[tokio::test]
     async fn declares_the_flags_it_was_given_and_attributes_a_refusal_to_the_oldest() {
         let mut stub = stub().await;
@@ -3395,15 +3537,106 @@ pub(crate) mod tests {
         let second = stub.heard_until(|v| v["kind"] == "subscribe").await;
         assert_eq!(second["what"], json!("usage"));
         stub.say
-            .send(json!({ "kind": "error", "what": "subscribe", "why": "no" }))
+            .send(json!({
+                "kind": "error",
+                "what": "subscribe",
+                "why": "no",
+                "ask": first["ask"],
+            }))
             .expect("broadcast");
         match event_of(&mut rx, "refused").await {
-            SocketEvent::Refused { key, why } => {
+            SocketEvent::Refused { key, why, ask } => {
                 assert_eq!(key, "home");
                 assert_eq!(why, "no");
+                assert_eq!(ask, first["ask"].as_u64());
             }
             other => panic!("a refusal expected, got {other:?}"),
         }
+    }
+
+    /// **Every subscribe frame carries a minted ask id and every answer is
+    /// matched by it.** The server echoes the id, so a snapshot or a refusal
+    /// lands on the ask it names rather than on whichever key happens to be
+    /// oldest; an error the server could not attach an id to (a
+    /// `client_message` decode failure) falls back to the oldest ask still
+    /// waiting.
+    #[tokio::test]
+    async fn a_subscribe_frame_carries_a_minted_ask_and_answers_match_by_it() {
+        let mut stub = stub().await;
+        let (socket, mut rx) = connected(&stub).await;
+        socket.subscribe(json!("home"), true, false);
+        socket.subscribe(json!("usage"), true, false);
+        let first = stub.heard_until(|v| v["kind"] == "subscribe").await;
+        let second = stub.heard_until(|v| v["kind"] == "subscribe").await;
+        assert_eq!(first["ask"], json!(1), "the first written ask is 1");
+        assert_eq!(second["ask"], json!(2), "and the next is 2");
+
+        // A snapshot echoing ask 1 is delivered with its ask kept.
+        stub.say
+            .send(json!({ "kind": "snapshot", "subject": "home", "data": {}, "ask": 1 }))
+            .expect("the stub answers");
+        let SocketEvent::Message { value, .. } = event_of(&mut rx, "message").await else {
+            unreachable!("filtered");
+        };
+        assert_eq!(value["ask"], json!(1), "the answer keeps its ask");
+
+        // An error echoing ask 2 is attributed to the second subscribe's key.
+        stub.say
+            .send(json!({ "kind": "error", "what": "subscribe", "why": "no", "ask": 2 }))
+            .expect("the stub refuses");
+        match event_of(&mut rx, "refused").await {
+            SocketEvent::Refused { key, why, ask } => {
+                assert_eq!(key, "usage");
+                assert_eq!(why, "no");
+                assert_eq!(ask, Some(2), "the refusal carries the ask it echoes");
+            }
+            other => panic!("a refusal expected, got {other:?}"),
+        }
+
+        // An error without an ask falls back to the oldest ask still waiting.
+        socket.subscribe(json!("home"), true, false);
+        let third = stub.heard_until(|v| v["kind"] == "subscribe").await;
+        assert_eq!(third["ask"], json!(3), "the next ask after a refusal is 3");
+        stub.say
+            .send(json!({ "kind": "error", "what": "client_message", "why": "unknown" }))
+            .expect("the stub refuses");
+        match event_of(&mut rx, "refused").await {
+            SocketEvent::Refused { key, why, ask } => {
+                assert_eq!(key, "home");
+                assert_eq!(why, "unknown");
+                assert_eq!(ask, Some(3), "the fallback names the oldest waiting ask");
+            }
+            other => panic!("a refusal expected, got {other:?}"),
+        }
+    }
+
+    /// **A `seat_range` frame carries its own ask** from the same counter,
+    /// and reports the ask as a range origin so the page's ordering layers
+    /// key their range-ask entry by it.
+    #[tokio::test]
+    async fn a_seat_range_frame_carries_its_ask() {
+        let mut stub = stub().await;
+        let (socket, mut rx) = connected(&stub).await;
+        let slot = json!({ "org": "Busytools", "project": "forge", "label": "orchestrator" });
+        socket.seat_range(slot.clone(), Some("occ".to_owned()), 3, 9);
+        let frame = stub.heard_until(|v| v["kind"] == "seat_range").await;
+        assert_eq!(frame["ask"], json!(1), "the range frame carries a minted ask");
+        assert_eq!(frame["slot"], slot);
+        assert_eq!(frame["epoch"], json!("occ"));
+        assert_eq!(frame["from"], json!(3));
+        assert_eq!(frame["to"], json!(9));
+        match event_of(&mut rx, "ask").await {
+            SocketEvent::Ask { key, ask, origin } => {
+                assert_eq!(key, "session:Busytools\u{0}forge\u{0}orchestrator");
+                assert_eq!(ask, 1);
+                assert_eq!(origin, AskOrigin::Range);
+            }
+            other => panic!("an ask expected, got {other:?}"),
+        }
+        // One counter for both ask families.
+        socket.subscribe(json!("home"), true, false);
+        let subscribe = stub.heard_until(|v| v["kind"] == "subscribe").await;
+        assert_eq!(subscribe["ask"], json!(2), "the next subscribe mints 2");
     }
 
     /// A seat subject keys as the TS side keys it, so held-dedup and
@@ -3423,7 +3656,7 @@ pub(crate) mod tests {
         let board = json!({ "board": { "org": "Busytools", "name": "forge" } });
         assert_eq!(subject_key(&board), "board:Busytools\u{0}forge");
         assert_eq!(
-            hold(&mut Vec::new(), board, false, false).as_deref(),
+            hold(&mut Vec::new(), board, false, false, AskOrigin::Page).as_deref(),
             Some("board:Busytools\u{0}forge"),
         );
     }
@@ -3435,12 +3668,20 @@ pub(crate) mod tests {
         let seat = json!({ "session": { "org": "Busytools", "project": "forge", "label": "orchestrator" } });
         let board = json!({ "board": { "org": "Busytools", "name": "forge" } });
         let mut held = vec![
-            Held { key: subject_key(&seat), what: seat, answering: false, review: false, count: 1 },
+            Held {
+                key: subject_key(&seat),
+                what: seat,
+                answering: false,
+                review: false,
+                origin: AskOrigin::Page,
+                count: 1,
+            },
             Held {
                 key: subject_key(&board),
                 what: board,
                 answering: false,
                 review: false,
+                origin: AskOrigin::Page,
                 count: 1,
             },
             Held {
@@ -3448,10 +3689,11 @@ pub(crate) mod tests {
                 what: json!("home"),
                 answering: false,
                 review: false,
+                origin: AskOrigin::Page,
                 count: 1,
             },
         ];
-        let mut awaiting = vec!["home".to_owned()];
+        let mut awaiting = HashMap::from([(1_u64, "home".to_owned())]);
         dropped(&mut held, &mut awaiting);
         assert!(awaiting.is_empty(), "a drop leaves no ask outstanding");
         let keys: Vec<&str> = held.iter().map(|entry| entry.key.as_str()).collect();
@@ -3719,7 +3961,6 @@ pub(crate) mod tests {
     async fn refuses_a_dispatch_taken_while_the_socket_is_away() {
         let (sent, sent_rx) = oneshot::channel();
         let mut held = Vec::new();
-        let mut awaiting = Vec::new();
         assert!(
             !apply_offline(
                 Outbound::Dispatch {
@@ -3730,7 +3971,6 @@ pub(crate) mod tests {
                     replied: None,
                 },
                 &mut held,
-                &mut awaiting,
             ),
             "an offline dispatch does not end the task",
         );
@@ -3751,6 +3991,7 @@ pub(crate) mod tests {
         let socket = Socket {
             tx,
             next_reply: Arc::new(AtomicU64::new(1)),
+            next_ask: Arc::new(AtomicU64::new(1)),
             reply_bound: TEST_WRITE_BOUND,
             write_bound: TEST_WRITE_BOUND,
             crossing_slack: TEST_SLACK,
@@ -3758,12 +3999,8 @@ pub(crate) mod tests {
         };
         let draining = tokio::spawn(async move {
             let mut held = Vec::new();
-            let mut awaiting = Vec::new();
             let next = rx.recv().await.expect("the frame is posted");
-            assert!(
-                !apply_offline(next, &mut held, &mut awaiting),
-                "an offline frame ends nothing"
-            );
+            assert!(!apply_offline(next, &mut held), "an offline frame ends nothing");
         });
 
         let why = socket
@@ -4098,6 +4335,7 @@ pub(crate) mod tests {
         let socket = Socket {
             tx,
             next_reply: Arc::new(AtomicU64::new(1)),
+            next_ask: Arc::new(AtomicU64::new(1)),
             reply_bound: TEST_WRITE_BOUND,
             write_bound: TEST_WRITE_BOUND,
             crossing_slack: TEST_SLACK,
@@ -4434,9 +4672,10 @@ pub(crate) mod tests {
         let mut stub = stub().await;
         let (socket, mut rx) = connected(&stub).await;
         socket.subscribe(json!("home"), true, false);
-        let _ = stub.heard_until(|v| v["kind"] == "subscribe" && v["what"] == json!("home")).await;
+        let home =
+            stub.heard_until(|v| v["kind"] == "subscribe" && v["what"] == json!("home")).await;
         stub.say
-            .send(json!({ "kind": "snapshot", "subject": "home", "data": {} }))
+            .send(json!({ "kind": "snapshot", "subject": "home", "data": {}, "ask": home["ask"] }))
             .expect("the stub answers");
         // The answer really landed before the second ask goes out.
         let _ = event_of(&mut rx, "message").await;
@@ -4445,16 +4684,22 @@ pub(crate) mod tests {
             true,
             false,
         );
-        let _ = stub.heard_until(|v| v["kind"] == "subscribe").await;
+        let seat = stub.heard_until(|v| v["kind"] == "subscribe").await;
         stub.say
-            .send(json!({ "kind": "error", "what": "subscribe", "why": "no session there" }))
+            .send(json!({
+                "kind": "error",
+                "what": "subscribe",
+                "why": "no session there",
+                "ask": seat["ask"],
+            }))
             .expect("the stub refuses");
         let refused = event_of(&mut rx, "refused").await;
-        let SocketEvent::Refused { key, .. } = refused else { unreachable!("filtered") };
+        let SocketEvent::Refused { key, ask, .. } = refused else { unreachable!("filtered") };
         assert_eq!(
             key, "session:a\u{0}b\u{0}orchestrator",
             "the refusal lands on the ask that is really outstanding, not the answered one"
         );
+        assert_eq!(ask, seat["ask"].as_u64(), "and carries that ask's id");
     }
 
     /// **A subscription the server holds twice is given back twice.** A role
@@ -4545,7 +4790,7 @@ pub(crate) mod tests {
         socket.subscribe(json!("home"), true, false);
         // The reconnect's re-ask is the ONE frame: the hold queued the
         // subscription, not an outstanding key as well.
-        let _ = stub.heard_until(|v| v["kind"] == "subscribe").await;
+        let ask = stub.heard_until(|v| v["kind"] == "subscribe").await;
         assert!(
             tokio::time::timeout(Duration::from_millis(200), stub.heard.recv()).await.is_err(),
             "one frame, not one from the hold and one from the re-ask"
@@ -4553,7 +4798,7 @@ pub(crate) mod tests {
         // The snapshot answers it; the refusal that follows has nothing to
         // attribute to and must NOT read as a refused subscribe.
         stub.say
-            .send(json!({ "kind": "snapshot", "subject": "home", "data": {} }))
+            .send(json!({ "kind": "snapshot", "subject": "home", "data": {}, "ask": ask["ask"] }))
             .expect("the stub answers");
         let _ = event_of(&mut rx, "message").await;
         stub.say
@@ -4603,19 +4848,22 @@ pub(crate) mod tests {
         let (socket, mut rx) = connected(&stub).await;
         socket.subscribe(json!("home"), true, false);
         socket.subscribe(json!("home"), true, false);
-        let _ = stub.heard_until(|v| v["kind"] == "subscribe").await;
-        let _ = stub.heard_until(|v| v["kind"] == "subscribe").await;
+        let first = stub.heard_until(|v| v["kind"] == "subscribe").await;
+        let second = stub.heard_until(|v| v["kind"] == "subscribe").await;
+        assert_eq!(first["ask"], json!(1), "the first ask is 1");
+        assert_eq!(second["ask"], json!(2), "the second is 2");
         stub.say
-            .send(json!({ "kind": "snapshot", "subject": "home", "data": {} }))
+            .send(json!({ "kind": "snapshot", "subject": "home", "data": {}, "ask": 1 }))
             .expect("the answer");
         let _ = event_of(&mut rx, "message").await;
         // The second ask is still owed, so a refusal lands on it...
         stub.say
-            .send(json!({ "kind": "error", "what": "subscribe", "why": "still owed" }))
+            .send(json!({ "kind": "error", "what": "subscribe", "why": "still owed", "ask": 2 }))
             .expect("the refusal");
         let refused = event_of(&mut rx, "refused").await;
-        let SocketEvent::Refused { key, .. } = refused else { unreachable!("filtered") };
+        let SocketEvent::Refused { key, ask, .. } = refused else { unreachable!("filtered") };
         assert_eq!(key, "home", "the second ask was still outstanding");
+        assert_eq!(ask, Some(2), "attributed by the echoed ask");
         // ...and the one after that has nothing left to attribute to.
         stub.say
             .send(json!({ "kind": "error", "what": "subscribe", "why": "nothing" }))

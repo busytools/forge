@@ -32,12 +32,12 @@
 //! Every field name below was taken off `apply.ts` (which itself took them
 //! off the Rust side).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use forge_primitives::SessionSlot;
 use serde_json::{Map, Value, json};
 
-use crate::socket::Socket;
+use crate::socket::{AskOrigin, Socket};
 
 /// Whether one lifecycle state settles a queued-prompt row.
 ///
@@ -63,8 +63,14 @@ const REPLACES: [&str; 3] = ["spawning", "connected", "session_replaced"];
 /// The REPLACES variants that reset the seat's stream run: a `connected` or
 /// `session_replaced` seal names a new occupant under the slot and restarts
 /// the server's counter at one. `spawning` names no occupant and resets
-/// nothing, so it seals no record.
+/// nothing.
 const SEALS: [&str; 2] = ["connected", "session_replaced"];
+
+/// The fields a stale same-epoch answer still carries current values for:
+/// the read-only slices that move without seat frames. The composer is left
+/// out - it is the record's own, not a read-only view - and every other
+/// field is rebuilt by the folded frames the record already holds.
+const READ_ONLY_SLICES: [&str; 4] = ["diff", "reviews", "tree_reviews", "resume_sessions"];
 
 /// One subject's held state.
 pub enum Held {
@@ -103,12 +109,6 @@ pub struct Records {
     /// snapshot - a whole read's own answer - is not news, so only the
     /// frames folded by `apply` count here (see `Bridge::catch_up`).
     moved: HashMap<String, u64>,
-    /// Seat keys whose folded record has seen an explicit run reset since
-    /// its previous snapshot answer: a `connected` or `session_replaced`
-    /// seal folded by `apply`. The next `snapshot_reset` for the key spends
-    /// the mark as `restarted`; a `spawning` frame seals nothing. Cleared on
-    /// release as well.
-    sealed: HashSet<String>,
 }
 
 impl Default for Records {
@@ -119,7 +119,7 @@ impl Default for Records {
 
 impl Records {
     pub fn new() -> Self {
-        Self { subjects: HashMap::new(), moved: HashMap::new(), sealed: HashSet::new() }
+        Self { subjects: HashMap::new(), moved: HashMap::new() }
     }
 
     /// How many `update` frames `apply` has really folded into this subject's
@@ -140,47 +140,69 @@ impl Records {
     /// answer, which the shell's catch-up beat counts as that seat's read
     /// (see `Bridge`'s snapshot arm).
     pub fn snapshot(&mut self, subject: &Value, data: Value) -> bool {
-        self.snapshot_reset(subject, data).0
+        self.adopt_snapshot(subject, data, true).0
     }
 
-    /// A snapshot for a subject this side reads, answering `(written,
-    /// restarted)`.
+    /// Take one snapshot answer for a subject this side reads, answering
+    /// `(written, run_changed)`.
     ///
-    /// **`restarted` marks a snapshot that followed an explicit run reset in
-    /// the folded record**: either the seat folded a `connected` or
-    /// `session_replaced` seal since its previous snapshot (`apply` records
-    /// the pending seal, and this answer spends it), or the answer changed
-    /// the header's occupant from the previous held record
-    /// (`header.session_id`, missing and null both read as none). A lowered
-    /// `header.seq` alone is NOT a restart: with no pending seal it is an
-    /// outrun stale answer - frames folded by `reached` already passed its
-    /// number - and the page's own floor and stale-answer logic handles it.
-    /// The first snapshot for a seat, a non-seat subject and a normal
-    /// advance are not restarts either. The bridge forwards a fresh snapshot
-    /// carrying the reset marker as a desktop-only top-level `restarted: true`
-    /// field, and a visible snapshot can carry it as well as a catch-up.
-    pub fn snapshot_reset(&mut self, subject: &Value, data: Value) -> (bool, bool) {
+    /// **A fresh answer replaces the record**; a stale one keeps the folded
+    /// record, because frames the shell folded after the answer was encoded
+    /// are not in it, and taking the four read-only slices (`diff`,
+    /// `reviews`, `tree_reviews`, `resume_sessions`) when the answer names
+    /// the same occupant. The first bool is true only when a seat's record
+    /// was written; a non-seat subject (the home roster) is always written
+    /// and never counts as a seat write.
+    ///
+    /// **`run_changed` is the seat's run verdict on a fresh answer**: the
+    /// header's occupant differs from the held record's (`header.session_id`,
+    /// missing and null both read as none), or the same occupant's count
+    /// lowered (`header.seq` strictly below the held record's), which with
+    /// no folds since the ask is a server restart. A record this side does
+    /// not hold yet, a normal advance and a non-seat subject never change
+    /// the run.
+    pub fn adopt_snapshot(&mut self, subject: &Value, data: Value, fresh: bool) -> (bool, bool) {
         let key = subject_key(subject);
         if key.is_empty() || (subject.get("session").is_none() && key != "home") {
             return (false, false);
         }
-        let seat = subject.get("session").is_some();
-        let sealed = self.sealed.remove(&key);
-        let restarted = seat && (sealed || self.epoch_changed(&key, &data));
-        self.subjects.insert(key, Held::Ready(data));
-        (seat, restarted)
-    }
-
-    /// Whether `next` names a different occupant than the seat record held
-    /// under `key`. A record this side does not hold has no previous epoch,
-    /// so it cannot differ; missing and null both read as none.
-    fn epoch_changed(&self, key: &str, next: &Value) -> bool {
-        let Some(Held::Ready(previous)) = self.subjects.get(key) else {
-            return false;
+        if subject.get("session").is_none() {
+            self.subjects.insert(key, Held::Ready(data));
+            return (false, false);
+        }
+        if !fresh {
+            let same_epoch = matches!(
+                self.subjects.get(&key),
+                Some(Held::Ready(previous)) if epoch_of(previous) == epoch_of(&data)
+            );
+            if same_epoch
+                && let Some(Held::Ready(record)) = self.subjects.get_mut(&key)
+                && let (Some(record), Some(answer)) = (record.as_object_mut(), data.as_object())
+            {
+                for field in READ_ONLY_SLICES {
+                    if let Some(value) = answer.get(field) {
+                        record.insert(field.to_owned(), value.clone());
+                    }
+                }
+            }
+            return (false, false);
+        }
+        let run_changed = match self.subjects.get(&key) {
+            Some(Held::Ready(previous)) => {
+                let epoch_changed = epoch_of(previous) != epoch_of(&data);
+                let lowered = matches!(
+                    (
+                        previous.pointer("/header/seq").and_then(Value::as_u64),
+                        data.pointer("/header/seq").and_then(Value::as_u64),
+                    ),
+                    (Some(held), Some(next)) if next < held
+                );
+                epoch_changed || lowered
+            }
+            _ => false,
         };
-        let previous_epoch = previous.pointer("/header/session_id").and_then(Value::as_str);
-        let next_epoch = next.pointer("/header/session_id").and_then(Value::as_str);
-        previous_epoch != next_epoch
+        self.subjects.insert(key, Held::Ready(data));
+        (true, run_changed)
     }
 
     /// A subscribe the core refused: the seat answers "refused" so a page
@@ -240,14 +262,11 @@ impl Records {
     pub fn release(&mut self, key: &str) {
         self.subjects.remove(key);
         self.moved.remove(key);
-        self.sealed.remove(key);
     }
 
     /// Fold one `update` frame's variant into its seat's record. Answers the
     /// seats a REPLACES frame took a new occupant for: those are asked for
-    /// again, because what such a frame carries is not a record. A
-    /// `connected` or `session_replaced` seal is also remembered as a pending
-    /// run reset for this seat's next snapshot answer.
+    /// again, because what such a frame carries is not a record.
     pub fn apply(&mut self, update: &Value) -> Vec<String> {
         let Some((name, payload)) = variant_of(update) else {
             return Vec::new();
@@ -270,12 +289,7 @@ impl Records {
             // the TS store's `replaceWanted` - and its frames-counter guard
             // against a stale answer has no work here: a read and the frames
             // share this connection's own order, so the answer can never be
-            // older than what is already held. A `connected` or
-            // `session_replaced` seal restarts the stream run, so it seals the
-            // seat for the next snapshot answer; `spawning` resets nothing.
-            if SEALS.contains(&name) {
-                self.sealed.insert(key.clone());
-            }
+            // older than what is already held.
             return vec![key];
         }
         // **A frame the fold ignored is not news.** `seat_update` answers
@@ -420,7 +434,7 @@ fn variant_of(update: &Value) -> Option<(&str, &Value)> {
 /// The seat an update names, through its payload's own `key` - the one place
 /// that reaches into a variant's fields, exactly as `protocol.ts`'s
 /// `slotOf` does.
-fn seat_key_of(update: &Value) -> Option<String> {
+pub(crate) fn seat_key_of(update: &Value) -> Option<String> {
     let (_, payload) = variant_of(update)?;
     let key = payload.get("key")?;
     let (Some(org), Some(project), Some(label)) = (
@@ -431,6 +445,18 @@ fn seat_key_of(update: &Value) -> Option<String> {
         return None;
     };
     Some(slot_key(&SessionSlot::new(org, project, label)))
+}
+
+/// The occupant a seat record's header names; missing and null both read as
+/// none.
+fn epoch_of(record: &Value) -> Option<&str> {
+    record.pointer("/header/session_id").and_then(Value::as_str)
+}
+
+/// Whether a numbered update is a `connected` or `session_replaced` seal,
+/// which resets the seat's stream run.
+pub(crate) fn is_seal(update: &Value) -> bool {
+    variant_of(update).is_some_and(|(name, _)| SEALS.contains(&name))
 }
 
 /// A subject as the TS side keys it, mirroring `protocol.ts`'s `subjectKey`.
@@ -1231,9 +1257,15 @@ fn clear_ask(record: &mut Map<String, Value>, id: Option<&Value>, prefix: &str) 
 /// answer with a snapshot rather than a delta. **The declaration is the
 /// caller's**: a refresh with flags of its own would escalate a seat watched
 /// without them, and the core parks turns on whatever answered.
-pub fn refresh(socket: &Socket, subject: &Value, answering: bool, review: bool) {
+pub fn refresh(
+    socket: &Socket,
+    subject: &Value,
+    answering: bool,
+    review: bool,
+    origin: AskOrigin,
+) -> u64 {
     socket.unsubscribe(subject.clone());
-    socket.subscribe(subject.clone(), answering, review);
+    socket.subscribe_with_origin(subject.clone(), answering, review, origin)
 }
 
 #[cfg(test)]
@@ -1314,35 +1346,42 @@ mod tests {
         assert!(records.read(key()).is_some(), "a seat's record is the mirror's own");
     }
 
-    /// **A snapshot that follows an explicit run reset is flagged.** A held
-    /// seat whose folded record took a `connected` or `session_replaced`
-    /// seal since its previous snapshot, or whose answer changed occupant,
-    /// is a fresh run the page must treat as authority. A lowered count with
-    /// no pending seal is an outrun stale answer, not a restart; the first
-    /// snapshot, a non-seat subject and a normal advance are not restarts
-    /// either.
+    /// **A fresh snapshot reports the seat's run verdict.** The first answer,
+    /// a normal advance and an equal count leave the run alone; a changed
+    /// occupant (`header.session_id`, missing and null both reading as none)
+    /// or a same-occupant lowering is a new run; a non-seat subject never
+    /// changes one. A folded seal is the bridge's own run bump, not this
+    /// fold's: a fresh answer after a `connected` frame at the same occupant
+    /// is an ordinary write.
     #[test]
-    fn snapshot_reset_flags_a_restarted_seat_record() {
+    fn adopt_snapshot_marks_run_changes_on_a_fresh_answer() {
         let mut records = Records::new();
         let first = json!({ "header": { "session_id": "a", "seq": 5 } });
         assert_eq!(
-            records.snapshot_reset(&seat(), first),
+            records.adopt_snapshot(&seat(), first, true),
             (true, false),
-            "the first snapshot is not a restart"
+            "the first snapshot is not a run change"
         );
 
         let ahead = json!({ "header": { "session_id": "a", "seq": 8 } });
         assert_eq!(
-            records.snapshot_reset(&seat(), ahead),
+            records.adopt_snapshot(&seat(), ahead, true),
             (true, false),
-            "a normal advance is not a restart"
+            "a normal advance is not a run change"
         );
 
         let lower = json!({ "header": { "session_id": "a", "seq": 3 } });
         assert_eq!(
-            records.snapshot_reset(&seat(), lower),
+            records.adopt_snapshot(&seat(), lower, true),
+            (true, true),
+            "a same-epoch lowering is a restart"
+        );
+
+        let equal = json!({ "header": { "session_id": "a", "seq": 3 } });
+        assert_eq!(
+            records.adopt_snapshot(&seat(), equal, true),
             (true, false),
-            "a lowered count with no seal is an outrun stale answer, not a restart"
+            "an equal count is not a lowering"
         );
 
         assert_eq!(
@@ -1350,11 +1389,11 @@ mod tests {
             vec![key().to_owned()],
             "a spawning frame still asks for a fresh read"
         );
-        let after_spawn = json!({ "header": { "session_id": "a", "seq": 2 } });
+        let after_spawn = json!({ "header": { "session_id": "a", "seq": 4 } });
         assert_eq!(
-            records.snapshot_reset(&seat(), after_spawn),
+            records.adopt_snapshot(&seat(), after_spawn, true),
             (true, false),
-            "spawning names no occupant and seals no run reset"
+            "spawning names no occupant and changes no run"
         );
 
         assert_eq!(
@@ -1362,18 +1401,11 @@ mod tests {
             vec![key().to_owned()],
             "a connected seal asks for a fresh read"
         );
-        let sealed = json!({ "header": { "session_id": "a", "seq": 2 } });
+        let sealed = json!({ "header": { "session_id": "a", "seq": 5 } });
         assert_eq!(
-            records.snapshot_reset(&seat(), sealed),
-            (true, true),
-            "a folded connected seal marks the next snapshot restarted"
-        );
-
-        let after_seal = json!({ "header": { "session_id": "a", "seq": 1 } });
-        assert_eq!(
-            records.snapshot_reset(&seat(), after_seal),
+            records.adopt_snapshot(&seat(), sealed, true),
             (true, false),
-            "the seal is spent by one snapshot answer"
+            "a fresh answer after a seal at the same occupant is an ordinary write"
         );
 
         assert_eq!(
@@ -1381,86 +1413,124 @@ mod tests {
             vec![key().to_owned()],
             "a session_replaced seal asks for a fresh read"
         );
-        let replaced = json!({ "header": { "session_id": "a", "seq": 1 } });
-        assert_eq!(
-            records.snapshot_reset(&seat(), replaced),
-            (true, true),
-            "a folded session_replaced seal marks the next snapshot restarted"
-        );
 
         let changed = json!({ "header": { "session_id": "b", "seq": 9 } });
         assert_eq!(
-            records.snapshot_reset(&seat(), changed),
+            records.adopt_snapshot(&seat(), changed, true),
             (true, true),
-            "a changed epoch is a restart"
+            "a changed epoch is a run change"
         );
 
         let absent = json!({ "header": { "seq": 10 } });
         assert_eq!(
-            records.snapshot_reset(&seat(), absent),
+            records.adopt_snapshot(&seat(), absent, true),
             (true, true),
             "a missing epoch reads as none and differs from the held one"
         );
 
         let null = json!({ "header": { "session_id": null, "seq": 11 } });
         assert_eq!(
-            records.snapshot_reset(&seat(), null),
+            records.adopt_snapshot(&seat(), null, true),
             (true, false),
             "missing and null are the same None epoch"
         );
 
         assert_eq!(
-            records.snapshot_reset(&json!("home"), json!({ "header": { "seq": 5 } })),
+            records.adopt_snapshot(&json!("home"), json!({ "header": { "seq": 5 } }), true),
             (false, false),
-            "a non-seat subject never restarts"
+            "a non-seat subject never changes a run"
         );
         assert_eq!(
-            records.snapshot_reset(&json!("home"), json!({ "header": { "seq": 1 } })),
+            records.adopt_snapshot(&json!("home"), json!({ "header": { "seq": 1 } }), true),
             (false, false),
-            "a lowered non-seat count is not a restart either"
+            "a lowered non-seat count is not a run change either"
         );
     }
 
-    /// **Frames folded past a snapshot's number make it an outrun stale
-    /// answer, not a restart.** `reached` walks the held record's
-    /// `header.seq` past the numbers folded, so a later snapshot whose own
-    /// count sits below it is outrun; with no pending seal it is left
-    /// unmarked for the page's floor and stale-answer logic.
+    /// **A stale answer keeps the folded record and takes the four read-only
+    /// slices.** Frames folded after the answer was encoded are not in it, so
+    /// the record stays; the slices that move without seat frames are taken
+    /// when the answer names the same occupant, and never across an epoch.
     #[test]
-    fn an_outrun_lowered_snapshot_is_not_a_restart() {
+    fn a_stale_answer_keeps_the_folded_record_and_takes_the_read_only_slices() {
         let mut records = Records::new();
-        assert_eq!(
-            records.snapshot_reset(&seat(), json!({ "header": { "session_id": "a", "seq": 2 } }),),
-            (true, false),
-        );
+        let seed = json!({
+            "header": { "session_id": "a", "seq": 2 },
+            "conversation": { "turns": [] },
+            "composer": { "machine": null },
+            "diff": { "old": true },
+        });
+        assert_eq!(records.adopt_snapshot(&seat(), seed, true), (true, false));
         let frame = update(json!({ "msg": words("hi"), "key": seat()["session"] }));
         records.apply(&frame);
         records.reached(&frame, 5, 3);
+        assert_eq!(held(&records)["header"]["seq"], json!(8), "the fold outran the answer");
+
+        let stale = json!({
+            "header": { "session_id": "a", "seq": 4 },
+            "conversation": { "turns": ["stale"] },
+            "composer": { "machine": { "name": "stale" } },
+            "diff": { "fresh": true },
+            "reviews": { "r": 1 },
+            "tree_reviews": { "t": 1 },
+            "resume_sessions": [1],
+        });
         assert_eq!(
-            held(&records)["header"]["seq"],
-            json!(8),
-            "the folded record outran the snapshot that seeded it"
+            records.adopt_snapshot(&seat(), stale, false),
+            (false, false),
+            "a stale answer writes no record and changes no run"
         );
-        let answer = json!({ "header": { "session_id": "a", "seq": 4 } });
+        let kept = held(&records);
+        assert_eq!(kept["header"]["seq"], json!(8), "the folded count stands: {kept}");
         assert_eq!(
-            records.snapshot_reset(&seat(), answer),
-            (true, false),
-            "an outrun snapshot with no pending seal is not a restart"
+            kept["conversation"]["turns"][0]["messages"][0]["message"]["content"][0]["text"],
+            json!("hi"),
+            "the folded conversation stands: {kept}"
         );
+        assert_eq!(
+            kept["composer"]["machine"],
+            Value::Null,
+            "the composer is not one of the read-only slices: {kept}"
+        );
+        assert_eq!(kept["diff"], json!({ "fresh": true }), "the diff slice is taken: {kept}");
+        assert_eq!(kept["reviews"], json!({ "r": 1 }), "the reviews slice is taken: {kept}");
+        assert_eq!(kept["tree_reviews"], json!({ "t": 1 }), "{kept}");
+        assert_eq!(kept["resume_sessions"], json!([1]), "{kept}");
+
+        // A stale answer for another occupant takes nothing.
+        let other = json!({
+            "header": { "session_id": "b", "seq": 9 },
+            "diff": { "other": true },
+        });
+        assert_eq!(records.adopt_snapshot(&seat(), other, false), (false, false));
+        assert_eq!(
+            held(&records)["diff"],
+            json!({ "fresh": true }),
+            "an epoch-crossing stale answer takes no slice"
+        );
+
+        // A fresh answer writes whole and reports the run change.
+        let fresh = json!({ "header": { "session_id": "b", "seq": 9 }, "diff": { "new": true } });
+        assert_eq!(records.adopt_snapshot(&seat(), fresh, true), (true, true));
+        assert_eq!(held(&records)["diff"], json!({ "new": true }), "a fresh answer replaces");
+        assert_eq!(held(&records)["header"]["session_id"], json!("b"));
     }
 
-    /// **A release drops a pending seal.** A seat released and subscribed
-    /// again starts from scratch, so the old seat's folded seal must not
-    /// mark the new subscriber's first snapshot as restarted.
+    /// **A release forgets the held record**, so the next fresh answer for
+    /// the seat starts from scratch and changes no run.
     #[test]
-    fn a_release_clears_a_pending_seal() {
+    fn a_release_forgets_the_held_record() {
         let mut records = open();
-        records.apply(&seated("connected", json!({ "session_id": "a" })));
+        records.adopt_snapshot(&seat(), json!({ "header": { "session_id": "a", "seq": 1 } }), true);
         records.release(key());
         assert_eq!(
-            records.snapshot_reset(&seat(), json!({ "header": { "session_id": "a", "seq": 1 } }),),
+            records.adopt_snapshot(
+                &seat(),
+                json!({ "header": { "session_id": "b", "seq": 1 } }),
+                true
+            ),
             (true, false),
-            "a released seat's seal does not survive the release"
+            "a released seat's next snapshot is a first snapshot"
         );
     }
 

@@ -112,9 +112,18 @@ mod commands {
                         "client://written",
                         serde_json::json!({ "key": key, "declared": declared, "waited_ms": waited_ms }),
                     ),
-                    ClientEvent::Refused { key, why } => {
-                        app.emit("client://refused", serde_json::json!({ "key": key, "why": why }))
-                    }
+                    ClientEvent::Ask { seat, ask, kind } => app.emit(
+                        "client://ask",
+                        serde_json::json!({ "seat": seat, "ask": ask, "kind": kind }),
+                    ),
+                    ClientEvent::AskLost { seat, ask, kind } => app.emit(
+                        "client://ask_lost",
+                        serde_json::json!({ "seat": seat, "ask": ask, "kind": kind }),
+                    ),
+                    ClientEvent::Refused { key, why, ask } => app.emit(
+                        "client://refused",
+                        serde_json::json!({ "key": key, "why": why, "ask": ask }),
+                    ),
                     ClientEvent::Mic(bytes) => app.emit("client://mic", bytes),
                 };
             }
