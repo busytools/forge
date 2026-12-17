@@ -863,8 +863,9 @@ pub enum ServerMessage {
         /// answers tells this refusal from any other by it.
         dispatch_id: Option<u64>,
         /// Echoed for a subscribe error (refusal, `RELEASED_BEFORE_ANSWER`,
-        /// bound refusal) and for a `seat_range` error; absent for every
-        /// other error.
+        /// bound refusal) and for a `seat_range` error; a `client_message`
+        /// refusal echoes the raw frame's ask when it named one; absent for
+        /// every other error.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ask: Option<u64>,
         /// For a `seat_range` error: the epoch the refused ask named.

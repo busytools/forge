@@ -3279,9 +3279,10 @@ where
         // the tool behind it, wait for ever. Tagging a command frame as a
         // dispatch refusal is what draws the reason where the answer came
         // from instead.
-        let command = serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|frame| {
-            frame.get("kind").and_then(serde_json::Value::as_str) == Some("command")
-        });
+        let raw = serde_json::from_str::<serde_json::Value>(&text).ok();
+        let command =
+            raw.as_ref().and_then(|frame| frame.get("kind")).and_then(serde_json::Value::as_str)
+                == Some("command");
         let (what, why) = if command {
             (
                 "dispatch",
@@ -3296,12 +3297,21 @@ where
         // disagree.** The client draws the sentence, but the page reports it
         // only to its console, so the log is what tells an operator which
         // build sent a frame this one cannot read - and which command.
-        let tag = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|frame| {
+        let tag = raw.as_ref().and_then(|frame| {
             frame
                 .get("command")
                 .and_then(serde_json::Value::as_object)
                 .and_then(|held| held.keys().next().cloned())
         });
+        // **A non-command frame that named an ask has it echoed**, so the
+        // client attributes the refusal to the ask it sent rather than to
+        // the oldest one still awaiting. A command refusal answers through
+        // the dispatch path and carries none.
+        let ask = if command {
+            None
+        } else {
+            raw.as_ref().and_then(|frame| frame.get("ask")).and_then(serde_json::Value::as_u64)
+        };
         tracing::warn!(
             target: "forge_server::transport",
             event_name = "command_unreadable",
@@ -3316,7 +3326,7 @@ where
                 why: why.to_owned(),
                 seat: None,
                 dispatch_id: None,
-                ask: None,
+                ask,
                 epoch: None,
             },
         );
@@ -9845,6 +9855,73 @@ mod tests {
             .await,
             "the refusal echoed the subscribe's ask and named no epoch",
         );
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **An undecodable frame that names an ask echoes it on the refusal**,
+    /// so a client matches the refusal to the ask it sent even when the
+    /// frame's shape was one this server cannot decode. A v50 subscribe
+    /// names no ask and receives none; a command keeps none - its refusal
+    /// answers through the dispatch path.
+    #[tokio::test]
+    async fn an_undecodable_frame_echoes_the_ask_it_named() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let (to_server, fed, driven) = a_driven_connection(&state);
+
+        // A seat_range missing `to` cannot decode, but names its ask.
+        to_server
+            .send(Message::Text(
+                r#"{"kind":"seat_range","slot":{"org":"TestOrg","project":"proj","label":"orchestrator"},"epoch":null,"from":1,"ask":7}"#
+                    .to_owned()
+                    .into(),
+            ))
+            .expect("the malformed range ask goes");
+        assert!(
+            until_frame(&fed, |message| matches!(
+                message,
+                ServerMessage::Error { what, ask: Some(7), epoch: None, .. }
+                    if what == "client_message"
+            ))
+            .await,
+            "the undecodable frame's refusal echoed the ask it named",
+        );
+
+        // The v50 subscribe shape: no ask to echo.
+        to_server
+            .send(Message::Text(r#"{"kind":"subscribe","what":"home"}"#.to_owned().into()))
+            .expect("the v50 subscribe goes");
+        assert!(
+            until_frame(&fed, |message| matches!(
+                message,
+                ServerMessage::Error { what, ask: None, epoch: None, .. }
+                    if what == "client_message"
+            ))
+            .await,
+            "the v50 subscribe's refusal carried no ask",
+        );
+
+        // A command frame keeps its refusal on the dispatch path, with no
+        // ask echoed even when the raw frame names one.
+        to_server
+            .send(Message::Text(
+                r#"{"kind":"command","command":{"no_such_command":{}},"reply_to":null,"ask":9}"#
+                    .to_owned()
+                    .into(),
+            ))
+            .expect("the unreadable command goes");
+        assert!(
+            until_frame(&fed, |message| matches!(
+                message,
+                ServerMessage::Error { what, ask: None, epoch: None, .. }
+                    if what == "dispatch"
+            ))
+            .await,
+            "a command refusal echoed no ask",
+        );
+
         drop(to_server);
         let _ = driven.await;
     }
