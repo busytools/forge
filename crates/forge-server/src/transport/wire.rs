@@ -9358,6 +9358,10 @@ provider = "anthropic"
             !needs_diff_content(false, Some(&[]), Some("main"), true),
             "no threads needs no scan",
         );
+        assert!(
+            !needs_diff_content(false, Some(&branch), None, true),
+            "a thread with no default branch to anchor against scans nothing",
+        );
         let other = [thread("HEAD", None)];
         assert!(
             !needs_diff_content(false, Some(&other), Some("main"), true),
