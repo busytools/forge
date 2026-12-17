@@ -1518,6 +1518,161 @@ describe('frames from the bridge', () => {
   });
 
   /**
+   * **A stale shell answer does not replace the record or disarm its bound.**
+   * The shell forwards its own over-bound catch-up or replacement read with
+   * `provenance.fresh === false` when the frames have outrun it. The record
+   * the page holds is newer than that answer, so only the four read-only
+   * slices - which no frame carries - are merged into the held snapshot; the
+   * record, the update tail, held patches, state, version and the read bound
+   * stay. The store's snapshot is what `session/live.ts`'s `absorbReadOnly`
+   * reads, so the merge is how live sees the newer slices without the older
+   * record.
+   */
+  it('keeps the held record on a stale shell snapshot and merges only the read-only slices', async () => {
+    vi.useFakeTimers();
+    const connection = await opened(OPEN, 12, 1_000);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const store = connection.subscribe(subject);
+    const S = {
+      header: { session_id: 'occ', seq: 4, turn_in_flight: true },
+      conversation: { turns: [{ key: 'current' }], cursor: null },
+      branch: 'feat/current',
+      diff: { files: [{ path: 'current.ts' }] },
+      reviews: [],
+      tree_reviews: { threads: { outcome: 'read', value: [] } },
+      resume_sessions: null,
+    };
+    fire('client://inbound', { kind: 'snapshot', subject, ask: 1, version: 7, data: S });
+    expect(store.state()).toEqual({ kind: 'ready' });
+    expect(store.version()).toBe(7);
+
+    // An update tail U and an unplaced patch P held with the store.
+    const update = { turn_error: { key: slot } };
+    const P = { composer: { machine: 'compacting', bind: 'hold', mode: 'toggle' } };
+    fire('client://inbound', { kind: 'update', update });
+    store.unplaced(P);
+    // A refresh arms the bound again while the store already holds its record.
+    expect(connection.refresh(subject)).toBe(true);
+    const timersBefore = vi.getTimerCount();
+
+    const stale = {
+      header: { session_id: 'occ', seq: 1, turn_in_flight: false },
+      conversation: { turns: [{ key: 'older' }], cursor: null },
+      branch: 'feat/older',
+      diff: { files: [{ path: 'newer.ts' }] },
+      reviews: [{ id: 'newer-review' }],
+      tree_reviews: { threads: { outcome: 'read', value: ['newer-tree'] } },
+      resume_sessions: [{ session_id: 'another' }],
+    };
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 99,
+      version: 3,
+      provenance: { kind: 'catch_up', fresh: false },
+      data: stale,
+    });
+
+    expect(store.snapshot(), 'the stale answer replaced the held record').toEqual({
+      ...S,
+      diff: stale.diff,
+      reviews: stale.reviews,
+      tree_reviews: stale.tree_reviews,
+      resume_sessions: stale.resume_sessions,
+    });
+    expect(store.updates(), 'the update tail was cleared').toEqual([update]);
+    expect(store.unexpected(), 'the held patch was dropped').toEqual([P]);
+    expect(store.version(), 'the stale answer moved the version').toBe(7);
+    expect(store.state(), 'the store state moved').toEqual({ kind: 'ready' });
+    expect(vi.getTimerCount(), 'the stale answer disarmed the read bound').toBe(timersBefore);
+
+    // A fresh shell answer still seeds the store whole and clears the bound.
+    const FRESH = {
+      header: { session_id: 'occ', seq: 9 },
+      conversation: { turns: [{ key: 'fresh' }], cursor: null },
+      branch: 'feat/fresh',
+      diff: [],
+      reviews: [],
+      tree_reviews: { threads: { outcome: 'read', value: [] } },
+      resume_sessions: [],
+    };
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 100,
+      version: 9,
+      provenance: { kind: 'catch_up', fresh: true },
+      data: FRESH,
+    });
+    expect(store.snapshot()).toEqual(FRESH);
+    expect(store.updates()).toEqual([]);
+    expect(store.unexpected()).toEqual([]);
+    expect(store.version()).toBe(9);
+    expect(vi.getTimerCount(), 'the fresh answer did not clear the bound').toBe(timersBefore - 1);
+
+    // A wire answer with no provenance seeds whole the same way.
+    const nextUpdate = { turn_error: { key: slot } };
+    fire('client://inbound', { kind: 'update', update: nextUpdate });
+    store.unplaced(P);
+    const WIRE = {
+      header: { session_id: 'occ', seq: 11 },
+      conversation: { turns: [{ key: 'wire' }], cursor: null },
+      branch: 'feat/wire',
+      diff: [],
+      reviews: [],
+      tree_reviews: { threads: { outcome: 'read', value: [] } },
+      resume_sessions: [],
+    };
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 101,
+      version: 11,
+      data: WIRE,
+    });
+    expect(store.snapshot(), 'an answer without provenance did not seed whole').toEqual(WIRE);
+    expect(store.updates()).toEqual([]);
+    expect(store.unexpected()).toEqual([]);
+    expect(store.version()).toBe(11);
+  });
+
+  /**
+   * **A stale shell answer leaves a loading store loading**, so its read
+   * bound still asks again: the fresh answer comes from that read or the next
+   * reply, never from the stale record.
+   */
+  it('leaves a loading store untouched on a stale shell snapshot and keeps its bound armed', async () => {
+    vi.useFakeTimers();
+    const connection = await opened(OPEN, 12, 1_000);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const store = connection.subscribe(subject);
+    const timersBefore = vi.getTimerCount();
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 99,
+      version: 3,
+      provenance: { kind: 'replacement', fresh: false },
+      data: {
+        header: { session_id: 'occ', seq: 1 },
+        conversation: { turns: [{ key: 'older' }], cursor: null },
+        diff: { files: [] },
+        reviews: [],
+        tree_reviews: { threads: { outcome: 'read', value: [] } },
+        resume_sessions: [],
+      },
+    });
+    expect(store.state(), 'a stale answer answered a loading store').toEqual({ kind: 'loading' });
+    expect(store.snapshot(), 'a stale answer seeded a loading store').toBeNull();
+    expect(vi.getTimerCount(), 'the stale answer disarmed the loading bound').toBe(timersBefore);
+
+    vi.advanceTimersByTime(1_000);
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_refresh', { what: subject, instance: SOCKET }),
+    );
+  });
+
+  /**
    * **A patch the shell forwards lands in its store.** The shell's socket
    * applies nothing; it hands the page every frame it reads, patch frames
    * included, and this page is where a patch is placed. Without this path the

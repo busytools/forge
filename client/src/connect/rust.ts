@@ -828,6 +828,16 @@ class RustConnection implements Connection {
         takeSettings(message.document, this.settingsOwner);
         break;
       case 'snapshot':
+        if (message.provenance?.fresh === false) {
+          // **A stale shell answer must not replace the record or disarm the
+          // read bound.** The frames have outrun this shell-initiated read,
+          // so only its four read-only slices - which no frame carries - are
+          // merged into the held snapshot. A store still loading stays
+          // loading: its fresh answer comes from its own read or the next
+          // reply.
+          this.stores.get(message.subject)?.readOnly?.(message.data);
+          break;
+        }
         this.bounds.clear(message.subject);
         // **The version lands with the record**, or no patch can ever be
         // placed against it: the shell forwards `snapshot.version` like the
