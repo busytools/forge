@@ -636,6 +636,10 @@ export type ServerMessage =
    *
    * `ask` is the wire ask id the subscribe carried, echoed so the page
    * matches the answer to the ask it minted by id rather than by position.
+   * Every wire answer carries it; the desktop-only `handoff` snapshot carries
+   * none, because it hands over the shell's folded record rather than
+   * answering a subscribe - its `provenance.kind === 'handoff'` is checked
+   * before any ask is used.
    *
    * `provenance` is the desktop shell's own mark on a snapshot it forwards:
    * the kind of read that answered (`page`, `replacement`, `catch_up` or
@@ -646,7 +650,7 @@ export type ServerMessage =
       kind: 'snapshot';
       subject: Subject;
       version?: number;
-      ask: number;
+      ask?: number;
       provenance?: SnapshotProvenance;
       data: unknown;
     }

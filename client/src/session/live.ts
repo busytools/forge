@@ -1274,7 +1274,9 @@ function createSeat(
   }
 
   /** Take the pending subscribe mark carrying `ask`, if one is there. */
-  function takeMark(ask: number): { ask: number; generation: number; seen: number } | undefined {
+  function takeMark(
+    ask: number | undefined,
+  ): { ask: number; generation: number; seen: number } | undefined {
     if (typeof ask !== 'number') return undefined;
     const at = seat.marks.findIndex((mark) => mark.ask === ask);
     if (at < 0) return undefined;
