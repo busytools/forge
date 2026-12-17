@@ -3921,16 +3921,21 @@ fn reset_content_scans() {
 }
 
 /// Whether this read needs the diff content scanned: the review page's own
-/// read, or a branch review thread that has to be placed against it.
+/// read, or a branch review thread that has to be placed against a populated
+/// branch layer. A thread over a `Clean` or `ScanFailed` branch layer is
+/// unplaced and excerptless without the content, so an ordinary read skips
+/// the scan.
 fn needs_diff_content(
     review: bool,
     threads: Option<&[ReviewThread]>,
     default_branch: Option<&str>,
+    branch_ahead_populated: bool,
 ) -> bool {
     review
-        || threads.is_some_and(|threads| {
-            threads.iter().any(|thread| default_branch == Some(thread.anchor.base_ref.as_str()))
-        })
+        || (branch_ahead_populated
+            && threads.is_some_and(|threads| {
+                threads.iter().any(|thread| default_branch == Some(thread.anchor.base_ref.as_str()))
+            }))
 }
 
 /// One session's record, from the reads a session-scoped view makes.
@@ -4148,8 +4153,9 @@ async fn session(
     let reviews = surface.reviews(slot.project(), &branch);
     let reviews_read_ms = slice_ms(at);
     // The content read, bounded: taken only when this read needs it - the
-    // review page's own read, or a branch review thread to place - because an
-    // ordinary record read draws no diff and ships no hunks.
+    // review page's own read, or a branch review thread to place against a
+    // populated branch layer - because an ordinary record read draws no diff
+    // and ships no hunks.
     let base = match &refresh {
         // The drawn diff reads the ref the refresh left: the gate's pinned
         // scan, or the local re-read at the same sha; only a refresh that
@@ -4173,6 +4179,7 @@ async fn session(
         review,
         reviews.threads.as_ref().ok().map(Vec::as_slice),
         held.diff.default_branch.as_deref(),
+        held.diff.branch_ahead.is_populated(),
     );
     let at = std::time::Instant::now();
     let diff = if needs_content {
@@ -9116,7 +9123,8 @@ provider = "anthropic"
     }
 
     /// **The content scan's gate is exact**: the review page's own read, or a
-    /// branch review thread whose base is the diff's default branch.
+    /// branch review thread whose base is the diff's default branch over a
+    /// populated branch layer.
     #[test]
     fn needs_diff_content_says_which_reads_scan_the_content() {
         let thread = |base: &str, commit: Option<&str>| forge_primitives::review::ReviewThread {
@@ -9136,26 +9144,40 @@ provider = "anthropic"
             commit: commit.map(str::to_owned),
         };
 
-        assert!(needs_diff_content(true, None, None), "the review page's read always scans");
+        assert!(
+            needs_diff_content(true, None, None, false),
+            "the review page's read always scans, populated branch layer or none",
+        );
         let branch = [thread("main", None)];
         assert!(
-            needs_diff_content(false, Some(&branch), Some("main")),
+            needs_diff_content(false, Some(&branch), Some("main"), true),
             "a branch thread against the diff's own base needs the content",
         );
         let scoped = [thread("main", Some("abc123"))];
         assert!(
-            needs_diff_content(false, Some(&scoped), Some("main")),
+            needs_diff_content(false, Some(&scoped), Some("main"), true),
             "a commit-scoped thread against the same base is placed here too",
         );
-        assert!(!needs_diff_content(false, Some(&[]), Some("main")), "no threads needs no scan");
+        assert!(
+            !needs_diff_content(false, Some(&branch), Some("main"), false),
+            "a branch thread over a Clean or ScanFailed branch layer scans nothing",
+        );
+        assert!(
+            !needs_diff_content(false, Some(&scoped), Some("main"), false),
+            "nor does a commit-scoped one",
+        );
+        assert!(
+            !needs_diff_content(false, Some(&[]), Some("main"), true),
+            "no threads needs no scan",
+        );
         let other = [thread("HEAD", None)];
         assert!(
-            !needs_diff_content(false, Some(&other), Some("main")),
+            !needs_diff_content(false, Some(&other), Some("main"), true),
             "a thread numbered against another base is never placed here",
         );
         assert!(
-            !needs_diff_content(false, None, Some("main")),
-            "an Err threads read scans nothing"
+            !needs_diff_content(false, None, Some("main"), true),
+            "an Err threads read scans nothing",
         );
     }
 
@@ -9291,6 +9313,106 @@ provider = "anthropic"
             ordinary_threads[0]["excerpt"], reviewed_threads[0]["excerpt"],
             "and carry the same excerpt",
         );
+    }
+
+    /// **An ordinary read with a branch thread over a branch layer that is
+    /// not populated skips the content scan.** `Clean` and `ScanFailed` both
+    /// leave the thread unplaced and excerptless, so scanning would only burn
+    /// git subprocesses; the review page's own read still scans for its
+    /// worktree layer.
+    #[tokio::test]
+    async fn an_ordinary_read_skips_the_scan_when_the_branch_layer_is_not_populated() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        fleet.start("TestOrg", "proj").expect("the project starts");
+        let seat = fixture_seat();
+        let surface = fleet.surface();
+        let repo = tempfile::tempdir().expect("a repository directory");
+        fixture_repo(repo.path());
+        let thread = forge_primitives::review::ReviewThread {
+            id: "placed".to_owned(),
+            anchor: forge_primitives::review::ReviewAnchor {
+                path: "branch.txt".to_owned(),
+                side: forge_primitives::review::ReviewSide::New,
+                line: 1,
+                content_hash: forge_workspace::env::git_diff::resolver::anchor_hash(
+                    "committed on the branch",
+                ),
+                context: Vec::new(),
+                base_ref: "main".to_owned(),
+            },
+            comments: Vec::new(),
+            status: forge_primitives::review::ReviewStatus::Open,
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+            updated_at: "2026-01-01T00:00:00Z".to_owned(),
+            commit: None,
+        };
+        assert!(
+            fleet.workspace().upsert_review_thread("proj", "worktree-pr", thread),
+            "the branch thread stores",
+        );
+        let state = TransportState {
+            surface,
+            work: Arc::new(WorkCache::new()),
+            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
+            live: Mutex::new(crate::live::Live::new()),
+            conversation_reads: TransportState::reads_for(fleet.workspace()),
+            uploads: TransportState::no_uploads(),
+            settings: crate::transport::settings_channel(),
+            browser_host: None,
+            heartbeat: Heartbeat::default(),
+        };
+        for layer in [
+            forge_primitives::git_diff::LayerState::Clean,
+            forge_primitives::git_diff::LayerState::ScanFailed,
+        ] {
+            let mut diff = forge_workspace::env::git_diff::scan(
+                repo.path(),
+                &std::collections::HashMap::new(),
+                None,
+            )
+            .await;
+            diff.branch_ahead = layer;
+            state.surface.store_work_snapshot(
+                &seat,
+                forge_workspace::work::WorkSnapshot {
+                    diff,
+                    cwd: repo.path().to_owned(),
+                    read_at: std::time::Instant::now(),
+                    base: None,
+                    base_at: None,
+                    base_error: None,
+                },
+            );
+
+            reset_content_scans();
+            let ordinary = encode_subject(&state, &Subject::Session(seat.clone()))
+                .await
+                .expect("the seat encodes");
+            assert_eq!(
+                content_scans(),
+                0,
+                "an ordinary read over a non-populated branch layer scanned the content",
+            );
+            assert!(ordinary["diff"].is_null(), "and carries no diff: {ordinary}");
+            let threads =
+                ordinary["reviews"]["threads"]["value"].as_array().expect("the threads read");
+            assert_eq!(threads.len(), 1, "the stored thread crossed: {ordinary}");
+            assert!(
+                threads[0]["resolution"].is_null(),
+                "a thread with no branch layer to place against is unplaced: {ordinary}",
+            );
+            assert!(
+                threads[0].get("excerpt").is_none(),
+                "and carries no excerpt: {ordinary}",
+            );
+
+            reset_content_scans();
+            let _ = encode_subject_timed(&state, &Subject::Session(seat.clone()), true)
+                .await
+                .expect("the review read encodes");
+            assert_eq!(content_scans(), 1, "the review page's own read still scans");
+        }
     }
 
     /// The review read carries the changed files' hunks, bounded and flagged:
