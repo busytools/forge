@@ -553,9 +553,10 @@ conversation. The queue pile hangs above the composer's whole live box -
 every transient lane included, with the resting height as fallback - and its
 right edge stops at the scrollbar's gutter. The resting height is measured from the resting rows alone, so
 a take's card does not change it; a seat opened straight into a dock ask or a
-blocker keeps the last resting height any seat measured this run - the
-store's process-wide fallback, not that seat's own - until its own field row
-mounts, and a cold start straight onto one reserves nothing until then. The
+blocker keeps its own last resting height when it has one, else the last
+resting height any seat measured this run - the store's process-wide
+fallback - until its own field row mounts, and a cold start straight onto
+one reserves nothing until then. The
 dock already covers the foot, and the reserve lands when the field row
 mounts.
 A change to the resting height while following lands the foot at the new

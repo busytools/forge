@@ -20,10 +20,11 @@ transient chrome covers the follow circle rather than the reverse. The queue
 pile hangs above the composer's whole live box - every transient lane
 included, with the resting height as fallback - with its right edge stopping
 at the scrollbar's gutter. A seat opened straight into a dock ask or a
-blocker keeps the last resting height any seat measured this run - the
-store's process-wide fallback, not that seat's own - and reserves nothing on
-a cold start, until its own field row mounts; the dock already covers the
-foot, and the reserve lands when the field row does. So composer chrome
+blocker keeps its own last resting height when it has one, else the last
+resting height any seat measured this run - the store's process-wide
+fallback - and reserves nothing on a cold start, until its own field row
+mounts; the dock already covers the foot, and the reserve lands when the
+field row does. So composer chrome
 moves no conversation row: at the bottom the column follows the foot, and
 scrolled up it stays on its row.
 
