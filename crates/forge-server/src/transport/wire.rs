@@ -3895,16 +3895,22 @@ fn stated_base<'a>(
     }
 }
 
-/// Counts the content scans this process ran, so a test can prove that an
-/// ordinary read without a branch thread skips the scan a review read or a
-/// branch thread needs.
+// Counts the content scans this thread ran, so a test can prove that an
+// ordinary read without a branch thread skips the scan a review read or a
+// branch thread needs. **Thread-local, not process-global**: plain `cargo
+// test` runs the lib's tests as parallel threads in one process, so a shared
+// counter would race another test's scans; every test drives the encode on
+// its own current-thread runtime, so the poll that notes a scan is the test
+// thread's own.
 #[cfg(any(test, feature = "testing"))]
-static CONTENT_SCANS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    static CONTENT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Record one diff-content scan. Production compiles to nothing.
 #[cfg(any(test, feature = "testing"))]
 fn note_content_scan() {
-    CONTENT_SCANS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    CONTENT_SCANS.with(|scans| scans.set(scans.get().saturating_add(1)));
 }
 
 #[cfg(not(any(test, feature = "testing")))]
@@ -3912,12 +3918,12 @@ fn note_content_scan() {}
 
 #[cfg(test)]
 fn content_scans() -> usize {
-    CONTENT_SCANS.load(std::sync::atomic::Ordering::SeqCst)
+    CONTENT_SCANS.with(std::cell::Cell::get)
 }
 
 #[cfg(test)]
 fn reset_content_scans() {
-    CONTENT_SCANS.store(0, std::sync::atomic::Ordering::SeqCst);
+    CONTENT_SCANS.with(|scans| scans.set(0));
 }
 
 /// Whether this read needs the diff content scanned: the review page's own
@@ -12050,10 +12056,16 @@ mode = \"toggle\"
         let caught = captured();
         let line = caught
             .lines()
+            // **This test's own record, not a parallel test's**: the capture
+            // subscriber is process-global, so another rebuild test writing
+            // the same slot and `want` is in the same buffer.
             .find(|line| {
                 line.contains("\"seat_copy_rebuilt\"")
                     && line.contains("\"slot\":\"TestOrg/proj/orchestrator\"")
                     && line.contains("\"want\":4")
+                    && line.contains("\"prior\":1")
+                    && line.contains("\"from\":3")
+                    && line.contains("\"got\":2")
             })
             .unwrap_or_else(|| panic!("the rebuild logs its own record; caught: {caught}"));
         let parsed: serde_json::Value = serde_json::from_str(line).expect("the line is JSON");
