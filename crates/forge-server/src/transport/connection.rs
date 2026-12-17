@@ -5596,7 +5596,7 @@ fn seat_slices_moved(
         }
         // **The branch layer and the uncommitted tree are what make the
         // review rows, tree placements and excerpts stale, and no frame
-        // carries either as the record states it.** A branch move, a landed
+        // carries any of them as the record states it.** A branch move, a landed
         // base fetch, a checkout and a file moving under an anchor all ride
         // this frame, so each one re-reads the seat; the PR row and the
         // issues a PR closes ride it too and are drawn from the frame, so
