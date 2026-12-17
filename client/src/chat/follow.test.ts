@@ -6232,10 +6232,11 @@ describe('the remembered row heights and the composer reserve', () => {
 
     expect(element.offset, 'the returning seat restored the row the reader left').toBe(50);
     expect(places.of(key)?.anchor, 'and the place is the same row').toEqual(before);
-    expect(
-      pinned().filter((pin) => pin.landed === FOOT),
-      'a parked return is not a foot to pin',
-    ).toEqual([]);
+    // The restore's own write to the parked offset is the only scroll move;
+    // a foot pin or any other write landing here would fail this list.
+    expect(pinned(), 'only the restore to the parked place writes the scroll').toEqual([
+      { asked: 50, landed: 50 },
+    ]);
   });
 
   it('follows the foot the composer reserve lifts, and leaves a parked reader alone', async () => {
