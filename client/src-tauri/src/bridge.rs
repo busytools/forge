@@ -375,6 +375,10 @@ enum ViewerLower {
     /// Lower unless a newer attach already installed its viewer, pinned to
     /// the attach token the refusal started under.
     IfToken(u64),
+    /// Lower only when the failure names the viewed tab and no newer attach
+    /// already owns the viewer, pinned to the attach token read under the
+    /// guard.
+    For { id: Option<u16>, tab: Option<u16>, token: u64 },
 }
 
 struct State {
@@ -686,6 +690,11 @@ pub struct Bridge {
     /// the token each failure path passes to the viewer's own check.
     #[cfg(test)]
     lowers: Mutex<Vec<ViewerLower>>,
+    /// How many of those lowers ran with the bridge guard free: a lower waits
+    /// on the viewer's state lock and the overlay, so it must never hold the
+    /// bridge guard.
+    #[cfg(test)]
+    lowers_unlocked: AtomicU64,
     /// How many relayed browser frames passed the attach gate, so a test can
     /// pin that a kept frame sent before the attach reply was kept or dropped.
     #[cfg(test)]
@@ -788,6 +797,8 @@ impl Bridge {
             locks: AtomicU64::new(0),
             #[cfg(test)]
             lowers: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            lowers_unlocked: AtomicU64::new(0),
             #[cfg(test)]
             frames_passed: AtomicU64::new(0),
         })
@@ -980,29 +991,25 @@ impl Bridge {
     /// refusal's lower even when it installed after the guard was released.
     fn lower_viewer(&self, lower: ViewerLower) {
         #[cfg(test)]
-        self.lowers.lock().unwrap_or_else(PoisonError::into_inner).push(lower);
+        {
+            self.lowers.lock().unwrap_or_else(PoisonError::into_inner).push(lower);
+            if self.state.try_lock().is_ok() {
+                self.lowers_unlocked.fetch_add(1, Ordering::Relaxed);
+            }
+        }
         let Some(app) = &self.app else { return };
         match lower {
             ViewerLower::IfToken(token) => crate::browser::lost_if(app, token),
+            ViewerLower::For { id, tab, token } => crate::browser::lost_for(app, id, tab, token),
         }
     }
 
     /// One surface failure under the caller's state guard: the page's shell
-    /// event, the overlay lower and the frame forward. Every piece stays in
-    /// the guard that verified the socket and attach it belongs to, so a
-    /// superseded connection or attach neither lowers nor reaches the page.
-    fn surface_failed_locked(
-        &self,
-        state: &mut State,
-        id: Option<u16>,
-        tab: Option<u16>,
-        emit: Value,
-        message: Value,
-    ) {
+    /// event and the frame forward. **The overlay lower runs after the guard
+    /// is released** (see [`Self::lower_viewer`]), so a main-thread layout
+    /// cannot stall every bridge user behind the failure.
+    fn surface_failed_locked(&self, state: &mut State, emit: Value, message: Value) {
         self.shell("browser_surface_failed", emit);
-        if let Some(app) = &self.app {
-            crate::browser::lost_for(app, id, tab);
-        }
         self.forward_locked(state, message, None);
     }
 
@@ -2859,21 +2866,28 @@ impl Bridge {
 
     /// A refused re-attach fails the surface, **pinned to the socket and
     /// attach token the re-attach started under**: the check, the drop, the
-    /// overlay lower, the shell event and the frame all happen under one
-    /// guard, so a newer attach landing in the meantime is neither lowered
-    /// nor told its predecessor's refusal.
+    /// shell event and the frame happen under one guard; the overlay lower
+    /// runs after it, pinned to the same token in the viewer's own state, so
+    /// a newer attach landing in the meantime is neither lowered nor told its
+    /// predecessor's refusal.
     fn reattach_failed(&self, socket_id: u64, token: u64, why: &str) {
-        let mut state = self.lock();
-        if state.attach_generation != token || state.socket_id != socket_id {
-            return;
+        {
+            let mut state = self.lock();
+            if state.attach_generation != token || state.socket_id != socket_id {
+                return;
+            }
+            state.attach = None;
+            state.attach_in_flight = None;
+            state.attach_expect_tab = None;
+            state.viewer_pair = None;
+            let emit = json!({ "id": null, "tab": null, "reason": why });
+            let message = json!({ "kind": "browser_surface_failed", "reason": why });
+            self.surface_failed_locked(&mut state, emit, message);
         }
-        state.attach = None;
-        state.attach_in_flight = None;
-        state.attach_expect_tab = None;
-        state.viewer_pair = None;
-        let emit = json!({ "id": null, "tab": null, "reason": why });
-        let message = json!({ "kind": "browser_surface_failed", "reason": why });
-        self.surface_failed_locked(&mut state, None, None, emit, message);
+        // **The lower runs off the bridge guard**, pinned to the token in the
+        // viewer's own state so a newer attach that installed after the guard
+        // is neither cleared nor stalled behind it.
+        self.lower_viewer(ViewerLower::IfToken(token));
     }
 
     fn message(self: &Arc<Self>, socket_id: u64, message: Value, bytes: usize, parse_ms: f64) {
@@ -3368,37 +3382,48 @@ impl Bridge {
                             .to_owned(),
                     )
                 });
-                let mut state = self.lock();
-                if state.socket_id != socket_id {
-                    return;
-                }
-                // **A refusal is in this client's own log.** The shell already
-                // records the gesture leaving; without this line a refused
-                // one reads as sent and then nothing, and the page's console
-                // is not an artifact anyone reads after the fact.
-                if let Some(what) = message.get("what").and_then(Value::as_str)
-                    && what.starts_with("browser_")
-                {
-                    // **Only a refused gesture can be a burst.** The
-                    // freshness is sampled for `browser_input` alone, so a
-                    // take or an attach refusal neither reads nor moves the
-                    // input burst's window.
-                    let fresh = what == "browser_input" && self.refusal_is_new();
-                    if refusal_is_recorded(what, fresh) {
-                        tauri_plugin_log::log::info!(
-                            "the browser refused a request (event_name client_browser_refused, \
-                             what {what}, why {})",
-                            message.get("why").and_then(Value::as_str).unwrap_or("no reason given"),
-                        );
+                let lowered = surface_failed.is_some();
+                let token = {
+                    let mut state = self.lock();
+                    if state.socket_id != socket_id {
+                        return;
                     }
-                }
-                if let Some(payload) = surface_failed {
-                    self.shell("browser_surface_failed", payload);
-                    if let Some(app) = &self.app {
-                        crate::browser::lost(app);
+                    // **A refusal is in this client's own log.** The shell already
+                    // records the gesture leaving; without this line a refused
+                    // one reads as sent and then nothing, and the page's console
+                    // is not an artifact anyone reads after the fact.
+                    if let Some(what) = message.get("what").and_then(Value::as_str)
+                        && what.starts_with("browser_")
+                    {
+                        // **Only a refused gesture can be a burst.** The
+                        // freshness is sampled for `browser_input` alone, so a
+                        // take or an attach refusal neither reads nor moves the
+                        // input burst's window.
+                        let fresh = what == "browser_input" && self.refusal_is_new();
+                        if refusal_is_recorded(what, fresh) {
+                            tauri_plugin_log::log::info!(
+                                "the browser refused a request (event_name client_browser_refused, \
+                                 what {what}, why {})",
+                                message
+                                    .get("why")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("no reason given"),
+                            );
+                        }
                     }
+                    let token = state.attach_generation;
+                    if let Some(payload) = surface_failed {
+                        self.shell("browser_surface_failed", payload);
+                    }
+                    self.forward_locked(&mut state, message, None);
+                    token
+                };
+                if lowered {
+                    // **The lower runs off the bridge guard**, pinned to the
+                    // attach token read under it: a newer attach that
+                    // installed after the guard is released keeps its viewer.
+                    self.lower_viewer(ViewerLower::IfToken(token));
                 }
-                self.forward_locked(&mut state, message, None);
             }
             // The browser stopped: the overlay comes down at once rather than
             // leaving the last frame standing over a dead page, and the
@@ -3419,11 +3444,20 @@ impl Bridge {
                         .unwrap_or("the browser stopped answering");
                     json!({ "id": id, "tab": tab, "reason": reason })
                 };
-                let mut state = self.lock();
-                if state.socket_id != socket_id {
-                    return;
-                }
-                self.surface_failed_locked(&mut state, id, tab, emit, message);
+                let token = {
+                    let mut state = self.lock();
+                    if state.socket_id != socket_id {
+                        return;
+                    }
+                    let token = state.attach_generation;
+                    self.surface_failed_locked(&mut state, emit, message);
+                    token
+                };
+                // **The lower runs off the bridge guard**, pinned to the
+                // failure's identity and the attach token read under it: a
+                // newer attach's viewer is not lowered, and a main-thread
+                // layout cannot stall the bridge behind the lower.
+                self.lower_viewer(ViewerLower::For { id, tab, token });
             }
             // **A history page is a whole read of its own** (row 193d9eac):
             // a trimmed seat's `more` answer is ~1 MB parsed here, and it was
@@ -12635,6 +12669,62 @@ mod tests {
             bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner).len(),
             1,
             "a superseded refusal asked the viewer to lower",
+        );
+    }
+
+    /// **Every browser failure path lowers the viewer off the bridge guard.**
+    /// The viewer lower takes the viewer's state lock and the overlay lock,
+    /// and a main-thread layout can hold the former; a lower under the bridge
+    /// guard would stall every bridge user behind it. Each path also carries
+    /// the attach token it read under the guard.
+    #[test]
+    fn the_browser_failure_lowers_run_off_the_bridge_guard() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        {
+            let mut state = bridge.lock();
+            state.socket_id = 7;
+            state.attach = Some(Attach { seat: seat(), tab: Some(2), page: None });
+            state.attach_generation = 3;
+            state.attach_in_flight = Some(AttachOp::Attach);
+        }
+        let before = bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner).len();
+        let before_unlocked = bridge.lowers_unlocked.load(Ordering::Relaxed);
+
+        bridge.drop_attach(7, 3, "tab 2 is not open");
+        {
+            let mut state = bridge.lock();
+            state.attach = Some(Attach { seat: seat(), tab: Some(2), page: None });
+            state.attach_generation = 4;
+        }
+        bridge.reattach_failed(7, 4, "the browser could not be attached");
+        deliver(&bridge, json!({ "kind": "error", "what": "browser_view", "why": "no" }));
+        deliver(
+            &bridge,
+            json!({
+                "kind": "browser_surface_failed",
+                "id": 1,
+                "tab": 2,
+                "reason": "stopped",
+            }),
+        );
+        drain(&mut rx);
+
+        let lowers = bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert_eq!(
+            &lowers[before..],
+            &[
+                ViewerLower::IfToken(3),
+                ViewerLower::IfToken(4),
+                ViewerLower::IfToken(4),
+                ViewerLower::For { id: Some(1), tab: Some(2), token: 4 },
+            ],
+            "each failure path pins its lower to the attach token it read under the guard",
+        );
+        assert_eq!(
+            bridge.lowers_unlocked.load(Ordering::Relaxed) - before_unlocked,
+            4,
+            "a browser failure lowered the viewer under the bridge guard",
         );
     }
 

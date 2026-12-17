@@ -463,10 +463,22 @@ pub fn lost_if(app: &tauri::AppHandle, token: u64) {
 /// its tab is not the one on screen, so lowering the overlay would take down
 /// a page that is alive. A frame with no identity (a refused attach) is not
 /// filtered, and neither is one that arrives before an attach named a pair.
-pub fn lost_for(app: &tauri::AppHandle, id: Option<u16>, tab: Option<u16>) {
-    let viewed = *VIEWED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if names_viewed(id, tab, viewed) {
-        lost(app);
+/// The token pins the lower against a newer attach that installed after the
+/// failure was read, checked in the viewer's own state.
+pub fn lost_for(app: &tauri::AppHandle, id: Option<u16>, tab: Option<u16>, token: u64) {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(viewer) = app.try_state::<std::sync::Arc<Viewer>>() {
+            viewer.lost_for(id, tab, token);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let viewed = *VIEWED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if names_viewed(id, tab, viewed) {
+            lost(app);
+        }
+        let _ = token;
     }
 }
 

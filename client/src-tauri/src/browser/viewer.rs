@@ -113,6 +113,19 @@ impl State {
         true
     }
 
+    /// Clear only when this failure names the viewed tab and no newer attach
+    /// owns the viewer: another tab's failure never lowers the page now up.
+    fn clear_for_failure(&mut self, id: Option<u16>, tab: Option<u16>, token: u64) -> bool {
+        if newer_than(self.token, token) {
+            return false;
+        }
+        if !super::names_viewed(id, tab, self.id.zip(self.tab)) {
+            return false;
+        }
+        self.clear();
+        true
+    }
+
     /// Name the viewed pair under the bridge attach generation `token`. A
     /// push repeating the pair still moves the generation: a frame from the
     /// previous attach must not commit over it.
@@ -203,13 +216,19 @@ fn seq_before(seq: u32, kept: u32) -> bool {
 
 /// The desktop's browser viewer, managed by the app.
 pub struct Viewer {
+    /// **Serializes the overlay lays and lowers, not the viewer's state.**
+    /// A main-thread `surface::attach` can take a layout's time; holding the
+    /// viewer-state lock across it stalled every socket task that lowered or
+    /// attached the viewer, so the state lock is never held across a surface
+    /// call and this lock puts the surface calls themselves in order.
+    surface: Mutex<()>,
     state: Mutex<State>,
     app: tauri::AppHandle,
 }
 
 impl Viewer {
     pub fn new(app: tauri::AppHandle) -> Arc<Self> {
-        Arc::new(Self { state: Mutex::new(State::fresh()), app })
+        Arc::new(Self { surface: Mutex::new(()), state: Mutex::new(State::fresh()), app })
     }
 
     /// The server named the tab this page is viewing: frames for that
@@ -238,8 +257,11 @@ impl Viewer {
     /// The viewed profile's browser stopped: the picture goes with it, and
     /// the page draws its own failure sentence.
     pub fn lost(&self) {
-        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.clear();
+        let _surface = self.surface.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        {
+            let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.clear();
+        }
         super::cef::surface::detach(&self.app);
     }
 
@@ -248,11 +270,28 @@ impl Viewer {
     /// clear sit under the viewer-state lock, so no attach can install
     /// between them.
     pub fn lost_if(&self, token: u64) {
-        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !state.clear_if_token(token) {
-            return;
+        let _surface = self.surface.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let cleared = {
+            let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.clear_if_token(token)
+        };
+        if cleared {
+            super::cef::surface::detach(&self.app);
         }
-        super::cef::surface::detach(&self.app);
+    }
+
+    /// A lower pinned to a failure's identity and attach generation: lower
+    /// only when the failure names the viewed tab and no newer attach owns
+    /// the viewer.
+    pub fn lost_for(&self, id: Option<u16>, tab: Option<u16>, token: u64) {
+        let _surface = self.surface.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let cleared = {
+            let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.clear_for_failure(id, tab, token)
+        };
+        if cleared {
+            super::cef::surface::detach(&self.app);
+        }
     }
 
     /// The page reports its page area and viewport: lay the overlay there,
@@ -260,13 +299,17 @@ impl Viewer {
     fn set_rect(&self, rect: Rect, viewport: Viewport) {
         let rect = rect.sane();
         let viewport = viewport.sane();
-        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.rect = Some(rect);
-        state.viewport = Some(viewport);
-        if state.shown {
+        let _surface = self.surface.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let lay = {
+            let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.rect = Some(rect);
+            state.viewport = Some(viewport);
+            state.shown.then(|| state.frame.clone())
+        };
+        if let Some(frame) = lay {
             super::cef::surface::attach(&self.app, rect, viewport);
-            if let Some(frame) = &state.frame {
-                super::cef::surface::draw(&self.app, frame);
+            if let Some(frame) = frame {
+                super::cef::surface::draw(&self.app, &frame);
             }
         }
     }
@@ -277,13 +320,24 @@ impl Viewer {
     /// own report lays the overlay then, so an open is not a race with the
     /// page's first layout.
     pub fn show(&self, on: bool) {
-        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.set_shown(on);
+        let _surface = self.surface.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let lay = {
+            let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.set_shown(on);
+            if on {
+                let rect = state.rect;
+                let viewport = state.viewport;
+                let frame = state.frame.clone();
+                rect.zip(viewport).map(|(rect, viewport)| (rect, viewport, frame))
+            } else {
+                None
+            }
+        };
         if on {
-            if let (Some(rect), Some(viewport)) = (state.rect, state.viewport) {
+            if let Some((rect, viewport, frame)) = lay {
                 super::cef::surface::attach(&self.app, rect, viewport);
-                if let Some(frame) = &state.frame {
-                    super::cef::surface::draw(&self.app, frame);
+                if let Some(frame) = frame {
+                    super::cef::surface::draw(&self.app, &frame);
                 }
             }
         } else {
@@ -529,6 +583,37 @@ mod tests {
         let outcome = state.commit_frame(ticket, 5, 2, 4, empty_frame(5, 2));
         assert!(matches!(outcome, FrameCommit::Older), "an older frame replaced the kept one");
         assert_eq!(state.frame_seq, Some(5), "the kept sequence moved backwards");
+    }
+
+    /// **A failure's lower leaves another tab's viewer and a newer attach's
+    /// alone.** The message carries the failed tab's identity, and the
+    /// viewer's own token pins it against a later attach that installed
+    /// after the failure was read.
+    #[test]
+    fn a_failure_lower_leaves_another_tab_and_a_newer_attach_alone() {
+        let mut state = State::fresh();
+        state.attach(5, 2, 4);
+        assert!(
+            !state.clear_for_failure(Some(5), Some(3), 4),
+            "another tab's failure lowered the viewer",
+        );
+        assert!(
+            !state.clear_for_failure(Some(5), Some(2), 3),
+            "a stale attach's failure lowered a newer attach's viewer",
+        );
+        assert_eq!((state.id, state.tab, state.token), (Some(5), Some(2), Some(4)));
+        assert!(
+            state.clear_for_failure(Some(5), Some(2), 4),
+            "the viewed tab's own failure lowers its viewer",
+        );
+        assert_eq!((state.id, state.tab, state.token), (None, None, None));
+
+        state.attach(5, 2, 5);
+        assert!(
+            state.clear_for_failure(None, None, 5),
+            "a failure with no identity belongs to the surface that asked",
+        );
+        assert!(state.id.is_none());
     }
 
     /// **An earlier refusal's lower never clears a later attach's viewer.**
