@@ -11,7 +11,8 @@
 //! semantics are the TS tests': a reconnect declares every held subject
 //! again with the role flags it carried - **except a seat, which is the
 //! page's own to re-open** and re-attaches on its next click - a refusal is
-//! attributed to the oldest subscribe still waiting, and a drop fails
+//! attributed to the ask its error names, or to the oldest written subscribe
+//! still waiting when it names none, and a drop fails
 //! whatever a command was holding. The web client at forge.example.com has no
 //! Tauri process behind it and keeps `socket.ts`; only the desktop selects
 //! this half.
@@ -359,9 +360,9 @@ pub enum SocketEvent {
     /// to it (#2513).
     Written { key: String, declared: bool, waited_ms: f64 },
     /// A subscribe the core refused, attributed to the ask its error echoed,
-    /// or to the oldest ask still waiting when a `client_message` error
-    /// carried none. `ask` is the id the refused ask was written with, when
-    /// the frame named one.
+    /// or to the oldest written ask still waiting when a `client_message`
+    /// error carried none. `ask` is the id the refused ask was written with,
+    /// when the frame named one.
     Refused { key: String, why: String, ask: Option<u64> },
     /// A frame that could not be read as JSON. Reading goes on: a frame we
     /// cannot parse is not a reason to lose the ones after it.
@@ -1582,6 +1583,25 @@ fn frame_not_sent_line(what: &str) {
     );
 }
 
+/// One subscribe written and not yet answered: its key and the write
+/// sequence that orders it among the connection's outstanding asks.
+///
+/// **Wire order, not ask-id order.** An ask queued during the dial window
+/// carries an id minted before the reconnect's re-ask loop runs, so it can be
+/// written after the re-ask with a smaller id; an ask-less `client_message`
+/// refusal belongs to the frame written first.
+struct Awaiting {
+    key: String,
+    seq: u64,
+}
+
+/// Put one written subscribe on the awaiting map under the next wire sequence
+/// number.
+fn note_written(awaiting: &mut HashMap<u64, Awaiting>, seq: &mut u64, ask: u64, key: String) {
+    *seq = seq.saturating_add(1);
+    awaiting.insert(ask, Awaiting { key, seq: *seq });
+}
+
 /// What a connection leaves behind when it ends: the subscribes it was
 /// waiting on are nobody's answer, and a seat is the page's own to re-open
 /// on its next click.
@@ -1589,7 +1609,7 @@ fn frame_not_sent_line(what: &str) {
 /// **A record subject stays**, the project's board included: it is an object
 /// on the wire like a seat, and the reconnect's own re-ask is what restores
 /// it (`socket.ts` keeps the same set).
-fn dropped(held: &mut Vec<Held>, awaiting: &mut HashMap<u64, String>) {
+fn dropped(held: &mut Vec<Held>, awaiting: &mut HashMap<u64, Awaiting>) {
     awaiting.clear();
     held.retain(|h| h.what.get("session").is_none());
 }
@@ -1625,8 +1645,9 @@ async fn run(
     // The subscribes sent over the wire and not yet answered, by ask id:
     // what a snapshot or a refusal is attributed to. The map's key is the
     // id the frame carried, which the server echoes; the oldest entry is the
-    // smallest id.
-    let mut awaiting: HashMap<u64, String> = HashMap::new();
+    // one written first, by `write_seq` rather than by ask id.
+    let mut awaiting: HashMap<u64, Awaiting> = HashMap::new();
+    let mut write_seq: u64 = 0;
     // **The cadence is `socket.ts`'s exactly**: the first dial goes at once,
     // a retry waits the current delay and only then doubles, and an open
     // resets it (its `scheduleRetry` schedules at the delay and doubles
@@ -1729,7 +1750,7 @@ async fn run(
                 // **One outstanding entry per frame sent, by its own ask id.**
                 // The server answers per subscription, and one removal per
                 // answer is what keeps this map the same size as the wire's.
-                awaiting.insert(ask, h.key.clone());
+                note_written(&mut awaiting, &mut write_seq, ask, h.key.clone());
                 say(
                     &events,
                     SocketEvent::Ask { key: h.key.clone(), ask, origin: h.origin.clone() },
@@ -1901,7 +1922,7 @@ async fn run(
                                 && writer.send(h.subscribe_frame(ask)).await.is_ok()
                             {
                                 *live.entry(key.clone()).or_default() += 1;
-                                awaiting.insert(ask, key.clone());
+                                note_written(&mut awaiting, &mut write_seq, ask, key.clone());
                                 say(
                                     &events,
                                     SocketEvent::Ask {
@@ -1937,7 +1958,7 @@ async fn run(
                                 let queued = tokio::time::Instant::now();
                                 if writer.send(h.subscribe_frame(ask)).await.is_ok() {
                                     *live.entry(key.clone()).or_default() += 1;
-                                    awaiting.insert(ask, key.clone());
+                                    note_written(&mut awaiting, &mut write_seq, ask, key.clone());
                                     say(
                                         &events,
                                         SocketEvent::Ask {
@@ -2627,7 +2648,7 @@ fn receive(
     parse_ms: f64,
     pending: &mut HashMap<u64, oneshot::Sender<Result<Value, String>>>,
     attaches: &mut HashMap<u64, AttachWaiter>,
-    awaiting: &mut HashMap<u64, String>,
+    awaiting: &mut HashMap<u64, Awaiting>,
     events: &mpsc::UnboundedSender<SocketEvent>,
 ) {
     match value.get("kind").and_then(Value::as_str) {
@@ -2703,18 +2724,22 @@ fn receive(
             // the server could not read the frame that named it - a v8 server
             // and a `board` subscribe, above all. A subscribe refusal echoes
             // the ask it refuses; a `client_message` error carries none, so
-            // it falls back to the oldest ask still waiting (the smallest id,
-            // since asks are minted monotonically). Left as a plain frame the
-            // page would wait on an answer that is never coming (#2517).
+            // it falls back to the oldest ask still waiting by WRITE order -
+            // the frame written earliest, not the smallest id, since mint
+            // order can invert wire order across a dial. Left as a plain
+            // frame the page would wait on an answer that is never coming
+            // (#2517).
             let what = value.get("what").and_then(Value::as_str);
             if matches!(what, Some("subscribe" | "client_message")) {
                 let asked = value.get("ask").and_then(Value::as_u64);
                 let found = match asked {
-                    Some(ask) => awaiting.remove(&ask).map(|key| (key, Some(ask))),
+                    Some(ask) => awaiting.remove(&ask).map(|entry| (entry.key, Some(ask))),
                     None if what == Some("client_message") => {
                         let oldest =
-                            awaiting.iter().min_by_key(|(ask, _)| **ask).map(|(ask, _)| *ask);
-                        oldest.and_then(|ask| awaiting.remove(&ask).map(|key| (key, Some(ask))))
+                            awaiting.iter().min_by_key(|(_, entry)| entry.seq).map(|(ask, _)| *ask);
+                        oldest.and_then(|ask| {
+                            awaiting.remove(&ask).map(|entry| (entry.key, Some(ask)))
+                        })
                     }
                     None => None,
                 };
@@ -3729,7 +3754,7 @@ pub(crate) mod tests {
                 count: 1,
             },
         ];
-        let mut awaiting = HashMap::from([(1_u64, "home".to_owned())]);
+        let mut awaiting = HashMap::from([(1_u64, Awaiting { key: "home".to_owned(), seq: 1 })]);
         dropped(&mut held, &mut awaiting);
         assert!(awaiting.is_empty(), "a drop leaves no ask outstanding");
         let keys: Vec<&str> = held.iter().map(|entry| entry.key.as_str()).collect();
@@ -4849,6 +4874,105 @@ pub(crate) mod tests {
         })
         .await;
         assert!(refused.is_err(), "no subscribe was outstanding, so nothing is attributed");
+    }
+
+    /// **An ask-less `client_message` refusal attributes to the oldest
+    /// WRITTEN ask, not the smallest id.** A subscribe queued during the dial
+    /// window carries an id minted before the reconnect's re-ask loop runs, so
+    /// the re-ask is written first with the larger id; the refusal belongs to
+    /// the re-ask's key.
+    #[tokio::test]
+    async fn a_client_message_refusal_attributes_to_the_oldest_written_ask() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+        let addr = listener.local_addr().expect("the bound address");
+        let (dialing_tx, dialing_rx) = tokio::sync::oneshot::channel::<()>();
+        let (go_tx, go_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            // First connection: handshake, read the held subscribe, then drop.
+            let (stream, _) = listener.accept().await.expect("the first connection");
+            let ws = tokio_tungstenite::accept_async(stream).await.expect("first handshake");
+            let (writer, mut reader) = ws.split();
+            loop {
+                match reader.next().await {
+                    Some(Ok(Message::Text(text))) => {
+                        let value: Value = serde_json::from_str(&text).expect("json frame");
+                        if value["kind"] == json!("subscribe") {
+                            break;
+                        }
+                    }
+                    Some(Ok(_)) => {}
+                    other => panic!("the first connection ended before a subscribe: {other:?}"),
+                }
+            }
+            drop(writer);
+            drop(reader);
+
+            // Second connection: accept the TCP leg and hold the handshake
+            // while the test queues its ask, then finish it.
+            let (stream, _) = listener.accept().await.expect("the second connection");
+            let _ = dialing_tx.send(());
+            go_rx.await.expect("the test queued the ask");
+            let ws = tokio_tungstenite::accept_async(stream).await.expect("second handshake");
+            let (mut writer, mut reader) = ws.split();
+            let mut heard = Vec::new();
+            while heard.len() < 2 {
+                match reader.next().await {
+                    Some(Ok(Message::Text(text))) => {
+                        let value: Value = serde_json::from_str(&text).expect("json frame");
+                        if value["kind"] == json!("subscribe") {
+                            heard.push(value);
+                        }
+                    }
+                    Some(Ok(_)) => {}
+                    other => panic!("the second connection ended early: {other:?}"),
+                }
+            }
+            writer
+                .send(Message::Text(
+                    json!({ "kind": "error", "what": "client_message", "why": "unknown" })
+                        .to_string()
+                        .into(),
+                ))
+                .await
+                .expect("the refusal went");
+            // Keep the link open until the client reads the refusal.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            heard
+        });
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let socket = Socket::open_with_frames(
+            format!("ws://{addr}/socket"),
+            tx,
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+        );
+        loop {
+            if let SocketEvent::Status(Status::Open) = next_event(&mut rx).await {
+                break;
+            }
+        }
+        socket.subscribe(json!("home"), true, false);
+        // The first connection is still open until the server drops it after
+        // reading the subscribe; wait for the second dial to reach its
+        // handshake.
+        dialing_rx.await.expect("the reconnect dialled");
+        socket.subscribe(json!("usage"), true, false);
+        go_tx.send(()).expect("complete the handshake");
+
+        match event_of(&mut rx, "refused").await {
+            SocketEvent::Refused { key, ask, .. } => {
+                assert_eq!(key, "home", "the refusal belongs to the frame written first");
+                assert_eq!(ask, Some(3), "the re-ask's id, not the queued smaller one");
+            }
+            other => panic!("a refusal expected, got {other:?}"),
+        }
+        let heard = server.await.expect("the server task joins");
+        assert_eq!(heard[0]["what"], json!("home"), "the re-ask was written first: {heard:?}");
+        assert_eq!(heard[0]["ask"], json!(3));
+        assert_eq!(heard[1]["what"], json!("usage"), "the queued ask was written after: {heard:?}");
+        assert_eq!(heard[1]["ask"], json!(2));
     }
 
     /// A close of our own making fails what a command was holding with ITS
