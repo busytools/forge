@@ -227,10 +227,11 @@ describe('the reviews parse', () => {
   });
 
   it('reads the server window as the thread excerpt, absent as none', () => {
-    // A placed review thread anchored against the diff's default branch
-    // carries the lines around its anchor as the server read them; an
-    // unplaced or commit-scoped one has no window and must read as none
-    // rather than as an invented one.
+    // A review thread anchored against the diff's default branch and placed in
+    // a branch hunk carries the lines around its anchor as the server read
+    // them; an unplaced or commit-scoped one, or one placed outside the hunks
+    // by the whole-file read, has no window and must read as none rather than
+    // as an invented one.
     const base = {
       id: 't1',
       anchor: {
