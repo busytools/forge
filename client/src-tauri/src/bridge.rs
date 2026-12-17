@@ -381,9 +381,11 @@ enum ViewerLower {
     /// Lower unless a newer attach already owns the viewer or the failure
     /// names a different known pair, pinned to the attach token read under
     /// the guard. A failure naming no identity, or arriving before a pair
-    /// was named, is not filtered. A pair-named failure while a claim is
-    /// pending also refuses: the viewer still holds the old pair until the
-    /// push names the new one.
+    /// was named, is not filtered by the pair check, but it still obeys the
+    /// token pin: a lower pinned to a generation older than a pending claim
+    /// is refused. A pair-named failure while a claim is pending also
+    /// refuses: the viewer still holds the old pair until the push names
+    /// the new one.
     For { id: Option<u16>, tab: Option<u16>, token: u64 },
 }
 
@@ -13015,7 +13017,11 @@ mod tests {
     /// claimed a fresh generation pins to the installed pair's generation
     /// instead. The genuine refusals still lower: the pushed pair's own
     /// failure, the claimed attach's reply-routed refusal, and an
-    /// identity-less failure.
+    /// identity-less failure once no newer claim is pending (the refusal
+    /// cleared the installed generation, or no pair was installed). While a
+    /// newer claim is pending, an identity-less failure pins to the
+    /// installed pair's generation and is refused by the viewer's token pin,
+    /// leaving the claimed viewer to the claim's own resolution.
     #[test]
     fn a_detach_keeps_the_installed_pairs_generation_for_a_stale_failure() {
         let (bridge, mut rx) = bridge();
@@ -13061,6 +13067,19 @@ mod tests {
             "a stale failure after a detach pinned its lower to the freshly claimed generation",
         );
 
+        // While the claim is still pending, an identity-less failure is not
+        // filtered by the pair check but still pins to the installed pair's
+        // generation, which the viewer's token pin refuses.
+        let before = lowers.len();
+        deliver(&bridge, json!({ "kind": "browser_surface_failed", "reason": "stopped" }));
+        drain(&mut rx);
+        let lowers = bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert_eq!(
+            &lowers[before..],
+            &[ViewerLower::For { id: None, tab: None, token: 3 }],
+            "an identity-less failure during the claim did not pin to the installed pair's generation",
+        );
+
         // The claimed attach's push names its pair, and that pair's own
         // failure lowers it.
         let before = lowers.len();
@@ -13098,7 +13117,9 @@ mod tests {
             "the refused attach did not lower pinned to its claimed token",
         );
 
-        // An identity-less failure still pins to the attach generation.
+        // With the refusal cleared the installed pair's generation and no
+        // newer claim pending, an identity-less failure pins to the attach
+        // generation and lowers.
         let before = lowers.len();
         deliver(&bridge, json!({ "kind": "browser_surface_failed", "reason": "stopped" }));
         drain(&mut rx);
@@ -13114,7 +13135,10 @@ mod tests {
     /// failure's lower.** The viewer still holds the old pair and token
     /// across the reconnect; the open claims the next generation for the
     /// re-attach, and a stale failure before the push pins to the installed
-    /// pair's generation rather than the claimed one.
+    /// pair's generation rather than the claimed one. While that claim is
+    /// pending, an identity-less failure pins to the installed pair's
+    /// generation too and is refused by the viewer's token pin, leaving the
+    /// claimed viewer to the claim's own resolution.
     #[tokio::test]
     async fn a_connect_keeps_the_installed_pairs_generation_for_a_stale_failure() {
         let (bridge, mut rx) = bridge();
@@ -13164,6 +13188,18 @@ mod tests {
             &lowers[before..],
             &[ViewerLower::IfToken(3), ViewerLower::For { id: Some(5), tab: Some(2), token: 3 }],
             "a stale failure after a connect pinned its lower to the freshly claimed generation",
+        );
+
+        // While the re-attach's claim is still pending, an identity-less
+        // failure pins to the installed pair's generation too.
+        let before = lowers.len();
+        deliver(&bridge, json!({ "kind": "browser_surface_failed", "reason": "stopped" }));
+        drain(&mut rx);
+        let lowers = bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert_eq!(
+            &lowers[before..],
+            &[ViewerLower::For { id: None, tab: None, token: 3 }],
+            "an identity-less failure during the re-attach claim did not pin to the installed pair's generation",
         );
     }
 

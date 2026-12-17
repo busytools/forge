@@ -121,10 +121,12 @@ impl State {
 
     /// Clear only when no newer attach owns the viewer and the failure does
     /// not name a different known pair: another tab's failure never lowers
-    /// the page now up, while a failure naming no identity, or arriving
-    /// before a pair was named, is not filtered. A pair-named failure while
-    /// a claim is pending refuses: the viewer still holds the old pair until
-    /// the push names the new one.
+    /// the page now up. A failure naming no identity, or arriving before a
+    /// pair was named, is not filtered by the pair check, but it still
+    /// obeys the token pin: a lower pinned to a generation older than a
+    /// pending claim is refused. A pair-named failure while a claim is
+    /// pending also refuses: the viewer still holds the old pair until the
+    /// push names the new one.
     fn clear_for_failure(&mut self, id: Option<u16>, tab: Option<u16>, token: u64) -> bool {
         if newer_than(self.token, token) {
             return false;
@@ -334,7 +336,9 @@ impl Viewer {
     /// name a different known pair. A pair-named failure while a claim is
     /// pending refuses: the viewer still holds the old pair until the push
     /// names the new one. A failure naming no identity, or arriving before a
-    /// pair was named, is not filtered.
+    /// pair was named, is not filtered by the pair check, but it still obeys
+    /// the token pin: a lower pinned to a generation older than a pending
+    /// claim is refused.
     pub fn lost_for(&self, id: Option<u16>, tab: Option<u16>, token: u64) {
         let _surface = self.surface.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let cleared = {
@@ -767,7 +771,9 @@ mod tests {
     /// alone.** The pump and the attach command run concurrently: a
     /// `browser_surface_failed` naming the pair the viewer still shows, read
     /// after the next attach claimed its token, must not clear that claim.
-    /// An identity-less failure still lowers.
+    /// An identity-less failure still lowers when its lower is pinned to the
+    /// claim's own token; pinned to an older installed generation it is
+    /// refused by the token check.
     #[test]
     fn a_failure_after_a_new_claim_leaves_the_claimed_attach_alone() {
         let mut state = State::fresh();
@@ -793,7 +799,8 @@ mod tests {
         );
         assert!(!state.shown, "the named pair's own failure left the overlay up");
 
-        // An identity-less failure is not filtered while the pair is pending.
+        // An identity-less failure is not filtered by the pair check while
+        // the pair is pending, and with the claim's own token pin it lowers.
         let mut state = State::fresh();
         state.attach(5, 2, 3);
         state.shown = true;
@@ -810,7 +817,9 @@ mod tests {
     /// connect or lower, then the claim stamps its token with the pair
     /// pending: a failure pinned to the installed pair's generation refuses
     /// both ways, while the claim's own refusal and an identity-less failure
-    /// still lower.
+    /// pinned to the claim's own token still lower. An identity-less failure
+    /// pinned to the older installed generation is refused by the token
+    /// check.
     #[test]
     fn a_stale_lower_pinned_to_the_kept_pair_generation_leaves_the_claim_alone() {
         let mut state = State::fresh();
@@ -824,6 +833,10 @@ mod tests {
         assert!(
             !state.clear_for_failure(Some(5), Some(2), 3),
             "a stale failure pinned to the kept pair cleared the claim",
+        );
+        assert!(
+            !state.clear_for_failure(None, None, 3),
+            "an identity-less failure pinned to the kept pair cleared the claim",
         );
         assert_eq!(
             (state.id, state.tab, state.token, state.shown),
@@ -841,6 +854,34 @@ mod tests {
             "an identity-less failure did not lower a claimed viewer",
         );
         assert!(!unpaired.shown, "the identity-less failure left the claimed overlay up");
+    }
+
+    /// **An identity-less failure pinned to the installed pair's generation
+    /// leaves a pending claim's viewer alone.** After a connect or lower the
+    /// viewer still holds the old pair and token, and the next claim stamps
+    /// its token while the push has not named the new pair: a failure
+    /// naming no identity pins its lower to the installed pair's generation,
+    /// which the token check refuses, so the claimed viewer survives.
+    #[test]
+    fn an_identityless_failure_pinned_to_the_installed_pairs_generation_leaves_the_claim_alone() {
+        let mut state = State::fresh();
+        state.attach(5, 2, 3);
+        state.shown = true;
+        state.claim_token(5);
+        assert!(
+            !state.clear_for_failure(None, None, 3),
+            "an identity-less failure pinned to the installed pair cleared the claim",
+        );
+        assert_eq!(
+            (state.id, state.tab, state.token, state.shown),
+            (Some(5), Some(2), Some(5), true),
+            "the refused identity-less failure moved the claimed viewer",
+        );
+        assert!(
+            state.clear_for_failure(None, None, 5),
+            "the claimed attach's own identity-less failure did not lower it",
+        );
+        assert!(!state.shown, "the claimed attach's identity-less failure left the overlay up");
     }
 
     /// **A claimed attach resets the frame sequence when its push lands.** An
