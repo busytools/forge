@@ -912,11 +912,15 @@ impl Bridge {
     /// left standing over it: the old attachment is dropped, and the overlay
     /// is lowered under the sentence.
     ///
-    /// **Pinned to the socket and attach generation the attach started
-    /// under**: a refusal that lands after a lower, a newer attach or a
-    /// connection swap reaches nothing - the surface now belongs to that
-    /// later owner. The check, the drop, the lower, the failure frame and
-    /// the forward share one guard.
+    /// **Pinned to the socket and attach token the attach started under**: a
+    /// refusal that lands after a lower, a newer attach or a connection swap
+    /// reaches nothing - the surface now belongs to that later owner. The
+    /// socket and token check, the cleared attachment and the
+    /// `browser_surface_failed` frame share one guard; the lower
+    /// (`browser::lost`) runs after it, only while that token is still
+    /// current, so the viewer's decode and draw never sit under the bridge
+    /// lock. No shell event is emitted on this path and no message is
+    /// forwarded.
     fn drop_attach(&self, socket_id: u64, token: u64, why: &str) {
         {
             let mut state = self.lock();
