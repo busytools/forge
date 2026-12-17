@@ -996,10 +996,22 @@
     rowSizes.prune(held.turns.map((turn) => turn.key));
   });
   // The measured item heights belong to the rows this conversation holds.
+  // **A cheap signature decides whether to rebuild the kept set.** Trim,
+  // append, fold/split and a seat switch all move the seat, count or an edge
+  // key, so a publish that leaves the row key list as it was spends no Set
+  // allocation. The Map is iterated directly: deleting a key during Map
+  // iteration is defined.
+  let prunedSig: string | null = null;
   $effect(() => {
     if (held === NOTHING || !held.loaded) return;
+    if (rowHeights.size === 0) return;
+    const first = rows[0]?.key ?? '';
+    const last = rows[rows.length - 1]?.key ?? '';
+    const sig = `${shownSeat}|${rows.length}|${first}|${last}`;
+    if (sig === prunedSig) return;
+    prunedSig = sig;
     const kept = new Set(rows.map((row) => row.key));
-    for (const key of [...rowHeights.keys()]) if (!kept.has(key)) rowHeights.delete(key);
+    for (const key of rowHeights.keys()) if (!kept.has(key)) rowHeights.delete(key);
   });
 
   /**
