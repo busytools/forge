@@ -9281,6 +9281,34 @@ provider = "anthropic"
         );
     }
 
+    /// **An anchor with no hunk line to centre on yields no excerpt**: a path
+    /// the scanned content does not carry, or a line no hunk holds.
+    #[test]
+    fn excerpt_around_is_none_without_a_carried_line() {
+        use forge_workspace::env::git_diff::hunks::DiffLineKind::Added;
+        let lines: Vec<_> =
+            (1..=3).map(|n| excerpt_line(Added, &format!("line {n}"), None, Some(n))).collect();
+        let files = excerpt_files(vec![excerpt_hunk(lines)]);
+
+        let mut missing = excerpt_anchor(ReviewSide::New, 2);
+        missing.path = "other.txt".to_owned();
+        assert_eq!(
+            excerpt_around(&missing, &files, 2),
+            None,
+            "a path the scanned content does not carry has no excerpt",
+        );
+        assert_eq!(
+            excerpt_around(&excerpt_anchor(ReviewSide::New, 9), &files, 9),
+            None,
+            "a line no hunk carries has no excerpt",
+        );
+        assert_eq!(
+            excerpt_around(&excerpt_anchor(ReviewSide::Old, 2), &files, 2),
+            None,
+            "an old-side anchor has no removed line at the added line's number",
+        );
+    }
+
     /// **The content scan's gate is exact**: the review page's own read, or a
     /// review thread anchored against the diff's default branch over a
     /// populated branch layer.
@@ -9946,6 +9974,13 @@ provider = "anthropic"
             serde_json::json!({"state": "outdated", "reason": "gone"}),
             "a commit-scoped thread never borrows the branch's read: {encoded}",
         );
+        for whole_file in ["revealed-new", "revealed-old"] {
+            assert!(
+                of(whole_file).get("excerpt").is_none(),
+                "the whole-file-placed {whole_file} thread carries no excerpt: the window is \
+                 hunk-only: {encoded}",
+            );
+        }
     }
 
     /// Run one git command in a fixture repository, with pinned dates.
