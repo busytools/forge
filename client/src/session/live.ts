@@ -1318,12 +1318,6 @@ function createSeat(
     return seat.marks.some((mark) => mark.generation === seat.generation);
   }
 
-  /** Whether the asking wait's mark has already gone from the queue. */
-  function askingOrphaned(): boolean {
-    const ask = seat.askingAsk;
-    return seat.asking && ask !== null && !seat.marks.some((mark) => mark.ask === ask);
-  }
-
   /** Absorb a stale answer's read-only slices when its epoch matches the wire. */
   function absorbSameEpoch(epoch: string | null): void {
     if (!seat.wireStale && seat.wire !== null && seat.wire.header.session_id === epoch) {
@@ -2193,9 +2187,6 @@ function createSeat(
             answeredRead();
             return;
           }
-          // An asking wait whose mark is already gone is stuck; clear it so
-          // a latched want is not blocked behind an answer that cannot come.
-          if (askingOrphaned()) clearAsking();
           // **A stale shell answer naming another occupant can be the swap a
           // dropped frame announced.** The `session_replaced` that would
           // have moved the seat can be lost to a ring overflow; the record
