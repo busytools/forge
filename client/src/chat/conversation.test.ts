@@ -174,6 +174,7 @@ const record = (
 ): ServerMessage => ({
   kind: 'snapshot',
   subject: { session: ORCHESTRATOR },
+  ask: 0,
   data: {
     header: {},
     conversation: { turns, cursor, compaction_count: 0, handoff },
@@ -181,16 +182,17 @@ const record = (
 });
 
 /**
- * The desktop's catch-up: the record's own page riding the record, marked as
- * the catch-up rather than an answer (`client/src-tauri/src/bridge.rs`).
+ * The desktop's catch-up: the record's own page riding the record, marked by
+ * its provenance as the handoff rather than an answer
+ * (`client/src-tauri/src/bridge.rs`).
  */
 const catchUp = (turns: PageTurn[], cursor: string | null = null): ServerMessage => {
   const caught = record(turns, cursor);
   if (caught.kind !== 'snapshot') throw new Error('a record is a snapshot');
-  return { ...caught, reconciled: true };
+  return { ...caught, provenance: { kind: 'handoff' } };
 };
 
-/** The desktop's catch-up, for the occupant its header names. */
+/** The desktop's catch-up read, for the occupant its header names. */
 const catchUpOf = (
   session: string,
   turns: PageTurn[],
@@ -199,7 +201,7 @@ const catchUpOf = (
 ): ServerMessage => {
   const caught = recordOf(session, turns, cursor, running);
   if (caught.kind !== 'snapshot') throw new Error('a record is a snapshot');
-  return { ...caught, reconciled: true };
+  return { ...caught, provenance: { kind: 'catch_up' } };
 };
 
 /** The same answer, for the occupant its header names. */
@@ -211,6 +213,7 @@ const recordOf = (
 ): ServerMessage => ({
   kind: 'snapshot',
   subject: { session: ORCHESTRATOR },
+  ask: 0,
   data: {
     header: { session_id: session, turn_in_flight: running },
     conversation: { turns, cursor, compaction_count: 0, handoff: null },
@@ -1130,14 +1133,14 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **A record the client's half reconciled is the catch-up, not an answer.**
+   * **A record the desktop shell hands over as a catch-up is not an answer.**
    * After a park, an ask that died with the connection leaves the count of
-   * abandoned asks standing - and the reconcile's newest window would be
+   * abandoned asks standing - and the catch-up's newest window would be
    * swallowed by it, the reader meeting an old conversation with no way to
-   * tell. The mark is what tells the two apart; without it this record's page
-   * disappears, which is the case beside this one.
+   * tell. The provenance kind is what tells the two apart; without it this
+   * record's page disappears, which is the case beside this one.
    */
-  it('lands a reconciled record even when an ask died with the park', () => {
+  it('lands a catch-up handoff even when an ask died with the park', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
     const stop = chat.start();
@@ -1161,7 +1164,7 @@ describe('the conversation the chat draws', () => {
    * record when the page is a separate parse, 14.2 MB when the chat folds the
    * record's own page. A copy here is that retention coming back.
    */
-  it('folds a reconciled record without copying its messages', () => {
+  it('folds a catch-up handoff without copying its messages', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
     const stop = chat.start();
@@ -1469,11 +1472,12 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **The mark is what keeps a catch-up from splicing as older.** An unmarked
-   * page takes its direction from the ask in flight, so a newest window that
-   * lands while an older ask is out is prepended above the held turns. The
-   * desktop's bridge marks its catch-up for exactly this reason (`reconciled`);
-   * this pins the shape a landing without the mark produces.
+   * **The provenance kind is what keeps a catch-up from splicing as older.**
+   * An unmarked page takes its direction from the ask in flight, so a newest
+   * window that lands while an older ask is out is prepended above the held
+   * turns. The desktop's bridge stamps its catch-up for exactly this reason
+   * (`provenance` `handoff` / `catch_up`); this pins the shape a landing
+   * without one produces.
    */
   it('splices an unmarked newest window as older while an older ask is out', () => {
     const server = fakeConnection();
@@ -2250,11 +2254,11 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **A fresh reconciled record with no page asks for it**, as the plain
+   * **A fresh catch-up record with no page asks for it**, as the plain
    * snapshot path does: an empty record or one naming no handle is not the
    * whole newest window.
    */
-  it('asks for the page when a fresh reconciled record carries none', () => {
+  it('asks for the page when a fresh catch-up record carries none', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
     const stop = chat.start();
@@ -2273,7 +2277,7 @@ describe('the conversation the chat draws', () => {
    * the new occupant is dropped by the same gate, so the seat stays on the
    * old conversation for its life.
    */
-  it('takes a reconciled record naming another occupant as the swap', () => {
+  it('takes a catch-up record naming another occupant as the swap', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
     const stop = chat.start();
@@ -2366,7 +2370,7 @@ describe('the conversation the chat draws', () => {
   /**
    * **A plain snapshot naming another occupant is still dropped.** The swap's
    * frame owns the reset; an unannounced occupant is the stale answer the
-   * gate exists for, so only a reconciled record recovers the missed swap.
+   * gate exists for, so only a catch-up record recovers the missed swap.
    */
   it('drops a plain snapshot naming another occupant', () => {
     const server = fakeConnection();
@@ -2382,18 +2386,19 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **A reconciled record with no handle asks for the page**, even when it
+   * **A catch-up record with no handle asks for the page**, even when it
    * carries rows: without the handle the record is not the whole newest
    * window, so the page is read as the plain path does.
    */
-  it('asks for the page when a reconciled record names no handle', () => {
+  it('asks for the page when a catch-up record names no handle', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
     const stop = chat.start();
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
-      reconciled: true,
+      ask: 0,
+      provenance: { kind: 'handoff' },
       data: { header: {}, conversation: { turns: [turn('t1', 'words')] } },
     });
     expect(
@@ -2416,7 +2421,8 @@ describe('the conversation the chat draws', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
-      reconciled: true,
+      ask: 0,
+      provenance: { kind: 'handoff' },
       data: { header: {}, conversation: { turns: [turn('t1', 'words')] } },
     });
     expect(server.more().at(-1)?.before, 'the page is asked').toBe(null);
@@ -3037,6 +3043,7 @@ describe('the conversation the chat draws', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: { header: { turn_in_flight: true } },
     });
 
@@ -4618,6 +4625,7 @@ describe('the conversation the chat draws', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: { header: {}, conversation: { turns: [turn('t1', 'first')], compaction_count: 0 } },
     });
     expect(server.more(), 'the load asks the page').toEqual([
@@ -4843,6 +4851,7 @@ describe('the conversation the chat draws', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: {
         header: {},
         conversation: {
@@ -6408,6 +6417,7 @@ describe('the conversation the chat draws', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: { header: { turn_in_flight: true } },
     });
 
@@ -7678,6 +7688,7 @@ describe('the conversation the chat draws', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: { header: { turn_in_flight: true } },
     });
 
@@ -7776,6 +7787,7 @@ describe('the conversation the chat draws', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: { header: { turn_in_flight: true } },
     });
     // The continuation arrives after the page settled the turn: `running` is
@@ -8556,6 +8568,7 @@ describe('the conversation the chat draws', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: { header: { turn_in_flight: true } },
     });
     // The continuation, a round trip later.
@@ -8608,6 +8621,7 @@ describe('the conversation the chat draws', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: { header: { turn_in_flight: false } },
     });
     const endedRow = get(chat.value).turns.find((row) =>
@@ -8708,6 +8722,7 @@ describe('the conversation the chat draws', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: { header: { turn_in_flight: true } },
     });
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('carried on') } });
@@ -8788,6 +8803,7 @@ describe('the conversation the chat draws', () => {
       kind: 'seat_frames',
       slot: ORCHESTRATOR,
       epoch: null,
+      ask: 0,
       frames: [{ seq: 5, update: repeated }],
     });
 
@@ -8856,6 +8872,7 @@ describe('the conversation the chat draws', () => {
       kind: 'seat_frames',
       slot: ORCHESTRATOR,
       epoch: null,
+      ask: 0,
       frames: [
         {
           seq: 2,
@@ -9177,6 +9194,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: {
         header: { turn_in_flight: true },
         state: { queue: [{ uuid: 'p1', source: 'you', text: 'fresh words' }] },
@@ -9215,6 +9233,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: { header: { turn_in_flight: false }, state: { queue: [] } },
     });
     server.send(page([turn('t1', 'first')], null));
@@ -9231,6 +9250,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: { header: { turn_in_flight: true }, state: { queue: [] } },
     });
     expect(words(chat), 'an older listing must not draw the row').not.toContain(
@@ -9267,6 +9287,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: { header: { turn_in_flight: false }, state: { queue: [] } },
     });
     expect(words(chat), 'the read no longer lists it, so it draws').toContain('lost words');
@@ -9301,6 +9322,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: {
         header: { turn_in_flight: true },
         state: { queue: [{ uuid: 'p1', source: 'you', text: 'early words' }] },
@@ -9337,6 +9359,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: { header: { turn_in_flight: true }, state: { queue: [] } },
     });
 
@@ -9458,6 +9481,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: {
         header: { turn_in_flight: true },
         state: { queue: [{ uuid: 'p1', source: 'you', text: 'completed words' }] },
@@ -9752,6 +9776,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: {
         header: { turn_in_flight: false },
         state: { queue: [{ uuid: 'p1', source: 'you', text: 'the words' }] },
@@ -9766,6 +9791,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: { header: { turn_in_flight: false }, state: { queue: [] } },
     });
 

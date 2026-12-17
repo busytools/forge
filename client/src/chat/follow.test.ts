@@ -283,7 +283,8 @@ function stub() {
       send({
         kind: 'snapshot',
         subject: { session: ORCHESTRATOR },
-        reconciled: true,
+        ask: 0,
+        provenance: { kind: 'handoff' },
         data: {
           header: {},
           conversation: { turns, cursor, compaction_count: 0 },
@@ -420,6 +421,7 @@ function stub() {
         kind: 'seat_frames',
         slot: ORCHESTRATOR,
         epoch: null,
+        ask: 0,
         frames: texts.map((text, at) => ({
           seq: at + 1,
           update: {
@@ -457,6 +459,7 @@ function stub() {
       send({
         kind: 'snapshot',
         subject: { session: ORCHESTRATOR },
+        ask: 0,
         data: { header: { session_id: id } },
       });
     },
@@ -465,6 +468,7 @@ function stub() {
       send({
         kind: 'snapshot',
         subject: { session: ORCHESTRATOR },
+        ask: 0,
         data: { header: { turn_in_flight: on } },
       });
     },
@@ -480,6 +484,7 @@ function stub() {
       send({
         kind: 'snapshot',
         subject: { session: ORCHESTRATOR },
+        ask: 0,
         data: { header: { turn_in_flight: true }, state: { queue: rows } },
       });
     },

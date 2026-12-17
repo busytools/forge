@@ -12,7 +12,6 @@
 
 import { READ_BOUND_MS, ReadBounds, SLOW_RETRY_MS } from './read-bound';
 import { refused } from './refusals';
-import { noteRangeAsk, rangeAsks as connectionRangeAsks } from './session/rangeAsk';
 import { StreamGate } from './session/stream';
 import {
   MORE_TURNS,
@@ -21,8 +20,8 @@ import {
   seatOfSubject,
   skewOf,
   slotOf,
-  subjectFromKey,
   subjectKey,
+  type AskEvent,
   type BrowserInputEvent,
   type ClientMessage,
   type Command,
@@ -275,6 +274,16 @@ export interface Connection {
   onBrowserFrame(fn: (frame: BrowserFrame) => void): () => void;
   /** Every message the server sent, unparsed by anything here. Answers a function that stops listening. */
   onMessage(fn: (message: ServerMessage) => void): () => void;
+  /**
+   * Watch each subscribe and `seat_range` ask's lifecycle: `sent` when its
+   * wire frame is written, `lost` when the ask is cancelled, refused or
+   * dropped before it is answered.
+   *
+   * The ordering layers (`session/stream` and `session/live`) key their
+   * per-ask marks and range-ask entries by the wire ask id this reports.
+   * Answers a function that stops listening.
+   */
+  onAsk(fn: (event: AskEvent) => void): () => void;
   /**
    * Watch where the connection is in its life, which a page draws from: a
    * page that keeps its contents across a drop still has to say it is
@@ -807,17 +816,19 @@ export function connect(
   const terminalListeners = new Set<(frame: TerminalOutputFrame) => void>();
   const pending = new Map<number, PendingReply>();
   /**
-   * The subscribes that have gone and not been answered, oldest first, which
-   * is the order the server answers them in.
+   * The subscribes that have gone and not been answered, keyed by the wire
+   * ask id the server echoes on the answer.
    *
    * A refusal carries `what` and `why` and no subject, so this is what
-   * attributes one. It is a queue of asks rather than a scan for stores that
-   * have no snapshot, because a `refresh` over a store that is already ready
-   * is refused with nothing in that state to find - and the store then keeps
-   * drawing its pre-drop data with nothing saying so, which is the state the
-   * third state exists to prevent.
+   * attributes one - by the ask id it echoes, never by position. Refresh,
+   * unsubscribe and release leave an outstanding entry alone: the cancelled
+   * ask's own answer names it and removes exactly it.
    */
-  const awaiting: string[] = [];
+  const awaiting = new Map<number, { key: string; what: Subject }>();
+  /** The next wire ask id this connection mints; unique and monotonic from 1. */
+  let nextAsk = 1;
+  /** The page's watchers of ask lifecycle (`onAsk`). */
+  const askListeners = new Set<(event: AskEvent) => void>();
 
   let socket: WebSocket | null = null;
   /**
@@ -830,8 +841,6 @@ export function connect(
    * a seat has been let go.
    */
   let gate: StreamGate | null = null;
-  /** The connection object itself, for the shared range-ask count. */
-  let self: object | null = null;
   let status: ConnectionStatus = 'connecting';
   /**
    * When a frame last arrived, for the page's silence line.
@@ -1024,25 +1033,28 @@ export function connect(
   }
 
   /**
-   * A refusal, given to the store it belongs to.
+   * Tell the page's ask listeners one event; one throwing must not silence
+   * the listeners behind it.
+   */
+  function emitAsk(event: AskEvent): void {
+    for (const fn of askListeners) {
+      try {
+        fn(event);
+      } catch (why) {
+        report('an ask listener threw', why);
+      }
+    }
+  }
+
+  /**
+   * A refusal, given to the store the ask belongs to.
    *
    * `Error` carries `what` and `why` and no subject, so the subject comes
-   * from this side: a subscribe is the only message that is answered by
-   * creating a store, and the server answers in the order it was asked, so
-   * the oldest subscription still waiting on an answer is the refused one.
+   * from the awaiting entry the error named by its ask id - or, for a
+   * `client_message` error that names none, the oldest entry still waiting.
    */
-  function refuse(why: string): Subject | null {
-    const [key] = awaiting.splice(0, 1);
-    if (key === undefined) {
-      report('the server refused a subscribe this client cannot account for', why);
-      return null;
-    }
-    const subject = subjectFromKey(key);
-    const seat = subject === null ? null : seatOfSubject(subject);
-    // **The refused ask will get no snapshot**, so its pending mark goes: an
-    // orphan mark left at the head of the queue would judge some later
-    // answer, including a restarted snapshot that should adopt fresh.
-    if (seat !== null) gate?.askLost(seat);
+  function refuse(why: string, entry: { key: string; what: Subject }): Subject | null {
+    const { key, what } = entry;
     const store = stores.byKey(key);
     if (store === undefined) {
       report(`the server refused ${key}, which this client no longer holds`, why);
@@ -1061,8 +1073,8 @@ export function connect(
     // **A refused subject's gap ends with it.** Left behind, the entry says a
     // whole read is still in flight for a subject that will never answer, and
     // the next real gap's ask is swallowed for the connection's life.
-    if (subject !== null) streams.end(subject);
-    return subject;
+    streams.end(what);
+    return what;
   }
 
   /**
@@ -1083,26 +1095,25 @@ export function connect(
     what: Subject,
     answering: boolean,
     review = false,
-    ask: Ask = 'refresh',
+    reason: Ask = 'refresh',
     replaces = false,
   ): void {
     // **The ask goes on the record before the frame does** (row aa9ff6bf), so
     // the snapshot that answers it can name why the page asked. A replacing
     // ask (a refresh or relist, which unsubscribe first) supersedes the
     // outstanding one instead of queueing behind it.
-    if (replaces) replaceAsk(subjectKey(what), ask);
-    else noteAsk(subjectKey(what), ask);
-    sendNow({ kind: 'subscribe', what, answering, review });
+    const key = subjectKey(what);
+    if (replaces) replaceAsk(key, reason);
+    else noteAsk(key, reason);
+    const ask = nextAsk;
+    nextAsk += 1;
+    sendNow({ kind: 'subscribe', what, answering, review, ask });
+    awaiting.set(ask, { key, what });
     const seat = seatOfSubject(what);
     if (seat !== null) {
-      // A replacing ask supersedes the outstanding one: its mark is gone
-      // before the new mark is queued, so the answer to the new ask is judged
-      // by its own mark rather than by the superseded ask's.
-      if (replaces) gate?.askLost(seat);
-      gate?.askSent(seat);
+      gate?.askSent(seat, ask);
+      emitAsk({ seat, ask, kind: 'subscribe', state: 'sent' });
     }
-    const key = subjectKey(what);
-    awaiting.push(key);
     subscribed.set(key, (subscribed.get(key) ?? 0) + 1);
     // The read this ask owes is bounded from here: nothing else would ask
     // again for a snapshot that simply never came. The review page's own read
@@ -1110,33 +1121,18 @@ export function connect(
     bounds.arm(what);
   }
 
-  /** A subject the server has answered, which is no longer outstanding. */
-  function answered(what: Subject): void {
-    const at = awaiting.indexOf(subjectKey(what));
-    if (at >= 0) awaiting.splice(at, 1);
-    bounds.clear(what);
-  }
-
   /**
-   * Every outstanding ask for one subject, dropped.
-   *
-   * A refresh re-asks the SAME subscription - the server counts the pair
-   * evenly - so the bookkeeping has to be net-zero too. Left alone, an ask
-   * whose answer was lost keeps its entry, the re-ask adds another, and a
-   * later refusal (which carries no subject and takes the oldest key) would
-   * flip the store of the ask that is already spent rather than the one the
-   * server refused.
-   *
-   * **The Rust half's purge is narrower than this rule**: its `unhold` drops
-   * the key only when the last unsubscribe takes a subject's hold count to
-   * zero, so a subject two callers hold keeps the surplus there - a gap of
-   * its own, filed separately, where this covers the web transport.
+   * Send one `seat_range` frame with the next ask id, telling the gate and
+   * the page's ask listeners that the ask went out.
    */
-  function forget(what: Subject): void {
-    const key = subjectKey(what);
-    for (let at = awaiting.length - 1; at >= 0; at -= 1) {
-      if (awaiting[at] === key) awaiting.splice(at, 1);
-    }
+  function sendRange(slot: SessionSlot, epoch: string | null, from: number, to: number): boolean {
+    if (!isOpen()) return false;
+    const ask = nextAsk;
+    nextAsk += 1;
+    sendNow({ kind: 'seat_range', slot, epoch, from, to, ask });
+    gate?.rangeAskSent(slot, ask);
+    emitAsk({ seat: slot, ask, kind: 'range', state: 'sent' });
+    return true;
   }
 
   function handle(message: ServerMessage): void {
@@ -1174,13 +1170,27 @@ export function connect(
       case 'settings':
         takeSettings(message.document, settingsOwner);
         return;
-      case 'snapshot':
-        answered(message.subject);
+      case 'snapshot': {
+        // **The answer names the ask it answers.** An ask id this side does
+        // not know (or a frame that carries none) is reported rather than
+        // matched to another outstanding ask by position; the snapshot still
+        // reaches the stream and the listeners.
+        const ask = typeof message.ask === 'number' ? message.ask : null;
+        if (ask === null || !awaiting.has(ask)) {
+          report('a snapshot arrived for an ask this client cannot account for', {
+            subject: message.subject,
+            ask: message.ask,
+          });
+        } else {
+          awaiting.delete(ask);
+        }
+        bounds.clear(message.subject);
         // The shared rule seeds the record and its version, and ends any
         // resync the subject was waiting on: this IS the read that gap asked
         // for.
         streams.snapshot(message.subject, message.version, message.data);
         return;
+      }
       case 'patch':
         streams.patch(message.subject, message.version, message.data);
         return;
@@ -1206,8 +1216,8 @@ export function connect(
       case 'error':
         if (message.what === 'subscribe' || message.what === 'client_message') {
           // **An unknown subject comes back as `client_message`**, because the
-          // server could not read the frame that named it; the refused
-          // subscription is the one this side is still waiting on.
+          // server could not read the frame that named it; with no ask echoed
+          // the refused subscription is the oldest one still waiting.
           //
           // **A `ping` is another frame this arm can swallow by mistake.** An
           // older server answers a probe with `client_message`, and with a
@@ -1217,14 +1227,53 @@ export function connect(
           // skew is where it stops; a probe sent only to a server that can
           // answer it is the fix, not this arm.
           //
+          // **The answer is matched by the ask id the error echoes.** A
+          // subscribe error without one is reported and ignored; only a
+          // `client_message` error falls back to the oldest awaiting entry.
+          const ask = typeof message.ask === 'number' ? message.ask : null;
+          let id: number | null = null;
+          let entry: { key: string; what: Subject } | undefined;
+          if (ask !== null) {
+            entry = awaiting.get(ask);
+            if (entry !== undefined) {
+              awaiting.delete(ask);
+              id = ask;
+            }
+          } else if (message.what === 'client_message') {
+            const oldest = awaiting.keys().next();
+            if (!oldest.done) {
+              entry = awaiting.get(oldest.value);
+              awaiting.delete(oldest.value);
+              id = oldest.value;
+            }
+          }
+          if (entry === undefined || id === null) {
+            report('the server refused a subscribe this client cannot account for', {
+              what: message.what,
+              why: message.why,
+              ask: message.ask,
+            });
+            return;
+          }
+          const seat = seatOfSubject(entry.what);
           // **The released-before-answer sentence is bookkeeping, not a
           // refusal.** The server sends it when a refresh or an unsubscribe
-          // cancels the superseded read; the shell filters the same sentence.
-          // The new ask is still owed its answer, so nothing is refused, no
-          // ask leaves the queue, and no pending mark is dropped. The frame
-          // still reaches listeners through the normal fanout.
-          if (message.why === RELEASED_BEFORE_ANSWER) return;
-          const refused = refuse(message.why);
+          // cancels the superseded read; that ask is marked lost so the
+          // ordering layers drop its mark and nothing else, no store is
+          // refused, and the frame still reaches listeners through the normal
+          // fanout.
+          if (message.why === RELEASED_BEFORE_ANSWER) {
+            if (seat !== null) {
+              gate?.askLost(seat, id);
+              emitAsk({ seat, ask: id, kind: 'subscribe', state: 'lost' });
+            }
+            return;
+          }
+          if (seat !== null) {
+            gate?.askLost(seat, id);
+            emitAsk({ seat, ask: id, kind: 'subscribe', state: 'lost' });
+          }
+          const refused = refuse(message.why, entry);
           if (refused !== null) message.subject = refused;
         } else {
           report(`the server refused a ${message.what}`, { why: message.why, seat: message.seat });
@@ -1370,17 +1419,11 @@ export function connect(
       }
     };
     const opened = new StreamGate({
-      ask: (slot, epoch, from, to) => {
-        if (!isOpen()) return false;
-        sendNow({ kind: 'seat_range', slot, epoch, from, to });
-        if (self !== null) noteRangeAsk(self, slot);
-        return true;
-      },
+      ask: (slot, epoch, from, to) => sendRange(slot, epoch, from, to),
       emit: (messages) => {
         for (const message of messages) deliver(message);
       },
       follows: (slot) => held.has(subjectKey({ session: slot })),
-      rangeAsks: (slot) => (self === null ? 0 : connectionRangeAsks(self, slot)),
     });
     gate = opened;
 
@@ -1560,15 +1603,20 @@ export function connect(
       // outstanding ask can arrive on the dead socket, so `reset` discards
       // every stream and its pending ask marks with it.
       opened.reset();
+      // **Every ask still outstanding on this socket is lost.** The reconnect
+      // asks again, so leaving them queued would put stale entries in front of
+      // the live ones; both ordering layers drop their marks by ask id.
+      for (const [ask, entry] of awaiting) {
+        const seat = seatOfSubject(entry.what);
+        if (seat !== null) emitAsk({ seat, ask, kind: 'subscribe', state: 'lost' });
+      }
+      awaiting.clear();
+      gate?.asksLost();
       if (status === 'closed') return;
       move('connecting');
       // A command that was in flight has no answer coming: the reply died
-      // with the connection that would have carried it. So did every ask -
-      // and `onopen` asks again, so leaving them queued would put stale keys
-      // in front of the live ones and hand a later refusal to a store the
-      // server had already answered.
+      // with the connection that would have carried it.
       failPending('the socket dropped before answering');
-      awaiting.length = 0;
       // A drop ends every resync with it: the reconnect asks for the whole
       // read the gap wanted, so a waiting entry would only suppress the next
       // gap's ask.
@@ -1693,11 +1741,10 @@ export function connect(
    */
   function release(what: Subject): void {
     const key = subjectKey(what);
-    // **The outstanding ask stays until its answer lands.** The server
-    // answers in order, so this subject's unanswered subscribe is the head of
-    // the queue; dropping it here would hand its refusal to the NEXT store.
-    // A refusal that lands after the release finds no store and is dropped,
-    // which is the right home for it.
+    // **The outstanding ask stays until its answer lands.** The answer names
+    // its ask id, so a refusal or released sentence that lands after the
+    // release removes exactly that entry and finds no store, which is the
+    // right home for it.
     while (stores.get(what) !== undefined) stores.close(what);
     streams.end(what);
     const open = subscribed.get(key) ?? 0;
@@ -1770,7 +1817,6 @@ export function connect(
     // Nothing to ask when the socket is down: the reconnect re-subscribes
     // everything held, and that answer is fresher than this ask would be.
     if (!isOpen()) return false;
-    forget(what);
     sendNow({ kind: 'unsubscribe', what });
     // **Net zero on the wire's count**: the unsubscribe above gives one
     // entry back and the ask below takes one again, so a refresh must
@@ -1993,10 +2039,7 @@ export function connect(
       return true;
     },
     seatRange(slot, epoch, from, to) {
-      if (!isOpen()) return false;
-      noteRangeAsk(this, slot);
-      sendNow({ kind: 'seat_range', slot, epoch, from, to });
-      return true;
+      return sendRange(slot, epoch, from, to);
     },
     frame(bytes) {
       if (!isOpen()) return false;
@@ -2023,6 +2066,10 @@ export function connect(
     onMessage(fn) {
       listeners.add(fn);
       return () => listeners.delete(fn);
+    },
+    onAsk(fn) {
+      askListeners.add(fn);
+      return () => askListeners.delete(fn);
     },
     onStatus(fn) {
       statuses.add(fn);
@@ -2068,6 +2115,5 @@ export function connect(
       current?.close();
     },
   };
-  self = connection;
   return connection;
 }

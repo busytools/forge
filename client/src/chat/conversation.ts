@@ -155,6 +155,17 @@ function runningOf(data: unknown): boolean {
 }
 
 /**
+ * Whether a snapshot is the desktop shell's catch-up record: the folded
+ * record handed over after a park (`handoff`), or the shell's over-bound
+ * catch-up read (`catch_up`). The web build carries no provenance and is
+ * never a catch-up.
+ */
+function caughtUp(message: Extract<ServerMessage, { kind: 'snapshot' }>): boolean {
+  const kind = message.provenance?.kind;
+  return kind === 'handoff' || kind === 'catch_up';
+}
+
+/**
  * Whether a connection failure reads as the accounts being rate limited.
  *
  * The substring rule from the view this client replaced, matched arm for arm:
@@ -2752,7 +2763,7 @@ export class Chat {
           // **A subscribe's answer is the newest page** (#2420): every session
           // subscribe is answered with the page a `more` would fetch, so a
           // switch that asked for both would ship the conversation twice. The
-          // first load is seeded from it and a saved conversation reconciled
+          // first load is seeded from it and a saved conversation refreshed
           // from it - a page opened fresh draws this same answer - and `more`
           // is asked only when the answer brought no page. **An answer for an
           // occupant this conversation has left is a wipe, not a merge** - the
@@ -2791,22 +2802,23 @@ export class Chat {
           // effect keys on the id), and the record's own page is the fallback
           // when the swap's read cannot go out - a dead socket would
           // otherwise leave the successor blank until a reconnect.
-          if (!sameOccupant && message.reconciled === true && occupant !== null) {
+          if (!sameOccupant && caughtUp(message) && occupant !== null) {
             this.replaced(occupant);
             this.noteSession(occupant);
             this.heard(runningOf(message.data));
             if (this.inFlight === null) this.takePage(rows, cursor, 'newest', true);
             return;
           }
-          if (message.reconciled === true) {
+          if (caughtUp(message)) {
             // **The desktop's catch-up, whose record carries its own page.**
+            // Its provenance names the shell's read (`handoff` or `catch_up`).
             // It is always the newest window, and nothing is waiting on it -
             // while an older ask that died with the park would otherwise have
             // this spliced as an older page and the order scrambled (the ask's
-            // side of the connection was gone; only this mark can tell the two
-            // apart). **The record's turns are folded HERE, not sent twice**:
-            // the store holds the same parse, so a second page event would be
-            // a second copy of every message retained beside this one.
+            // side of the connection was gone; only the provenance can tell
+            // the two apart). **The record's turns are folded HERE, not sent
+            // twice**: the store holds the same parse, so a second page event
+            // would be a second copy of every message retained beside this one.
             this.abandoned = 0;
             this.inFlight = null;
             this.askedBefore = null;

@@ -44,10 +44,15 @@ vi.mock('../perf', async (importOriginal) => {
 });
 
 import { clearAsks, noteSnapshot, noteSubscribeWritten, peekAsk } from '../perf';
-import { subjectKey, type Command, type ServerMessage, type Subject } from '../protocol';
+import {
+  subjectKey,
+  type AskEvent,
+  type Command,
+  type ServerMessage,
+  type Subject,
+} from '../protocol';
 import { onRefusal, type Refusal } from '../refusals';
 import { variantOf } from '../session/apply';
-import { rangeAsks } from '../session/rangeAsk';
 import { SILENCE_MS, silenceOf } from '../silence';
 import { ANSWERS_THROUGH_A_REPLY, type BrowserFrame, type Connection } from '../socket';
 import { DEFAULT_SETTINGS, type SessionSlot } from '../wire/types';
@@ -72,7 +77,7 @@ function fire(name: string, payload: unknown): void {
 }
 
 /** A connection with its listeners in place and the shell's calls answered. */
-async function opened(state: State = OPEN, expected = 10, boundMs?: number): Promise<Connection> {
+async function opened(state: State = OPEN, expected = 12, boundMs?: number): Promise<Connection> {
   invoke.mockImplementation((command: string) => {
     if (command === 'client_state') return Promise.resolve(state);
     // The shell's own id for the connection it opened, which `close` names.
@@ -80,12 +85,12 @@ async function opened(state: State = OPEN, expected = 10, boundMs?: number): Pro
     return Promise.resolve(undefined);
   });
   const connection = connectRust('ws://127.0.0.1:7777/socket', boundMs);
-  // Ten: the connection, the server's frames, the terminal's bytes (the
+  // Twelve: the connection, the server's frames, the terminal's bytes (the
   // connection's half of a binary frame), the shell's own liveness beat,
-  // its byte-progress report, the refusals, the browser's own frames for the
-  // page's canvas and its audio packets, and #2513's frame facts and
-  // subscribe writes - and, under a shell, the phone's resume (`expected`,
-  // 11 there).
+  // its byte-progress report, the refusals, the ask and ask-lost events, the
+  // browser's own frames for the page's canvas and its audio packets, and
+  // #2513's frame facts and subscribe writes - and, under a shell, the
+  // phone's resume (`expected`, 13 there).
   await vi.waitFor(() => expect(handlers.size).toBe(expected));
   await vi.waitFor(() =>
     expect(invoke).toHaveBeenCalledWith('client_connect', { url: 'ws://127.0.0.1:7777/socket' }),
@@ -118,7 +123,7 @@ function dialed(state: State = OPEN): {
 
 /** Every listener in place and the dial asked, its answer still pending. */
 async function listening(): Promise<void> {
-  await vi.waitFor(() => expect(handlers.size).toBe(10));
+  await vi.waitFor(() => expect(handlers.size).toBe(12));
   await vi.waitFor(() =>
     expect(invoke).toHaveBeenCalledWith('client_connect', { url: 'ws://127.0.0.1:7777/socket' }),
   );
@@ -203,7 +208,7 @@ describe('what the shell is told', () => {
       return Promise.resolve(undefined);
     });
     const connection = connectRust('ws://127.0.0.1:7777/socket');
-    await vi.waitFor(() => expect(handlers.size).toBe(10));
+    await vi.waitFor(() => expect(handlers.size).toBe(12));
     await vi.waitFor(() =>
       expect(invoke).toHaveBeenCalledWith('client_connect', { url: 'ws://127.0.0.1:7777/socket' }),
     );
@@ -1162,14 +1167,16 @@ describe('frames from the bridge', () => {
 
   it('a stale answer does not rewind the count on this transport', async () => {
     // **The desktop gate orders with the websocket's rule**, so the mark a
-    // subscribe went out at has to reach this gate too: without it every
-    // settled answer rewinds onto numbers every reader holds.
+    // subscribe went out at has to reach this gate too: the shell reports
+    // each wire ask through `client://ask`, and the answer echoes its id.
     const connection = await opened();
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
     connection.subscribe(subject);
-    const answer = (seq: number): void => {
+    const answer = (seq: number, ask: number): void => {
       fire('client://inbound', {
         kind: 'snapshot',
         subject,
+        ask,
         data: { header: { session_id: 'occ', seq } },
       });
     };
@@ -1186,14 +1193,16 @@ describe('frames from the bridge', () => {
         },
       });
     };
-    answer(1);
+    fire('client://ask', { seat: slot, ask: 1, kind: 'subscribe' });
+    answer(1, 1);
     frame(1);
     frame(2);
     // A second subscribe asks again, and live frames land while the answer is
     // out - the outrun case.
     connection.subscribe(subject);
+    fire('client://ask', { seat: slot, ask: 2, kind: 'subscribe' });
     frame(3);
-    answer(2);
+    answer(2, 2);
     invoke.mockClear();
     frame(4);
     expect(
@@ -1210,30 +1219,49 @@ describe('frames from the bridge', () => {
   });
 
   /**
-   * **A refused seat ask drops its pending mark**, so a later same-epoch
-   * restarted snapshot below the anchor floor is admitted fresh instead of
-   * refused by a pre-reset mark.
+   * **A refused seat ask drops its pending mark by its ask id**, and the
+   * refusal frame carries the ask id. An answer naming that dropped ask is
+   * untracked and ignored on the anchored run.
    */
-  it('drops a refused seat ask mark so a later restarted snapshot adopts fresh', async () => {
+  it('drops a refused ask mark by its id', async () => {
     const connection = await opened();
     await vi.waitFor(() => expect(connection.status()).toBe('open'));
     connection.subscribe(subject);
-    // The anchor bumps the generation past the pending ask mark and sets the
-    // floor at 6.
+    // The anchor sets the run at 6; a refresh asks after it (ask 2).
     fire('client://inbound', {
       kind: 'seat_anchors',
       seats: [{ slot, session_id: 'occ', seq: 6 }],
     });
-    // The refusal is the pending ask's answer: its mark drops.
-    fire('client://refused', { key: subjectKey(subject), why: 'no session there' });
+    const events: AskEvent[] = [];
+    connection.onAsk((event) => events.push(event));
+    const seen: ServerMessage[] = [];
+    connection.onMessage((message) => seen.push(message));
+    connection.refresh(subject);
+    fire('client://ask', { seat: slot, ask: 2, kind: 'subscribe' });
+    // The refusal names that ask: its mark drops, and the store is refused.
+    fire('client://refused', { key: subjectKey(subject), why: 'no session there', ask: 2 });
     expect(connection.store(subject)?.state()).toEqual({
       kind: 'refused',
       why: 'no session there',
     });
+    expect(events).toEqual([
+      { seat: slot, ask: 2, kind: 'subscribe', state: 'sent' },
+      { seat: slot, ask: 2, kind: 'subscribe', state: 'lost' },
+    ]);
+    expect(seen.at(-1), 'the refusal frame did not carry its ask id').toEqual({
+      kind: 'error',
+      what: 'subscribe',
+      why: 'no session there',
+      seat: slot,
+      subject,
+      ask: 2,
+    });
+    // The mark is gone: a snapshot naming that ask is untracked and ignored on
+    // the anchored run, so a following frame opens no hole.
     fire('client://inbound', {
       kind: 'snapshot',
       subject,
-      restarted: true,
+      ask: 2,
       data: { header: { session_id: 'occ', seq: 1 } },
     });
     invoke.mockClear();
@@ -1250,24 +1278,94 @@ describe('frames from the bridge', () => {
     });
     expect(
       invoke.mock.calls.filter(([command]) => command === 'client_seat_range'),
-      'the restarted snapshot was not adopted fresh',
-    ).toEqual([['client_seat_range', { slot, epoch: 'occ', from: 1, to: 1 }]]);
+      'the refused ask mark still judged a later answer',
+    ).toEqual([]);
   });
 
   /**
-   * **The transport owns the shared range-ask epoch.** Every `seat_range`
-   * frame that goes out - the ordering gate's own ask or a caller's direct
-   * `seatRange` - advances `rangeAsks` once, and the gate judges a
-   * `seat_range` refusal against that epoch. Dropping the note or the
-   * `rangeAsks` wiring leaves the shared epoch at zero.
+   * **The shell reports every wire ask through `client://ask` / `client://ask_lost`.**
+   * A tracked answer ahead of the held count is adopted and fills the stretch;
+   * a lost ask's answer is untracked and leaves the hole open.
    */
-  it('notes each sent seat_range ask once in the shared ask epoch', async () => {
+  it('drives the gate marks from the shell ask events', async () => {
     const connection = await opened();
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
     connection.subscribe(subject);
-    const answer = (seq: number): void => {
+    const events: AskEvent[] = [];
+    connection.onAsk((event) => events.push(event));
+    const answer = (seq: number, ask: number): void => {
       fire('client://inbound', {
         kind: 'snapshot',
         subject,
+        ask,
+        data: { header: { session_id: 'occ', seq } },
+      });
+    };
+    const frame = (seq: number): void => {
+      fire('client://inbound', {
+        kind: 'update',
+        seq,
+        span: 1,
+        update: {
+          chat_appended: {
+            key: slot,
+            msg: { type: 'user', uuid: `u${seq}`, message: { role: 'user', content: 'x' } },
+          },
+        },
+      });
+    };
+    const rangeCalls = (): unknown[] =>
+      invoke.mock.calls.filter(([command]) => command === 'client_seat_range');
+
+    fire('client://ask', { seat: slot, ask: 1, kind: 'subscribe' });
+    answer(1, 1);
+    frame(1);
+    // A tracked ask whose answer is ahead of the held count fills the stretch.
+    fire('client://ask', { seat: slot, ask: 2, kind: 'subscribe' });
+    answer(5, 2);
+    invoke.mockClear();
+    frame(5);
+    expect(
+      rangeCalls(),
+      'a tracked answer ahead of the held count did not fill the stretch',
+    ).toEqual([]);
+
+    // The same answer after its ask was marked lost is untracked: the frame
+    // above it opens a hole and asks for it.
+    fire('client://ask', { seat: slot, ask: 3, kind: 'subscribe' });
+    fire('client://ask_lost', { seat: slot, ask: 3, kind: 'subscribe' });
+    answer(9, 3);
+    frame(9);
+    expect(rangeCalls(), 'the lost ask still judged its answer as tracked').toEqual([
+      ['client_seat_range', { slot, epoch: 'occ', from: 6, to: 8 }],
+    ]);
+    expect(events).toEqual([
+      { seat: slot, ask: 1, kind: 'subscribe', state: 'sent' },
+      { seat: slot, ask: 2, kind: 'subscribe', state: 'sent' },
+      { seat: slot, ask: 3, kind: 'subscribe', state: 'sent' },
+      { seat: slot, ask: 3, kind: 'subscribe', state: 'lost' },
+    ]);
+    connection.close();
+  });
+
+  /**
+   * **Every `seat_range` frame carries the ask id the shell reports through
+   * `client://ask`.** The ordering gate's own ask and a caller's direct
+   * `seatRange` each mint an ask id, the page hears of each as sent, and a
+   * refusal naming a post-anchor ask is active: the gate clears its anchor so
+   * the next frame of the new run passes straight through.
+   */
+  it('judges a seat_range refusal by the ask id the shell reported', async () => {
+    const connection = await opened();
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const events: AskEvent[] = [];
+    connection.onAsk((event) => events.push(event));
+    connection.subscribe(subject);
+    const answer = (seq: number, ask: number): void => {
+      fire('client://inbound', {
+        kind: 'snapshot',
+        subject,
+        ask,
         data: { header: { session_id: 'occ', seq } },
       });
     };
@@ -1286,25 +1384,28 @@ describe('frames from the bridge', () => {
     };
     const rangeCalls = (): unknown[] =>
       invoke.mock.calls.filter(([command]) => command === 'client_seat_range');
-    answer(1);
+    fire('client://ask', { seat: slot, ask: 1, kind: 'subscribe' });
+    answer(1, 1);
     chat(1);
     fire('client://inbound', {
       kind: 'seat_anchors',
       seats: [{ slot, session_id: 'occ', seq: 6 }],
     });
-    expect(rangeAsks(connection, slot), 'the anchor baseline was not zero').toBe(0);
     chat(9);
     expect(rangeCalls(), 'precondition: the gate sent one range ask').toHaveLength(1);
-    expect(rangeAsks(connection, slot), 'the gate ask did not advance the shared epoch').toBe(1);
+    expect(rangeCalls()[0]).toEqual(['client_seat_range', { slot, epoch: 'occ', from: 6, to: 8 }]);
+    fire('client://ask', { seat: slot, ask: 2, kind: 'range' });
     expect(connection.seatRange(slot, 'occ', 2, 5)).toBe(true);
-    expect(rangeAsks(connection, slot), 'a direct seatRange call advanced it twice').toBe(2);
-    // The post-anchor ask makes the refusal current: the gate clears its
-    // anchor, so the next frame of the new run passes straight through.
+    expect(rangeCalls()).toHaveLength(2);
+    fire('client://ask', { seat: slot, ask: 3, kind: 'range' });
+    // The post-anchor direct ask makes the refusal active: the gate clears
+    // its anchor, so the next frame of the new run passes straight through.
     fire('client://inbound', {
       kind: 'error',
       what: 'seat_range',
       why: "the seat's occupant has changed since those numbers were minted",
       seat: slot,
+      ask: 3,
     });
     const seen: ServerMessage[] = [];
     connection.onMessage((message) => seen.push(message));
@@ -1313,13 +1414,19 @@ describe('frames from the bridge', () => {
       seen.some((message) => message.kind === 'update'),
       'the refusal was treated as spent and the gate stayed anchored',
     ).toBe(true);
+    expect(events).toEqual([
+      { seat: slot, ask: 1, kind: 'subscribe', state: 'sent' },
+      { seat: slot, ask: 2, kind: 'range', state: 'sent' },
+      { seat: slot, ask: 3, kind: 'range', state: 'sent' },
+    ]);
   });
 
   describe('the parked stream resumed with anchors', () => {
-    const answer = (seq: number): void => {
+    const answer = (seq: number, ask: number): void => {
       fire('client://inbound', {
         kind: 'snapshot',
         subject,
+        ask,
         data: { header: { session_id: 'occ', seq } },
       });
     };
@@ -1341,8 +1448,10 @@ describe('frames from the bridge', () => {
 
     it('a parked stream resumed with anchors sends no seat_range ask', async () => {
       const connection = await opened();
+      await vi.waitFor(() => expect(connection.status()).toBe('open'));
       connection.subscribe(subject);
-      answer(1);
+      fire('client://ask', { seat: slot, ask: 1, kind: 'subscribe' });
+      answer(1, 1);
       chat(1);
       invoke.mockClear();
       // a parked non-chat update crosses sequence-free (the shell stripped seq)
@@ -1371,8 +1480,10 @@ describe('frames from the bridge', () => {
 
     it('without the anchor the parked jump asks for the missing stretch', async () => {
       const connection = await opened();
+      await vi.waitFor(() => expect(connection.status()).toBe('open'));
       connection.subscribe(subject);
-      answer(1);
+      fire('client://ask', { seat: slot, ask: 1, kind: 'subscribe' });
+      answer(1, 1);
       chat(1);
       invoke.mockClear();
       chat(6);
@@ -1385,7 +1496,7 @@ describe('frames from the bridge', () => {
     const store = connection.subscribe(subject);
     const seen: unknown[] = [];
     connection.onMessage((message) => seen.push(message));
-    fire('client://inbound', { kind: 'snapshot', subject, data: { header: {} } });
+    fire('client://inbound', { kind: 'snapshot', subject, ask: 1, data: { header: {} } });
     expect(store.snapshot()).toEqual({ header: {} });
     expect(store.state()).toEqual({ kind: 'ready' });
     fire('client://refused', { key: subjectKey(subject), why: 'no session there' });
@@ -1419,6 +1530,7 @@ describe('frames from the bridge', () => {
     fire('client://inbound', {
       kind: 'snapshot',
       subject: 'extensions',
+      ask: 1,
       version: 1,
       data: { lsp: [], update_run: null },
     });
@@ -1450,6 +1562,7 @@ describe('frames from the bridge', () => {
     fire('client://inbound', {
       kind: 'snapshot',
       subject: 'extensions',
+      ask: 1,
       version: 1,
       data: { lsp: [], update_run: null },
     });
@@ -1504,6 +1617,7 @@ describe('frames from the bridge', () => {
     fire('client://inbound', {
       kind: 'snapshot',
       subject: BOARD,
+      ask: 1,
       version: 2,
       data: { projects: [] },
     });
@@ -1536,7 +1650,7 @@ describe('frames from the bridge', () => {
       'a seat read already in flight was asked for again',
     ).toEqual([]);
 
-    fire('client://inbound', { kind: 'snapshot', subject, data: { header: {} } });
+    fire('client://inbound', { kind: 'snapshot', subject, ask: 1, data: { header: {} } });
     expect(store.state().kind).toBe('ready');
     expect(store.unexpected(), 'the answer did not spend the held seat patch').toEqual([]);
     expect(
@@ -1557,6 +1671,7 @@ describe('frames from the bridge', () => {
     fire('client://inbound', {
       kind: 'snapshot',
       subject: 'extensions',
+      ask: 1,
       version: 1,
       data: { lsp: [], update_run: null },
     });
@@ -1577,6 +1692,7 @@ describe('frames from the bridge', () => {
     fire('client://inbound', {
       kind: 'snapshot',
       subject: 'extensions',
+      ask: 1,
       version: 1,
       data: { lsp: [], update_run: null },
     });
@@ -1646,7 +1762,7 @@ describe('frames from the bridge', () => {
     expect(store.state(), 'nothing has answered it').toEqual({ kind: 'loading' });
 
     // And an answer clears it: a read that landed owes no re-ask.
-    fire('client://inbound', { kind: 'snapshot', subject, data: { header: {} } });
+    fire('client://inbound', { kind: 'snapshot', subject, ask: 1, data: { header: {} } });
     await vi.waitFor(() => expect(store.state().kind).toBe('ready'));
     invoke.mockClear();
     vi.advanceTimersByTime(5_000);
@@ -1672,7 +1788,7 @@ describe('frames from the bridge', () => {
     const connection = connectRust('ws://127.0.0.1:7777/socket', 1_000);
     await vi.waitFor(() => expect(connection.status()).toBe('open'));
     const store = connection.subscribe(subject);
-    fire('client://inbound', { kind: 'snapshot', subject, data: { header: {} } });
+    fire('client://inbound', { kind: 'snapshot', subject, ask: 1, data: { header: {} } });
     await vi.waitFor(() => expect(store.state().kind).toBe('ready'));
 
     // **The occupant is replaced**, which puts the store back to loading. The
@@ -2043,7 +2159,7 @@ describe("the connection's own facts", () => {
       return Promise.resolve(undefined);
     });
     const connection = connectRust('ws://127.0.0.1:7777/socket');
-    await vi.waitFor(() => expect(handlers.size).toBe(10));
+    await vi.waitFor(() => expect(handlers.size).toBe(12));
     const moves: string[] = [];
     connection.onStatus((next) => moves.push(next));
     status = 'open';
@@ -2160,7 +2276,7 @@ describe("the connection's own facts", () => {
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
     (window as unknown as Record<string, unknown>)['__TAURI_INTERNALS__'] = {};
     try {
-      const connection = await opened(OPEN, 11);
+      const connection = await opened(OPEN, 13);
       fire('client://foreground', undefined);
       invoke.mockClear();
       await vi.advanceTimersByTimeAsync(5_000);
@@ -2249,7 +2365,7 @@ describe('a read on a delivering shell', () => {
   }
 
   it('leaves a loading read alone while frames keep arriving', async () => {
-    const connection = await opened(OPEN, 10, SHORT_READ_BOUND_MS);
+    const connection = await opened(OPEN, 12, SHORT_READ_BOUND_MS);
     await vi.waitFor(() => expect(connection.status()).toBe('open'));
     // **Both clocks are driven together**, so a loaded test process cannot
     // push a frame past the bound and read a delivering link as quiet.
@@ -2280,7 +2396,7 @@ describe('a read on a delivering shell', () => {
    * 186 KB on the wire was crossing.
    */
   it("treats the shell's byte progress as a delivering link", async () => {
-    const connection = await opened(OPEN, 10, SHORT_READ_BOUND_MS);
+    const connection = await opened(OPEN, 12, SHORT_READ_BOUND_MS);
     await vi.waitFor(() => expect(connection.status()).toBe('open'));
     vi.useFakeTimers();
     connection.subscribe(ARCHIVED);
