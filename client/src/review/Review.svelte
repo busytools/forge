@@ -293,10 +293,10 @@
    * no ahead layer and a branch that merges back both draw a chain of
    * nothing - and the first review answer also runs the heal: one that
    * answered `unverified` while the seat's row measured something else asks
-   * again. **An outrun-absorbed record is never baselined on**: its stamp is
-   * the frames' newer one while its diff was encoded before them, so the
-   * first sight of one asks once for a fresh read and the fresh answer is
-   * what the baseline comes from.
+   * again. **An outrun-absorbed record's stamp becomes this seat's baseline**
+   * even though its diff was encoded before the frames beside it, so the
+   * first sight of one asks once for a fresh review read and the fresh answer
+   * carries the same stamp and asks nothing more.
    */
   function stampOf(held: SessionRecord): string {
     return [
