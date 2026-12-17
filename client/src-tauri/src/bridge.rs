@@ -7422,6 +7422,51 @@ mod tests {
         );
     }
 
+    /// **The retired-ask window is bounded and evicted oldest-first.** Past
+    /// [`RETIRED_ASKS`] the earliest answer or refusal drops off so a long
+    /// connection does not grow the set without bound.
+    #[test]
+    fn retire_ask_keeps_a_bounded_window() {
+        let mut retired = VecDeque::new();
+        let last = u64::try_from(RETIRED_ASKS).expect("fits") + 2;
+        for ask in 1..=last {
+            retire_ask(&mut retired, ask);
+        }
+        assert_eq!(retired.len(), RETIRED_ASKS, "the retired window is bounded");
+        assert_eq!(retired.front().copied(), Some(3), "the two oldest ids were evicted");
+        assert_eq!(retired.back().copied(), Some(last), "the newest id stays");
+        assert!(!retired.contains(&1), "the oldest evicted id left the window");
+        assert!(!retired.contains(&2), "the second-oldest evicted id left the window");
+    }
+
+    /// **A new connection clears the retired window.** A connect and a status
+    /// transition both start from no retired ids, so the new socket's ask ids
+    /// (which continue upward) are never mistaken for a retired one.
+    #[tokio::test]
+    async fn a_connection_reset_clears_the_retired_ask_window() {
+        let (bridge, _rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        let key = records::subject_key(&seat());
+        let ask = wait_for_ask(&bridge, &key).await;
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } }))).await;
+        assert!(bridge.lock().retired.contains(&ask), "the answered ask was retired");
+
+        let live = bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        assert!(bridge.lock().retired.is_empty(), "connect kept the retired window");
+
+        retire_ask(&mut bridge.lock().retired, 77);
+        bridge.socket_event(live, SocketEvent::Status(Status::Closed));
+        assert!(bridge.lock().retired.is_empty(), "a drop kept the retired window");
+
+        retire_ask(&mut bridge.lock().retired, 78);
+        bridge.socket_event(live, SocketEvent::Status(Status::Open));
+        assert!(bridge.lock().retired.is_empty(), "an open kept the retired window");
+    }
+
     /// **A stale heartbeat reconciles the DRAWN seat even with NOTHING
     /// counted.** A spell whose frames the webview swallowed leaves no count
     /// here, and the record the page is drawing still has to come back - the
