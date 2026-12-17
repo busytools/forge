@@ -613,6 +613,26 @@ mod tests {
         assert!(state.frame.is_none());
     }
 
+    /// **A frame decoding across a claim is dropped.** The claim advances the
+    /// generation, so a frame of the old picture that finished decoding while
+    /// the new attach was claimed cannot reinstate itself.
+    #[test]
+    fn a_frame_decoding_across_a_claim_is_dropped() {
+        let mut state = State::fresh();
+        state.attach(5, 2, 3);
+        let ticket = match state.begin_frame(5, 2) {
+            FrameStart::Decode(ticket) => ticket,
+            FrameStart::Other => panic!("the viewed tab decodes"),
+        };
+        state.claim_token(4);
+        let outcome = state.commit_frame(ticket, 5, 2, 1, empty_frame(5, 2));
+        assert!(
+            matches!(outcome, FrameCommit::Stale),
+            "a frame decoding across a claim was stored"
+        );
+        assert!(state.frame.is_none(), "the stale frame updated the claimed viewer's picture");
+    }
+
     /// **A frame older than the one already kept does not replace it.**
     /// Concurrent producers can deliver two frames whose decodes finish out
     /// of sequence; the kept picture only moves forward.
