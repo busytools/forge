@@ -2799,8 +2799,12 @@ export class Chat {
           // rule `session/live.ts` keeps by epoch.
           const fresh = !this.held.loaded;
           // A shell answer the shell itself marked stale (`fresh: false`) is
-          // outrun by frames it folded since the ask: it must not rewrite this
-          // record, its running state, the queue hold or the walk.
+          // outrun by frames it folded since the ask: it does not seed or
+          // replace the record, take its running state, arm the queue hold,
+          // swap back to an occupant this conversation has left, or steer the
+          // walk. Its page still folds when newer by stamp; a stale record
+          // naming a new occupant is the missed swap below, which arms its own
+          // page rather than folding the stale one.
           const stale = message.provenance?.fresh === false;
           const header = (message.data as { header?: { session_id?: unknown } } | null)?.header;
           const occupant =
