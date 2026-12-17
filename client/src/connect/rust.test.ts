@@ -1690,6 +1690,98 @@ describe('frames from the bridge', () => {
     });
   });
 
+  /**
+   * **Marks the shell reports after a connection notice belong to the socket
+   * the notice is about.** On a reconnect the shell emits its connection
+   * notice (status `open`) and then its re-ask loop reports the asks it
+   * wrote, while the page's state read (`client_state`) is still out: a mark
+   * reported in that gap must survive the state move, or its snapshot is
+   * judged untracked and the next live frame opens a hole over the stretch
+   * it covered. A mark reported before the notice - one the new connection
+   * will never answer - is still dropped, and the greeting notice that
+   * follows with no state change behind it leaves the fresh marks alone.
+   */
+  it('keeps a mark reported after the connection notice and drops one from before it', async () => {
+    const shell: State = { status: 'open', generation: 1, connection: 1, greeting: null };
+    const connection = await opened(shell);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    connection.subscribe(subject);
+    const gate = (connection as unknown as { gate: StreamGate }).gate;
+    // Anchor the gate at the next number owed 4, so a later answer's seq
+    // moves it and the live frame after that proves whether it was taken.
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 1,
+      data: { header: { session_id: 'occ', seq: 4 } },
+    });
+    expect(gate.generation(slot), 'precondition: the gate is at generation 0').toBe(0);
+
+    // The socket drops and the page sees it; the gate keeps its anchor.
+    shell.status = 'connecting';
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('connecting'));
+
+    // A range ask reported while the socket is down, before the open notice:
+    // the new connection will never answer it.
+    fire('client://ask', { seat: slot, ask: 2, kind: 'range' });
+
+    // The socket opens: the notice is handled, and the shell's re-ask event
+    // lands before the state read resolves.
+    shell.status = 'open';
+    shell.generation = 2;
+    fire('client://connection', undefined);
+    fire('client://ask', { seat: slot, ask: 3, kind: 'subscribe' });
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+
+    // The greeting also emits a connection notice; it changes nothing and
+    // must not wipe the fresh mark ask 3.
+    const reads = (): number =>
+      invoke.mock.calls.filter(([command]) => command === 'client_state').length;
+    const beforeGreeting = reads();
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(reads()).toBeGreaterThan(beforeGreeting));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Ask 3's answer covers frames through 5, so live frame 6 is contiguous
+    // with it; an untracked answer would leave the gate at 4 and open a hole
+    // over 4..5.
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 3,
+      data: { header: { session_id: 'occ', seq: 6 } },
+    });
+    invoke.mockClear();
+    fire('client://inbound', {
+      kind: 'update',
+      seq: 6,
+      span: 1,
+      update: {
+        chat_appended: {
+          key: slot,
+          msg: { type: 'user', uuid: 'u6', message: { role: 'user', content: 'm6' } },
+        },
+      },
+    });
+    expect(
+      invoke.mock.calls.filter(([command]) => command === 'client_seat_range'),
+      'the fresh mark was wiped and its answer judged untracked',
+    ).toEqual([]);
+
+    // The pre-notice range ask's refusal is spent: a refusal naming it does
+    // not reset the run.
+    fire('client://inbound', {
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed since those numbers were minted",
+      seat: slot,
+      ask: 2,
+    });
+    expect(gate.generation(slot), 'a pre-notice range ask was still active').toBe(0);
+    connection.close();
+  });
+
   describe('the parked stream resumed with anchors', () => {
     const answer = (seq: number, ask: number): void => {
       fire('client://inbound', {

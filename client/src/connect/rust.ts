@@ -346,6 +346,29 @@ class RustConnection implements Connection {
    */
   private connection: number | null = null;
   /**
+   * How many `client://connection` notices the page has taken, and every ask
+   * mark the shell reported, mirrored so a notice can drop only marks from
+   * before it.
+   *
+   * **A notice is a boundary in the shell's ask events.** The shell emits
+   * `client://connection` when a socket opens, drops or is replaced, and on
+   * each greeting it receives. An ask reported before a notice names a wire
+   * ask the arriving socket will never answer; one reported after it names
+   * the arriving socket's own ask. The gate's mark list is private, so this
+   * mirrors it (sent in, answers and losses out) and a state read that
+   * confirms a socket change drops the marks the shell reported earlier.
+   */
+  private connectionEpoch = 0;
+  private readonly sentAsks = new Map<number, { seat: SessionSlot; epoch: number }>();
+  /**
+   * Set when a notice cleared the gate's marks before its state read, so a
+   * following notice with no state change behind it - the greeting notice -
+   * does not clear the fresh marks reported in between.
+   */
+  private clearedOnNotice = false;
+  /** Connection state reads, run one at a time in the order their notices came. */
+  private moving: Promise<void> = Promise.resolve();
+  /**
    * The subjects the shell has taken a subscription for, by key, with the
    * declaration each was last asked with.
    *
@@ -429,7 +452,7 @@ class RustConnection implements Connection {
   private async begin(url: string): Promise<void> {
     // Listeners first: the greeting arrives as fast as the Rust half dials,
     // and a connection that subscribed after asking could miss it.
-    this.stops.push(await listen('client://connection', () => void this.stateMoved()));
+    this.stops.push(await listen('client://connection', () => this.connectionNotice()));
     this.stops.push(
       await listen('client://inbound', (event) => {
         // The page's own silence clock: this is the seam every JSON frame
@@ -573,7 +596,64 @@ class RustConnection implements Connection {
     };
     document.addEventListener('visibilitychange', hid);
     this.stops.push(() => document.removeEventListener('visibilitychange', hid));
-    await this.stateMoved();
+    await this.scheduleStateMoved(this.connectionEpoch);
+  }
+
+  /**
+   * One `client://connection` notice from the shell.
+   *
+   * **The notice is a boundary in the shell's ask events.** The shell emits
+   * it on every socket status move, on `client_connect`, and on each greeting
+   * it receives. The marks the shell reported before the notice belong to the
+   * socket that is going away; those reported after it belong to the socket
+   * arriving. While the page is not open the gate's marks are dropped here,
+   * synchronously, before the state read is awaited; the state read then
+   * confirms which notices were real socket changes and drops the earlier
+   * marks for the rest.
+   */
+  private connectionNotice(): void {
+    this.connectionEpoch += 1;
+    const epoch = this.connectionEpoch;
+    if (this.state !== 'open' && !this.clearedOnNotice) {
+      this.clearedOnNotice = true;
+      this.gate.asksLost();
+      this.sentAsks.clear();
+    }
+    void this.scheduleStateMoved(epoch);
+  }
+
+  /** One state read after another, in the order their notices were taken. */
+  private scheduleStateMoved(epoch: number): Promise<void> {
+    const next = this.moving.then(() => this.stateMoved(epoch));
+    this.moving = next.then(
+      () => {},
+      (why: unknown) => {
+        report('a connection state read failed', why);
+      },
+    );
+    return next;
+  }
+
+  /** Drop the gate's marks the shell reported before `epoch`, and only those. */
+  private dropStaleAsks(epoch: number): void {
+    for (const [ask, mark] of [...this.sentAsks]) {
+      if (mark.epoch >= epoch) continue;
+      this.sentAsks.delete(ask);
+      this.gate.askLost(mark.seat, ask);
+    }
+  }
+
+  /** Forget the tracked marks of a seat this connection let go. */
+  private forgetSeatAsks(seat: SessionSlot): void {
+    for (const [ask, mark] of [...this.sentAsks]) {
+      if (
+        mark.seat.org === seat.org &&
+        mark.seat.project === seat.project &&
+        mark.seat.label === seat.label
+      ) {
+        this.sentAsks.delete(ask);
+      }
+    }
   }
 
   /**
@@ -597,70 +677,83 @@ class RustConnection implements Connection {
     });
   }
 
-  private async stateMoved(): Promise<void> {
-    const state = await invoke<DesktopState>('client_state');
-    // The greeting is read by value: two reads of one greeting are two
-    // objects, and the surfaces draw the skew notice off the message itself.
-    const greeting = state.greeting === null ? null : JSON.stringify(state.greeting);
-    if (greeting !== null && greeting !== this.greeted && state.greeting !== null) {
-      this.greeted = greeting;
-      this.heard(state.greeting);
-    }
-    const generation = typeof state.generation === 'number' ? state.generation : null;
-    // **A replaced socket task is a new connection to this page.** The
-    // shell's own retry keeps its string subjects and drops the seats with
-    // the socket, and the drop branch in `move` ends the page's seat wants
-    // for that path; a `client_connect` replaces the task outright, so its
-    // seats go here even when no status move follows. A `connecting` is
-    // moved so the pair reaches the seat even when the replacement is
-    // already open - a repeated `open` is a no-op and nothing else would
-    // wake the page's own re-attach (#3002). Recording the generation first
-    // keeps the branch below from pairing too.
-    const connection = typeof state.connection === 'number' ? state.connection : null;
-    const replaced =
-      connection !== null && this.connection !== null && connection !== this.connection;
-    if (connection !== null) this.connection = connection;
-    if (replaced) {
-      this.loseSeatWants();
-      // A replaced socket task carries no outstanding ask's answer, so the
-      // pending marks go with the wants they belonged to.
-      this.gate.asksLost();
-      if (generation !== null) this.generation = generation;
-      this.transition = false;
-      this.move('connecting');
-    }
-    if (state.status === 'open' && generation !== null) {
-      const known = this.generation;
-      if (known === null) {
-        // The first connect: nothing to compare against.
-        this.generation = generation;
-        this.transition = false;
-      } else if (generation > known) {
-        // **A socket this page never saw open.** A drop the page watched
-        // fires `connecting` through its own notice, which is what
-        // `transition` records; if none arrived, the webview slept across
-        // the whole drop and must run the pair itself, exactly once -
-        // recording the generation first makes a second queued notice of
-        // the same socket a no-op.
-        const missed = !this.transition;
-        this.generation = generation;
-        if (missed) {
-          this.move('connecting');
-          this.move('open');
-        }
-        // **Cleared AFTER the pair.** The synthesized `connecting` sets
-        // `transition` as a real one would, and leaving it set would make the
-        // NEXT missed reconnect read as watched: the page would record the
-        // new generation and never drop its seat wants, relist or re-send
-        // Showing.
-        this.transition = false;
+  private async stateMoved(epoch: number): Promise<void> {
+    try {
+      const state = await invoke<DesktopState>('client_state');
+      // The greeting is read by value: two reads of one greeting are two
+      // objects, and the surfaces draw the skew notice off the message itself.
+      const greeting = state.greeting === null ? null : JSON.stringify(state.greeting);
+      if (greeting !== null && greeting !== this.greeted && state.greeting !== null) {
+        this.greeted = greeting;
+        this.heard(state.greeting);
       }
+      const generation = typeof state.generation === 'number' ? state.generation : null;
+      // **A replaced socket task is a new connection to this page.** The
+      // shell's own retry keeps its string subjects and drops the seats with
+      // the socket, and the drop branch in `move` ends the page's seat wants
+      // for that path; a `client_connect` replaces the task outright, so its
+      // seats go here even when no status move follows. A `connecting` is
+      // moved so the pair reaches the seat even when the replacement is
+      // already open - a repeated `open` is a no-op and nothing else would
+      // wake the page's own re-attach (#3002). Recording the generation first
+      // keeps the branch below from pairing too.
+      const connection = typeof state.connection === 'number' ? state.connection : null;
+      const replaced =
+        connection !== null && this.connection !== null && connection !== this.connection;
+      if (connection !== null) this.connection = connection;
+      // **Did this notice mean the socket changed?** The shell emits the same
+      // notice for a greeting, which changes nothing here; only a real change
+      // drops the marks the shell reported before the notice, leaving the
+      // marks reported after it standing.
+      const changed =
+        replaced ||
+        state.status !== this.state ||
+        (state.status === 'open' &&
+          generation !== null &&
+          this.generation !== null &&
+          generation > this.generation);
+      if (changed) this.dropStaleAsks(epoch);
+      if (replaced) {
+        this.loseSeatWants();
+        if (generation !== null) this.generation = generation;
+        this.transition = false;
+        this.move('connecting');
+      }
+      if (state.status === 'open' && generation !== null) {
+        const known = this.generation;
+        if (known === null) {
+          // The first connect: nothing to compare against.
+          this.generation = generation;
+          this.transition = false;
+        } else if (generation > known) {
+          // **A socket this page never saw open.** A drop the page watched
+          // fires `connecting` through its own notice, which is what
+          // `transition` records; if none arrived, the webview slept across
+          // the whole drop and must run the pair itself, exactly once -
+          // recording the generation first makes a second queued notice of
+          // the same socket a no-op.
+          const missed = !this.transition;
+          this.generation = generation;
+          if (missed) {
+            this.move('connecting');
+            this.move('open');
+          }
+          // **Cleared AFTER the pair.** The synthesized `connecting` sets
+          // `transition` as a real one would, and leaving it set would make the
+          // NEXT missed reconnect read as watched: the page would record the
+          // new generation and never drop its seat wants, relist or re-send
+          // Showing.
+          this.transition = false;
+        }
+      }
+      this.move(state.status);
+      // **The replacement's pair is delivered once `open` is on the page.** The
+      // forced `connecting` set `transition`; leaving it set would make the
+      // NEXT slept-through reconnect read as watched and skip its own pair.
+      if (replaced && state.status === 'open') this.transition = false;
+    } finally {
+      this.clearedOnNotice = false;
     }
-    this.move(state.status);
-    // **The replacement's pair is delivered once `open` is on the page.** The
-    // forced `connecting` set `transition`; leaving it set would make the
-    // NEXT slept-through reconnect read as watched and skip its own pair.
-    if (replaced && state.status === 'open') this.transition = false;
   }
 
   private move(next: ConnectionStatus): void {
@@ -683,8 +776,10 @@ class RustConnection implements Connection {
       for (const refuse of [...this.crossing]) refuse('the connection is down');
       this.crossing.clear();
       // No answer to an outstanding ask can arrive on a link that left open:
-      // every pending mark goes with the asks that produced them.
-      this.gate.asksLost();
+      // the connection notice's epoch fence drops every mark reported before
+      // the change (connectionNotice clears them while the page is not open,
+      // stateMoved drops the earlier epochs for a change it confirms), so an
+      // ask reported after the notice keeps its mark.
       // **The drop took the seat subscriptions with it.** The shell's retry
       // keeps only the string subjects (`socket.rs` retains them and lets
       // every seat go with the socket that carried it), and the page is what
@@ -698,6 +793,7 @@ class RustConnection implements Connection {
     // whole record, and the numbers start wherever it says.
     if (next === 'closed') {
       this.gate.reset();
+      this.sentAsks.clear();
       this.bounds.stop();
     }
     // **A connection that opens after a bound fired owes its loading subjects
@@ -706,11 +802,10 @@ class RustConnection implements Connection {
     // taken with no socket is the shell's to carry (`Bridge::connect` asks for
     // it), so nothing is re-asked from this side.
     if (next === 'open') {
-      // **A fresh connection owes no answer to a mark from before it.** An
-      // ask event that leaked in while the socket was not open names a wire
-      // ask the new connection will never answer; drop every mark and
-      // range-ask entry before anything can judge an answer against them.
-      this.gate.asksLost();
+      // Marks the shell reported before the open notice were dropped at the
+      // notice (connectionNotice while the page was not open, stateMoved for
+      // the earlier epochs); an ask reported after the notice keeps its mark
+      // through this move.
       this.bounds.rearmLoading();
       // Before the listeners, as the web's `onopen` does: a surface that
       // draws on `open` reads the stamp.
@@ -774,9 +869,11 @@ class RustConnection implements Connection {
     const { seat, ask, kind } = payload;
     if (kind !== 'subscribe' && kind !== 'range') return;
     if (state === 'sent') {
+      this.sentAsks.set(ask, { seat, epoch: this.connectionEpoch });
       if (kind === 'subscribe') this.gate.askSent(seat, ask);
       else this.gate.rangeAskSent(seat, ask);
     } else {
+      this.sentAsks.delete(ask);
       this.gate.askLost(seat, ask);
     }
     this.emitAsk({ seat, ask, kind, state });
@@ -819,6 +916,12 @@ class RustConnection implements Connection {
   }
 
   private deliver(message: ServerMessage): void {
+    if (
+      (message.kind === 'snapshot' || message.kind === 'seat_frames' || message.kind === 'error') &&
+      typeof message.ask === 'number'
+    ) {
+      this.sentAsks.delete(message.ask);
+    }
     switch (message.kind) {
       case 'greeting': {
         this.heldSettings = settingsFrom(message.settings);
@@ -1114,7 +1217,10 @@ class RustConnection implements Connection {
     // transport: its news passes through rather than opening a hole over a
     // history nobody is reading.
     const seat = last ? seatOfSubject(what) : null;
-    if (seat !== null) this.gate.releaseSeat(seat);
+    if (seat !== null) {
+      this.gate.releaseSeat(seat);
+      this.forgetSeatAsks(seat);
+    }
   }
 
   /**
@@ -1231,7 +1337,10 @@ class RustConnection implements Connection {
     // The gate stops sequencing it: a released seat's news passes through
     // rather than opening a hole over a history nobody is reading.
     const seat = seatOfSubject(what);
-    if (seat !== null) this.gate.releaseSeat(seat);
+    if (seat !== null) {
+      this.gate.releaseSeat(seat);
+      this.forgetSeatAsks(seat);
+    }
   }
 
   /**
