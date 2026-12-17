@@ -1097,6 +1097,13 @@ describe('the stream gate', () => {
     expect(gate.inbound(snap('occ', 8, { ask: 1 }))).toHaveLength(1);
     expect(gate.generation(ORCHESTRATOR), 'the pre-reset answer reset the run').toBe(beforeGen);
     const askedBefore = asked.length;
+    // A frame above the pre-reset answer's count passes unanchored. An answer
+    // that anchored at 8 would hold it above the hole 8..8 and ask for it.
+    expect(
+      gate.inbound(update(9)),
+      'an unanchored frame above the pre-reset count passes',
+    ).toHaveLength(1);
+    expect(asked, 'the pre-reset answer opened a range ask').toHaveLength(askedBefore);
     expect(gate.inbound(update(7)), 'an unanchored frame passes through').toHaveLength(1);
     expect(asked, 'the pre-reset answer anchored the refused seat').toHaveLength(askedBefore);
     // A fresh tracked ask after the refusal is current generation; the old
@@ -1105,9 +1112,11 @@ describe('the stream gate', () => {
     gate.inbound(snap('occ', 8, { ask: 22 }));
     expect(gate.inbound(update(8)), 'the fresh snapshot anchored the seat at 8').toHaveLength(1);
     expect(gate.inbound(update(10)), 'the frame above the anchored count is held').toHaveLength(0);
+    // The frame at 9 that passed while unanchored is owed above the
+    // anchoring answer's count at 8.
     expect(asked, 'the old ask mark made the snapshot anchor at one').toEqual([
       { from: 2, to: 2 },
-      { from: 9, to: 9 },
+      { from: 8, to: 9 },
     ]);
   });
 
