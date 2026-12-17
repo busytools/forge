@@ -4689,10 +4689,11 @@ async fn session(
     // The whole files for anchors the bounded content cannot place: a read
     // that skipped the scan reads none, while one that scanned the branch
     // layer may read whole files for review threads anchored against the
-    // diff's default branch outside its hunks. Once this many distinct
-    // `(path, side)` files outside the hunks have been read, further anchors
-    // answer from the bounded content; zero reads when every anchor sits
-    // inside its hunks or no content was scanned.
+    // diff's default branch outside its hunks. Once
+    // `WHOLE_FILE_READS_PER_RECORD` (8) distinct `(path, side)` files outside
+    // the hunks have been read, further anchors answer from the bounded
+    // content; zero reads when every anchor sits inside its hunks or no
+    // content was scanned.
     let at = std::time::Instant::now();
     let whole = match &reviews.threads {
         Ok(threads) => {
