@@ -488,11 +488,10 @@ export class StreamGate {
             // it and keep the run. An active refusal clears the hold and
             // leaves the seat unanchored until a snapshot anchors it again.
             if (typeof ask === 'number' && gen === state.generation) {
-              this.resetRun(state, state.epoch, 1);
-              state.anchored = false;
-              state.expecting = 1;
-              state.seenThrough = 0;
-              state.rangeAsks.clear();
+              // An active refusal starts a new run unanchored: the hold is
+              // cleared and the seat stays unsequenced until a snapshot anchors
+              // it again.
+              this.resetRun(state, state.epoch, 1, false);
             }
           }
         }
@@ -740,17 +739,28 @@ export class StreamGate {
 
   /**
    * Start a new run for the seat: bump the generation, clear the hold and the
-   * range-ask entries, and anchor at the given occupant and next number.
+   * range-ask entries, and reset the count to the given occupant and next
+   * number.
+   *
+   * **Anchored by default.** The one unanchored caller is an active
+   * `seat_range` refusal: it starts a new run and leaves the seat unanchored
+   * until a snapshot anchors it again, so frames pass through in arrival
+   * order and open no ask.
    *
    * **Marks stay**, now from an older generation, so an answer to an ask sent
    * before the reset is refused as pre-reset. `asking`/`wanted` belong to the
    * caller in the seat store; here only the stream state moves.
    */
-  private resetRun(state: StreamState, occupant: string | null, seq: number): void {
+  private resetRun(
+    state: StreamState,
+    occupant: string | null,
+    seq: number,
+    anchored = true,
+  ): void {
     this.clearHold(state);
     state.rangeAsks.clear();
     state.generation += 1;
-    state.anchored = true;
+    state.anchored = anchored;
     state.epoch = occupant;
     state.expecting = seq;
     state.seenThrough = seq - 1;
