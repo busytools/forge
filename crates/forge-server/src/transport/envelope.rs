@@ -330,12 +330,16 @@ pub enum ClientMessage {
         /// state beside that diff belongs to the moment it was read.
         #[serde(default)]
         review: bool,
-        /// The client-minted ask id: unique per connection and monotonic
-        /// from 1. The snapshot answering this subscribe echoes it, and so
-        /// does every error answering it - a refusal, a
-        /// `RELEASED_BEFORE_ANSWER` and a bound refusal alike - so a client
-        /// matches each answer to the ask it sent by id rather than by
-        /// position.
+        /// The client-minted ask id: unique among the asks the client mints
+        /// and strictly increasing. A fresh client starts at 1; the web
+        /// socket restarts at 1 on each new connection while the desktop
+        /// shell keeps one counter across its reconnects, so a replacement
+        /// socket's ids continue above the previous connection's. The server
+        /// treats the id opaquely and echoes it: the snapshot answering this
+        /// subscribe carries it, and so does every error answering it - a
+        /// refusal, a `RELEASED_BEFORE_ANSWER` and a bound refusal alike - so
+        /// a client matches each answer to the ask it sent by id rather than
+        /// by position.
         ask: u64,
     },
     Unsubscribe {
@@ -393,9 +397,11 @@ pub enum ClientMessage {
         epoch: Option<forge_primitives::SessionId>,
         from: u64,
         to: u64,
-        /// The client-minted ask id, minted by the same per-connection
-        /// counter as `subscribe`'s. The `seat_frames` answer echoes it, and
-        /// so does a `seat_range` error - beside the epoch this ask named.
+        /// The client-minted ask id, from the same client-side counter as
+        /// `subscribe`'s: unique among the asks the client mints and
+        /// strictly increasing. The server treats the id opaquely and echoes
+        /// it: the `seat_frames` answer carries it, and so does a
+        /// `seat_range` error - beside the epoch this ask named.
         ask: u64,
     },
     /// One commit's own diff, for the review canvas' commit scopes.
