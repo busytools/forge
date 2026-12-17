@@ -105,6 +105,7 @@ async function slowLink(answerMs: number, frameMs: number) {
         slot?: SessionSlot;
         from?: number;
         to?: number;
+        ask?: number;
       };
       // **A repair is answered from what this forge emitted**, as the real
       // server answers from its ring: the frames a hole holds are not lost.
@@ -122,6 +123,7 @@ async function slowLink(answerMs: number, frameMs: number) {
             slot: message.slot,
             epoch: 'occ-1',
             frames,
+            ask: message.ask ?? 0,
           } satisfies ServerMessage),
         );
         return;
@@ -161,6 +163,7 @@ async function slowLink(answerMs: number, frameMs: number) {
           JSON.stringify({
             kind: 'snapshot',
             subject: what,
+            ask: message.ask ?? 0,
             data: body,
           } satisfies ServerMessage),
         );

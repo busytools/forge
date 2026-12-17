@@ -217,7 +217,7 @@ describe('a board edit through the router', () => {
     flushSync();
     expect(document.querySelector('.b-top'), 'the page mounted before its read').not.toBeNull();
     stores.open(BOARD).set(boardWithWaiting());
-    deliver({ kind: 'snapshot', subject: BOARD, data: boardWithWaiting() });
+    deliver({ kind: 'snapshot', subject: BOARD, ask: 1, data: boardWithWaiting() });
     flushSync();
     expect(document.body.textContent, 'the late read drew').toContain('NEEDS YOU');
     await unmount(app);

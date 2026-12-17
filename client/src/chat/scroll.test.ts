@@ -137,6 +137,7 @@ function stub() {
         fn({
           kind: 'snapshot',
           subject: { session: ORCHESTRATOR },
+          ask: 1,
           data: {
             header: { turn_in_flight: running },
             conversation: { turns, cursor: null, compaction_count: 0 },

@@ -192,6 +192,7 @@ async function stubForge() {
         JSON.stringify({
           kind: 'snapshot',
           subject: message.what,
+          ask: message.ask,
           data: {
             slot: SEAT,
             header: { session_id: 'sess-1', seq: 1, turn_in_flight: false },

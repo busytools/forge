@@ -244,6 +244,8 @@ async function stubForge(
 
   /** Home reads seen, which is what says a connection was taken. */
   let homeReads = 0;
+  /** The ask id the latest home subscribe carried, echoed on pushed home reads. */
+  let homeAsk = 0;
   /** Every frame a client sent, which is what a release is read from. */
   const sent: { kind?: unknown; what?: unknown }[] = [];
 
@@ -264,11 +266,14 @@ async function stubForge(
     // seat's read is left unanswered, which is the page's own unread state.
     socket.on('message', (raw) => {
       const message: unknown = JSON.parse(frameText(raw));
-      const asked = message as { kind?: unknown; what?: unknown };
+      const asked = message as { kind?: unknown; what?: unknown; ask?: unknown };
       sent.push(asked);
       if (asked.kind === 'subscribe' && asked.what === 'home') {
         homeReads += 1;
-        socket.send(JSON.stringify({ kind: 'snapshot', subject: 'home', data: homeWire }));
+        if (typeof asked.ask === 'number') homeAsk = asked.ask;
+        socket.send(
+          JSON.stringify({ kind: 'snapshot', subject: 'home', ask: homeAsk, data: homeWire }),
+        );
       }
     });
     if (greeting === 'now') greet(socket);
@@ -309,7 +314,9 @@ async function stubForge(
     /** The next home read, which the server pushes when the fleet moves. */
     home(wire: HomeWire) {
       for (const socket of server.clients) {
-        socket.send(JSON.stringify({ kind: 'snapshot', subject: 'home', data: wire }));
+        socket.send(
+          JSON.stringify({ kind: 'snapshot', subject: 'home', ask: homeAsk, data: wire }),
+        );
       }
     },
     /** Remove a seat, as an orchestrator's cascade or another view's despawn does. */

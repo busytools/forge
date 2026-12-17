@@ -38,7 +38,7 @@ describe('the models page over a connection', () => {
     const view = watchModels(forge.connection);
     const stop = view.subscribe(() => {});
 
-    forge.arrive({ kind: 'snapshot', subject: MODELS, data: SNAPSHOT });
+    forge.arrive({ kind: 'snapshot', subject: MODELS, ask: 1, data: SNAPSHOT });
 
     const held = get(view);
     expect(held.wire?.enabled).toBe(true);
@@ -61,7 +61,7 @@ describe('the models page over a connection', () => {
     const forge = fakeConnection();
     const view = watchModels(forge.connection);
     view.subscribe(() => {});
-    forge.arrive({ kind: 'snapshot', subject: MODELS, version: 1, data: SNAPSHOT });
+    forge.arrive({ kind: 'snapshot', subject: MODELS, ask: 1, version: 1, data: SNAPSHOT });
 
     forge.arrive({
       kind: 'patch',
@@ -93,6 +93,7 @@ describe('the models page over a connection', () => {
     forge.arrive({
       kind: 'snapshot',
       subject: MODELS,
+      ask: 1,
       version: 1,
       data: { ...SNAPSHOT, in_use: [{ role: 'transcribing', state: 'pending' }] },
     });

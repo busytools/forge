@@ -98,7 +98,7 @@ it('draws the patches the seat could not place, and says it is catching up', () 
   const seeded = sessionFrom({ slot: ORCHESTRATOR, state: { scan_cwd: '/tmp' } });
   stores.open({ session: ORCHESTRATOR }).set(seeded);
   for (const fn of listeners) {
-    fn({ kind: 'snapshot', subject: { session: ORCHESTRATOR }, data: seeded });
+    fn({ kind: 'snapshot', subject: { session: ORCHESTRATOR }, ask: 1, data: seeded });
   }
   flushSync();
 

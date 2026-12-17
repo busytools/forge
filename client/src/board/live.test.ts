@@ -80,6 +80,7 @@ function fakeConnection() {
         statuses.delete(fn);
       };
     },
+    onAsk: () => () => {},
     dispatch: () => Promise.resolve(null),
     more: () => false,
     commitDiff: () => false,
