@@ -53,9 +53,12 @@ its ending line each sit on their own content-hugging opaque pill ground,
 so the conversation rows behind the overlay never show through their words,
 and the follow circle lifts above the pile's extent while a pile or ending
 line is drawn. Once the conversation box height is measured the lift is
-clamped inside the box, 14px under its top: a pile that fits the box never
-covers the circle, while a pile deeper than the column pins the circle
-there and its upper rows can cover it.
+clamped inside the box: when the pile's top reaches the top 72px of the
+box the circle sits 14px under the box top, or 14px above the foot for a
+box under 72px tall. While the lift is unclamped the circle keeps its 14px
+clearance above the pile and the pile never covers it; once clamped, a
+pile whose top reaches the pinned circle's band - including any pile
+deeper than the column - can cover it.
 
 **The source chip names where a prompt came from**, in its own colour:
 you, `cron`, `gotify`, `slack`, `board` for the task board's chase, and

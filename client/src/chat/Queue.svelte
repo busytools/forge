@@ -506,10 +506,16 @@
      conv-body is its containing block. It paints above the follow circle's
      resting position (z-index 6) so the parked reader's button never covers
      the pile, and the conversation lifts that circle above the pile's
-     published height while a pile that fits is drawn. A pile deeper than the
-     column pins the circle 14px under the box top, where the pile's z-index 7
-     still paints above the circle's z-index 6 and the pile's upper rows can
-     cover it; the composer's own stacking context (z-index 7) is above both. */
+     published height while a pile or ending line is drawn. Once the
+     conversation box height is measured the lift is clamped inside it: when
+     the pile's top reaches the top 72px of the box the circle sits 14px
+     under the box top, or 14px above the foot for a box under 72px tall.
+     While the lift is unclamped the circle keeps its 14px clearance above
+     the pile and the pile never covers it; once clamped, a pile whose top
+     reaches the pinned circle's band - including any pile deeper than the
+     column - can cover it, as the pile's z-index 7 still paints above the
+     circle's z-index 6. The composer's own stacking context (z-index 7) is
+     above both. */
   .pile {
     position: absolute;
     left: 0;

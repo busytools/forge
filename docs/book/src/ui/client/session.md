@@ -587,9 +587,12 @@ queue pile; the queue pile sits inside the conversation column, and while a
 pile or ending line is drawn the 44px follow circle lifts above the pile's
 extent - the pile's own height plus the 8px gap above the composer's live
 box plus the 14px clearance. Once the box height is measured the lift is
-clamped inside the conversation box, 14px under its top: a pile that fits
-the box never covers the circle, while a pile deeper than the column pins
-the circle there and its upper rows can cover it. The composer stays above
+clamped inside the conversation box: when the pile's top reaches the top
+72px of the box the circle sits 14px under the box top, or 14px above the
+foot for a box under 72px tall. While the lift is unclamped the circle
+keeps its 14px clearance above the pile and the pile never covers it; once
+clamped, a pile whose top reaches the pinned circle's band - including any
+pile deeper than the column - can cover it. The composer stays above
 both. Neither the composer's chrome nor
 the queue pile resizes the viewport: both draw over the column without
 moving the conversation. The queue pile hangs above the composer's whole live box -

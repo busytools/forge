@@ -177,9 +177,13 @@
      follow button lifts above the pile's extent - the pile's own height plus
      the 8px gap above the composer's live box plus the 14px clearance. Once
      the box height is measured the lift is clamped inside the conversation
-     box, 14px under its top, so a pile that fits the box never covers it,
-     while a pile deeper than the column pins the button there and its upper
-     rows can cover it; the composer stays above both. Its right padding
+     box: when the pile's top reaches the top 72px of the box the button
+     sits 14px under the box top, or 14px above the foot for a box under
+     72px tall. While the lift is unclamped the button keeps its 14px
+     clearance above the pile and the pile never covers it; once clamped, a
+     pile whose top reaches the pinned button's band - including any pile
+     deeper than the column - can cover it; the composer stays above both.
+     Its right padding
      clears the 8px scrollbar gutter so it never paints over or intercepts
      the column's scrollbar. */
   .session-page { display: grid; grid-template-columns: minmax(0,1fr);
@@ -573,11 +577,14 @@
      composer's stacking context, so a taller draft or transient composer
      chrome stays on top of it; while a pile or ending line is drawn the
      conversation lifts it above the pile's extent - the pile's own height
-     plus the 8px gap above the composer's live box plus the 14px clearance -
-     clamped inside the conversation box, 14px under its top, once the box
-     height is measured, so a pile that fits the box never covers it while a
-     pile deeper than the column pins the button there and its upper rows can
-     cover it. */
+     plus the 8px gap above the composer's live box plus the 14px clearance.
+     Once the box height is measured the lift is clamped inside the
+     conversation box: when the pile's top reaches the top 72px of the box
+     the button sits 14px under the box top, or 14px above the foot for a
+     box under 72px tall. While the lift is unclamped the button keeps its
+     14px clearance above the pile and the pile never covers it; once
+     clamped, a pile whose top reaches the pinned button's band - including
+     any pile deeper than the column - can cover it. */
   .follow { position: absolute; right: 18px; bottom: calc(var(--composer-rest, 0px) + 14px); z-index: 6;
     width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center;
     background: var(--s2); border: 1px solid var(--ctl); color: var(--muted);

@@ -506,9 +506,12 @@
      circle lifts above the pile's extent - the pile's own height plus the
      8px gap above the composer's live box plus the circle's 14px
      clearance. Once the box height is measured the lift is clamped inside
-     the conversation box, 14px under its top, so a pile that fits the box
-     never covers the circle, while a pile deeper than the column pins the
-     circle there and its upper rows can cover it. */
+     the conversation box: when the pile's top reaches the top 72px of the
+     box the circle sits 14px under the box top, or 14px above the foot
+     for a box under 72px tall. While the lift is unclamped the circle
+     keeps its 14px clearance above the pile and the pile never covers it;
+     once clamped, a pile whose top reaches the pinned circle's band -
+     including any pile deeper than the column - can cover it. */
   .queue-pile { position: absolute; left: 0; right: 8px;
     bottom: calc(var(--composer-live, var(--composer-rest, 0px)) + 8px); z-index: 7;
     margin-top: 0; margin-bottom: 0;
@@ -2472,11 +2475,14 @@ stands above it; the order the states are read in is the one a reader has to be 
       composer's live box, clear of the scrollbar gutter; neither adds height
       to the column. While a pile or ending line is drawn the 44px follow circle
       lifts above its extent - the pile's own height plus the 8px gap above the
-      composer's live box plus the 14px clearance - and once the box height is
-      measured the lift is clamped inside the conversation box, 14px under its
-      top, so a pile that fits the box never covers it, while a pile deeper than
-      the column pins the circle there and its upper rows can cover it; the
-      composer stays above both.</p>
+      composer's live box plus the 14px clearance. Once the box height is
+      measured the lift is clamped inside the conversation box: when the pile's
+      top reaches the top 72px of the box the circle sits 14px under the box
+      top, or 14px above the foot for a box under 72px tall. While the lift is
+      unclamped the circle keeps its 14px clearance above the pile and the pile
+      never covers it; once clamped, a pile whose top reaches the pinned
+      circle's band - including any pile deeper than the column - can cover
+      it; the composer stays above both.</p>
     </div>
     <div class="col">
       <div class="lab">a send that never left <span class="h">120px</span></div>
