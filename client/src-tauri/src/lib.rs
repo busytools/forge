@@ -69,12 +69,13 @@ mod commands {
     )]
 
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     use serde_json::Value;
     use tauri::Emitter as _;
     use tauri::Manager as _;
 
-    use crate::bridge::{Bridge, ClientEvent};
+    use crate::bridge::{Bridge, ClientEvent, Emitted};
 
     /// The `client://framed` payload: the frame facts the page's perf log
     /// reads, with the kind the frame carried (row 193d9eac).
@@ -96,10 +97,21 @@ mod commands {
         })
     }
 
+    /// One queued event's fate at the pump: dropped when a newer connection
+    /// has moved the fence since the event was emitted, delivered otherwise.
+    pub(crate) fn deliverable(tagged: Emitted, fence: &AtomicU64) -> Option<ClientEvent> {
+        (tagged.epoch == fence.load(Ordering::Acquire)).then_some(tagged.event)
+    }
+
     /// Push the bridge's events to the page under their own names.
-    pub fn pump(app: tauri::AppHandle, mut rx: tokio::sync::mpsc::UnboundedReceiver<ClientEvent>) {
+    pub fn pump(
+        app: tauri::AppHandle,
+        mut rx: tokio::sync::mpsc::UnboundedReceiver<Emitted>,
+        fence: Arc<AtomicU64>,
+    ) {
         tauri::async_runtime::spawn(async move {
-            while let Some(event) = rx.recv().await {
+            while let Some(tagged) = rx.recv().await {
+                let Some(event) = deliverable(tagged, &fence) else { continue };
                 let _ = match event {
                     ClientEvent::Connection => app.emit("client://connection", ()),
                     ClientEvent::Alive => app.emit("client://alive", ()),
@@ -133,7 +145,8 @@ mod commands {
     /// Build the bridge, manage it, and start its pump. Both arms call this.
     pub fn init(app: &tauri::AppHandle) {
         let (events, rx) = tokio::sync::mpsc::unbounded_channel();
-        let bridge = Bridge::new(Some(app.clone()), events);
+        let bridge = Bridge::new_fenced(Some(app.clone()), events);
+        let fence = bridge.epoch_fence();
         app.manage(Arc::clone(&bridge));
         let mic = Arc::new(crate::mic::Mic::default());
         app.manage(Arc::clone(&mic));
@@ -151,7 +164,7 @@ mod commands {
         // draws into: the phone paints the same frames in its page instead.
         #[cfg(target_os = "macos")]
         app.manage(crate::browser::Viewer::new(app.clone()));
-        pump(app.clone(), rx);
+        pump(app.clone(), rx, fence);
     }
 
     /// Dial the server. **`async`, though the body is sync**: a sync command
@@ -1382,6 +1395,32 @@ mod tests {
     #[test]
     fn the_wake_route_is_the_pages_own_literal() {
         assert_eq!(MIC_AWAKE, "client://mic-awake");
+    }
+
+    /// **An event a replaced connection queued never reaches the page.** A
+    /// tag older than the live epoch is dropped at the pump; the live
+    /// connection's own events still cross.
+    #[test]
+    fn a_queued_event_from_a_superseded_connection_is_dropped() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        use super::bridge::{ClientEvent, Emitted};
+        use super::commands::deliverable;
+
+        let fence = AtomicU64::new(7);
+        let stale = Emitted {
+            epoch: 6,
+            event: ClientEvent::Inbound(serde_json::json!({ "kind": "snapshot" })),
+        };
+        assert!(
+            deliverable(stale, &fence).is_none(),
+            "an event from a replaced connection was delivered",
+        );
+        let live = Emitted { epoch: fence.load(Ordering::Acquire), event: ClientEvent::Alive };
+        assert!(
+            matches!(deliverable(live, &fence), Some(ClientEvent::Alive)),
+            "the live connection's event was dropped",
+        );
     }
 
     /// **The framed payload names every field the page reads.** The page's

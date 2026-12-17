@@ -208,6 +208,29 @@ pub enum ClientEvent {
     Mic(Vec<u8>),
 }
 
+/// One event on the bridge's way to the page, tagged with the connection
+/// epoch it was emitted under.
+///
+/// **The pump drops what a replaced connection queued.** The bridge bumps the
+/// fence at the start of every `connect`, so an event emitted under an older
+/// epoch that is still waiting in the channel is superseded and never
+/// delivered to the fresh page.
+#[derive(Debug)]
+pub struct Emitted {
+    pub epoch: u64,
+    pub event: ClientEvent,
+}
+
+/// Where a bridge's events go.
+///
+/// **The shipping shell takes the fenced channel**, each event tagged with its
+/// connection epoch; a test that drives the mic bridge directly still reads
+/// plain [`ClientEvent`]s and needs no tag.
+enum EventSink {
+    Plain(mpsc::UnboundedSender<ClientEvent>),
+    Fenced(mpsc::UnboundedSender<Emitted>),
+}
+
 /// One outstanding wire ask in the bridge's ledger, by the ask id minted for
 /// the frame.
 #[derive(Clone, Debug)]
@@ -530,7 +553,11 @@ pub struct Bridge {
     /// land in the viewer, which draws on the main thread. `None` in a test
     /// that never draws one.
     app: Option<tauri::AppHandle>,
-    events: mpsc::UnboundedSender<ClientEvent>,
+    events: EventSink,
+    /// The live connection epoch: the socket id the current connection was
+    /// opened under. Events are tagged with it and the pump drops anything a
+    /// previous connection queued under an older value.
+    epoch: Arc<AtomicU64>,
     /// Where ask notices go; `None` in a test that does not record them.
     alerts: Option<Arc<dyn Alerts>>,
     /// Whether the person is looking at the app, as the last focus or
@@ -590,13 +617,25 @@ impl Bridge {
         let alerts = app
             .as_ref()
             .map(|app| Arc::new(PlatformAlerts { app: app.clone() }) as Arc<dyn Alerts>);
-        Self::with_alerts(app, events, alerts)
+        Self::with_sink(app, EventSink::Plain(events), alerts)
+    }
+
+    /// The shipping constructor: every event crosses tagged with the
+    /// connection epoch it was emitted under.
+    pub(crate) fn new_fenced(
+        app: Option<tauri::AppHandle>,
+        events: mpsc::UnboundedSender<Emitted>,
+    ) -> Arc<Self> {
+        let alerts = app
+            .as_ref()
+            .map(|app| Arc::new(PlatformAlerts { app: app.clone() }) as Arc<dyn Alerts>);
+        Self::with_sink(app, EventSink::Fenced(events), alerts)
     }
 
     /// The one constructor, so a test can hand in its own recorder.
-    fn with_alerts(
+    fn with_sink(
         app: Option<tauri::AppHandle>,
-        events: mpsc::UnboundedSender<ClientEvent>,
+        events: EventSink,
         alerts: Option<Arc<dyn Alerts>>,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -631,6 +670,7 @@ impl Bridge {
             }),
             app,
             events,
+            epoch: Arc::new(AtomicU64::new(0)),
             alerts,
             attention: AtomicBool::new(true),
             input_seq: AtomicU64::new(0),
@@ -643,6 +683,12 @@ impl Bridge {
         })
     }
 
+    /// The live connection epoch's fence, shared with the event pump so it
+    /// can drop events a replaced connection queued.
+    pub(crate) fn epoch_fence(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.epoch)
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         #[cfg(test)]
         self.locks.fetch_add(1, Ordering::Relaxed);
@@ -650,7 +696,15 @@ impl Bridge {
     }
 
     fn emit(&self, event: ClientEvent) {
-        let _ = self.events.send(event);
+        match &self.events {
+            EventSink::Plain(tx) => {
+                let _ = tx.send(event);
+            }
+            EventSink::Fenced(tx) => {
+                let epoch = self.epoch.load(Ordering::Acquire);
+                let _ = tx.send(Emitted { epoch, event });
+            }
+        }
     }
 
     /// The connection as it stands: a fresh clone per call, so a reconnect
@@ -1051,6 +1105,11 @@ impl Bridge {
     /// connection it replaced back, so a close must name the connection it
     /// opened rather than "whatever the bridge holds".
     pub fn connect(self: &Arc<Self>, url: String) -> u64 {
+        // **This socket's own identity.** The old socket is closed below, but
+        // its task can still deliver a queued event after the swap; the id is
+        // what keeps a stale `Status::Open` from bumping the page's
+        // generation or writing to the fresh connection's state.
+        let socket_id = mint_socket_id();
         let (tx, mut rx) = mpsc::unbounded_channel();
         let frames: crate::socket::FrameSink = match &self.app {
             Some(app) => {
@@ -1087,13 +1146,14 @@ impl Bridge {
             terminal,
             Arc::clone(&self.next_ask),
         );
-        // **This socket's own identity.** The old socket is closed below, but
-        // its task can still deliver a queued event after the swap; the id is
-        // what keeps a stale `Status::Open` from bumping the page's
-        // generation or writing to the fresh connection's state.
-        let socket_id = mint_socket_id();
         let wanted: Vec<(Value, bool, bool, usize)> = {
             let mut state = self.lock();
+            // **The event fence moves first, under the state guard.** Every
+            // event the old connection queued was tagged with the old epoch
+            // and the pump will drop it; an old socket's arm racing this swap
+            // either finishes before this guard (tagged old) or sees the new
+            // socket_id and drops.
+            self.epoch.store(socket_id, Ordering::Release);
             // **The park outlives the connection it was kept across**: a
             // page away when the socket drops is still away, so the held
             // frames are handed over before the ring is emptied rather than
@@ -3636,9 +3696,9 @@ mod tests {
     use super::*;
     use crate::socket::tests::stub;
 
-    fn bridge() -> (Arc<Bridge>, mpsc::UnboundedReceiver<ClientEvent>) {
+    fn bridge() -> (Arc<Bridge>, mpsc::UnboundedReceiver<Emitted>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        (Bridge::new(None, tx), rx)
+        (Bridge::new_fenced(None, tx), rx)
     }
 
     /// **No socket handle is a refusal, not a hang.** A dispatch with no
@@ -3880,10 +3940,14 @@ mod tests {
     }
 
     /// A bridge that records its ask notices instead of raising them.
-    fn bridge_recording() -> (Arc<Bridge>, mpsc::UnboundedReceiver<ClientEvent>, Arc<Recorded>) {
+    fn bridge_recording() -> (Arc<Bridge>, mpsc::UnboundedReceiver<Emitted>, Arc<Recorded>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let recorded = Arc::new(Recorded::default());
-        let bridge = Bridge::with_alerts(None, tx, Some(Arc::clone(&recorded) as Arc<dyn Alerts>));
+        let bridge = Bridge::with_sink(
+            None,
+            EventSink::Fenced(tx),
+            Some(Arc::clone(&recorded) as Arc<dyn Alerts>),
+        );
         (bridge, rx, recorded)
     }
 
@@ -3913,18 +3977,18 @@ mod tests {
     /// event that never comes fails the test in seconds rather than hanging
     /// it (and a mutant that stops an event has to DIE, not stall).
     async fn event(
-        rx: &mut mpsc::UnboundedReceiver<ClientEvent>,
+        rx: &mut mpsc::UnboundedReceiver<Emitted>,
         want: impl Fn(&ClientEvent) -> bool,
     ) -> ClientEvent {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-            let event = tokio::time::timeout(left, rx.recv())
+            let tagged = tokio::time::timeout(left, rx.recv())
                 .await
                 .expect("an event within the bound")
                 .expect("the bridge still feeding");
-            if want(&event) {
-                return event;
+            if want(&tagged.event) {
+                return tagged.event;
             }
         }
     }
@@ -3935,17 +3999,17 @@ mod tests {
 
     /// Throw away what has already been emitted, so the next assertion reads
     /// only the burst it is about.
-    fn drain(rx: &mut mpsc::UnboundedReceiver<ClientEvent>) {
+    fn drain(rx: &mut mpsc::UnboundedReceiver<Emitted>) {
         while rx.try_recv().is_ok() {}
     }
 
     /// Every snapshot subject emitted so far, in the order they went out. The
     /// bridge emits synchronously, so a burst is already queued when the call
     /// that made it returns.
-    fn replayed(rx: &mut mpsc::UnboundedReceiver<ClientEvent>) -> Vec<Value> {
+    fn replayed(rx: &mut mpsc::UnboundedReceiver<Emitted>) -> Vec<Value> {
         let mut subjects = Vec::new();
-        while let Ok(event) = rx.try_recv() {
-            if let ClientEvent::Inbound(message) = event
+        while let Ok(tagged) = rx.try_recv() {
+            if let ClientEvent::Inbound(message) = tagged.event
                 && message["kind"] == json!("snapshot")
             {
                 subjects.push(message["subject"].clone());
@@ -4430,8 +4494,8 @@ mod tests {
         );
         let mut lost = Vec::new();
         let mut refused = false;
-        while let Ok(event) = rx.try_recv() {
-            match event {
+        while let Ok(tagged) = rx.try_recv() {
+            match tagged.event {
                 ClientEvent::AskLost { ask, kind, .. } => lost.push((ask, kind)),
                 ClientEvent::Refused { .. } => refused = true,
                 _ => {}
@@ -5545,8 +5609,8 @@ mod tests {
             },
         );
         let mut refused = false;
-        while let Ok(event) = rx.try_recv() {
-            refused |= matches!(event, ClientEvent::Refused { .. });
+        while let Ok(tagged) = rx.try_recv() {
+            refused |= matches!(tagged.event, ClientEvent::Refused { .. });
         }
         assert!(!refused, "the released sentence draws no refusal on the page");
         assert!(
@@ -5640,8 +5704,8 @@ mod tests {
             },
         );
         let mut refused = false;
-        while let Ok(event) = rx.try_recv() {
-            refused |= matches!(event, ClientEvent::Refused { .. });
+        while let Ok(tagged) = rx.try_recv() {
+            refused |= matches!(tagged.event, ClientEvent::Refused { .. });
         }
         assert!(!refused, "the released sentence draws no refusal on the page");
         assert!(bridge.lock().asks.contains_key(&page_ask), "the page's ask stays outstanding");
@@ -5740,8 +5804,8 @@ mod tests {
             },
         );
         let mut refused = false;
-        while let Ok(event) = rx.try_recv() {
-            refused |= matches!(event, ClientEvent::Refused { .. });
+        while let Ok(tagged) = rx.try_recv() {
+            refused |= matches!(tagged.event, ClientEvent::Refused { .. });
         }
         assert!(!refused, "a refused catch-up read draws no refusal on the page");
         assert!(
@@ -6637,8 +6701,8 @@ mod tests {
         park(&bridge);
         sent(&bridge, context_usage(0.3)).await;
         bridge.heartbeat(Some(true));
-        while let Ok(event) = rx.try_recv() {
-            if let ClientEvent::Inbound(message) = event {
+        while let Ok(tagged) = rx.try_recv() {
+            if let ClientEvent::Inbound(message) = tagged.event {
                 assert_ne!(
                     message["kind"],
                     json!("snapshot"),
@@ -6790,10 +6854,10 @@ mod tests {
 
     /// Every inbound frame queued so far, in emission order. The bridge emits
     /// synchronously, so a burst is already queued when the call returns.
-    fn inbound_frames(rx: &mut mpsc::UnboundedReceiver<ClientEvent>) -> Vec<Value> {
+    fn inbound_frames(rx: &mut mpsc::UnboundedReceiver<Emitted>) -> Vec<Value> {
         let mut frames = Vec::new();
-        while let Ok(event) = rx.try_recv() {
-            if let ClientEvent::Inbound(message) = event {
+        while let Ok(tagged) = rx.try_recv() {
+            if let ClientEvent::Inbound(message) = tagged.event {
                 frames.push(message);
             }
         }
@@ -8614,6 +8678,43 @@ mod tests {
         assert_eq!(state.status, "open", "a replaced socket's drop moved the live connection");
     }
 
+    /// **Events carry the connection epoch they were emitted under, and a
+    /// connect moves the fence past the queued ones.** A queued event from the
+    /// old connection keeps the old tag, so the pump drops it even though it
+    /// reached the channel; the new connection's events carry the new epoch.
+    #[tokio::test]
+    async fn a_connect_moves_the_event_fence_past_queued_events() {
+        let (bridge, mut rx) = bridge();
+        let first = bridge.lock().socket_id;
+        bridge.mic_frame(vec![1]);
+        let queued = rx.try_recv().expect("the event is queued");
+        assert_eq!(queued.epoch, first, "the event carries the current epoch");
+        assert!(matches!(queued.event, ClientEvent::Mic(_)));
+
+        let server = stub().await;
+        let second = bridge.connect(server.url.clone());
+        let fence = bridge.epoch_fence();
+        assert_eq!(
+            fence.load(Ordering::Acquire),
+            second,
+            "connect moved the fence to the new socket",
+        );
+        assert_ne!(
+            queued.epoch,
+            fence.load(Ordering::Acquire),
+            "the queued event is superseded by the connect",
+        );
+        bridge.mic_frame(vec![2]);
+        let mut fresh = None;
+        while let Ok(tagged) = rx.try_recv() {
+            assert_eq!(tagged.epoch, second, "every post-connect event carries the new epoch");
+            if matches!(tagged.event, ClientEvent::Mic(_)) {
+                fresh = Some(tagged.epoch);
+            }
+        }
+        assert_eq!(fresh, Some(second), "the new connection's event crossed under the new epoch");
+    }
+
     /// **A replaced socket's late snapshot, refusal or status cannot touch the
     /// live connection's ledger or records.** The old socket's ask ids restart
     /// under its own counter, so an old answer naming the new ledger's id must
@@ -8660,13 +8761,14 @@ mod tests {
                 "the old socket's open bumped the live generation",
             );
         }
-        while let Ok(event) = rx.try_recv() {
+        while let Ok(tagged) = rx.try_recv() {
             assert!(
                 !matches!(
-                    event,
+                    tagged.event,
                     ClientEvent::Inbound(_) | ClientEvent::Refused { .. } | ClientEvent::Connection
                 ),
-                "an event from the replaced socket reached the page: {event:?}",
+                "an event from the replaced socket reached the page: {:?}",
+                tagged.event,
             );
         }
     }
@@ -9101,10 +9203,11 @@ mod tests {
         while tokio::time::Instant::now() < deadline {
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
             match tokio::time::timeout(left, rx.recv()).await {
-                Ok(Some(ClientEvent::Inbound(message))) => {
-                    panic!("a record copy on a beat that found the page alive: {message}");
+                Ok(Some(tagged)) => {
+                    if let ClientEvent::Inbound(message) = tagged.event {
+                        panic!("a record copy on a beat that found the page alive: {message}");
+                    }
                 }
-                Ok(Some(_)) => {}
                 Ok(None) | Err(_) => break,
             }
         }
@@ -10429,8 +10532,8 @@ mod tests {
         // forward is synchronous per frame, so a duplicate from that path is
         // queued here now; the Framed records behind the snapshots are
         // skipped.
-        while let Ok(event) = rx.try_recv() {
-            if let ClientEvent::Inbound(message) = event {
+        while let Ok(tagged) = rx.try_recv() {
+            if let ClientEvent::Inbound(message) = tagged.event {
                 panic!("an answer waited behind the three first answers: {message}");
             }
         }
@@ -10442,7 +10545,9 @@ mod tests {
         match tokio::time::timeout(Duration::from_millis(200), async {
             loop {
                 match rx.recv().await {
-                    Some(ClientEvent::Inbound(message)) => return Some(message),
+                    Some(Emitted { event: ClientEvent::Inbound(message), .. }) => {
+                        return Some(message);
+                    }
                     Some(_) => {}
                     None => return None,
                 }
