@@ -756,9 +756,11 @@ enum Outbound {
 pub struct Socket {
     tx: mpsc::UnboundedSender<Outbound>,
     next_reply: Arc<AtomicU64>,
-    /// The next ask id this connection mints, monotonic from one: every
-    /// subscribe and `seat_range` frame written carries a fresh id from here,
-    /// shared with the connection task that writes the frames.
+    /// The next ask id this connection mints, monotonic: every subscribe and
+    /// `seat_range` frame written carries a fresh id from here, shared with
+    /// the connection task that writes the frames. The bridge hands in one
+    /// counter for its whole life, so a replaced socket's ids never reuse a
+    /// live connection's.
     next_ask: Arc<AtomicU64>,
     reply_bound: Duration,
     /// How long one write may take before the link is called dead. The
@@ -787,11 +789,43 @@ impl Socket {
         audio: AudioSink,
         terminal: TerminalSink,
     ) -> Self {
-        Self::open_with_reply_bound(url, events, frames, audio, terminal, REPLY_BOUND)
+        Self::open_with_ask_counter(
+            url,
+            events,
+            frames,
+            audio,
+            terminal,
+            Arc::new(AtomicU64::new(1)),
+        )
+    }
+
+    /// Dial with an ask counter shared across sockets: the bridge mints one
+    /// for its whole life, so a new connection's asks continue upward rather
+    /// than restarting at one and aliasing a replaced connection's ids.
+    pub fn open_with_ask_counter(
+        url: String,
+        events: mpsc::UnboundedSender<SocketEvent>,
+        frames: FrameSink,
+        audio: AudioSink,
+        terminal: TerminalSink,
+        next_ask: Arc<AtomicU64>,
+    ) -> Self {
+        Self::open_with_bounds(
+            url,
+            events,
+            frames,
+            audio,
+            terminal,
+            REPLY_BOUND,
+            WRITE_BOUND,
+            WRITE_SLACK,
+            next_ask,
+        )
     }
 
     /// The same, with the reply bound stated: tests inject a short one rather
     /// than wait the shipping bound out.
+    #[cfg(test)]
     fn open_with_reply_bound(
         url: String,
         events: mpsc::UnboundedSender<SocketEvent>,
@@ -809,6 +843,7 @@ impl Socket {
             reply_bound,
             WRITE_BOUND,
             WRITE_SLACK,
+            Arc::new(AtomicU64::new(1)),
         )
     }
 
@@ -823,10 +858,10 @@ impl Socket {
         reply_bound: Duration,
         write_bound: Duration,
         crossing_slack: Duration,
+        next_ask: Arc<AtomicU64>,
     ) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let next_reply = Arc::new(AtomicU64::new(1));
-        let next_ask = Arc::new(AtomicU64::new(1));
         let poisoned = Arc::new(AtomicBool::new(false));
         let socket = Self {
             tx: tx.clone(),
@@ -3329,6 +3364,7 @@ pub(crate) mod tests {
             REPLY_BOUND,
             write_bound,
             crossing_slack,
+            Arc::new(AtomicU64::new(1)),
         );
         loop {
             if let SocketEvent::Status(Status::Open) = next_event(&mut rx).await {

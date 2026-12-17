@@ -464,6 +464,17 @@ fn asking(state: &State, key: &str, wanted: impl Fn(&AskOrigin) -> bool) -> bool
     state.asks.values().any(|ask| ask.key == key && wanted(&ask.origin))
 }
 
+/// Whether the page is here to draw: visible, and its pulse fresh.
+///
+/// **A hidden page is parked exactly as a stale one is.** Opening a socket
+/// stamps the pulse, so the age alone would let a beat reach a page that
+/// draws none; the visibility the last beat carried is the other half of the
+/// test, and it is the page's own.
+fn page_is_fresh(state: &State) -> bool {
+    state.visible
+        && state.last_beat.is_some_and(|at| at.elapsed() < Duration::from_millis(FRESH_MS))
+}
+
 /// Whether a shell-initiated answer is current: its ask's run is still the
 /// seat's run, and frames folded since the ask have not carried the record
 /// past the answer's own number (same occupant, answer `header.seq` behind
@@ -529,6 +540,10 @@ pub struct Bridge {
     /// The wire sequence for the viewer's input, minted here so the overlay
     /// and the page share one ordered stream.
     input_seq: AtomicU64,
+    /// The ask counter shared by every socket this bridge opens: one monotonic
+    /// sequence for the bridge's life, so a replaced connection's first ask
+    /// continues upward and never aliases a live connection's ask ids.
+    next_ask: Arc<AtomicU64>,
     /// **One picker at a time.** A newer ask while a panel is open would
     /// otherwise open a second panel for a dialog the first is already
     /// answering; the open panel's answer follows the newest ask instead.
@@ -619,6 +634,7 @@ impl Bridge {
             alerts,
             attention: AtomicBool::new(true),
             input_seq: AtomicU64::new(0),
+            next_ask: Arc::new(AtomicU64::new(1)),
             picking: std::sync::atomic::AtomicBool::new(false),
             live_file: AtomicU64::new(0),
             refusal_logged: Mutex::new(None),
@@ -1063,7 +1079,14 @@ impl Bridge {
             }
             None => Arc::new(|_: &[u8]| {}),
         };
-        let socket = Socket::open_with_frames(url, tx, frames, sound, terminal);
+        let socket = Socket::open_with_ask_counter(
+            url,
+            tx,
+            frames,
+            sound,
+            terminal,
+            Arc::clone(&self.next_ask),
+        );
         // **This socket's own identity.** The old socket is closed below, but
         // its task can still deliver a queued event after the swap; the id is
         // what keeps a stale `Status::Open` from bumping the page's
@@ -2126,17 +2149,22 @@ impl Bridge {
             return;
         }
         match event {
-            SocketEvent::Status(status) => self.status_moved(status),
+            SocketEvent::Status(status) => self.status_moved(socket_id, status),
             SocketEvent::Ask { key, ask, origin } => {
                 let mut state = self.lock();
+                // **The gate and the mutation are one critical section**: a
+                // connect that landed between the check above and this lock
+                // must not let a replaced socket's event write the live
+                // ledger or reach the page.
+                if state.socket_id != socket_id {
+                    return;
+                }
                 // **A range ask is reported to the page and kept out of the
                 // ledger**: no snapshot ever answers it, so a record here
                 // would live for the connection's life. The page's ordering
                 // layers key their range-ask entries by the same id.
                 if matches!(origin, AskOrigin::Range) {
-                    let seat = seat_of_key(&key);
-                    drop(state);
-                    if let Some(seat) = seat {
+                    if let Some(seat) = seat_of_key(&key) {
                         self.emit(ClientEvent::Ask { seat, ask, kind: "range" });
                     }
                     return;
@@ -2150,7 +2178,6 @@ impl Bridge {
                 if state.known.insert(ask) {
                     state.asks.insert(ask, WireAsk { key: key.clone(), origin, run, folds });
                 }
-                drop(state);
                 // **Only a page-origin seat ask is a page mark.** The shell's
                 // own reads are stamped by provenance, not by a page mark.
                 if page && let Some(seat) = seat_of_key(&key) {
@@ -2158,13 +2185,23 @@ impl Bridge {
                 }
             }
             SocketEvent::Message { value, bytes, parse_ms } => {
-                self.message(value, bytes, parse_ms);
+                self.message(socket_id, value, bytes, parse_ms);
             }
             SocketEvent::Written { key, declared, waited_ms } => {
+                let state = self.lock();
+                if state.socket_id != socket_id {
+                    return;
+                }
                 self.emit(ClientEvent::Written { key, declared, waited_ms });
             }
             SocketEvent::Refused { key, why, ask } => {
                 let mut state = self.lock();
+                // **The gate and the mutation are one critical section**: a
+                // refused ask is only taken off the live ledger and answered
+                // while the socket that reported it is still the current one.
+                if state.socket_id != socket_id {
+                    return;
+                }
                 // **The ask record names the read this answer belongs to.**
                 // An error without an id (a `client_message` the socket
                 // attributed to its oldest ask) resolves by the same oldest
@@ -2217,10 +2254,10 @@ impl Bridge {
                         }
                         _ => {}
                     }
-                    drop(state);
                     if let Some((seat, ask)) = lost {
                         self.emit(ClientEvent::AskLost { seat, ask, kind: "subscribe" });
                     }
+                    drop(state);
                     tauri_plugin_log::log::debug!(
                         "the released ask is not the seat's refusal (event_name \
                          client_refusal_released, {key}): {why}"
@@ -2246,14 +2283,13 @@ impl Bridge {
                     return;
                 }
                 state.records.refuse(&key, &why);
-                drop(state);
                 self.emit(ClientEvent::Refused { key, why, ask: resolved });
             }
             SocketEvent::Malformed(text) => {
                 tauri_plugin_log::log::warn!("client socket: {text}");
             }
-            SocketEvent::Alive => self.alive(),
-            SocketEvent::Progress => self.progress(),
+            SocketEvent::Alive => self.alive(socket_id),
+            SocketEvent::Progress => self.progress(socket_id),
         }
     }
 
@@ -2264,8 +2300,9 @@ impl Bridge {
     /// it wakes. Unlike a frame there is nothing to hold - a beat that
     /// passed says nothing the records could rebuild, and the next beat is
     /// fifteen seconds away.
-    fn alive(&self) {
-        if !self.page_is_fresh() {
+    fn alive(&self, socket_id: u64) {
+        let state = self.lock();
+        if state.socket_id != socket_id || !page_is_fresh(&state) {
             return;
         }
         self.emit(ClientEvent::Alive);
@@ -2277,28 +2314,23 @@ impl Bridge {
     ///
     /// Parked exactly as [`Self::alive`] is: a stamp delivered on wake would
     /// say the bytes crossed then.
-    fn progress(&self) {
-        if !self.page_is_fresh() {
+    fn progress(&self, socket_id: u64) {
+        let state = self.lock();
+        if state.socket_id != socket_id || !page_is_fresh(&state) {
             return;
         }
         self.emit(ClientEvent::Progress);
     }
 
-    /// Whether the page is here to draw: visible, and its pulse fresh.
-    ///
-    /// **A hidden page is parked exactly as a stale one is.** Opening a
-    /// socket stamps the pulse, so the age alone would let a beat reach a
-    /// page that draws none; the visibility the last beat carried is the
-    /// other half of the test, and it is the page's own.
-    fn page_is_fresh(&self) -> bool {
-        let state = self.lock();
-        state.visible
-            && state.last_beat.is_some_and(|at| at.elapsed() < Duration::from_millis(FRESH_MS))
-    }
-
-    fn status_moved(self: &Arc<Self>, status: Status) {
+    fn status_moved(self: &Arc<Self>, socket_id: u64, status: Status) {
         {
             let mut state = self.lock();
+            // **The gate and the mutation are one critical section**: a
+            // replaced socket's late status must not move the live connection
+            // or its generation.
+            if state.socket_id != socket_id {
+                return;
+            }
             state.status = match status {
                 Status::Connecting => "connecting",
                 Status::Open => "open",
@@ -2348,8 +2380,8 @@ impl Bridge {
             // A drop keeps the records: the reconnect's snapshots replace
             // them whole, and nothing else on this side has to move (a take
             // is the page's own and its own status arm clears it, #1880).
+            self.emit(ClientEvent::Connection);
         }
-        self.emit(ClientEvent::Connection);
         if status == Status::Open
             && let Some((attach, generation)) = {
                 let state = self.lock();
@@ -2396,7 +2428,9 @@ impl Bridge {
                     current
                 };
                 if current {
+                    let socket_id = self.lock().socket_id;
                     self.message(
+                        socket_id,
                         json!({ "kind": "browser_surface_failed", "reason": why }),
                         0,
                         0.0,
@@ -2420,13 +2454,18 @@ impl Bridge {
         }
     }
 
-    fn message(self: &Arc<Self>, message: Value, bytes: usize, parse_ms: f64) {
+    fn message(self: &Arc<Self>, socket_id: u64, message: Value, bytes: usize, parse_ms: f64) {
         let kind = message.get("kind").and_then(Value::as_str).unwrap_or_default();
         match kind {
             "greeting" => {
-                self.lock().greeting = Some(message.clone());
+                let mut state = self.lock();
+                if state.socket_id != socket_id {
+                    return;
+                }
+                state.greeting = Some(message.clone());
                 self.emit(ClientEvent::Connection);
-                self.forward(message, None);
+                drop(state);
+                self.forward(socket_id, message, None);
             }
             "snapshot" => {
                 let Some(subject) = message.get("subject") else { return };
@@ -2435,6 +2474,12 @@ impl Bridge {
                 let is_seat = subject.get("session").is_some();
                 let ask_id = message.get("ask").and_then(Value::as_u64);
                 let mut state = self.lock();
+                // **The gate and the mutation are one critical section**: a
+                // replaced socket's answer must not consume the live ledger's
+                // ask or write the seat's record.
+                if state.socket_id != socket_id {
+                    return;
+                }
                 // **The ask id names the read that asked.** The socket
                 // removed the subscribe's awaiting entry by the same id; the
                 // bridge's ledger is what says who asked and how to stamp the
@@ -2525,7 +2570,7 @@ impl Bridge {
                     };
                     object.insert("provenance".to_owned(), provenance);
                 }
-                self.forward(frame, Some((bytes, parse_ms)));
+                self.forward(socket_id, frame, Some((bytes, parse_ms)));
                 // **The home roster is where an ask is announced.** A page
                 // parked with the display off runs no timer of its own, and
                 // this half has the frame either way.
@@ -2552,7 +2597,16 @@ impl Bridge {
                 let Some(subject) = message.get("subject") else { return };
                 let data = message.get("data").cloned().unwrap_or(Value::Null);
                 let key = records::subject_key(subject);
-                let folded = self.lock().records.patch(subject, &data);
+                let folded = {
+                    let mut state = self.lock();
+                    // **The gate and the mutation are one critical section**:
+                    // a replaced socket's patch must not fold into the live
+                    // record.
+                    if state.socket_id != socket_id {
+                        return;
+                    }
+                    state.records.patch(subject, &data)
+                };
                 if key == "home" && folded {
                     let notices = self.asks_moved();
                     self.raise(notices);
@@ -2578,17 +2632,26 @@ impl Bridge {
                     // so this is never a patch merely racing the page's
                     // subscribe.
                     let state = self.lock();
+                    if state.socket_id != socket_id {
+                        return;
+                    }
                     if state.held.contains_key("home") && !asking(&state, "home", |_| true) {
                         drop(state);
                         self.refresh(&json!("home"), None);
                     }
                 }
-                self.forward(message, Some((bytes, parse_ms)));
+                self.forward(socket_id, message, Some((bytes, parse_ms)));
             }
             "update" => {
                 let Some(update) = message.get("update") else { return };
                 let (refresh, occupant) = {
                     let mut state = self.lock();
+                    // **The gate and the mutation are one critical section**:
+                    // a replaced socket's update must not fold into the live
+                    // record or reach the page.
+                    if state.socket_id != socket_id {
+                        return;
+                    }
                     let refresh = state.records.apply(update);
                     // **The number rides the frame's envelope, not the
                     // update**: the record this half folds must know how far
@@ -2622,6 +2685,12 @@ impl Bridge {
             // would drop the repaired rows the page now draws (rule 25).
             "seat_frames" => {
                 let mut state = self.lock();
+                // **The gate and the mutation are one critical section**: a
+                // replaced socket's repair answer must not fold into the live
+                // record or reach the page.
+                if state.socket_id != socket_id {
+                    return;
+                }
                 if let Some(frames) = message.get("frames").and_then(Value::as_array) {
                     for frame in frames {
                         let Some(update) = frame.get("update") else { continue };
@@ -2652,6 +2721,15 @@ impl Bridge {
             // the frame as itself. Its controller and this connection's own
             // viewer number go to the page's bar as an event.
             "browser_view" => {
+                {
+                    let mut state = self.lock();
+                    if state.socket_id != socket_id {
+                        return;
+                    }
+                    if let Some(profile) = message.get("profile").and_then(Value::as_str) {
+                        state.view_profile = Some(profile.to_owned());
+                    }
+                }
                 if let Some(app) = &self.app {
                     if let (Some(id), Some(tab)) = (
                         message.get("id").and_then(Value::as_u64),
@@ -2662,43 +2740,52 @@ impl Bridge {
                     }
                     let _ = app.emit("browser_view", message.clone());
                 }
-                if let Some(profile) = message.get("profile").and_then(Value::as_str) {
-                    self.lock().view_profile = Some(profile.to_owned());
-                }
-                self.forward(message, None);
+                self.forward(socket_id, message, None);
             }
             // **The strip follows the pushed tab list**: the page listens for
             // this as a shell event, and every change the connection asked
             // for arrives here rather than by polling.
             "browser_tabs" => {
+                if self.lock().socket_id != socket_id {
+                    return;
+                }
                 if let Some(app) = &self.app {
                     let _ = app.emit("browser_tabs", message.clone());
                 }
-                self.forward(message, None);
+                self.forward(socket_id, message, None);
             }
             // **The terminal's attach snapshot reaches the page as its own
             // event**, the same way the browser's view does: the page's link
             // listens for `terminal_view`, and `client://inbound` alone would
             // leave the raised surface dark.
             "terminal_view" => {
+                if self.lock().socket_id != socket_id {
+                    return;
+                }
                 if let Some(app) = &self.app {
                     let _ = app.emit("terminal_view", message.clone());
                 }
-                self.forward(message, None);
+                self.forward(socket_id, message, None);
             }
             // **A controller change reaches every bar as its own event**, the
             // way the attach snapshot does: the page's surface store listens
             // for `terminal_control`.
             "terminal_control" => {
+                if self.lock().socket_id != socket_id {
+                    return;
+                }
                 if let Some(app) = &self.app {
                     let _ = app.emit("terminal_control", message.clone());
                 }
-                self.forward(message, None);
+                self.forward(socket_id, message, None);
             }
             // The page's surface store listens for these as shell events:
             // the history is the browser's, not something a frame reader
             // folds, and the bar draws it under the native layer.
             "browser_nav_state" => {
+                if self.lock().socket_id != socket_id {
+                    return;
+                }
                 if let Some(app) = &self.app {
                     let _ = app.emit(
                         "browser_nav_state",
@@ -2708,17 +2795,20 @@ impl Bridge {
                         }),
                     );
                 }
-                self.forward(message, None);
+                self.forward(socket_id, message, None);
             }
             // **A finished download is the shell's save door.** The bytes
             // come from the server's temp file; the person chooses where
             // they land here, and a refusal is said rather than saved.
             "browser_download" => {
+                if self.lock().socket_id != socket_id {
+                    return;
+                }
                 // **A save is the tab's.** The server already filters by the
                 // attachment; this is the shell's own guard on a stale or
                 // retargeted connection.
                 if !self.for_viewed_tab(&message) {
-                    self.forward(message, None);
+                    self.forward(socket_id, message, None);
                     return;
                 }
                 let name =
@@ -2733,17 +2823,20 @@ impl Bridge {
                         save_download(&app, name, data, error, dropped, lost).await;
                     });
                 }
-                self.forward(message, None);
+                self.forward(socket_id, message, None);
             }
             // **A page's file chooser is the shell's own panel.** The host
             // is a windowless process on the server; the person is here, so
             // the picker opens on this machine and the bytes go back under
             // the dialog's id.
             "browser_file_dialog" => {
+                if self.lock().socket_id != socket_id {
+                    return;
+                }
                 // **A picker is the tab's.** A dialog raised on a tab this
                 // viewer is not watching is never opened here.
                 if !self.for_viewed_tab(&message) {
-                    self.forward(message, None);
+                    self.forward(socket_id, message, None);
                     return;
                 }
                 let id = message.get("id").and_then(Value::as_u64);
@@ -2768,13 +2861,16 @@ impl Bridge {
                         );
                     }
                 }
-                self.forward(message, None);
+                self.forward(socket_id, message, None);
             }
             // **A refused attach is a failed surface, not a dark one.** The
             // server answers an unattachable `browser_view` with an `error`,
             // and a page that ignored it would sit under its bar with no
             // picture and no reason.
             "error" => {
+                if self.lock().socket_id != socket_id {
+                    return;
+                }
                 // **A refusal is in this client's own log.** The shell already
                 // records the gesture leaving; without this line a refused
                 // one reads as sent and then nothing, and the page's console
@@ -2807,7 +2903,7 @@ impl Bridge {
                     );
                     crate::browser::lost(app);
                 }
-                self.forward(message, None);
+                self.forward(socket_id, message, None);
             }
             // The browser stopped: the overlay comes down at once rather than
             // leaving the last frame standing over a dead page, and the
@@ -2815,6 +2911,9 @@ impl Bridge {
             // travels with it**, so a late failure for a superseded attach
             // neither lowers nor fails the surface now up.
             "browser_surface_failed" => {
+                if self.lock().socket_id != socket_id {
+                    return;
+                }
                 if let Some(app) = &self.app {
                     let id = message
                         .get("id")
@@ -2834,7 +2933,7 @@ impl Bridge {
                     );
                     crate::browser::lost_for(app, id, tab);
                 }
-                self.forward(message, None);
+                self.forward(socket_id, message, None);
             }
             // **A history page is a whole read of its own** (row 193d9eac):
             // a trimmed seat's `more` answer is ~1 MB parsed here, and it was
@@ -2849,9 +2948,9 @@ impl Bridge {
                 {
                     object.insert("subject".to_owned(), seat);
                 }
-                self.forward(frame, Some((bytes, parse_ms)));
+                self.forward(socket_id, frame, Some((bytes, parse_ms)));
             }
-            _ => self.forward(message, None),
+            _ => self.forward(socket_id, message, None),
         }
     }
 
@@ -2902,8 +3001,13 @@ impl Bridge {
     /// parked `seat_frames` repair answer is the one copy left, cloning each
     /// unfolded frame's `update` into its own unnumbered frame under the
     /// guard.
-    fn forward(&self, message: Value, framed: Option<(usize, f64)>) {
+    fn forward(&self, socket_id: u64, message: Value, framed: Option<(usize, f64)>) {
         let mut state = self.lock();
+        // **The gate and the forward are one critical section**: a frame a
+        // replaced socket produced must not reach the live page.
+        if state.socket_id != socket_id {
+            return;
+        }
         self.forward_locked(&mut state, message, framed);
     }
 
@@ -4529,8 +4633,9 @@ mod tests {
                 "context_usage_snapshot": { "percentage": 0.5, "key": seat()["session"] },
             },
         });
+        let id = bridge.lock().socket_id;
         let before = bridge.locks.load(Ordering::Relaxed);
-        bridge.message(update, 0, 0.0);
+        bridge.message(id, update, 0, 0.0);
         assert_eq!(
             bridge.locks.load(Ordering::Relaxed) - before,
             1,
@@ -4556,7 +4661,7 @@ mod tests {
             }],
         });
         let before = bridge.locks.load(Ordering::Relaxed);
-        bridge.message(repair, 0, 0.0);
+        bridge.message(id, repair, 0, 0.0);
         assert_eq!(
             bridge.locks.load(Ordering::Relaxed) - before,
             1,
@@ -8507,6 +8612,88 @@ mod tests {
         let state = bridge.lock();
         assert_eq!(state.generation, generation, "a replaced socket's open bumped the generation");
         assert_eq!(state.status, "open", "a replaced socket's drop moved the live connection");
+    }
+
+    /// **A replaced socket's late snapshot, refusal or status cannot touch the
+    /// live connection's ledger or records.** The old socket's ask ids restart
+    /// under its own counter, so an old answer naming the new ledger's id must
+    /// not consume it, refuse the live seat, or write a record.
+    #[tokio::test]
+    async fn a_replaced_sockets_late_events_cannot_spend_the_live_ledger() {
+        let first = stub().await;
+        let mut second = stub().await;
+        let (bridge, mut rx) = bridge();
+        let old = bridge.connect(first.url.clone());
+        connected(&bridge).await;
+        bridge.connect(second.url.clone());
+        connected(&bridge).await;
+        let live = bridge.lock().socket_id;
+        assert_ne!(old, live, "precondition: the bridge swapped sockets");
+        let generation = bridge.lock().generation;
+        bridge.subscribe(seat(), true, false);
+        let key = records::subject_key(&seat());
+        let new_ask = wait_for_ask(&bridge, &key).await;
+        let frame = second.heard_until(|v| v["kind"] == "subscribe").await;
+        assert_eq!(frame["ask"], json!(new_ask), "the live ask reached the wire");
+        drain(&mut rx);
+
+        let mut answer = snapshot(json!({
+            "header": { "session_id": "occ", "seq": 4 },
+            "conversation": { "turns": ["old"] },
+        }));
+        answer["ask"] = json!(new_ask);
+        bridge.socket_event(old, SocketEvent::Message { value: answer, bytes: 10, parse_ms: 0.0 });
+        bridge.socket_event(
+            old,
+            SocketEvent::Refused { key: key.clone(), why: "no".to_owned(), ask: Some(new_ask) },
+        );
+        bridge.socket_event(old, SocketEvent::Status(Status::Open));
+        {
+            let state = bridge.lock();
+            assert!(
+                state.asks.contains_key(&new_ask),
+                "the old socket's snapshot consumed the live ask",
+            );
+            assert!(state.records.read(&key).is_none(), "the old socket's events wrote a record");
+            assert_eq!(
+                state.generation, generation,
+                "the old socket's open bumped the live generation",
+            );
+        }
+        while let Ok(event) = rx.try_recv() {
+            assert!(
+                !matches!(
+                    event,
+                    ClientEvent::Inbound(_) | ClientEvent::Refused { .. } | ClientEvent::Connection
+                ),
+                "an event from the replaced socket reached the page: {event:?}",
+            );
+        }
+    }
+
+    /// **Ask ids advance across sockets and are never reused.** The bridge
+    /// holds one counter for its life, so a new connection's first ask does
+    /// not restart at one and can never alias a page mark from the last one.
+    #[tokio::test]
+    async fn successive_connects_mint_increasing_ask_ids() {
+        let mut first = stub().await;
+        let mut second = stub().await;
+        let (bridge, _rx) = bridge();
+        bridge.connect(first.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        let one = first.heard_until(|v| v["kind"] == "subscribe").await;
+        let first_ask = one["ask"].as_u64().expect("the first socket's ask id");
+
+        bridge.connect(second.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        let two = second.heard_until(|v| v["kind"] == "subscribe").await;
+        let second_ask = two["ask"].as_u64().expect("the second socket's ask id");
+        assert!(
+            second_ask > first_ask,
+            "the connect reused an ask id: {first_ask} then {second_ask}",
+        );
     }
 
     /// **A page connection that has been replaced cannot close the one that
