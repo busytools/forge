@@ -743,7 +743,9 @@ class RustConnection implements Connection {
 
   /**
    * Take the tracked asks the shell reported before `epoch` out of the map,
-   * returning them so the caller reports their loss after the status move.
+   * returning them so the caller reports their loss around the status move:
+   * before the `open` move, and after the non-open move (which clears the
+   * seat store's marks first).
    */
   private dropStaleAsks(epoch: number): { ask: number; mark: TrackedAsk }[] {
     const dropped: { ask: number; mark: TrackedAsk }[] = [];
