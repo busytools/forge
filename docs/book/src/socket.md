@@ -1342,10 +1342,12 @@ content_hash, threads, reviews}`** - in answer to `document_read`: the
   where it belongs to one - a refused `subscribe` names the seat it refused
   as well as a refused `more` - and `dispatch_id` the dispatch the refused
   press made, so only that press hears its own refusal; both are `null` where
-  they do not apply. `ask` rides only a subscribe or `seat_range` error and
-  echoes the ask id that failed; `epoch` rides only a `seat_range` error and
-  echoes the epoch that ask named (absent when the ask named none). Every
-  other error omits both fields.
+  they do not apply. `ask` rides a subscribe or `seat_range` error and echoes
+  the ask id that failed, or a `client_message` decode-failure error echoing
+  the raw frame's `ask`; it is absent when the frame named none and on every
+  other error. `epoch` rides only a `seat_range` error and echoes the epoch
+  that ask named; the key is omitted when the ask named none and on every
+  other error, never `null`.
 
 ## What a subject carries
 

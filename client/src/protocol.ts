@@ -799,15 +799,17 @@ export type ServerMessage =
       subject?: Subject;
       dispatch_id?: number | null;
       /**
-       * The ask id a subscribe or `seat_range` error answers, echoed from the
-       * ask that failed; absent on every other error.
+       * The ask id a subscribe or `seat_range` error answers, or a
+       * `client_message` decode-failure error echoing the raw frame's `ask`;
+       * absent when the frame named none and on every other error.
        */
       ask?: number;
       /**
-       * For a `seat_range` error: the epoch the refused ask named, or `null`
-       * when the ask named none; absent on every other error.
+       * For a `seat_range` error: the epoch the refused ask named. The key is
+       * omitted when the ask named none - the wire never sends `null` - and
+       * absent on every other error.
        */
-      epoch?: string | null;
+      epoch?: string;
     }
   /**
    * A profile's viewer state: which viewer controls it, and how many are
