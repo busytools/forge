@@ -7172,6 +7172,73 @@ describe('the seat sequence', () => {
   });
 
   /**
+   * **A refused seat is not anchored by an untracked provenance-less
+   * snapshot.** The snapshot names no tracked ask and no shell provenance, so
+   * it is a cancelled or raced answer; the seat stays unanchored and opens no
+   * range ask from it until a tracked fresh answer anchors it.
+   */
+  it('stays unanchored on an untracked snapshot until a tracked answer lands', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        {
+          conversation: {
+            turns: [{ key: 'a', messages: [spoke('one', 'u1')] }],
+            compaction_count: 0,
+          },
+          work: { branch: 'A' },
+        },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    paint();
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('three', 'u3') } }, 3));
+    expect(connection.ranges, 'precondition: the hole asked for its range').toHaveLength(1);
+    page.land(rangeRefusal());
+
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'untracked' } },
+        { epoch: 'A', seq: 5 },
+        { ask: 999 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the untracked snapshot anchored the seat').toBe('A');
+    const ranges = connection.ranges.length;
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('six', 'u6') } }, 6));
+    paint();
+    expect(connection.ranges, 'the untracked snapshot opened a range ask').toHaveLength(ranges);
+    expect(spoken(page), 'an unanchored frame drew').toEqual(['one']);
+
+    // A tracked fresh answer anchors the seat; its successor draws.
+    const refreshes = connection.refreshes.length;
+    rereadSeat(connection, ORCHESTRATOR);
+    expect(connection.refreshes, 'precondition: the fresh read went out').toHaveLength(
+      refreshes + 1,
+    );
+    const ask = connection.asks.filter((entry) => entry.kind === 'subscribe').at(-1)?.ask;
+    expect(ask, 'precondition: the fresh read ask went out').toBeDefined();
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'fresh' } },
+        { epoch: 'A', seq: 7 },
+        { ask: ask ?? 0 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the tracked answer did not anchor').toBe('fresh');
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('seven', 'u7') } }, 7));
+    paint();
+    expect(spoken(page), 'the anchored successor did not draw').toEqual(['seven']);
+    page.stop();
+  });
+
+  /**
    * **A refused seat hidden when the refusal lands waits for its deferred
    * read, and stays unanchored until that answer anchors it.** A frame that
    * arrives while it is hidden draws onto no old record.

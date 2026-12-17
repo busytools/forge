@@ -105,6 +105,17 @@ interface StreamState {
    * frames pass through in arrival order.
    */
   anchored: boolean;
+  /**
+   * Whether an active `seat_range` refusal reset the run without knowing
+   * where the stream stands, leaving the seat awaiting a tracked fresh
+   * answer.
+   *
+   * **A refused seat is not anchored by an untracked provenance-less
+   * snapshot**: that is a cancelled or raced answer, and anchoring on it
+   * would open range asks the seat store still freezes. A seat never
+   * anchored yet is not refused and keeps its initial untracked anchor.
+   */
+  unanchoredByRefusal: boolean;
   /** The next number the run owes, in strict sequence. */
   expecting: number;
   /**
@@ -193,6 +204,7 @@ function stateOf(streams: Map<string, StreamState>, key: string): StreamState {
     state = {
       epoch: null,
       anchored: false,
+      unanchoredByRefusal: false,
       expecting: 1,
       seenThrough: 0,
       missing: [],
@@ -329,7 +341,11 @@ export class StreamGate {
         // first anchor (with no generation bump).
         const mark = takeMark(state, message.ask);
         if (mark === undefined) {
-          if (!state.anchored) {
+          // **An untracked provenance-less snapshot is a cancelled or raced
+          // answer.** It may anchor a seat never anchored yet, but a refused
+          // seat awaits a tracked fresh answer: anchoring on it would open
+          // range asks the seat store still freezes.
+          if (!state.anchored && !state.unanchoredByRefusal) {
             state.anchored = true;
             state.epoch = occupant ?? state.epoch;
             state.expecting = seq ?? 1;
@@ -349,6 +365,7 @@ export class StreamGate {
         if (!state.anchored) {
           const owed = this.unanchoredOwed(state, occupant, true);
           state.anchored = true;
+          state.unanchoredByRefusal = false;
           state.epoch = occupant ?? state.epoch;
           state.expecting = seq ?? 1;
           state.seenThrough = (seq ?? 1) - 1;
@@ -564,6 +581,7 @@ export class StreamGate {
     this.release(state);
     this.clear(state);
     state.anchored = false;
+    state.unanchoredByRefusal = false;
     state.epoch = null;
     state.expecting = 1;
     state.seenThrough = 0;
@@ -797,6 +815,7 @@ export class StreamGate {
     state.rangeAsks.clear();
     state.generation += 1;
     state.anchored = anchored;
+    state.unanchoredByRefusal = !anchored;
     state.epoch = occupant;
     state.expecting = seq;
     state.seenThrough = seq - 1;

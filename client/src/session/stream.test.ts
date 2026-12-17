@@ -1015,7 +1015,7 @@ describe('the stream gate', () => {
     expect(asked, 'nothing is sequenced, nothing is asked').toEqual([]);
   });
 
-  it('an active refusal leaves the seat unanchored until a snapshot', () => {
+  it('an active refusal leaves the seat unanchored until a tracked snapshot', () => {
     const { gate, asked } = aGate();
     gate.inbound(snap('occ', 1));
     gate.inbound(update(1));
@@ -1025,7 +1025,8 @@ describe('the stream gate', () => {
     expect(gate.inbound(refusal(1))).toHaveLength(1);
     expect(gate.inbound(update(5)), 'an unanchored frame passes through').toHaveLength(1);
     expect(asked, 'and opens no ask').toEqual([{ from: 2, to: 2 }]);
-    gate.inbound(snap('occ', 8));
+    gate.askSent(ORCHESTRATOR, 22);
+    gate.inbound(snap('occ', 8, { ask: 22 }));
     expect(gate.inbound(update(8)), 'the anchored successor passes').toHaveLength(1);
     expect(asked, 'and asks nothing').toEqual([{ from: 2, to: 2 }]);
   });
@@ -1069,7 +1070,10 @@ describe('the stream gate', () => {
     gate.rangeAskSent(ORCHESTRATOR, 2);
     gate.inbound(update(4));
     gate.inbound(refusal(2));
-    gate.inbound(snap('occ', 8));
+    // A fresh tracked ask after the refusal is current generation; the old
+    // pre-reset mark does not block it.
+    gate.askSent(ORCHESTRATOR, 22);
+    gate.inbound(snap('occ', 8, { ask: 22 }));
     expect(gate.inbound(update(8)), 'the fresh snapshot anchored the seat at 8').toHaveLength(1);
     expect(gate.inbound(update(10)), 'the frame above the anchored count is held').toHaveLength(0);
     expect(asked, 'the old ask mark made the snapshot anchor at one').toEqual([
@@ -1132,6 +1136,34 @@ describe('the stream gate', () => {
     expect(gate.inbound(update(7)), 'a hole above the anchor is held').toHaveLength(0);
     expect(asked, 'the untracked snapshot opened a phantom ask').toEqual([{ from: 6, to: 6 }]);
     expect(epochs, 'the ask carries the null epoch').toEqual([null]);
+  });
+
+  /**
+   * **An untracked provenance-less snapshot does not anchor a refused seat.**
+   * It names no tracked ask and no shell provenance, so it is a cancelled or
+   * raced answer: the gate stays unanchored and opens no ask from it until a
+   * tracked fresh answer arrives.
+   */
+  it('an untracked provenance-less snapshot does not anchor a refused seat', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('occ', 1));
+    gate.inbound(update(1));
+    gate.rangeAskSent(ORCHESTRATOR, 21);
+    gate.inbound(refusal(21));
+    gate.askSent(ORCHESTRATOR, 22);
+    expect(
+      gate.inbound(snap('occ', 8, { ask: 999 })),
+      'the untracked snapshot passes through',
+    ).toHaveLength(1);
+    expect(gate.inbound(update(9)), 'an unanchored frame passes through').toHaveLength(1);
+    expect(asked, 'the untracked snapshot anchored the refused seat').toEqual([]);
+
+    // A tracked fresh answer anchors the seat and owes the frame it passed.
+    gate.askSent(ORCHESTRATOR, 23);
+    expect(gate.inbound(snap('occ', 8, { ask: 23 }))).toHaveLength(1);
+    expect(asked, 'the tracked answer did not owe the frozen frame').toEqual([{ from: 8, to: 9 }]);
+    expect(gate.inbound(update(8)), 'the anchored successor passes').toHaveLength(1);
+    expect(gate.inbound(update(10)), 'a hole above the anchored count is held').toHaveLength(0);
   });
 
   /**
