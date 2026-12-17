@@ -1282,6 +1282,17 @@ function createSeat(
     return mark;
   }
 
+  /** Whether a subscribe ask of the current run is still pending. */
+  function pendingMarks(): boolean {
+    return seat.marks.some((mark) => mark.generation === seat.generation);
+  }
+
+  /** Whether the asking wait's mark has already gone from the queue. */
+  function askingOrphaned(): boolean {
+    const ask = seat.askingAsk;
+    return seat.asking && ask !== null && !seat.marks.some((mark) => mark.ask === ask);
+  }
+
   /** Absorb a stale answer's read-only slices when its epoch matches the wire. */
   function absorbSameEpoch(epoch: string | null): void {
     if (!seat.wireStale && seat.wire !== null && seat.wire.header.session_id === epoch) {
@@ -1973,9 +1984,10 @@ function createSeat(
         seat.rangeAsks.delete(event.ask);
         if (event.kind === 'subscribe' && seat.asking && seat.askingAsk === event.ask) {
           // The ask the asking wait tracked is gone, so no answer is coming
-          // for it; a latched want is served rather than staying behind it.
+          // for it; a latched want is served rather than staying behind it,
+          // with pre-reset marks from an earlier run not counted as pending.
           clearAsking();
-          if (seat.marks.length === 0) serveWanted();
+          if (!pendingMarks()) serveWanted();
         }
       }) ?? null;
     stopMessages = connection.onMessage((message) => {
@@ -2143,8 +2155,11 @@ function createSeat(
             answeredRead();
             return;
           }
+          // An asking wait whose mark is already gone is stuck; clear it so
+          // a latched want is not blocked behind an answer that cannot come.
+          if (askingOrphaned()) clearAsking();
           absorbSameEpoch(reach.epoch);
-          if (seat.marks.length === 0 && !seat.asking) serveWanted();
+          if (!seat.asking && !pendingMarks()) serveWanted();
           return;
         }
         // **The answer is matched to its ask by id.** A snapshot naming no
@@ -2152,8 +2167,15 @@ function createSeat(
         // ignored as stale.
         const mark = takeMark(message.ask);
         if (mark === undefined) {
+          // An unattributable answer is the answer that reached this seat's
+          // asking ask when its mark is orphaned or absent; end that wait and
+          // drop its mark so a latched want is served rather than stuck.
+          if (seat.asking) {
+            if (seat.askingAsk !== null) takeMark(seat.askingAsk);
+            clearAsking();
+          }
           absorbSameEpoch(reach.epoch);
-          if (seat.marks.length === 0 && !seat.asking) serveWanted();
+          if (!seat.asking && !pendingMarks()) serveWanted();
           return;
         }
         const preReset = mark.generation !== seat.generation;

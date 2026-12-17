@@ -9765,6 +9765,87 @@ describe('the seat sequence', () => {
   });
 
   /**
+   * **An unattributable answer ends the asking ask so a latched want is
+   * served.** A snapshot naming an ask the page never tracked cannot be
+   * adopted, but it is the answer that reached this seat's outstanding ask;
+   * leaving `asking` true with its mark orphaned keeps a wanted read latched
+   * forever.
+   */
+  it('an unattributable snapshot ends the asking ask and serves a latched want', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 1 }));
+    rereadSeat(connection, ORCHESTRATOR);
+    const sent = connection.refreshes.length;
+    expect(sent, 'precondition: the read went out').toBeGreaterThan(0);
+    rereadSeat(connection, ORCHESTRATOR, { review: true });
+    expect(connection.refreshes, 'precondition: the want latched').toHaveLength(sent);
+
+    // The answer to that ask arrives naming an ask this page never tracked.
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'unattributable' } },
+        { epoch: 'occ', seq: 2 },
+        { ask: 999 },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'the unattributable answer was adopted').not.toBe(
+      'unattributable',
+    );
+    expect(connection.refreshes, 'the latched want stayed behind a stuck asking').toHaveLength(
+      sent + 1,
+    );
+    expect(connection.refreshes.at(-1)).toEqual({ review: true, ask: 'reread' });
+    page.stop();
+  });
+
+  /**
+   * **A pre-reset orphan mark does not block a latched want.** A handoff
+   * leaves the in-flight ask's mark behind at an older generation; when the
+   * newer ask is lost, the wait ends and the latched want must be served
+   * rather than blocked forever behind the old mark.
+   */
+  it('a pre-reset orphan mark does not block a latched want after a lost ask', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(snapshotOf(ORCHESTRATOR, {}, { epoch: 'occ', seq: 1 }));
+    // An ask in flight whose answer is never forwarded: the handoff resets
+    // past its mark, leaving it pre-reset.
+    rereadSeat(connection, ORCHESTRATOR);
+    const orphan = connection.asks.at(-1)?.ask;
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'handoff' } },
+        { epoch: 'occ', seq: 5 },
+        { provenance: { kind: 'handoff' } },
+      ),
+    );
+    expect(orphan, 'precondition: the first ask went out').toBeDefined();
+    // A new ask goes out and a read latches behind it.
+    rereadSeat(connection, ORCHESTRATOR);
+    const live = connection.asks.at(-1)?.ask;
+    const sent = connection.refreshes.length;
+    rereadSeat(connection, ORCHESTRATOR, { review: true });
+    expect(connection.refreshes, 'precondition: the want latched').toHaveLength(sent);
+
+    connection.emitAsk({
+      seat: ORCHESTRATOR,
+      ask: live ?? 0,
+      kind: 'subscribe',
+      state: 'lost',
+    });
+    expect(
+      connection.refreshes,
+      'the orphaned pre-reset mark blocked the latched want',
+    ).toHaveLength(sent + 1);
+    expect(connection.refreshes.at(-1)).toEqual({ review: true, ask: 'reread' });
+    page.stop();
+  });
+
+  /**
    * **An older ask's pre-reset answer leaves the newer ask's wait alone.** A
    * handoff resets and serves a latched want, sending ask B while old ask A
    * is still in flight; A's answer is pre-reset and must not clear the
