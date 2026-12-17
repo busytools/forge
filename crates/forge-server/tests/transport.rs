@@ -10077,8 +10077,8 @@ fn git_at(dir: &std::path::Path, args: &[&str]) {
 }
 
 /// A repository whose base is local: `main` exists and no remote does, so a
-/// review read probes it and answers `local`, while an ordinary read answers
-/// `unverified` - the pair a patch must never overwrite.
+/// review read probes it and answers `local`; an ordinary read carries no
+/// `diff` and no base, and a seat patch never carries a diff or a base pair.
 fn a_local_repo(dir: &std::path::Path) {
     git_at(dir, &["init", "-q", "-b", "main"]);
     git_at(dir, &["config", "user.email", "test@example.test"]);
