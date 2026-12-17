@@ -6,8 +6,11 @@
  * subject the call acted on, never the tool's name), the words its chips
  * carry, the figure at its right, and what the body says. `null` is the
  * raw-text fallback every other call gets - a result this cannot read is
- * never dropped, only left undressed, and a failed call is null so its reason
- * draws the way every failure draws.
+ * never dropped, only left undressed. A failed call is null so its reason
+ * draws the way every failure draws, with one exception: a partial-failure
+ * vault batch answers `is_error` with its per-item results JSON, so its
+ * results card still draws; Call.svelte owns the row's rule for which failed
+ * calls keep a card.
  */
 
 import { untilOf } from '../session/view';
@@ -447,7 +450,9 @@ interface TaskRecord {
  *
  * A failed call is null by construction: its result is the reason, and the
  * reason draws as every failure does rather than as a card with a missing
- * field.
+ * field - except a partial-failure vault batch, whose `is_error` result still
+ * carries its per-item results JSON and draws its results card; Call.svelte
+ * owns the row's rule for which failed calls keep a card.
  */
 export function forgeCardOf(
   name: string,
@@ -460,7 +465,22 @@ export function forgeCardOf(
   // names the thing it is working on - and for the two the dock can hold for
   // approval, where the wait is itself what the row must say.
   if (result === undefined) return pendingCard(family, verbOf(name), input);
-  if (result.is_error === true) return null;
+  if (result.is_error === true) {
+    // A batch that partly failed answers as an error whose body is still the
+    // per-item results: the card draws every item applied or failed. A declined
+    // or refused batch carries plain text, so vaultCard answers null and the
+    // row keeps the failure tail.
+    if (family === 'vault' && verbOf(name) === 'batch') {
+      const card = vaultCard('batch', input, parsedText(result.content));
+      // A failed result that said more than its first block keeps the rest
+      // beside the card, as a clean one does below.
+      if (card !== null) {
+        for (const text of trailingTexts(result.content)) card.pieces.push({ kind: 'text', text });
+      }
+      return card;
+    }
+    return null;
+  }
   // A write whose result is one word: the subject is in the input, and the
   // result only confirms that the write went through. A result that said MORE
   // than that word - which nothing emits today - would fall back to the raw
@@ -1357,6 +1377,11 @@ function vaultSubject(verb: string, held: Record<string, unknown>, done: boolean
         : `${done ? 'renamed' : 'renaming'} folder '${name}'`;
     case 'folder_delete':
       return `${done ? 'deleted' : 'deleting'} folder ${id ?? ''}`.trim();
+    case 'batch': {
+      const actions = held['actions'];
+      const count = Array.isArray(actions) ? actions.length : 0;
+      return `${done ? 'batch of' : 'batching'} ${count} vault ${count === 1 ? 'action' : 'actions'}`;
+    }
     default:
       return null;
   }
@@ -1522,6 +1547,49 @@ function vaultCard(verb: string, input: unknown, answer: unknown): ForgeCard | n
         chips: [{ text: `${rows.length}`, tone: 'plain' }],
         figure: null,
         pieces: listBody(rows, 'no folders'),
+      };
+    }
+    case 'batch': {
+      const results = held['results'];
+      if (!Array.isArray(results)) return null;
+      const rows: ForgeListItem[] = [];
+      let applied = 0;
+      let failed = 0;
+      for (const raw of results) {
+        const entry = obj(raw);
+        const said = str(entry, 'outcome');
+        const outcome = said === null || said.trim() === '' ? 'unknown' : said;
+        const tool = str(entry, 'tool');
+        const summary = str(entry, 'summary') ?? tool ?? '';
+        const error = str(entry, 'error');
+        if (outcome === 'applied') applied += 1;
+        if (outcome === 'failed') failed += 1;
+        rows.push({
+          id: null,
+          state: {
+            text: outcome,
+            tone: outcome === 'applied' ? 'ok' : outcome === 'failed' ? 'bad' : 'plain',
+          },
+          text: error !== null ? `${summary}: ${error}` : summary,
+          tag: tool,
+          when: null,
+        });
+      }
+      const total = results.length;
+      const noun = total === 1 ? 'action' : 'actions';
+      // Only a batch whose outcomes are all applied claims the whole count: a
+      // missing or unrecognised outcome is not an applied action.
+      const title =
+        failed === 0 && applied === total
+          ? `applied ${total} vault ${noun}`
+          : `applied ${applied} of ${total} vault ${noun}`;
+      const chips: ForgeChip[] = [{ text: `${applied} applied`, tone: 'plain' }];
+      if (failed > 0) chips.push({ text: `${failed} failed`, tone: 'bad' });
+      return {
+        title,
+        chips,
+        figure: null,
+        pieces: listBody(rows, 'no results'),
       };
     }
     default:

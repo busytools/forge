@@ -61,6 +61,7 @@ pub enum PendingAsk {
     DocumentHandOff(Box<crate::document::DocumentHandOffAsk>),
     SettingsWrite(Box<crate::settings::SettingsWriteAsk>),
     Vault(Box<crate::vault::VaultDraft>),
+    VaultBatch(Box<crate::vault::VaultBatchDraft>),
 }
 
 impl PendingAsk {
@@ -77,7 +78,8 @@ impl PendingAsk {
             | Self::TerminalHandOff(_)
             | Self::DocumentHandOff(_)
             | Self::SettingsWrite(_)
-            | Self::Vault(_) => None,
+            | Self::Vault(_)
+            | Self::VaultBatch(_) => None,
         }
     }
 }

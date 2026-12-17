@@ -62,7 +62,8 @@ pub enum VaultTool {
 }
 
 impl VaultTool {
-    /// Every tool the family exposes, in the order the plan lists them.
+    /// Every single tool the family exposes, in the order the plan lists
+    /// them. `vault__batch` is the separate batch tool beside them.
     pub const ALL: [Self; 13] = [
         Self::Search,
         Self::Get,
@@ -100,7 +101,7 @@ impl VaultTool {
     }
 
     /// The operation a tool name names, or `None` when it is not one of the
-    /// family's thirteen.
+    /// family's thirteen single tools.
     #[must_use]
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|tool| tool.as_str() == name)
@@ -178,6 +179,83 @@ impl VaultDraft {
             destination: None,
             masked_diff: None,
             attachment: None,
+            needs_unlock: false,
+        }
+    }
+
+    /// The draft with the live session's lock state stamped on it.
+    #[must_use]
+    pub fn with_unlock_state(mut self, needs_unlock: bool) -> Self {
+        self.needs_unlock = needs_unlock;
+        self
+    }
+}
+
+/// One action inside a held batch, as the card draws it. The same draw facts
+/// a single [`VaultDraft`] carries, without its own id or unlock stamp.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultBatchItem {
+    /// The tool the action names.
+    pub tool: VaultTool,
+    /// The one-line summary the card draws. Written by the facade; never a
+    /// secret value.
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub masked_diff: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachment: Option<VaultAttachmentDraft>,
+}
+
+impl VaultBatchItem {
+    /// The row a prepared action's single draft draws in a batch card.
+    #[must_use]
+    pub fn from_draft(draft: &VaultDraft) -> Self {
+        Self {
+            tool: draft.tool,
+            summary: draft.summary.clone(),
+            item_id: draft.item_id.clone(),
+            item_name: draft.item_name.clone(),
+            field: draft.field.clone(),
+            destination: draft.destination.clone(),
+            masked_diff: draft.masked_diff.clone(),
+            attachment: draft.attachment.clone(),
+        }
+    }
+}
+
+/// One held batch of vault actions: the id an answer is addressed by, the
+/// headline the card draws (the count line, or a failure sentence when the
+/// card re-parks after a refused unlock), the actions in the agent's order,
+/// and the live lock stamp.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultBatchDraft {
+    pub id: Uuid,
+    pub summary: String,
+    pub actions: Vec<VaultBatchItem>,
+    #[serde(default)]
+    pub needs_unlock: bool,
+}
+
+impl VaultBatchDraft {
+    /// A batch draft for `actions` with its count headline.
+    #[must_use]
+    pub fn new(actions: Vec<VaultBatchItem>) -> Self {
+        let count = actions.len();
+        Self {
+            id: Uuid::new_v4(),
+            summary: format!(
+                "{count} vault {}, applied in order",
+                if count == 1 { "action" } else { "actions" }
+            ),
+            actions,
             needs_unlock: false,
         }
     }
@@ -402,5 +480,128 @@ mod tests {
         assert!(draft.needs_unlock);
         let rebased = draft.with_unlock_state(false);
         assert!(!rebased.needs_unlock);
+    }
+
+    /// The batch draft's serialised keys are exactly the safe set: adding a
+    /// secret field would fail this test rather than reach a card.
+    #[test]
+    fn a_batch_draft_serialises_only_what_a_card_draws() {
+        let item = VaultBatchItem {
+            tool: VaultTool::Update,
+            summary: "change password on 'bank'".to_owned(),
+            item_id: Some("cipher-id".to_owned()),
+            item_name: Some("bank".to_owned()),
+            field: Some("password".to_owned()),
+            destination: Some("/tmp/forge-vault-1/a-1/password".to_owned()),
+            masked_diff: Some("password changed".to_owned()),
+            attachment: Some(VaultAttachmentDraft {
+                name: "notes.txt".to_owned(),
+                size: 97,
+                replaces: Some("old-attachment".to_owned()),
+            }),
+        };
+        let value = serde_json::to_value(&item).expect("an item serialises");
+        let object = value.as_object().expect("an item serialises as an object");
+        let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "attachment",
+                "destination",
+                "field",
+                "item_id",
+                "item_name",
+                "masked_diff",
+                "summary",
+                "tool"
+            ],
+        );
+        for secret in ["password", "secret", "value", "totp"] {
+            assert!(!object.contains_key(secret), "no secret key {secret} on an item");
+        }
+
+        let draft = VaultBatchDraft::new(vec![item.clone(), item]);
+        let value = serde_json::to_value(&draft).expect("a batch draft serialises");
+        let object = value.as_object().expect("a batch draft serialises as an object");
+        let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["actions", "id", "needs_unlock", "summary"]);
+        for secret in ["password", "secret", "value", "totp"] {
+            assert!(!object.contains_key(secret), "no secret key {secret} on the batch draft");
+        }
+    }
+
+    /// The batch draft's headline counts its actions and its unlock stamp
+    /// flips like a single draft's.
+    #[test]
+    fn a_batch_draft_stamps_unlock_state_like_a_single_draft() {
+        let item = VaultBatchItem::from_draft(&VaultDraft::new(VaultTool::Search, "find 'bank'"));
+        let three = VaultBatchDraft::new(vec![item.clone(), item.clone(), item.clone()]);
+        assert_eq!(three.summary, "3 vault actions, applied in order");
+        let one = VaultBatchDraft::new(vec![item]);
+        assert_eq!(one.summary, "1 vault action, applied in order");
+        assert!(!one.needs_unlock);
+        let locked = one.with_unlock_state(true);
+        assert!(locked.needs_unlock);
+        let rebased = locked.with_unlock_state(false);
+        assert!(!rebased.needs_unlock);
+    }
+
+    /// A batch draft round-trips through serde, and the ask variant carries
+    /// no tool-call id.
+    #[test]
+    fn the_batch_ask_shape_round_trips() {
+        let mut draft = VaultBatchDraft::new(vec![VaultBatchItem::from_draft(&VaultDraft::new(
+            VaultTool::Get,
+            "read the password for 'bank'",
+        ))]);
+        draft.needs_unlock = true;
+        let json = serde_json::to_string(&draft).expect("serialise");
+        let back: VaultBatchDraft = serde_json::from_str(&json).expect("deserialise");
+        assert_eq!(draft, back);
+        assert!(crate::asks::PendingAsk::VaultBatch(Box::new(draft)).tool_id().is_none());
+    }
+
+    /// An item with no optional facts serialises only its tool and summary:
+    /// no optional key appears as an explicit null.
+    #[test]
+    fn a_bare_batch_item_omits_every_optional_key() {
+        let item = VaultBatchItem {
+            tool: VaultTool::FolderList,
+            summary: "list folders".to_owned(),
+            item_id: None,
+            item_name: None,
+            field: None,
+            destination: None,
+            masked_diff: None,
+            attachment: None,
+        };
+        let value = serde_json::to_value(&item).expect("an item serialises");
+        let object = value.as_object().expect("an item is an object");
+        let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["summary", "tool"]);
+        for optional in
+            ["item_id", "item_name", "field", "destination", "masked_diff", "attachment"]
+        {
+            assert!(!object.contains_key(optional), "no optional key {optional} when None");
+        }
+    }
+
+    /// A minimal item object deserialises with every optional field defaulted.
+    #[test]
+    fn a_minimal_batch_item_deserialises_with_defaults() {
+        let item: VaultBatchItem =
+            serde_json::from_str(r#"{"tool": "vault__folder_list", "summary": "list folders"}"#)
+                .expect("a minimal item deserialises");
+        assert_eq!(item.tool, VaultTool::FolderList);
+        assert_eq!(item.summary, "list folders");
+        assert_eq!(item.item_id, None);
+        assert_eq!(item.item_name, None);
+        assert_eq!(item.field, None);
+        assert_eq!(item.destination, None);
+        assert_eq!(item.masked_diff, None);
+        assert_eq!(item.attachment, None);
     }
 }

@@ -73,11 +73,12 @@
    The root viewport (the home page scrolls the document), the rail, the chat,
    the autocomplete, the segment list, the dictation popover, both text
    fields - the composer's and the dock's - and the dock's own scrollers, its
-   option list and its preview panels. An unstyled bar is a white or grey
-   strip against the dark panels. The parts do not take the element's own
-   cursor, so the pointer is set per part; the thumb brightens on hover and
-   again while dragged. `scrollbar-gutter: stable` stays each scroller's own
-   concern. */
+   option list, its preview panels, its batch list and its masked-diff blocks.
+   An unstyled bar is a white or grey strip against the dark panels. The parts
+   do not take the element's own cursor, so the pointer is set per part; the
+   thumb brightens on hover and again while dragged. The batch list and
+   masked-diff blocks raise their thumb to `--ctl` below, clearing 3:1 on
+   `--s1`. `scrollbar-gutter: stable` stays each scroller's own concern. */
 html::-webkit-scrollbar,
 .doc-page::-webkit-scrollbar,
 .rail .scroll::-webkit-scrollbar,
@@ -90,6 +91,8 @@ html::-webkit-scrollbar,
 .dock .opts::-webkit-scrollbar,
 .sheet .opts::-webkit-scrollbar,
 .dock .preview::-webkit-scrollbar,
+.dock .vb::-webkit-scrollbar,
+.dock .wv::-webkit-scrollbar,
 .dr-body::-webkit-scrollbar {
   width: 8px;
   cursor: pointer;
@@ -106,6 +109,8 @@ html::-webkit-scrollbar-track,
 .dock .opts::-webkit-scrollbar-track,
 .sheet .opts::-webkit-scrollbar-track,
 .dock .preview::-webkit-scrollbar-track,
+.dock .vb::-webkit-scrollbar-track,
+.dock .wv::-webkit-scrollbar-track,
 .dr-body::-webkit-scrollbar-track {
   background: transparent;
   cursor: pointer;
@@ -122,6 +127,8 @@ html::-webkit-scrollbar-corner,
 .dock .opts::-webkit-scrollbar-corner,
 .sheet .opts::-webkit-scrollbar-corner,
 .dock .preview::-webkit-scrollbar-corner,
+.dock .vb::-webkit-scrollbar-corner,
+.dock .wv::-webkit-scrollbar-corner,
 .dr-body::-webkit-scrollbar-corner {
   background: transparent;
   cursor: pointer;
@@ -138,6 +145,8 @@ html::-webkit-scrollbar-thumb,
 .dock .opts::-webkit-scrollbar-thumb,
 .sheet .opts::-webkit-scrollbar-thumb,
 .dock .preview::-webkit-scrollbar-thumb,
+.dock .vb::-webkit-scrollbar-thumb,
+.dock .wv::-webkit-scrollbar-thumb,
 .dr-body::-webkit-scrollbar-thumb {
   background: var(--s3);
   border-radius: 99px;
@@ -155,6 +164,8 @@ html::-webkit-scrollbar-thumb:hover,
 .dock .opts::-webkit-scrollbar-thumb:hover,
 .sheet .opts::-webkit-scrollbar-thumb:hover,
 .dock .preview::-webkit-scrollbar-thumb:hover,
+.dock .vb::-webkit-scrollbar-thumb:hover,
+.dock .wv::-webkit-scrollbar-thumb:hover,
 .dr-body::-webkit-scrollbar-thumb:hover {
   background: var(--line);
 }
@@ -170,9 +181,19 @@ html::-webkit-scrollbar-thumb:active,
 .dock .opts::-webkit-scrollbar-thumb:active,
 .sheet .opts::-webkit-scrollbar-thumb:active,
 .dock .preview::-webkit-scrollbar-thumb:active,
+.dock .vb::-webkit-scrollbar-thumb:active,
+.dock .wv::-webkit-scrollbar-thumb:active,
 .dr-body::-webkit-scrollbar-thumb:active {
   background: var(--muted);
 }
+/* **The batch list and masked-diff blocks raise their thumb.** They sit on
+   `--s1`, where the shared `--s3` skin measures 1.17:1 and `--line` 1.32:1;
+   `--ctl` clears 3:1 there (3.25:1), and hover and active reach `--muted`.
+   Every other scroller keeps the shared skin. */
+.dock .vb::-webkit-scrollbar-thumb,
+.dock .wv::-webkit-scrollbar-thumb { background: var(--ctl); }
+.dock .vb::-webkit-scrollbar-thumb:hover,
+.dock .wv::-webkit-scrollbar-thumb:hover { background: var(--muted); }
 /* The one scroller that runs sideways: a report's table door takes the same
    skin as the vertical ones, with a height rather than a width. */
 details.leaf.ending > .body .prose .tbl::-webkit-scrollbar { height: 8px; cursor: pointer; }
@@ -3716,6 +3737,13 @@ button.chip:hover { border-color: var(--ctl); color: var(--text); }
    shrinking, because an approval's title can be longer than its card. */
 .dock .d-head .q.dest-verb { flex: 0 0 auto; }
 .dock .d-head .q.mono { font-weight: 400; }
+/* A batch head wraps cleanly: the count never ellipsizes, and the tag and
+   tool name take the next line instead. */
+.dock .d-head.wrap { flex-wrap: wrap; }
+.dock .d-head.wrap .q { flex: none; }
+/* Inside the head's end block the q's auto margin would push the count away
+   from the fold chevron it sits beside. */
+.dock .d-head.wrap .headend .q { margin-left: 0; }
 .dock .d-q { font-size: 16px; font-weight: 500; letter-spacing: -.01em;
   color: var(--text); overflow-wrap: anywhere; }
 /* The batch, as one mark per question with this one and the ones behind it lit. */
@@ -3951,6 +3979,29 @@ button.chip:hover { border-color: var(--ctl); color: var(--text); }
 .dock .blip .dot { width: 9px; height: 9px; flex: 0 0 9px; border-radius: 50%;
   background: var(--accent); animation: pulse 1.05s ease-in-out infinite; }
 .dock .blip .dot.tr { background: var(--blue); animation: none; }
+/* The batch list: one card, every item in order, capped and scrollable so the
+   count, the rule line and the verbs stay on screen. */
+.dock .vb { display: flex; flex-direction: column; border: 1px solid var(--line);
+  border-radius: 10px; background: var(--s1); overflow-y: auto; overflow-x: hidden;
+  max-height: 252px; }
+.dock .vb:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.dock .vb-item { display: flex; gap: 10px; padding: 8px 11px;
+  border-top: 1px solid var(--line); }
+.dock .vb-item:first-child { border-top: 0; }
+.dock .vb-n { font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
+  flex: none; width: 14px; padding-top: 2px; }
+.dock .vb-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.dock .vb-top { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.dock .vb-tool { font-family: var(--mono); font-size: var(--fs-label); color: var(--muted); }
+.dock .vb-sum { font-size: var(--fs-base); font-weight: 500; color: var(--text);
+  overflow-wrap: anywhere; }
+.dock .vb-desc { color: var(--dim); font-size: var(--fs-data); overflow-wrap: anywhere; }
+.dock .vb-desc.mono { font-family: var(--mono); font-size: var(--fs-label);
+  overflow-wrap: anywhere; }
+.dock .vb .wv { margin-top: 3px; }
+@container (max-width: 420px) {
+  .dock .vb-top { flex-direction: column; gap: 1px; }
+}
 /* The actions and the send keep a finger's target under a coarse
    pointer: the sheet's own button rule gives the height, and the send is
    narrower than the floor, so its width is stated here. */

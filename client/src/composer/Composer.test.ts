@@ -156,6 +156,7 @@ import {
   take,
   terminalHandOffAsk,
   vaultAsk,
+  vaultBatchAsk,
   wire,
   type Wire,
 } from './testing';
@@ -8571,6 +8572,10 @@ describe('the dock', () => {
     expect(drawn(), 'and its id').toContain('cipher-id');
     expect(drawn(), 'the field').toContain('password');
     expect(drawn(), 'the masked diff').toContain('password: ********');
+    expect(
+      document.querySelector('.dock pre.wv')?.getAttribute('aria-label'),
+      'the single card keeps its own region label',
+    ).toBe('the change with every secret value masked');
     expect(drawn(), 'the attachment').toContain('notes.txt (97 bytes)');
     expect(drawn(), 'where the plaintext lands').toContain('/tmp/forge-vault-1/password');
     expect(drawn(), 'no secret planted beside the draft is drawn').not.toContain('hunter2');
@@ -9176,6 +9181,68 @@ describe('the dock', () => {
         },
       },
     ]);
+  });
+
+  it('draws a held vault batch with its chip, its approve-all verb and its keyed answer', async () => {
+    const harness = open({ record: record({ pending_asks: [vaultBatchAsk()] }) });
+
+    const chip = document.querySelector('.live-row .live-door.att');
+    expect(chip?.textContent, 'the live row names the batch as a vault waiting').toContain(
+      'vault waiting',
+    );
+    expect(chip?.querySelector('use')?.getAttribute('href'), 'and wears the decide mark').toBe(
+      '#i-decide',
+    );
+    const head = document.querySelector('.dock .d-head .q');
+    expect(head?.textContent?.replace(/\s+/g, ' ').trim(), 'the head counts the actions').toBe(
+      '3 actions',
+    );
+    expect(drawn(), 'the approve verb names the count').toContain('Approve all 3');
+
+    action('Approve all 3').click();
+    await crossed();
+
+    expect(commands(harness)).toEqual([
+      {
+        respond_vault_ask: {
+          key: SLOT,
+          id: '0192e1c0-0000-7000-8000-0000000000db',
+          answer: { decision: 'approve' },
+        },
+      },
+    ]);
+    expect(
+      document.querySelector('.dock'),
+      'the card stands while the core still lists the ask',
+    ).not.toBeNull();
+    expect(drawn(), 'and says the answer is on its way').toContain(
+      'it holds until the core takes it',
+    );
+  });
+
+  it('clears a held vault batch by its own id and says what became of it', () => {
+    const harness = open({ record: record({ pending_asks: [vaultBatchAsk()] }) });
+    expect(document.querySelector('.dock'), 'precondition: the dock is up').not.toBeNull();
+
+    // Another view answered it: the stand-down carries the ending, and the
+    // record goes with it as the apply arm leaves it.
+    harness.say({
+      kind: 'update',
+      update: {
+        vault_ask_resolved: {
+          key: SLOT,
+          id: '0192e1c0-0000-7000-8000-0000000000db',
+          ending: 'approved',
+        },
+      },
+    });
+    harness.page.record = record();
+    flushSync();
+
+    expect(document.querySelector('.dock'), 'the dock stands down').toBeNull();
+    expect(drawn(), 'and the row says the vault call was approved').toContain(
+      'The vault call was approved from another view.',
+    );
   });
 
   it('takes the vault sending line away with the settled call', async () => {

@@ -2415,6 +2415,16 @@ pub enum SessionUpdate {
         key: SessionSlot,
         draft: forge_primitives::vault::VaultDraft,
     },
+    /// A batch of vault calls waits for the reader's approval in the dock:
+    /// the family's tool handler is blocked on a oneshot until
+    /// `Command::RespondVaultAsk` answers it, so no action runs in the vault
+    /// while this is outstanding. `needs_unlock` on the draft is stamped from
+    /// the live session as the card is built, so a sibling that unlocked
+    /// first re-bases this one.
+    VaultBatchAskPending {
+        key: SessionSlot,
+        draft: forge_primitives::vault::VaultBatchDraft,
+    },
     /// A held vault call left the core's registry: answered in some view, or
     /// its asking session gone. `ending` is what a view that did not answer
     /// it says happened; the tool result carries the operation's own outcome.
@@ -2517,6 +2527,7 @@ impl SessionUpdate {
             | Self::SettingsWritePending { key, .. }
             | Self::SettingsWriteResolved { key, .. }
             | Self::VaultAskPending { key, .. }
+            | Self::VaultBatchAskPending { key, .. }
             | Self::VaultAskResolved { key, .. }
             | Self::VoiceAudio { key, .. }
             | Self::VoiceModeState { key, .. }
@@ -2639,6 +2650,7 @@ impl SessionUpdate {
             Self::SettingsWritePending { .. } => "settings_write_pending",
             Self::SettingsWriteResolved { .. } => "settings_write_resolved",
             Self::VaultAskPending { .. } => "vault_ask_pending",
+            Self::VaultBatchAskPending { .. } => "vault_batch_ask_pending",
             Self::VaultAskResolved { .. } => "vault_ask_resolved",
             Self::BiometricEnrolmentsChanged { .. } => "biometric_enrolments_changed",
             Self::VaultRotated { .. } => "vault_rotated",
@@ -2997,6 +3009,12 @@ impl std::fmt::Debug for SessionUpdate {
                 .field("id", &draft.id)
                 .field("tool", &draft.tool)
                 .finish_non_exhaustive(),
+            Self::VaultBatchAskPending { key, draft } => f
+                .debug_struct("VaultBatchAskPending")
+                .field("key", key)
+                .field("id", &draft.id)
+                .field("actions", &draft.actions.len())
+                .finish_non_exhaustive(),
             Self::VaultAskResolved { key, id, ending } => f
                 .debug_struct("VaultAskResolved")
                 .field("key", key)
@@ -3316,8 +3334,8 @@ mod session_update_variants {
         );
         assert_eq!(
             declared.names.len(),
-            79,
-            "`SessionUpdate` no longer has the 79 variants this census was written against",
+            80,
+            "`SessionUpdate` no longer has the 80 variants this census was written against",
         );
 
         let folded = seat_update_arms(shell);

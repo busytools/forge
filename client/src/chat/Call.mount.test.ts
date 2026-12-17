@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import Call from './Call.svelte';
 import { readCallOutput } from './call-read';
 import type { ToolLeaf } from './leaves';
+import { leafOf } from './leaves';
 import { outputs } from './outputs.svelte';
 import Refold from './testing/call-refold.svelte';
 import { subjectKey } from '../protocol';
@@ -511,6 +512,143 @@ describe('the call row, mounted', () => {
         document.querySelector('.pbody')?.textContent,
         'the server wrote markdown, and markdown is what draws',
       ).toContain('deployed');
+    } finally {
+      void unmount(app);
+    }
+  });
+
+  /**
+   * **A settled call with no result is a failure, not a held card.** The fold
+   * used to build a pending card from the call's input even after the call
+   * settled failed without a result, which put "waiting for your approval" on
+   * a dead row and hid the failure tail behind it.
+   */
+  it('draws an abandoned forge call as its failure tail, with no pending card', () => {
+    const call = leafOf(
+      'toolu_v',
+      'mcp__forge__vault__update',
+      { id: 'cipher-bank', name: 'bank' },
+      undefined,
+      undefined,
+      undefined,
+      true,
+    );
+    expect(call.status, 'an abandoned call settles failed').toBe('failed');
+    expect(call.forge, 'and carries no card').toBeNull();
+    const app = mount(Call, {
+      target: document.body,
+      props: { k: 'f-vault-abandoned', call, open: true },
+    });
+    try {
+      flushSync();
+      const summary = document.querySelector('summary');
+      expect(
+        summary?.querySelector('.fam-tail')?.textContent,
+        'the failure tail draws the reason',
+      ).toBe('no result');
+      expect(summary?.textContent ?? '', 'no pending card chip draws').not.toContain(
+        'waiting for your approval',
+      );
+      expect(
+        Array.from(summary?.querySelectorAll('.fam-chip') ?? []),
+        'and no card chips draw',
+      ).toEqual([]);
+    } finally {
+      void unmount(app);
+    }
+  });
+
+  /**
+   * A partially failed vault batch arrives as `is_error: true` with its
+   * per-item results JSON as the body. The row keeps its results card: the
+   * title and chips draw on the closed row, never the `{` first line of the
+   * JSON as a failure tail, and opening draws the card.
+   */
+  it('keeps the results card and chips on a partially failed vault batch row', () => {
+    const call = leafOf(
+      'toolu_vault_batch',
+      'mcp__forge__vault__batch',
+      {
+        actions: [
+          { tool: 'vault__update', args: {} },
+          { tool: 'vault__trash', args: {} },
+          { tool: 'vault__folder_create', args: {} },
+        ],
+      },
+      {
+        type: 'tool_result',
+        tool_use_id: 'toolu_vault_batch',
+        is_error: true,
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                results: [
+                  {
+                    index: 1,
+                    tool: 'vault__update',
+                    summary: "change password on 'bank'",
+                    outcome: 'applied',
+                    result: {},
+                  },
+                  {
+                    index: 2,
+                    tool: 'vault__trash',
+                    summary: "move 'old forum' to the trash",
+                    outcome: 'failed',
+                    error: 'vaultwarden answered 404',
+                  },
+                  {
+                    index: 3,
+                    tool: 'vault__folder_create',
+                    summary: "create folder 'Finance'",
+                    outcome: 'applied',
+                    result: {},
+                  },
+                ],
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      },
+    );
+    expect(call.status, 'the error result settles the row as failed').toBe('failed');
+    const app = mount(Call, { target: document.body, props: { k: 'f-vault-batch', call } });
+    try {
+      flushSync();
+      const summary = document.querySelector('summary');
+      expect(summary?.querySelector('.tn')?.textContent, 'the card title is the row title').toBe(
+        'applied 2 of 3 vault actions',
+      );
+      expect(
+        Array.from(summary?.querySelectorAll('.fam-chip') ?? []).map((chip) => chip.textContent),
+        'both chips draw on the closed row',
+      ).toEqual(['2 applied', '1 failed']);
+      expect(
+        summary?.querySelector('.fam-tail'),
+        'no JSON first line draws as the tail',
+      ).toBeNull();
+      expect(summary?.textContent ?? '', 'the raw body never reaches the row').not.toContain('{');
+
+      const row = document.querySelector('details');
+      if (!(row instanceof HTMLDetailsElement)) throw new Error('the row drew no details');
+      row.open = true;
+      row.dispatchEvent(new Event('toggle'));
+      flushSync();
+      expect(
+        document.querySelector('.body .fam-list'),
+        'opening draws the results card',
+      ).not.toBeNull();
+      const states = Array.from(document.querySelectorAll('.body .fam-state')).map(
+        (state) => state.textContent,
+      );
+      expect(states, 'every item state draws').toEqual(['applied', 'failed', 'applied']);
+      expect(document.querySelector('.body')?.textContent, 'with the failed reason').toContain(
+        "move 'old forum' to the trash: vaultwarden answered 404",
+      );
     } finally {
       void unmount(app);
     }

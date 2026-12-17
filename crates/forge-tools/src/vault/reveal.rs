@@ -17,6 +17,7 @@
 //! session's end and the process's own. Anything a killed process leaves
 //! behind sits inside the reboot-cleared temp root.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -31,10 +32,25 @@ pub(crate) fn system_temp_root() -> &'static Path {
     Path::new("/tmp")
 }
 
-/// One root a reveal wrote into, with the generation that names it.
+/// One batch's slot under the root, with whether a reveal has written its
+/// plaintext into it yet.
+///
+/// **The written flag is what tells a parked batch's slot from a finished
+/// reveal's.** A parked batch's slot is empty and must survive another
+/// reveal's root write; a finished reveal's plaintext is replaced by the next
+/// reveal, single or batch.
+#[derive(Clone, Copy)]
+struct Slot {
+    group: uuid::Uuid,
+    written: bool,
+}
+
+/// One root a reveal wrote into, with the generation that names it and the
+/// batch slots under it.
 struct Root {
     path: PathBuf,
     generation: u64,
+    slots: HashMap<PathBuf, Slot>,
 }
 
 /// The directory a card names for its plaintext: the path, and the generation
@@ -66,36 +82,131 @@ impl RevealDir {
         self.prepare_locked(&mut root)
     }
 
+    /// A private subdirectory under the session's root, for one `get` action of a
+    /// batch: the card names it as that action's destination. `group` names the
+    /// batch the slot belongs to, so the batch's own slots coexist while a later
+    /// reveal of another batch or of a single call replaces them.
+    pub fn prepare_slot(&self, group: uuid::Uuid) -> Result<Prepared, VaultToolError> {
+        let mut held = self.root.lock();
+        let root = self.prepare_locked(&mut held)?;
+        let dir = Self::make_slot(&root.path)?;
+        if let Some(held) = held.as_mut() {
+            held.slots.insert(dir.clone(), Slot { group, written: false });
+        }
+        Ok(Prepared { path: dir, generation: root.generation })
+    }
+
+    /// Drop a slot that was prepared and will not be written (a re-prepare
+    /// after an unlock, or a prepared action dropped without writing): its
+    /// empty directory leaves the root and the registry, when the root it was
+    /// made under is still live.
+    pub fn abandon_slot(&self, prepared: &Prepared) {
+        let mut held = self.root.lock();
+        let Some(root) = held.as_mut() else { return };
+        if root.generation != prepared.generation {
+            return;
+        }
+        if root.slots.remove(&prepared.path).is_some() {
+            discard_plaintext(&prepared.path);
+        }
+    }
+
+    /// Whether `prepared` still names a live slot: the root it was made under
+    /// is current and the slot is registered in it.
+    pub fn is_live(&self, prepared: &Prepared) -> bool {
+        let held = self.root.lock();
+        held.as_ref().is_some_and(|root| {
+            root.generation == prepared.generation && root.slots.contains_key(&prepared.path)
+        })
+    }
+
+    fn make_slot(root: &Path) -> Result<PathBuf, VaultToolError> {
+        for _ in 0..8 {
+            let candidate = root.join(format!("a-{}", uuid::Uuid::new_v4().simple()));
+            match rustix::fs::mkdir(&candidate, rustix::fs::Mode::from_bits_truncate(0o700)) {
+                Ok(()) => {}
+                Err(rustix::io::Errno::EXIST) => continue,
+                Err(error) => {
+                    return Err(VaultToolError::Io(format!(
+                        "the reveal directory: {}",
+                        std::io::Error::from_raw_os_error(error.raw_os_error())
+                    )));
+                }
+            }
+            let path = std::fs::canonicalize(&candidate)
+                .map_err(|error| VaultToolError::Io(format!("the reveal directory: {error}")))?;
+            verify_root(&path)?;
+            return Ok(path);
+        }
+        Err(VaultToolError::Message("the reveal directory could not be created".to_owned()))
+    }
+
     /// Replace the previous reveal's files with `files`, each written 0600,
     /// answering their paths in the order given.
     pub fn write(&self, files: &[(String, Vec<u8>)]) -> Result<Vec<PathBuf>, VaultToolError> {
         let mut held = self.root.lock();
         let prepared = self.prepare_locked(&mut held)?;
-        Self::write_locked(&prepared.path, files)
+        if let Some(root) = held.as_mut() {
+            Self::replace_with_single(root, files)
+        } else {
+            Self::write_files(&prepared.path, files)
+        }
     }
 
     /// **Write only into the root the card approved.** A lock between the card
     /// and the approval clears the directory; the plaintext must not land in a
     /// new one the card never named.
+    ///
+    /// **The destination is the root itself (a single reveal) or one private
+    /// subdirectory of it (one action of a batch).** Both are verified again
+    /// here: a directory swapped for a symlink or loosened in mode while the
+    /// card waited is refused, never written through.
+    ///
+    /// **A reveal replaces the previous reveal's plaintext, never a parked
+    /// batch's empty slot.** A single reveal clears the root's files and every
+    /// slot a batch has already written, and leaves parked batches' prepared
+    /// slots alone. A batch slot clears the root's files and every slot another
+    /// batch or an earlier reveal wrote, and leaves its own batch's slots
+    /// alone.
     pub fn write_at(
         &self,
         prepared: &Prepared,
         files: &[(String, Vec<u8>)],
     ) -> Result<Vec<PathBuf>, VaultToolError> {
-        let held = self.root.lock();
-        match held.as_ref() {
-            Some(root) if root.generation == prepared.generation && root.path == prepared.path => {
-                // **The root is re-checked at the write, not only when the
-                // card parked.** A directory swapped for a symlink or
-                // loosened in mode while the card waited is refused, never
-                // written through.
-                verify_root(&root.path)?;
-                Self::write_locked(&root.path, files)
-            }
-            _ => Err(VaultToolError::Message(
+        let mut held = self.root.lock();
+        let spent = || {
+            VaultToolError::Message(
                 "the vault locked while the card waited; nothing was written".to_owned(),
-            )),
+            )
+        };
+        let Some(root) = held.as_mut() else { return Err(spent()) };
+        if root.generation != prepared.generation {
+            return Err(spent());
         }
+        if prepared.path == root.path {
+            verify_root(&root.path)?;
+            return Self::replace_with_single(root, files);
+        }
+        if prepared.path.parent() != Some(root.path.as_path()) {
+            return Err(spent());
+        }
+        let Some(slot) = root.slots.get(&prepared.path).copied() else {
+            return Err(spent());
+        };
+        verify_root(&root.path)?;
+        verify_root(&prepared.path)?;
+        // Another group's finished plaintext is replaced; the batch's own
+        // slots (written or prepared) stay.
+        Self::drop_written_slots(root, Some(slot.group))?;
+        let root_path = root.path.clone();
+        let slots: Vec<PathBuf> = root.slots.keys().cloned().collect();
+        Self::clear_root_entries(&root_path, &slots)?;
+        // Marked written before the write, so a partial failure is still
+        // cleaned up by the next reveal.
+        if let Some(slot) = root.slots.get_mut(&prepared.path) {
+            slot.written = true;
+        }
+        Self::write_files(&prepared.path, files)
     }
 
     /// Remove the directory and everything in it.
@@ -106,19 +217,59 @@ impl RevealDir {
         }
     }
 
-    fn write_locked(
-        root: &Path,
+    /// A single reveal at the root: clear the root's files and every finished
+    /// batch slot, keep the prepared slots of parked batches, then write.
+    fn replace_with_single(
+        root: &mut Root,
         files: &[(String, Vec<u8>)],
     ) -> Result<Vec<PathBuf>, VaultToolError> {
-        // The directory the card named is emptied rather than a second one
-        // created: a plaintext never outlives the call that wrote it by more
-        // than the next one.
+        verify_root(&root.path)?;
+        Self::drop_written_slots(root, None)?;
+        let slots: Vec<PathBuf> = root.slots.keys().cloned().collect();
+        Self::clear_root_entries(&root.path, &slots)?;
+        Self::write_files(&root.path, files)
+    }
+
+    /// Remove the directories of every written slot outside `except_group`
+    /// (all of them when `except_group` is `None`) and forget them.
+    fn drop_written_slots(
+        root: &mut Root,
+        except_group: Option<uuid::Uuid>,
+    ) -> Result<(), VaultToolError> {
+        let doomed: Vec<PathBuf> = root
+            .slots
+            .iter()
+            .filter(|(_, slot)| {
+                slot.written && except_group.is_none_or(|group| slot.group != group)
+            })
+            .map(|(path, _)| path.clone())
+            .collect();
+        for path in doomed {
+            root.slots.remove(&path);
+            if let Err(error) = std::fs::remove_dir_all(&path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(VaultToolError::Io(format!(
+                    "the previous reveal {}: {error}",
+                    path.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Empty the root's own entries, keeping the slot directories the registry
+    /// tracks; a directory the registry does not know is removed too.
+    fn clear_root_entries(root: &Path, slots: &[PathBuf]) -> Result<(), VaultToolError> {
         let entries = std::fs::read_dir(root)
             .map_err(|error| VaultToolError::Io(format!("the reveal directory: {error}")))?;
         for entry in entries {
             let entry = entry
                 .map_err(|error| VaultToolError::Io(format!("the reveal directory: {error}")))?;
             let path = entry.path();
+            if slots.iter().any(|slot| slot == &path) {
+                continue;
+            }
             let metadata = std::fs::symlink_metadata(&path)
                 .map_err(|error| VaultToolError::Io(format!("the reveal directory: {error}")))?;
             let removed = if metadata.is_dir() {
@@ -130,6 +281,13 @@ impl RevealDir {
                 VaultToolError::Io(format!("the previous reveal {}: {error}", path.display()))
             })?;
         }
+        Ok(())
+    }
+
+    fn write_files(
+        dir: &Path,
+        files: &[(String, Vec<u8>)],
+    ) -> Result<Vec<PathBuf>, VaultToolError> {
         let mut paths = Vec::with_capacity(files.len());
         for (name, bytes) in files {
             if name.is_empty()
@@ -142,7 +300,7 @@ impl RevealDir {
                     "the reveal file name '{name}' is not a plain name"
                 )));
             }
-            let path = root.join(name);
+            let path = dir.join(name);
             write_private(&path, bytes)?;
             paths.push(path);
         }
@@ -183,7 +341,7 @@ impl RevealDir {
                 .map_err(|error| VaultToolError::Io(format!("the reveal directory: {error}")))?;
             verify_root(&path)?;
             let generation = self.generations.fetch_add(1, Ordering::SeqCst) + 1;
-            *root = Some(Root { path: path.clone(), generation });
+            *root = Some(Root { path: path.clone(), generation, slots: HashMap::new() });
             return Ok(Prepared { path, generation });
         }
         Err(VaultToolError::Message("the reveal directory could not be created".to_owned()))
@@ -515,5 +673,158 @@ mod tests {
             .write(&[("password".to_owned(), b"c".to_vec())])
             .expect_err("a swapped root is refused");
         assert!(refused.to_string().contains("symlink"), "{refused}");
+    }
+
+    /// A batch reveal gets its own private subdirectory under the session's
+    /// root: 0700, owned, distinct per slot, and its files 0600.
+    #[test]
+    fn a_batch_reveal_uses_its_own_private_subdirectory() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let dir = RevealDir::new();
+        let root = dir.prepare().expect("the root");
+        let group = uuid::Uuid::new_v4();
+        let first = dir.prepare_slot(group).expect("the first slot");
+        let second = dir.prepare_slot(group).expect("the second slot");
+        assert_eq!(first.path.parent(), Some(root.path.as_path()), "the slot sits under the root");
+        assert_eq!(second.path.parent(), Some(root.path.as_path()));
+        assert_ne!(first.path, second.path, "each action gets its own directory");
+        assert_eq!(first.generation, root.generation);
+        assert_eq!(second.generation, root.generation);
+
+        let meta = std::fs::symlink_metadata(&first.path).expect("the slot");
+        assert!(meta.is_dir() && !meta.file_type().is_symlink());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o700, "the slot is private");
+        assert_eq!(meta.uid(), rustix::process::geteuid().as_raw(), "the slot is ours");
+
+        let paths = dir
+            .write_at(&first, &[("password".to_owned(), b"hunter2".to_vec())])
+            .expect("the reveal writes");
+        assert_eq!(paths[0].parent(), Some(first.path.as_path()));
+        let file = std::fs::symlink_metadata(&paths[0]).expect("the file");
+        assert_eq!(file.permissions().mode() & 0o777, 0o600, "the file is private");
+        assert_eq!(std::fs::read(&paths[0]).expect("the file"), b"hunter2");
+    }
+
+    /// A slot swapped for a symlink after prepare is refused at the write.
+    #[test]
+    fn a_batch_subdirectory_swapped_after_prepare_is_refused_at_write() {
+        let dir = RevealDir::new();
+        let prepared = dir.prepare_slot(uuid::Uuid::new_v4()).expect("the slot");
+        let elsewhere = tempfile::tempdir().expect("tempdir");
+        std::fs::remove_dir_all(&prepared.path).expect("remove the slot");
+        std::os::unix::fs::symlink(elsewhere.path(), &prepared.path).expect("symlink");
+
+        let refused = dir
+            .write_at(&prepared, &[("password".to_owned(), b"secret".to_vec())])
+            .expect_err("a swapped slot is refused");
+        assert!(refused.to_string().contains("symlink"), "{refused}");
+        assert!(
+            std::fs::read_dir(elsewhere.path()).expect("the tempdir").next().is_none(),
+            "nothing was written through the symlink",
+        );
+    }
+
+    /// Two batch reveals into different slots of the same batch do not
+    /// replace each other.
+    #[test]
+    fn two_batch_reveals_do_not_replace_each_other() {
+        let dir = RevealDir::new();
+        let group = uuid::Uuid::new_v4();
+        let first = dir.prepare_slot(group).expect("the first slot");
+        let second = dir.prepare_slot(group).expect("the second slot");
+        let first_paths = dir
+            .write_at(&first, &[("password".to_owned(), b"one".to_vec())])
+            .expect("the first write");
+        let second_paths = dir
+            .write_at(&second, &[("password".to_owned(), b"two".to_vec())])
+            .expect("the second write");
+
+        assert_ne!(first_paths[0].parent(), second_paths[0].parent());
+        assert_eq!(std::fs::read(&first_paths[0]).expect("the first file"), b"one");
+        assert_eq!(std::fs::read(&second_paths[0]).expect("the second file"), b"two");
+    }
+
+    /// **A reveal replaces the previous reveal's plaintext, single or batch,
+    /// and keeps a parked batch's empty slot.** A single write clears the
+    /// root's files and any finished batch slot, but leaves a slot a parked
+    /// batch prepared; a later batch of another group replaces what the first
+    /// wrote.
+    #[test]
+    fn a_single_reveal_keeps_a_parked_slot_and_replaces_written_plaintext() {
+        let dir = RevealDir::new();
+        let parked = dir.prepare_slot(uuid::Uuid::new_v4()).expect("the parked slot");
+        let root = dir.prepare().expect("the root");
+
+        let single = dir
+            .write_at(&root, &[("password".to_owned(), b"single".to_vec())])
+            .expect("the single write");
+        assert!(
+            parked.path.exists(),
+            "a parked batch's empty slot survives another reveal's root write",
+        );
+        let parked_paths = dir
+            .write_at(&parked, &[("password".to_owned(), b"batch".to_vec())])
+            .expect("the parked slot still writes");
+        assert_eq!(std::fs::read(&parked_paths[0]).expect("the slot file"), b"batch");
+        assert!(!single[0].exists(), "the single reveal's file is replaced by the batch write");
+
+        // A finished batch slot is replaced by the next single reveal.
+        let next = dir
+            .write_at(&root, &[("notes".to_owned(), b"next".to_vec())])
+            .expect("the next single write");
+        assert!(!parked.path.exists(), "the written batch slot is replaced");
+        assert_eq!(std::fs::read(&next[0]).expect("the next file"), b"next");
+    }
+
+    /// A batch reveal of another group replaces the first batch's plaintext
+    /// and the root's files, while keeping its own batch's slots.
+    #[test]
+    fn a_batch_reveal_replaces_another_groups_plaintext() {
+        let dir = RevealDir::new();
+        let root = dir.prepare().expect("the root");
+        let single = dir
+            .write_at(&root, &[("password".to_owned(), b"single".to_vec())])
+            .expect("the single write");
+
+        let first_group = uuid::Uuid::new_v4();
+        let first = dir.prepare_slot(first_group).expect("the first slot");
+        let first_paths = dir
+            .write_at(&first, &[("password".to_owned(), b"first".to_vec())])
+            .expect("the first batch write");
+        assert!(!single[0].exists(), "the earlier single file is replaced");
+
+        let second_group = uuid::Uuid::new_v4();
+        let second = dir.prepare_slot(second_group).expect("the second slot");
+        let second_paths = dir
+            .write_at(&second, &[("password".to_owned(), b"second".to_vec())])
+            .expect("the second batch write");
+        assert!(!first.path.exists(), "the other batch's plaintext is replaced");
+        assert_eq!(std::fs::read(&second_paths[0]).expect("the second file"), b"second");
+        assert!(std::fs::read(&first_paths[0]).is_err(), "the first batch's file is gone");
+    }
+
+    /// An abandoned slot (a re-prepare after an unlock, or a refused batch)
+    /// leaves the root.
+    #[test]
+    fn abandoning_a_slot_removes_its_directory() {
+        let dir = RevealDir::new();
+        let slot = dir.prepare_slot(uuid::Uuid::new_v4()).expect("the slot");
+        dir.abandon_slot(&slot);
+        assert!(!slot.path.exists(), "the abandoned slot is gone");
+    }
+
+    /// Clearing the root removes every batch subdirectory under it.
+    #[test]
+    fn clearing_the_root_removes_batch_subdirectories() {
+        let dir = RevealDir::new();
+        let slot = dir.prepare_slot(uuid::Uuid::new_v4()).expect("the slot");
+        dir.write_at(&slot, &[("password".to_owned(), b"secret".to_vec())]).expect("write");
+        let root = slot.path.parent().expect("the root").to_path_buf();
+
+        dir.clear();
+
+        assert!(!root.exists(), "the root is gone");
+        assert!(!slot.path.exists(), "the batch subdirectory is gone with it");
     }
 }

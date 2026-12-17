@@ -1204,6 +1204,59 @@ describe('applyUpdate', () => {
         { id: 'v2', needsUnlock: true },
       ]);
     });
+
+    it('parks a held vault batch under the shared vault key, restamps it in place and clears it by its id', () => {
+      const kinds = (held: SessionRecord): unknown[] =>
+        held.pending_asks.map((ask) => (ask as Record<string, unknown>)['kind']);
+
+      const asked = applyUpdate(empty(), {
+        question_request: {
+          key: SLOT,
+          tool_id: 'toolu_q',
+          request: { tool_call: { tool_call_id: 'toolu_q' }, prompt: { question: 'which?' } },
+        },
+      });
+      const draft = {
+        id: 'vb1',
+        summary: '2 vault actions, applied in order',
+        actions: [
+          {
+            tool: 'vault__trash',
+            summary: "move 'old forum' to the trash",
+            item_id: 'cipher-forum',
+          },
+        ],
+        needs_unlock: true,
+      };
+      const parked = applyUpdate(asked, { vault_batch_ask_pending: { key: SLOT, draft } });
+
+      expect(kinds(parked), 'the batch leads the question that was already waiting').toEqual([
+        'vault_batch',
+        'question',
+      ]);
+
+      const restamped = applyUpdate(parked, {
+        vault_batch_ask_pending: { key: SLOT, draft: { ...draft, needs_unlock: false } },
+      });
+      expect(kinds(restamped), 'a restamp merges in place, never a second card').toEqual([
+        'vault_batch',
+        'question',
+      ]);
+      const request = (restamped.pending_asks[0] as Record<string, unknown>)['request'] as Record<
+        string,
+        unknown
+      >;
+      expect(request['needs_unlock'], 'the restamped draft is the live one').toBe(false);
+
+      expect(
+        applyUpdate(restamped, { vault_ask_resolved: { key: SLOT, id: 'vb2' } }),
+        'a resolution naming another id leaves the batch parked',
+      ).toBe(restamped);
+      expect(
+        kinds(applyUpdate(restamped, { vault_ask_resolved: { key: SLOT, id: 'vb1' } })),
+        'the shared vault resolution clears the batch too',
+      ).toEqual(['question']);
+    });
   });
 
   /**
@@ -1844,6 +1897,7 @@ const EVERY_VARIANT = [
   'settings_write_pending',
   'settings_write_resolved',
   'vault_ask_pending',
+  'vault_batch_ask_pending',
   'vault_ask_resolved',
   'voice_audio',
   'voice_mode_state',
@@ -1913,9 +1967,9 @@ describe('the variant list', () => {
     // raise it in the same edit that adds a variant, as the plan says.
     expect(
       EVERY_VARIANT.length,
-      'the census no longer carries every variant the enum declares (79 of them): a truncated ' +
+      'the census no longer carries every variant the enum declares (80 of them): a truncated ' +
         'census leaves the assertions below checking only the names it still has',
-    ).toBe(79);
+    ).toBe(80);
   });
 
   it('classifies every variant the core can send', () => {

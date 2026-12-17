@@ -19,19 +19,72 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use forge_primitives::vault::{VaultAskAnswer, VaultAskDecision, VaultAskEnding, VaultDraft};
+use forge_primitives::vault::{
+    VaultAskAnswer, VaultAskDecision, VaultAskEnding, VaultBatchDraft, VaultDraft,
+};
 use forge_primitives::{Ask, AskSink, AskSource, PendingAsk, PendingInteractionKind, SessionSlot};
 use parking_lot::{Mutex, RwLock};
 use uuid::Uuid;
 
 use crate::vault::{VaultEmit, VaultSession, VaultUpdate};
 
+/// What a parked ask holds: one call's draft or a batch's.
+#[derive(Clone)]
+enum ParkedDraft {
+    Single(VaultDraft),
+    Batch(VaultBatchDraft),
+}
+
+impl ParkedDraft {
+    fn id(&self) -> Uuid {
+        match self {
+            Self::Single(draft) => draft.id,
+            Self::Batch(draft) => draft.id,
+        }
+    }
+
+    fn with_unlock_state(self, needs_unlock: bool) -> Self {
+        match self {
+            Self::Single(draft) => Self::Single(draft.with_unlock_state(needs_unlock)),
+            Self::Batch(draft) => Self::Batch(draft.with_unlock_state(needs_unlock)),
+        }
+    }
+
+    fn pending_ask(self) -> PendingAsk {
+        match self {
+            Self::Single(draft) => PendingAsk::Vault(Box::new(draft)),
+            Self::Batch(draft) => PendingAsk::VaultBatch(Box::new(draft)),
+        }
+    }
+
+    fn emit_pending(&self, emit: &dyn VaultEmit, key: SessionSlot, needs_unlock: bool) {
+        match self {
+            Self::Single(draft) => {
+                let _ = emit.emit(VaultUpdate::AskPending {
+                    key,
+                    draft: Box::new(draft.clone().with_unlock_state(needs_unlock)),
+                });
+            }
+            Self::Batch(draft) => {
+                let _ = emit.emit(VaultUpdate::BatchAskPending {
+                    key,
+                    draft: Box::new(draft.clone().with_unlock_state(needs_unlock)),
+                });
+            }
+        }
+    }
+}
+
 /// One vault call held for a decision: who asked, the draft the card draws,
 /// and the sender the blocked tool handler awaits.
 struct ParkedVaultAsk {
     seat: SessionSlot,
-    draft: VaultDraft,
+    draft: ParkedDraft,
     sender: Option<tokio::sync::oneshot::Sender<VaultAskAnswer>>,
+    /// The lock state last stamped on this card: what the park-time frame
+    /// carried, or the last rebase's stamp. A rebase pushes a restamped frame
+    /// only when the live state differs, so an unchanged state emits nothing.
+    stamped: bool,
 }
 
 /// The ending an answer states, emitted when the answer takes the entry.
@@ -53,9 +106,32 @@ fn ending_name(ending: VaultAskEnding) -> &'static str {
     }
 }
 
+/// Everything the registry holds under its one lock: the calls parked for a
+/// person's answer and the live call intents of each seat.
+struct Registry {
+    parked: HashMap<Uuid, ParkedVaultAsk>,
+    intents: HashMap<Uuid, SessionSlot>,
+}
+
+/// A begun call's intent to park cards for its seat. The call registers every
+/// card through it while it is live; the seat's teardown sweep removes it, so
+/// a call whose prepare or unlock window spans the teardown parks nothing for
+/// the dead seat. Dropping it removes it.
+pub struct CallIntent {
+    asks: Arc<VaultAsks>,
+    id: Uuid,
+    seat: SessionSlot,
+}
+
+impl Drop for CallIntent {
+    fn drop(&mut self) {
+        self.asks.registry.lock().intents.remove(&self.id);
+    }
+}
+
 /// Every vault call currently held, in the registry the host reads.
 pub struct VaultAsks {
-    parked: Mutex<HashMap<Uuid, ParkedVaultAsk>>,
+    registry: Mutex<Registry>,
     /// The live session handle the host swaps on a `[vault]` reload; a read
     /// stamps a draft from it rather than from the park-time state.
     session: Arc<RwLock<Option<Arc<VaultSession>>>>,
@@ -69,25 +145,63 @@ impl VaultAsks {
         emit: Arc<dyn VaultEmit>,
         sink: Arc<dyn AskSink>,
     ) -> Self {
-        Self { parked: Mutex::new(HashMap::new()), session, emit, sink }
+        Self {
+            registry: Mutex::new(Registry { parked: HashMap::new(), intents: HashMap::new() }),
+            session,
+            emit,
+            sink,
+        }
     }
 
-    /// Hold a vault call and hand back its id plus the receiver the caller
-    /// awaits. Addressed to `caller`, so the card surfaces in the session
-    /// that will read the reply rather than in whichever session is focused.
-    /// `needs_unlock` is the live session state at park time, used only for
-    /// the announcement; every later read restamps it.
-    pub fn register(
+    /// Begin a call's intent for `caller`: from here its cards ride the
+    /// returned token, and a teardown sweep of the seat removes it so the
+    /// call cannot park a card for a slot that is gone.
+    pub fn begin(self: &Arc<Self>, caller: &SessionSlot) -> CallIntent {
+        let id = Uuid::new_v4();
+        self.registry.lock().intents.insert(id, caller.clone());
+        CallIntent { asks: Arc::clone(self), id, seat: caller.clone() }
+    }
+
+    /// Whether a begun call's intent is still live for its seat.
+    pub fn intent_live(&self, intent: &CallIntent) -> bool {
+        let registry = self.registry.lock();
+        Self::intent_live_locked(&registry, intent, &intent.seat)
+    }
+
+    /// Whether `intent` is live for `caller`, under a registry lock the
+    /// caller already holds: the intent must exist for the seat it names and
+    /// that seat must be the one registering.
+    fn intent_live_locked(registry: &Registry, intent: &CallIntent, caller: &SessionSlot) -> bool {
+        &intent.seat == caller && registry.intents.get(&intent.id) == Some(&intent.seat)
+    }
+
+    /// Hold a vault call under the registry lock and hand back its id plus the
+    /// receiver the caller awaits. Addressed to `caller`, so the card surfaces
+    /// in the session that will read the reply rather than in whichever session
+    /// is focused. `needs_unlock` is the live session state at park time, used
+    /// only for the announcement; every later read restamps it.
+    ///
+    /// **Insert and announce happen under the registry lock**, so a racing
+    /// restamp or teardown sweep cannot land before the park-time frame: a
+    /// later frame from the same lock order always wins.
+    fn park_single_locked(
         &self,
+        registry: &mut Registry,
         caller: &SessionSlot,
         draft: VaultDraft,
         needs_unlock: bool,
     ) -> (Uuid, tokio::sync::oneshot::Receiver<VaultAskAnswer>) {
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let id = draft.id;
-        self.parked.lock().insert(
+        let stamped = draft.clone().with_unlock_state(needs_unlock);
+        registry.parked.insert(
             id,
-            ParkedVaultAsk { seat: caller.clone(), draft: draft.clone(), sender: Some(sender) },
+            ParkedVaultAsk {
+                seat: caller.clone(),
+                draft: ParkedDraft::Single(draft),
+                sender: Some(sender),
+                stamped: needs_unlock,
+            },
         );
         tracing::debug!(
             event_name = "vault_ask_parked",
@@ -95,7 +209,6 @@ impl VaultAsks {
             id = %id,
             "a vault call is parked until the person answers it"
         );
-        let stamped = draft.with_unlock_state(needs_unlock);
         // Delivered to whoever is attached; the emit's report on whether an
         // answering subscriber took it no longer decides the call. It stays
         // parked until the person answers or the session goes, and a client
@@ -107,10 +220,103 @@ impl VaultAsks {
         (id, receiver)
     }
 
+    /// The batch counterpart of [`Self::park_single_locked`], under the same
+    /// lock and with the same announcement order.
+    fn park_batch_locked(
+        &self,
+        registry: &mut Registry,
+        caller: &SessionSlot,
+        draft: VaultBatchDraft,
+        needs_unlock: bool,
+    ) -> (Uuid, tokio::sync::oneshot::Receiver<VaultAskAnswer>) {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let id = draft.id;
+        let stamped = draft.clone().with_unlock_state(needs_unlock);
+        registry.parked.insert(
+            id,
+            ParkedVaultAsk {
+                seat: caller.clone(),
+                draft: ParkedDraft::Batch(draft),
+                sender: Some(sender),
+                stamped: needs_unlock,
+            },
+        );
+        tracing::debug!(
+            event_name = "vault_ask_parked",
+            seat = ?caller,
+            id = %id,
+            "a vault batch is parked until the person answers it"
+        );
+        let _ = self
+            .emit
+            .emit(VaultUpdate::BatchAskPending { key: caller.clone(), draft: Box::new(stamped) });
+        self.sink.note(caller, PendingInteractionKind::Vault);
+        (id, receiver)
+    }
+
+    /// Hold a vault call and hand back its id plus the receiver the caller
+    /// awaits. A caller that needs the teardown guard registers through
+    /// [`Self::register_intent`] instead.
+    pub fn register(
+        &self,
+        caller: &SessionSlot,
+        draft: VaultDraft,
+        needs_unlock: bool,
+    ) -> (Uuid, tokio::sync::oneshot::Receiver<VaultAskAnswer>) {
+        let mut registry = self.registry.lock();
+        self.park_single_locked(&mut registry, caller, draft, needs_unlock)
+    }
+
+    /// Hold a vault call only while its intent is live for `caller`; `None`
+    /// when the seat's teardown swept the intent (or the intent belongs to
+    /// another seat), so nothing is parked, announced or noted.
+    pub fn register_intent(
+        &self,
+        intent: &CallIntent,
+        caller: &SessionSlot,
+        draft: VaultDraft,
+        needs_unlock: bool,
+    ) -> Option<(Uuid, tokio::sync::oneshot::Receiver<VaultAskAnswer>)> {
+        let mut registry = self.registry.lock();
+        if !Self::intent_live_locked(&registry, intent, caller) {
+            return None;
+        }
+        Some(self.park_single_locked(&mut registry, caller, draft, needs_unlock))
+    }
+
+    /// Hold a batch of vault calls under one card and hand back its id plus the
+    /// receiver the caller awaits. The same lifecycle as a single call: one entry
+    /// in the registry, one announcement, one ending.
+    pub fn register_batch(
+        &self,
+        caller: &SessionSlot,
+        draft: VaultBatchDraft,
+        needs_unlock: bool,
+    ) -> (Uuid, tokio::sync::oneshot::Receiver<VaultAskAnswer>) {
+        let mut registry = self.registry.lock();
+        self.park_batch_locked(&mut registry, caller, draft, needs_unlock)
+    }
+
+    /// The batch counterpart of [`Self::register_intent`]: `None` when the
+    /// intent is not live for `caller`, parking and announcing nothing.
+    pub fn register_batch_intent(
+        &self,
+        intent: &CallIntent,
+        caller: &SessionSlot,
+        draft: VaultBatchDraft,
+        needs_unlock: bool,
+    ) -> Option<(Uuid, tokio::sync::oneshot::Receiver<VaultAskAnswer>)> {
+        let mut registry = self.registry.lock();
+        if !Self::intent_live_locked(&registry, intent, caller) {
+            return None;
+        }
+        Some(self.park_batch_locked(&mut registry, caller, draft, needs_unlock))
+    }
+
     /// Whether a vault call with this id is still registered to `caller`,
     /// without removing it - the read the dispatch guard makes first.
     pub fn is_waiting(&self, id: Uuid, caller: &SessionSlot) -> bool {
-        self.parked.lock().get(&id).is_some_and(|held| &held.seat == caller)
+        self.registry.lock().parked.get(&id).is_some_and(|held| &held.seat == caller)
     }
 
     /// Answer a held vault call, returning whether one was waiting for THIS
@@ -125,9 +331,9 @@ impl VaultAsks {
     /// ending crosses for it - the answer's, or `Abandoned` when the
     /// handler's receiver was already gone.
     pub fn resolve(&self, id: Uuid, caller: &SessionSlot, answer: VaultAskAnswer) -> bool {
-        let mut asks = self.parked.lock();
-        if !asks.get(&id).is_some_and(|held| &held.seat == caller) {
-            drop(asks);
+        let mut registry = self.registry.lock();
+        if !registry.parked.get(&id).is_some_and(|held| &held.seat == caller) {
+            drop(registry);
             tracing::debug!(
                 event_name = "vault_ask_answer_refused",
                 seat = ?caller,
@@ -136,8 +342,8 @@ impl VaultAsks {
             );
             return false;
         }
-        let Some(held) = asks.remove(&id) else { return false };
-        drop(asks);
+        let Some(held) = registry.parked.remove(&id) else { return false };
+        drop(registry);
         let ending = ending_of(&answer);
         let delivered = match held.sender {
             Some(sender) => sender.send(answer).is_ok(),
@@ -176,12 +382,12 @@ impl VaultAsks {
     /// answer already landed finds nothing. Idempotent: only the first
     /// reaches an entry.
     pub fn settle(&self, id: Uuid, caller: &SessionSlot, ending: VaultAskEnding) -> bool {
-        let mut asks = self.parked.lock();
-        if !asks.get(&id).is_some_and(|held| &held.seat == caller) {
+        let mut registry = self.registry.lock();
+        if !registry.parked.get(&id).is_some_and(|held| &held.seat == caller) {
             return false;
         }
-        let Some(held) = asks.remove(&id) else { return false };
-        drop(asks);
+        let Some(held) = registry.parked.remove(&id) else { return false };
+        drop(registry);
         let seat = held.seat;
         // The sweep and the drop guard are the only callers that reach an
         // entry: `resolve` takes it and sends the answer before the answer
@@ -211,41 +417,49 @@ impl VaultAsks {
         true
     }
 
-    /// End every vault call `slot` still holds as abandoned.
+    /// End every vault call `slot` still holds as abandoned, and sweep the
+    /// seat's live call intents so no call begun before the teardown can park
+    /// a card for it afterwards.
     ///
     /// **A parked call outlives its own future.** The blocked MCP handler's
     /// future is dropped when the session's task goes, but a detached control
     /// task is not aborted by the client's disconnect, so the registry sweep
     /// is what tells every other view the dock is over.
     pub fn abandon(&self, slot: &SessionSlot) {
-        let ids: Vec<Uuid> = self
-            .parked
-            .lock()
-            .iter()
-            .filter(|(_, held)| &held.seat == slot)
-            .map(|(id, _)| *id)
-            .collect();
+        let ids: Vec<Uuid> = {
+            let mut registry = self.registry.lock();
+            registry.intents.retain(|_, seat| seat != slot);
+            registry
+                .parked
+                .iter()
+                .filter(|(_, held)| &held.seat == slot)
+                .map(|(id, _)| *id)
+                .collect()
+        };
         for id in ids {
             self.settle(id, slot, VaultAskEnding::Abandoned);
         }
     }
 
     /// Re-stamp every call still parked after the shared session's lock state
-    /// changed: each is now an ordinary approve card when `needs_unlock` is
-    /// false, and asks for the password again when it is true. A fold that
-    /// already holds that id merges the restamped frame in place instead of
-    /// ignoring it. The answered call is already settled and gone from the
-    /// registry.
-    pub fn rebase(&self, needs_unlock: bool) {
+    /// changed, stamped from the live session: each is now an ordinary approve
+    /// card when it is unlocked, and asks for the password again when it is
+    /// locked. Only a card whose stamp actually changed is pushed again; an
+    /// unchanged lock state emits nothing. A fold that already holds that id
+    /// merges the restamped frame in place instead of ignoring it. The
+    /// answered call is already settled and gone from the registry.
+    pub fn rebase(&self) {
         // Sent under the registry lock: a settle that raced this read would
         // otherwise let a restamp overtake its own resolution and re-park a
         // card the reader already answered.
-        let asks = self.parked.lock();
-        for held in asks.values() {
-            let _ = self.emit.emit(VaultUpdate::AskPending {
-                key: held.seat.clone(),
-                draft: Box::new(held.draft.clone().with_unlock_state(needs_unlock)),
-            });
+        let mut registry = self.registry.lock();
+        let needs_unlock = self.needs_unlock();
+        for held in registry.parked.values_mut() {
+            if held.stamped == needs_unlock {
+                continue;
+            }
+            held.draft.emit_pending(self.emit.as_ref(), held.seat.clone(), needs_unlock);
+            held.stamped = needs_unlock;
         }
     }
 
@@ -253,9 +467,30 @@ impl VaultAsks {
     /// is drawn and counted, and answering it is the test's own business.
     #[cfg(any(test, feature = "testing"))]
     pub fn seed(&self, seat: &SessionSlot, draft: VaultDraft) {
-        self.parked
-            .lock()
-            .insert(draft.id, ParkedVaultAsk { seat: seat.clone(), draft, sender: None });
+        self.registry.lock().parked.insert(
+            draft.id,
+            ParkedVaultAsk {
+                seat: seat.clone(),
+                draft: ParkedDraft::Single(draft),
+                sender: None,
+                stamped: false,
+            },
+        );
+    }
+
+    /// List a batch as held without a sender, the batch counterpart of
+    /// [`Self::seed`].
+    #[cfg(any(test, feature = "testing"))]
+    pub fn seed_batch(&self, seat: &SessionSlot, draft: VaultBatchDraft) {
+        self.registry.lock().parked.insert(
+            draft.id,
+            ParkedVaultAsk {
+                seat: seat.clone(),
+                draft: ParkedDraft::Batch(draft),
+                sender: None,
+                stamped: false,
+            },
+        );
     }
 
     /// Whether the live session has locked.
@@ -267,17 +502,16 @@ impl VaultAsks {
     /// lock state. A `HashMap` keeps no arrival order to offer, the same
     /// exception the settings writes already have.
     fn held_asks(&self, slot: &SessionSlot) -> Vec<Ask> {
+        let registry = self.registry.lock();
         let needs_unlock = self.needs_unlock();
-        self.parked
-            .lock()
+        registry
+            .parked
             .values()
             .filter(|held| &held.seat == slot)
             .map(|held| Ask {
-                id: held.draft.id,
+                id: held.draft.id(),
                 kind: PendingInteractionKind::Vault,
-                payload: PendingAsk::Vault(Box::new(
-                    held.draft.clone().with_unlock_state(needs_unlock),
-                )),
+                payload: held.draft.clone().with_unlock_state(needs_unlock).pending_ask(),
             })
             .collect()
     }
@@ -291,7 +525,7 @@ impl AskSource for VaultAsks {
     fn held(&self, seat: &SessionSlot) -> Vec<(PendingInteractionKind, usize)> {
         // Counts only: the lock state is needed to stamp a card a view draws,
         // not to count one, so the needs-you read never touches the session.
-        let count = self.parked.lock().values().filter(|held| &held.seat == seat).count();
+        let count = self.registry.lock().parked.values().filter(|held| &held.seat == seat).count();
         vec![(PendingInteractionKind::Vault, count)]
     }
 
@@ -309,7 +543,7 @@ mod tests {
     use crate::vault::session::{
         TestEmit, test_install_unlocked, test_keys_present, test_session, test_set_last_used,
     };
-    use forge_primitives::vault::{VaultAskDecision, VaultTool};
+    use forge_primitives::vault::{VaultAskDecision, VaultBatchItem, VaultTool};
 
     #[derive(Default)]
     struct TestSink {
@@ -364,6 +598,16 @@ mod tests {
 
     fn a_draft() -> VaultDraft {
         VaultDraft::new(VaultTool::Get, "read the password for 'bank'")
+    }
+
+    fn a_batch_draft() -> VaultBatchDraft {
+        VaultBatchDraft::new(vec![
+            VaultBatchItem::from_draft(&a_draft()),
+            VaultBatchItem::from_draft(&VaultDraft::new(
+                VaultTool::Trash,
+                "move 'bank' to the trash",
+            )),
+        ])
     }
 
     fn a_session() -> Arc<VaultSession> {
@@ -604,7 +848,10 @@ mod tests {
     /// which is what lets a dock that already drew them stop asking.
     #[test]
     fn unlocking_pushes_a_restamped_frame_for_the_other_cards() {
-        let (asks, emit, _sink) = harness();
+        let session = a_session();
+        unlocked(&session);
+        let (asks, emit, _sink) =
+            harness_with(std::sync::Arc::new(TestEmit::default()), Some(Arc::clone(&session)));
         let seat = caller();
         let (answered, _held) = asks.register(&seat, a_draft(), true);
         let (other, _other_held) = asks.register(&seat, a_draft(), true);
@@ -612,7 +859,7 @@ mod tests {
 
         asks.settle(answered, &seat, VaultAskEnding::Approved);
         emit.take();
-        asks.rebase(false);
+        asks.rebase();
 
         let mut seen = Vec::new();
         for update in emit.take() {
@@ -629,11 +876,15 @@ mod tests {
     /// is what makes a refresh failure reach the cards still waiting.
     #[test]
     fn a_relock_pushes_a_restamped_frame() {
-        let (asks, emit, _sink) = harness();
+        let session = a_session();
+        unlocked(&session);
+        let (asks, emit, _sink) =
+            harness_with(std::sync::Arc::new(TestEmit::default()), Some(Arc::clone(&session)));
         let (id, _held) = asks.register(&caller(), a_draft(), false);
         emit.take();
 
-        asks.rebase(true);
+        session.lock();
+        asks.rebase();
 
         let mut seen = Vec::new();
         for update in emit.take() {
@@ -863,6 +1114,254 @@ mod tests {
             "a failed delivery is never a resolution: {log}"
         );
         assert!(log.contains("ending=\"abandoned\""), "the ending is named: {log}");
+    }
+
+    /// **A batch's answer spends the id atomically**, the same lifecycle as a
+    /// single call: one ending, the answer's, and a sweep after the answer
+    /// finds nothing to abandon.
+    #[tokio::test]
+    async fn a_batch_resolves_once_and_cannot_be_abandoned() {
+        let (asks, emit, sink) = harness();
+        let seat = caller();
+        let (id, receiver) = asks.register_batch(&seat, a_batch_draft(), false);
+        emit.take();
+
+        assert!(asks.resolve(id, &seat, approve()));
+        asks.abandon(&seat);
+
+        let got = receiver.await.expect("the handler received the answer");
+        assert!(matches!(got.decision, VaultAskDecision::Approve));
+        assert!(!asks.is_waiting(id, &seat), "the id is spent at the answer");
+        assert!(!asks.resolve(id, &seat, approve()), "a second answer finds nothing");
+
+        let updates = emit.take();
+        let endings: Vec<VaultAskEnding> = updates
+            .iter()
+            .filter_map(|update| match update {
+                VaultUpdate::AskResolved { id: ended, ending, .. } if *ended == id => Some(*ending),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(endings, vec![VaultAskEnding::Approved], "one ending, the answer's");
+        assert_eq!(
+            sink.resolved.lock().iter().filter(|(_, ended)| *ended == id).count(),
+            1,
+            "the host's numbering hears the ending once",
+        );
+    }
+
+    /// A session going away ends the batch it holds, exactly as it ends a
+    /// single call.
+    #[test]
+    fn a_session_teardown_abandons_a_parked_batch() {
+        let (asks, emit, sink) = harness();
+        let (id, mut held) = asks.register_batch(&caller(), a_batch_draft(), false);
+
+        asks.abandon(&caller());
+
+        assert!(asks.asks(&caller()).is_empty(), "the teardown leaves nothing parked");
+        assert!(held.try_recv().is_err(), "the blocked caller is released as abandoned");
+        let endings: Vec<(Uuid, VaultAskEnding)> = emit
+            .take()
+            .into_iter()
+            .filter_map(|update| match update {
+                VaultUpdate::AskResolved { id, ending, .. } => Some((id, ending)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(endings, vec![(id, VaultAskEnding::Abandoned)]);
+        assert_eq!(
+            sink.resolved.lock().as_slice(),
+            [(caller(), id)],
+            "the host is told the ask settled",
+        );
+    }
+
+    /// A live intent parks and announces its card; a teardown of the seat
+    /// sweeps the intent, and registering through a swept intent parks
+    /// nothing, announces nothing and notes nothing.
+    #[test]
+    fn a_swept_intent_parks_nothing_and_announces_nothing() {
+        let (asks, emit, sink) = harness();
+        let seat = caller();
+        let single = asks.begin(&seat);
+        assert!(asks.intent_live(&single));
+        assert!(asks.register_intent(&single, &seat, a_draft(), false).is_some());
+        assert_eq!(asks.asks(&seat).len(), 1, "the live intent parks its card");
+        assert_eq!(sink.noted.lock().len(), 1, "the live intent notes the ask");
+
+        let batch = asks.begin(&seat);
+        assert!(
+            asks.register_batch_intent(&batch, &seat, a_batch_draft(), false).is_some(),
+            "a live intent parks its batch"
+        );
+        assert_eq!(asks.asks(&seat).len(), 2);
+
+        let swept = asks.begin(&seat);
+        assert!(asks.intent_live(&swept));
+        asks.abandon(&seat);
+        assert!(!asks.intent_live(&swept), "the teardown swept the seat's intent");
+        emit.take();
+        sink.noted.lock().clear();
+
+        assert!(
+            asks.register_intent(&swept, &seat, a_draft(), false).is_none(),
+            "a swept intent refuses to park a card"
+        );
+        assert!(
+            asks.register_batch_intent(&swept, &seat, a_batch_draft(), false).is_none(),
+            "a swept intent refuses to park a batch"
+        );
+        assert!(asks.asks(&seat).is_empty(), "nothing was parked");
+        assert!(emit.take().is_empty(), "nothing was announced");
+        assert!(sink.noted.lock().is_empty(), "the host heard nothing");
+    }
+
+    /// A teardown sweeps only the torn-down seat's intent; another seat's
+    /// intent stays live and parks for its own seat alone.
+    #[test]
+    fn another_seats_intent_survives_a_teardown() {
+        let (asks, _emit, _sink) = harness();
+        let swept = caller();
+        let other = SessionSlot::thread("Default", "forge", "other-seat");
+        let swept_intent = asks.begin(&swept);
+        let other_intent = asks.begin(&other);
+        asks.abandon(&swept);
+        assert!(!asks.intent_live(&swept_intent), "the swept seat's intent is gone");
+        assert!(asks.intent_live(&other_intent), "another seat's intent is its own");
+        assert!(
+            asks.register_intent(&other_intent, &swept, a_draft(), false).is_none(),
+            "an intent parks only for the seat it was begun for"
+        );
+        assert!(
+            asks.register_intent(&other_intent, &other, a_draft(), false).is_some(),
+            "the other seat still parks through its live intent"
+        );
+        assert_eq!(asks.asks(&other).len(), 1);
+        assert!(asks.asks(&swept).is_empty(), "the torn-down seat parks nothing");
+    }
+
+    /// Dropping the intent token removes it from the registry.
+    #[test]
+    fn dropping_the_intent_removes_it() {
+        let (asks, _emit, _sink) = harness();
+        let intent = asks.begin(&caller());
+        assert_eq!(asks.registry.lock().intents.len(), 1);
+        assert!(asks.intent_live(&intent));
+        drop(intent);
+        assert!(asks.registry.lock().intents.is_empty(), "dropping the intent removes it");
+    }
+
+    /// The batch prompt is addressed to the session that asked, and the
+    /// announcement carries the park-time lock stamp.
+    #[test]
+    fn a_batch_is_addressed_to_the_session_that_asked() {
+        let (asks, emit, sink) = harness();
+        let asked = SessionSlot::thread("Default", "forge", "vault-thread");
+        let _held = asks.register_batch(&asked, a_batch_draft(), true);
+
+        let announced = emit.take();
+        match announced.first().expect("the card is announced") {
+            VaultUpdate::BatchAskPending { key, draft } => {
+                assert_eq!(key, &asked, "the batch is addressed to the thread that asked");
+                assert!(draft.needs_unlock, "the park-time lock state is stamped");
+            }
+            other => panic!("the registration announced something else: {other:?}"),
+        }
+        assert_eq!(
+            sink.noted.lock().as_slice(),
+            [(asked.clone(), PendingInteractionKind::Vault)],
+            "the host is told one vault ask arrived",
+        );
+    }
+
+    /// A batch parked on a locked session re-bases when the first unlock
+    /// lands: its pushed frame carries the new lock state and keeps its id,
+    /// and the record read stamps it the same way.
+    #[test]
+    fn a_batch_rebases_when_the_first_unlock_lands() {
+        let session = a_session();
+        let (asks, emit, _sink) =
+            harness_with(std::sync::Arc::new(TestEmit::default()), Some(Arc::clone(&session)));
+        let (single, _held_single) = asks.register(&caller(), a_draft(), true);
+        let (batch_id, _held_batch) = asks.register_batch(&caller(), a_batch_draft(), true);
+        emit.take();
+
+        unlocked(&session);
+        asks.rebase();
+
+        let mut seen = Vec::new();
+        for update in emit.take() {
+            if let VaultUpdate::BatchAskPending { draft, .. } = update {
+                seen.push(draft);
+            }
+        }
+        assert_eq!(seen.len(), 1, "only the batch card is pushed as a batch");
+        assert_eq!(seen[0].id, batch_id);
+        assert!(!seen[0].needs_unlock, "the unlock is stamped on the pushed draft");
+
+        let held = asks.asks(&caller());
+        assert!(held.iter().any(|ask| ask.id == single), "the single call is still held");
+        assert!(
+            held.iter().any(|ask| matches!(&ask.payload, PendingAsk::VaultBatch(draft)
+                if draft.id == batch_id && !draft.needs_unlock)),
+            "the record read restamps the batch from the live session",
+        );
+    }
+
+    /// A re-lock stamps the parked batch as needing the password again.
+    #[test]
+    fn a_batch_relock_pushes_a_restamped_frame() {
+        let session = a_session();
+        unlocked(&session);
+        let (asks, emit, _sink) =
+            harness_with(std::sync::Arc::new(TestEmit::default()), Some(Arc::clone(&session)));
+        let (id, _held) = asks.register_batch(&caller(), a_batch_draft(), false);
+        emit.take();
+
+        session.lock();
+        asks.rebase();
+
+        let mut seen = Vec::new();
+        for update in emit.take() {
+            if let VaultUpdate::BatchAskPending { draft, .. } = update {
+                seen.push(draft);
+            }
+        }
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].id, id);
+        assert!(seen[0].needs_unlock, "the re-lock is stamped on the pushed draft");
+    }
+
+    /// A rebase pushes one restamped frame per card whose lock state actually
+    /// changed, and a second rebase with the same state emits nothing.
+    #[test]
+    fn rebase_pushes_only_cards_whose_lock_state_changed() {
+        let session = a_session();
+        let (asks, emit, _sink) = harness_with(
+            std::sync::Arc::new(TestEmit::default()),
+            Some(std::sync::Arc::clone(&session)),
+        );
+        let seat = caller();
+        // This card was parked on the locked session with its stamp already
+        // matching the live state; the other card's stamp is stale.
+        let (parked, _parked_held) = asks.register(&seat, a_draft(), true);
+        let (stale, _stale_held) = asks.register(&seat, a_draft(), false);
+        emit.take();
+
+        asks.rebase();
+        let frames = emit.take();
+        assert_eq!(frames.len(), 1, "only the card whose state changed is pushed: {frames:?}");
+        match &frames[0] {
+            VaultUpdate::AskPending { draft, .. } => {
+                assert_eq!(draft.id, stale, "the unchanged-stamp card {parked} is not re-pushed");
+                assert!(draft.needs_unlock, "the live lock is stamped on the pushed draft");
+            }
+            other => panic!("unexpected update: {other:?}"),
+        }
+
+        asks.rebase();
+        assert!(emit.take().is_empty(), "an unchanged lock state emits nothing");
     }
 }
 
