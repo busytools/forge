@@ -3109,7 +3109,9 @@ export class Chat {
    * reconnect re-read, hidden or shown, which walks the floor cursor when the
    * seat is floor-waiting. With an ask already in flight this branch sends
    * nothing: the settling landing settles the window - rows land, the floor
-   * ends, or `takePage`'s post-fold floor walk sends the below-floor read.
+   * ends, `takePage`'s post-fold floor walk sends the below-floor read, or a
+   * repeated-cursor page whose rows are all held back leaves the window
+   * floor-waiting with `askedFor` on its cursor and sends no ask.
    * A seat evicted from the held set has no Chat until shown again, and its
    * return starts a fresh Chat that seeds from the store: a seed that holds
    * rows settles its owed newest-page read through `evictedReturnRead`, while
@@ -3133,8 +3135,9 @@ export class Chat {
     // branch is where the return's below-floor read goes out, and it serves
     // an owed or missed refresh too. **With an ask already in flight** this
     // branch sends nothing and holds nothing: the settling landing settles the
-    // window - rows land, the floor ends, or `takePage`'s post-fold floor walk
-    // sends the below-floor read.
+    // window - rows land, the floor ends, `takePage`'s post-fold floor walk
+    // sends the below-floor read, or a repeated-cursor page whose rows are all
+    // held back leaves the window floor-waiting with `askedFor` on its cursor.
     if (floorWaiting(this.held)) {
       this.deferredAsk = false;
       if (this.inFlight === null && !this.older()) this.returnWanted = true;
