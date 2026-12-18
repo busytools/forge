@@ -839,12 +839,13 @@ loading; a later version gap draws it beside the catching-up line.
   again.
 
 **The band is where every narrative state speaks.** A seat coming up, the
-first page still out, a command in flight, a compaction, a handoff and a
-thread's `not running` all draw one line in the composer's band, with the same
-sweep and only the text changing; the column draws none of them, and the
-composer's own page describes that draw. The column keeps one thing for the
-read wait: a send made before the page arrived is drawn there as the reader's
-own row, so words already on their way are never invisible.
+first page still out (or an empty tail window's history below its floor still
+to land), a command in flight, a compaction, a handoff and a thread's `not
+running` all draw one line in the composer's band, with the same sweep and
+only the text changing; the column draws none of them, and the composer's own
+page describes that draw. The column keeps one thing for the read wait: a
+send made before the page arrived is drawn there as the reader's own row, so
+words already on their way are never invisible.
 
 ## The two widths
 
