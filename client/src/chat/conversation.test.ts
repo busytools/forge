@@ -13887,6 +13887,23 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
+  it('walks the floor cursor on a reconnect instead of asking the newest page', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(record([], '1'));
+    expect(server.more(), 'the floor cursor is walked').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+    ]);
+    server.reach('closed');
+    server.reach('open');
+    expect(server.more(), 'the reconnect walks the floor cursor again').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+    ]);
+    stop();
+  });
+
   it('snapshot for another occupant leaves swap expectation', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);

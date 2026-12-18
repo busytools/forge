@@ -2768,8 +2768,12 @@ export class Chat {
         // when it lands, so the newest page is asked for as it was before this
         // PR - reserving the slot and taking its answer's own cursor - and the
         // wait is one ask at a time. A FIRST open asks nothing: the subscribe
-        // answers it.
-        if (this.missed && this.held.loaded) this.ask(null);
+        // answers it. **A floor-owed seat walks its floor cursor instead**: a
+        // newest page would answer the same empty tail again.
+        if (this.missed && this.held.loaded) {
+          if (this.floorOwed()) this.older();
+          else this.ask(null);
+        }
       }
     });
     // A dispatch refused before it left the browser draws its line here: the
@@ -3072,7 +3076,10 @@ export class Chat {
       this.deferredAsk = true;
       return;
     }
-    this.ask(null);
+    // **A floor-owed seat walks its floor cursor**: a newest page would
+    // answer the same empty tail again.
+    if (this.floorOwed()) this.older();
+    else this.ask(null);
   }
 
   /** The seat's page has gone: the draw stops, the fold does not. */
