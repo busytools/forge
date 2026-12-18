@@ -71,8 +71,9 @@ it still holds.
 The Kotlin half reads the shared `content://` URIs through the ContentResolver and copies each
 into the app's cache under its display name, because a provider's grant is scoped to the
 activity and would not survive a later upload. The page never sees a URI: it is handed absolute
-cache paths, and the shell serves each cached file's bytes one chunk at a time while the page
-streams the upload over its own socket.
+cache paths, and the shell serves each cached file's bytes in blocks of up to 1 MiB
+(`READ_BLOCK`, `client_share_read`); the page slices each block into 64 KiB (kind 6) frames over
+its own socket.
 
 **The words ride `EXTRA_TEXT` on `ACTION_SEND` and `ACTION_SEND_MULTIPLE` alike**, trimmed and
 carried beside the files when the share sent any - a photo's caption and a multiple share's title
