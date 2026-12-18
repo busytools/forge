@@ -143,9 +143,10 @@ impl VaultTools {
                 "Download and decrypt one attachment to `destination`, which must resolve \
                  inside this session's working directory. Returns {path, size, sha256}; the \
                  file is written mode 0600, and the result carries no item name. The call is \
-                 held; the card names the item, the attachment and its size (for the item's \
-                 name and the attachment's name, a locked card draws only the item id and \
-                 attachment id until unlock names them, while the destination still draws). \
+                 held; the card names the item, the attachment and its size when the call \
+                 parks on an open session. On a locked card it draws only the item id, the \
+                 attachment id and the destination; the unlock names the item in the summary \
+                 and audit, while the attachment stays named by its id. \
                  The card is the approval for this call, so never \
                  pre-ask the same decision in chat first."
             }
@@ -162,10 +163,11 @@ impl VaultTools {
                  this call, so never pre-ask the same decision in chat first."
             }
             VaultTool::FolderList => {
-                "List the vault's folders as {folders: [{id, name}]}. The call is held; it \
-                 needs no decrypted metadata, so the card lists folders without naming any \
-                 item. The card is the approval for this call, so never pre-ask the same \
-                 decision in chat first."
+                "List the vault's folders as {folders: [{id, name}]}. The call is held; the \
+                 card draws only its `list folders` summary and names no item or folder, and \
+                 the folder names are decrypted when the action runs after unlock. The card \
+                 is the approval for this call, so never pre-ask the same decision in chat \
+                 first."
             }
             VaultTool::FolderCreate => {
                 "Create a folder. The call is held; the card names the folder by the \
