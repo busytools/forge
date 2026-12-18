@@ -63,6 +63,25 @@ before its transport has a socket, and that ask went out on no wire, so the
 transport carries it to the first socket it has rather than leaving the seat
 subscribed nowhere.
 
+**A seat's reconnect fresh answer fills the stretch it skipped once.** When
+an ask-bearing `snapshot` answer lands for a seat the client already holds,
+in the same epoch, and its `header.seq` is N while the seat's highest drawn
+number was `prevLastSeq` with `prevLastSeq + 1 <= N - 1`, the page sends one
+`seat_range` for `prevLastSeq + 1 .. N - 1` (an identical range already in
+flight shares that frame). A `seat_frames` answer's frames whose number is
+at or below the highest drawn number are the missed-range replay: each
+applies only a variant the whole record does not rebuild - a variant outside
+the client's `RECORD_BACKED` set, which includes `vault_batch_ask_pending` -
+through the update fold; record-backed frames are skipped because the fresh
+snapshot already carries their effect, and record-ignored or unknown
+variants are no-ops. The replay is one-shot with no timer and no retry: a
+range the server's ring has shed is answered from the transcript's own rows
+(chat frames, all record-backed) or comes back with no applicable frame, and
+those momentary updates are lost rather than re-asked. Neither a push nor an
+epoch change triggers it - a sessionless push has no prior record and a
+replacement push opens a new epoch, and an epoch change resets the run
+without asking a range.
+
 **A client probes too, with `ping`.** The server's ping proves the peer is
 reading; it does not prove the peer will ever hear a close. A half-open
 socket - a locked phone, a network that went away - never delivers one, so a
