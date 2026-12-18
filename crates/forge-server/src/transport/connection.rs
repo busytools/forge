@@ -2071,8 +2071,8 @@ fn update_variant(update: &SessionUpdate) -> String {
     debug.split([' ', '{', '(']).next().unwrap_or("unknown").to_owned()
 }
 
-/// The JSON bytes an update would write, through a sink that keeps nothing.
-fn update_json_bytes(update: &SessionUpdate) -> usize {
+/// The JSON bytes a value would write, through a sink that keeps nothing.
+fn json_wire_bytes<T: serde::Serialize>(value: &T) -> usize {
     struct Counter(usize);
     impl std::io::Write for Counter {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -2084,7 +2084,12 @@ fn update_json_bytes(update: &SessionUpdate) -> usize {
         }
     }
     let mut counter = Counter(0);
-    serde_json::to_writer(&mut counter, update).map_or(0, |()| counter.0)
+    serde_json::to_writer(&mut counter, value).map_or(usize::MAX, |()| counter.0)
+}
+
+/// The JSON bytes an update would write, through a sink that keeps nothing.
+fn update_json_bytes(update: &SessionUpdate) -> usize {
+    json_wire_bytes(update)
 }
 
 /// How long one settled-turn build may wait or run before its outcome is
@@ -6971,6 +6976,19 @@ const SEAT_RANGE_TRANSCRIPT_MAX_BYTES: usize = 4 * 1024 * 1024;
 ///
 /// The answer is bounded to the newest rows that fit the frame and byte
 /// budgets; the newest tail still ends at `to`.
+///
+/// **The budget bounds work as well as wire.** Each row's pre-cap JSON bytes
+/// are charged against the budget before the next older row is cloned, capped
+/// and serialised, so a run of huge `tool_use_result` rows that cap to tiny
+/// markers cannot pull hundreds of raw rows through; the clone, cap and
+/// serialise loop runs in the blocking task that read the transcript, never on
+/// a runtime worker.
+///
+/// **A newest row that alone exceeds the byte budget is still returned**,
+/// truncated to a marker row: a `system` message whose `data` is the existing
+/// record-cap marker `{"omitted": true, "bytes": <original row bytes>}`. The
+/// answer is then never empty, the tail is contiguous ascending, and its last
+/// frame is numbered `to`.
 async fn transcript_frames(
     state: &TransportState,
     slot: &SessionSlot,
@@ -6985,48 +7003,81 @@ async fn transcript_frames(
     let want = (to - from).saturating_add(1);
     let reads = Arc::clone(&state.conversation_reads);
     let seat = slot.clone();
+    let key = slot.clone();
     let cwd = cwd.to_owned();
+    // A repaired frame is served like every other one (#2374): the transcript
+    // keeps the record whole, and the client gets the same bound a page gets.
+    let cap = state.surface.tool_record_cap_bytes();
     // A whole-file read, because the call is the cold path: the seat's window
     // is what answers a repair until it has shed the frames, and this is what
     // is left when it has. **One parse answers the burst**: a return asks
     // range after range and an unchanged transcript is served from the read
     // the first ask took (`ConversationReadCache::shared`), not from disk
-    // again.
-    let Ok(Some(read)) = tokio::task::spawn_blocking(move || reads.shared(&seat, &cwd)).await
-    else {
-        return Vec::new();
-    };
-    let rows = &read.messages;
-    let available = usize::try_from(want)
-        .unwrap_or(usize::MAX)
-        .min(rows.len())
-        .min(SEAT_RANGE_TRANSCRIPT_MAX_FRAMES);
-    // A repaired frame is served like every other one (#2374): the transcript
-    // keeps the record whole, and the client gets the same bound a page gets.
-    let cap = state.surface.tool_record_cap_bytes();
-    let mut newest_first: Vec<SeatFrameWire> = Vec::new();
-    let mut used = 0usize;
-    for at in 0..available {
-        let Some(row) = rows.get(rows.len().saturating_sub(1).saturating_sub(at)) else {
-            break;
+    // again. The clone, cap and serialise of every row stay in this blocking
+    // task too.
+    tokio::task::spawn_blocking(move || {
+        let Some(read) = reads.shared(&seat, &cwd) else {
+            return Vec::new();
         };
-        let mut msg = row.clone();
-        cap_message_record(&mut msg, cap, slot);
-        let seq = to.saturating_sub(u64::try_from(at).unwrap_or(u64::MAX));
-        let wire = SeatFrameWire {
-            seq,
-            update: SessionUpdate::ChatAppended { key: slot.clone(), source: None, msg },
-        };
-        let len = serde_json::to_vec(&wire).map_or(usize::MAX, |bytes| bytes.len());
-        let added = len.saturating_add(usize::from(!newest_first.is_empty()));
-        if used.saturating_add(added) > byte_budget {
-            break;
+        let rows = &read.messages;
+        let available = usize::try_from(want)
+            .unwrap_or(usize::MAX)
+            .min(rows.len())
+            .min(SEAT_RANGE_TRANSCRIPT_MAX_FRAMES);
+        let mut newest_first: Vec<SeatFrameWire> = Vec::new();
+        let mut used = 0usize;
+        let mut work_used = 0usize;
+        for at in 0..available {
+            let Some(row) = rows.get(rows.len().saturating_sub(1).saturating_sub(at)) else {
+                break;
+            };
+            let raw = json_wire_bytes(row);
+            let raw_added = raw.saturating_add(usize::from(!newest_first.is_empty()));
+            if !newest_first.is_empty() && work_used.saturating_add(raw_added) > byte_budget {
+                break;
+            }
+            let mut msg = row.clone();
+            cap_message_record(&mut msg, cap, &seat);
+            let seq = to.saturating_sub(u64::try_from(at).unwrap_or(u64::MAX));
+            let wire = SeatFrameWire {
+                seq,
+                update: SessionUpdate::ChatAppended { key: key.clone(), source: None, msg },
+            };
+            let len = serde_json::to_vec(&wire).map_or(usize::MAX, |bytes| bytes.len());
+            let added = len.saturating_add(usize::from(!newest_first.is_empty()));
+            if used.saturating_add(added) > byte_budget {
+                if !newest_first.is_empty() {
+                    break;
+                }
+                // The newest row alone is over the byte budget: answer it as
+                // the marker row so the tail is bounded but never empty.
+                let marker = SeatFrameWire {
+                    seq,
+                    update: SessionUpdate::ChatAppended {
+                        key: key.clone(),
+                        source: None,
+                        msg: forge_primitives::Message::System {
+                            subtype: "forge_omitted".to_owned(),
+                            session_id: None,
+                            data: json!({ "omitted": true, "bytes": raw }),
+                        },
+                    },
+                };
+                let marker_len = serde_json::to_vec(&marker).map_or(usize::MAX, |bytes| bytes.len());
+                if marker_len <= byte_budget {
+                    newest_first.push(marker);
+                }
+                break;
+            }
+            used = used.saturating_add(added);
+            work_used = work_used.saturating_add(raw_added);
+            newest_first.push(wire);
         }
-        used = used.saturating_add(added);
-        newest_first.push(wire);
-    }
-    newest_first.reverse();
-    newest_first
+        newest_first.reverse();
+        newest_first
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// Whether this connection is one of an update's readers.
@@ -13795,6 +13846,79 @@ mod tests {
             frames.len(),
         );
         assert_eq!(frames.last().map(|frame| frame.seq), Some(100_000));
+        let bytes = serde_json::to_vec(&answer).expect("the answer encodes");
+        assert!(
+            bytes.len() <= SEAT_RANGE_TRANSCRIPT_MAX_BYTES,
+            "the answer is {} bytes, inside the {} byte bound",
+            bytes.len(),
+            SEAT_RANGE_TRANSCRIPT_MAX_BYTES,
+        );
+    }
+
+    /// **A newest row that alone exceeds the byte budget still answers a
+    /// bounded tail ending at `to`**: the row is served as a marker row with
+    /// the record-cap shape, nothing over the budget crosses, and the last
+    /// numbered frame is the range's end.
+    #[tokio::test]
+    async fn a_transcript_tail_with_an_oversize_newest_row_answers_a_bounded_marker() {
+        let big = "x".repeat(4_500_000);
+        let row = format!(
+            "{{\"type\":\"user\",\"uuid\":\"u-big\",\"session_id\":\"s\",\
+             \"message\":{{\"role\":\"user\",\"content\":\"{big}\"}}}}"
+        );
+        let (_dir, state, seat) = transcript_state(std::slice::from_ref(&row));
+        let answer = seat_range(&state, seat.clone(), None, 1, 100_000, 15).await;
+        let ServerMessage::SeatFrames { frames, .. } = &answer else {
+            panic!("a range answer is seat_frames");
+        };
+        assert!(!frames.is_empty(), "the oversize newest row is not an empty answer");
+        assert_eq!(frames.last().map(|frame| frame.seq), Some(100_000));
+        assert!(
+            frames.windows(2).all(|pair| pair[1].seq == pair[0].seq + 1),
+            "the kept frames are contiguous ascending",
+        );
+        let bytes = serde_json::to_vec(&answer).expect("the answer encodes");
+        assert!(
+            bytes.len() <= SEAT_RANGE_TRANSCRIPT_MAX_BYTES,
+            "the answer is {} bytes, inside the {} byte bound",
+            bytes.len(),
+            SEAT_RANGE_TRANSCRIPT_MAX_BYTES,
+        );
+        let marker = serde_json::to_string(&frames[0]).expect("the marker row encodes");
+        assert!(marker.contains("\"omitted\":true"), "the row is capped with a marker: {marker}");
+    }
+
+    /// **A run of huge `tool_use_result` rows is bounded by the raw row
+    /// budget**: the pre-cap sizes spend the budget, so the capped markers do
+    /// not let hundreds of huge rows through.
+    #[tokio::test]
+    async fn a_run_of_huge_tool_use_result_rows_is_bounded_by_the_raw_budget() {
+        let payload = "x".repeat(2_000_000);
+        let rows: Vec<String> = (0..8)
+            .map(|at| {
+                format!(
+                    "{{\"type\":\"user\",\"uuid\":\"u{at}\",\"session_id\":\"s\",\
+                     \"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"tool_result\",\
+                     \"tool_use_id\":\"call-1\",\"content\":\"ok\"}}]}},\
+                     \"toolUseResult\":{{\"payload\":\"{payload}\"}}}}"
+                )
+            })
+            .collect();
+        let (_dir, state, seat) = transcript_state(&rows);
+        let answer = seat_range(&state, seat.clone(), None, 1, 100_000, 17).await;
+        let ServerMessage::SeatFrames { frames, .. } = &answer else {
+            panic!("a range answer is seat_frames");
+        };
+        assert!(
+            !frames.is_empty() && frames.len() < rows.len(),
+            "the raw budget trims the huge rows: {} frames",
+            frames.len(),
+        );
+        assert_eq!(frames.last().map(|frame| frame.seq), Some(100_000));
+        assert!(
+            frames.windows(2).all(|pair| pair[1].seq == pair[0].seq + 1),
+            "the kept frames are contiguous ascending",
+        );
         let bytes = serde_json::to_vec(&answer).expect("the answer encodes");
         assert!(
             bytes.len() <= SEAT_RANGE_TRANSCRIPT_MAX_BYTES,
