@@ -70,22 +70,25 @@ export function archivedFrom(data: unknown): ArchivedWire {
 }
 
 /**
- * Ask for the closed view once: resolve on the first snapshot or refusal,
- * and give up rather than hang when the server says nothing.
+ * Ask for the closed view once: resolve on the first snapshot or refusal, or
+ * when the connection reports closed. No timer gives up on it; the toggle's
+ * own reopen asks again.
  */
 export function readArchived(connection: Connection): Promise<ArchivedRead> {
   return new Promise((resolve) => {
     let settled = false;
-    const store = connection.subscribe('archived');
-    let stop: () => void = () => {};
+    let stopStore: () => void = () => {};
+    let stopStatus: () => void = () => {};
     const finish = (value: ArchivedRead): void => {
       if (settled) return;
       settled = true;
-      stop();
+      stopStore();
+      stopStatus();
       connection.unsubscribe('archived');
       resolve(value);
     };
-    stop = store.value.subscribe((held) => {
+    const store = connection.subscribe('archived');
+    stopStore = store.value.subscribe((held) => {
       if (held.state.kind === 'ready') {
         // A read can be answered and still carry a store failure: the shelf
         // draws the refusal, never an empty list that reads as "nothing has
@@ -100,6 +103,10 @@ export function readArchived(connection: Connection): Promise<ArchivedRead> {
         finish({ wire: null, refused: held.state.why });
       }
     });
-    setTimeout(() => finish({ wire: null, refused: 'the archive did not answer' }), 8_000);
+    stopStatus = connection.onStatus((status) => {
+      if (status === 'closed') {
+        finish({ wire: null, refused: 'the connection closed before the archive answered' });
+      }
+    });
   });
 }
