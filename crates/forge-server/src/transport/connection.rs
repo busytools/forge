@@ -54,6 +54,13 @@ struct Holds<'a> {
     seats: Vec<SessionSlot>,
 }
 
+/// Frames and settled-turn deltas held behind one subject's record encode.
+#[derive(Default)]
+struct Capture {
+    frames: Vec<PendingUpdate>,
+    deferred: Vec<SettleOutcome>,
+}
+
 /// What this connection is watching, and which of it is on screen.
 ///
 /// The two travel together because only a subject this connection watches can
@@ -123,6 +130,14 @@ struct Watching {
     /// cadence once the budget is spent, until a new mark arrives or a read
     /// succeeds.
     patch_retries: HashMap<Subject, u32>,
+    /// Frames and settled-turn deltas held behind each subject's in-flight
+    /// record encode: a subscribe read, a pending re-read or a pushed record.
+    /// **Present only while a record is actually encoding** - a waiting
+    /// subscribe holds nothing here.
+    captures: HashMap<Subject, Capture>,
+    /// How many encodes are in flight per subject. A push and a subscribe
+    /// read may overlap on one seat; the last one out replays the capture.
+    encode_depth: HashMap<Subject, u32>,
 }
 
 /// One watched subject as this connection last served it.
@@ -266,6 +281,82 @@ impl Watching {
         self.patch_retries.remove(subject);
         version
     }
+
+    /// Begin holding `subject`'s frames and deltas behind an encode.
+    fn begin_encode(&mut self, subject: &Subject) {
+        let depth = self.encode_depth.entry(subject.clone()).or_insert(0);
+        *depth = depth.saturating_add(1);
+        self.reading.insert(subject.clone());
+        self.captures.entry(subject.clone()).or_default();
+    }
+
+    /// End one encode for `subject`, handing back what was held once the last
+    /// overlapping encode ends. **A patch must never overtake the read of the
+    /// same subject**, so `reading` stays set until the depth reaches zero.
+    fn end_encode(&mut self, subject: &Subject) -> Capture {
+        let remaining = self.encode_depth.get_mut(subject).map_or(0, |depth| {
+            *depth = depth.saturating_sub(1);
+            *depth
+        });
+        if remaining > 0 {
+            return Capture::default();
+        }
+        self.encode_depth.remove(subject);
+        self.reading.remove(subject);
+        self.captures.remove(subject).unwrap_or_default()
+    }
+
+    /// The subject whose capture should hold `update`: a seat's capture wins
+    /// over a named subject's so a frame covered by both is held once and
+    /// replayed once.
+    fn capture_subject(&self, update: &SessionUpdate) -> Option<Subject> {
+        let mut fallback = None;
+        for subject in self.captures.keys() {
+            if !subject.covers(update) {
+                continue;
+            }
+            if matches!(subject, Subject::Session(_)) {
+                return Some(subject.clone());
+            }
+            if fallback.is_none() {
+                fallback = Some(subject.clone());
+            }
+        }
+        fallback
+    }
+
+    /// Whether a watched subject should receive `update` live: an answered
+    /// subscription (its base is seeded). A first subscription still waiting
+    /// for its snapshot forwards nothing; the snapshot covers everything up
+    /// to `header.seq`.
+    fn forwards_update(&self, update: &SessionUpdate) -> bool {
+        self.subjects.iter().any(|what| what.covers(update) && self.streams.contains_key(what))
+    }
+}
+
+/// Release one admitted subscription entry and its seat hold.
+///
+/// **One release, one entry and one hold**: a duplicate subscribe is a second
+/// entry and a second hold, so an unsubscribe or a terminal refusal removes
+/// exactly one. The subject's base and marks go only with its last entry - a
+/// remaining subscription or an in-flight read still diffs against it.
+fn release_admitted(watching: &mut Watching, holds: &mut Holds<'_>, subject: &Subject) -> bool {
+    let Some(at) = watching.subjects.iter().position(|held| held == subject) else {
+        return false;
+    };
+    watching.subjects.remove(at);
+    if !watching.subjects.iter().any(|held| held == subject) {
+        watching.streams.remove(subject);
+        watching.reading.remove(subject);
+        watching.patch_retries.remove(subject);
+        if watching.dirty.remove(subject) && watching.dirty.is_empty() {
+            watching.patches_due = None;
+        }
+    }
+    if let Subject::Session(slot) = subject {
+        holds.give_back(slot);
+    }
+    true
 }
 
 impl<'a> Holds<'a> {
@@ -1950,13 +2041,6 @@ struct Reading {
     /// The client-minted ask id this read answers, echoed by a release that
     /// withdraws it before the read lands.
     ask: u64,
-    frames: Vec<PendingUpdate>,
-    /// Deltas that finished while this session read was in flight, deferred so
-    /// the snapshot crosses first. They cross after the snapshot and before
-    /// the replayed `read.frames`: their trigger turn-end update crossed
-    /// before the read began, while a turn end captured in `read.frames`
-    /// starts its settle during the replay.
-    deferred: Vec<SettleOutcome>,
     /// Held for its drop: dropping the reading aborts the task, which is what
     /// a release and the end of the connection both do.
     _task: AbortOnDrop,
@@ -2803,33 +2887,31 @@ where
                 let epoch = note_update_epoch(&mut settles, &update, frame_epoch);
                 let rotation_visible = !matches!(&*update, SessionUpdate::VaultRotated { .. })
                     || rotation_reaches(state, watching);
-                let held_for_read = reads.one.as_ref().is_some_and(|read| {
-                    vault_rotated_visible(&update, rotation_visible)
-                        && ours_to_hear(&update, me)
-                        && read.subject.covers(&update)
-                });
-                let reading_session = held_for_read
-                    && reads
-                        .one
-                        .as_ref()
-                        .is_some_and(|read| matches!(read.subject, Subject::Session(_)));
+                let held_for_read = vault_rotated_visible(&update, rotation_visible)
+                    && ours_to_hear(&update, me);
+                let capture_subject = held_for_read
+                    .then(|| watching.capture_subject(&update))
+                    .flatten();
+                let reading_session = capture_subject
+                    .as_ref()
+                    .is_some_and(|subject| matches!(subject, Subject::Session(_)));
                 let mut client_update: Option<Arc<SessionUpdate>> = None;
-                if held_for_read
-                    && let Some(read) = reads.one.as_mut()
+                if let Some(subject) = capture_subject
+                    && let Some(capture) = watching.captures.get_mut(&subject)
                 {
                     let client = Arc::new(for_a_client((*update).clone(), cap));
                     // The newest are the ones the client will not discard by
                     // seq, so the oldest ringed frames go first when a read
                     // runs long. **An unringed epoch frame is never evicted**:
                     // losing it loses the client's epoch.
-                    if read.frames.len() >= MAX_HELD_READ_FRAMES
-                        && let Some(at) = read
+                    if capture.frames.len() >= MAX_HELD_READ_FRAMES
+                        && let Some(at) = capture
                             .frames
                             .iter()
                             .position(|held| !is_unringed_update(&held.update))
                     {
-                        let dropped = read.frames.remove(at);
-                        let subject = match &read.subject {
+                        let dropped = capture.frames.remove(at);
+                        let subject = match &subject {
                             Subject::Session(slot) => slot.display().clone(),
                             other => format!("{other:?}"),
                         };
@@ -2843,7 +2925,7 @@ where
                              read's buffer bounded",
                         );
                     }
-                    read.frames.push(PendingUpdate {
+                    capture.frames.push(PendingUpdate {
                         seq: frame.seq,
                         update: Arc::clone(&client),
                         epoch,
@@ -2866,7 +2948,7 @@ where
                         "this connection has not claimed"
                     );
                 }
-                if forwards(&update, &watching.subjects, me, rotation_visible)
+                if forwards(&update, watching, me, rotation_visible)
                     && !reading_session
                 {
                     let client = match client_update {
@@ -2896,20 +2978,18 @@ where
             // arrives.
             outcome = settle_outcomes.recv() => {
                 let Some(outcome) = outcome else { continue };
-                let deferred = reads.one.as_ref().is_some_and(|read| {
-                    matches!(&read.subject, Subject::Session(seat) if seat == &outcome.seat)
-                });
-                if deferred {
-                    if let Some(read) = reads.one.as_mut() {
-                        tracing::debug!(
-                            event_name = "settled_turns_deferred",
-                            slot = %outcome.seat.display(),
-                            seq = outcome.seq,
-                            "a settled-turn delta finished while a session read was in flight; it \
-                             waits for the snapshot",
-                        );
-                        read.deferred.push(outcome);
-                    }
+                if let Some(capture) = watching
+                    .captures
+                    .get_mut(&Subject::Session(outcome.seat.clone()))
+                {
+                    tracing::debug!(
+                        event_name = "settled_turns_deferred",
+                        slot = %outcome.seat.display(),
+                        seq = outcome.seq,
+                        "a settled-turn delta finished while a session read was in flight; it \
+                         waits for the snapshot",
+                    );
+                    capture.deferred.push(outcome);
                 } else {
                     deliver_settle_outcome(
                         socket,
@@ -3368,26 +3448,14 @@ fn write_snapshot<S>(
 where
     S: futures_util::Sink<Message, Error = axum::Error> + Unpin,
 {
-    // Watched only once the subject is one this server can answer for: a
-    // refused subscribe leaves nothing to hear, and the client's own re-ask is
-    // what recovers it (`client/src/session/live.ts`).
-    //
-    // **A subscription is not a showing.** This connection hears the seat's
-    // frames from here, and the marks are spent when it says the seat is on
-    // screen (`Showing`), not when it starts listening.
+    // The subscription entry was taken at admission; an answer never adds
+    // another entry or hold. A subscription is still not a showing: marks
+    // are spent when the client says the seat is on screen.
     let seat = report.as_ref().and_then(|report| report.seat.clone());
-    // **One entry per subscribe, duplicates included**: an unsubscribe gives
-    // back one hold, and two subscriptions of one seat on this connection are
-    // two holds. Forwarding asks `any`, so a duplicate adds no frame.
-    watching.subjects.push(subject.clone());
-    // **A whole read is the base the patches are diffed against**, so the
-    // record and its number are seeded together: a patch carries the move
-    // from exactly what this answer handed the client. A re-subscribe of the
-    // same subject crosses as the next number, and the client adopts the
-    // answer's version with the record it replaces. The base is the
-    // projection a patch can carry. A mark taken while this read was in
-    // flight is still in `dirty`, and the patch cycle sends it against this
-    // seed once `finish_read` has cleared the subject from `reading`.
+    // **A whole read is the base the patches are diffed against**, seeded
+    // with the record and its number together. A mark taken while the read
+    // was in flight stays in `dirty` and crosses as a patch against this
+    // seed once the encode has ended.
     let version = watching.seed(&subject, &data);
     // **The label is taken before the subject moves into the frame**: the log
     // line names the subject, and the frame consumes it.
@@ -3575,6 +3643,39 @@ fn log_open(report: &OpenReport, write: &FrameWrite, subject: &str) {
     );
 }
 
+/// Hand back what one subject's encode held: deferred settled-turn deltas
+/// first, then its frames, when `keep_frames` is set. A terminal or fault
+/// refusal of a first subscription passes `false`: its snapshot will cover
+/// everything up to `header.seq` and it forwards nothing before that. The
+/// sessionless refusal passes `true` because the subscription stays live:
+/// frames it captured (a seal the read outran) must reach the page before
+/// the session's push, as a re-subscribe during a seal has them cross before
+/// the push.
+async fn deliver_capture<S>(
+    socket: &mut ClientSocket<S>,
+    state: &Arc<TransportState>,
+    watching: &Watching,
+    held: &mut Batch,
+    seal_pending: &mut Option<oneshot::Receiver<()>>,
+    settles: &mut Settles,
+    capture: Capture,
+    keep_frames: bool,
+) -> anyhow::Result<()>
+where
+    S: futures_util::Sink<Message, Error = axum::Error> + Unpin + Send,
+{
+    for outcome in capture.deferred {
+        deliver_settle_outcome(socket, state, watching, held, seal_pending, settles, outcome)
+            .await?;
+    }
+    if keep_frames {
+        for frame in capture.frames {
+            pump_update(socket, state, watching, held, seal_pending, settles, frame).await?;
+        }
+    }
+    Ok(())
+}
+
 /// Answer a subscribe read that ran off the loop: its record, its refusal, or
 /// nothing when the client let the seat go while it ran.
 async fn finish_read<S>(
@@ -3591,29 +3692,24 @@ async fn finish_read<S>(
 where
     S: futures_util::Sink<Message, Error = axum::Error> + Unpin + Send,
 {
-    // **The answer belongs to the read it names.** A read the client released
-    // while its task had already answered leaves a stale answer in the lane;
-    // applying that to whatever read is installed now would write the
-    // released subject's record and abort the live read, whose subscribe
-    // would then never be answered. The stale answer is dropped whole: the
-    // release already removed the subject's reading mark and gave its hold
-    // back.
+    // **The answer belongs to the read it names.** A read the client
+    // released while its task had already answered leaves a stale answer in
+    // the lane; applying it to whatever read is installed now would write the
+    // wrong subject's record. The stale answer is dropped whole.
     if reads.as_ref().map(|read| read.generation) != Some(done.generation) {
         return Ok(());
     }
     let Some(read) = reads.take() else { return Ok(()) };
+    let _ = (&read.subject, read.ask);
     let _ = done.review;
-    // **The read is over whatever the outcome**, so the deferral ends with it:
-    // an answer seeds the base (and any mark crosses next), and a refusal has
-    // nothing left to wait for.
-    watching.reading.remove(&done.subject);
+    let capture = watching.end_encode(&done.subject);
     match done.outcome {
         Ok((data, timings)) => {
             write_snapshot(
                 socket,
                 state,
                 watching,
-                done.subject,
+                done.subject.clone(),
                 data,
                 done.ask,
                 Some(OpenReport {
@@ -3627,41 +3723,15 @@ where
                     timings,
                 }),
             )?;
-            // **Deltas that finished while this snapshot was read cross only
-            // now**, after the snapshot and before the replayed `read.frames`:
-            // their trigger turn-end update crossed before the read began,
-            // while a turn end captured in `read.frames` starts its settle
-            // during the replay that follows.
-            for outcome in read.deferred {
-                deliver_settle_outcome(
-                    socket,
-                    state,
-                    watching,
-                    held,
-                    seal_pending,
-                    settles,
-                    outcome,
-                )
+            // Deltas that finished while this snapshot was read cross only
+            // now, after the snapshot and before the replayed frames, then
+            // the frames held while the record was built.
+            deliver_capture(socket, state, watching, held, seal_pending, settles, capture, true)
                 .await?;
-            }
-            // **The frames held while the record was built go out behind it**,
-            // through the normal forwarding path so a turn end carries its
-            // delta and a later update still waits behind it.
-            for frame in read.frames {
-                pump_update(socket, state, watching, held, seal_pending, settles, frame).await?;
-            }
             Ok(())
         }
-        // A seat nobody has started is an ANSWER rather than a silence: the
-        // client learns why, and never draws an empty snapshot as a broken
-        // page.
         Err(refusal) => {
-            // The hold every session subscribe takes goes back with the
-            // refusal, or a view of a seat that does not exist would keep its
-            // loop running behind nothing.
-            if let Some(slot) = &done.seat {
-                holds.give_back(slot);
-            }
+            release_admitted(watching, holds, &done.subject);
             send(
                 socket,
                 ServerMessage::Error {
@@ -3673,12 +3743,7 @@ where
                     epoch: None,
                 },
             )?;
-            // A session read suppressed live forwarding while it ran; its
-            // deferred deltas and captured frames still belong to any
-            // subscription this connection already held (a re-subscribe
-            // refused, or another watched subject such as Home). A fresh
-            // refused subscribe has no watched subject and drops them.
-            for outcome in read.deferred {
+            for outcome in capture.deferred {
                 deliver_settle_outcome(
                     socket,
                     state,
@@ -3691,7 +3756,7 @@ where
                 .await?;
             }
             if matches!(done.subject, Subject::Session(_)) {
-                for frame in read.frames {
+                for frame in capture.frames {
                     if watching.subjects.iter().any(|what| what.covers(&frame.update)) {
                         pump_update(socket, state, watching, held, seal_pending, settles, frame)
                             .await?;
@@ -4249,7 +4314,7 @@ where
             let queued = forward_queued(
                 state,
                 open_stream(state, updates, answering),
-                &watching.subjects,
+                watching,
                 caller.id,
                 rotation_reaches(state, watching),
             );
@@ -4289,6 +4354,10 @@ where
                 .await?;
             }
             batch::flush(socket, held.take()).await?;
+            // **Admission is once**: the subscription entry and its hold are
+            // taken here, before the first encode; the answer and a push
+            // never add another (`write_snapshot` only seeds).
+            watching.subjects.push(what.clone());
             // The frames already queued for this subject, forwarded and
             // written before the snapshot is built: a seat that kept
             // streaming while nothing watched pays them on the next open.
@@ -4319,7 +4388,7 @@ where
             // lands before its answer is deferred behind the answer
             // (`mark_patches` walks this set) rather than patched against
             // the base the answer is about to replace.
-            watching.reading.insert(what.clone());
+            watching.begin_encode(&what);
             let generation = reads.next_read();
             let state = Arc::clone(state);
             let encode_subject = what.clone();
@@ -4341,14 +4410,7 @@ where
                 },
                 async move { encode_subject_timed(&state, &encode_subject, review).await },
             );
-            reads.one = Some(Reading {
-                generation,
-                subject: what,
-                ask,
-                frames: Vec::new(),
-                deferred: Vec::new(),
-                _task: task,
-            });
+            reads.one = Some(Reading { generation, subject: what, ask, _task: task });
             Ok(())
         }
         ClientMessage::Command { command, reply_to } => {
@@ -5068,30 +5130,24 @@ where
             if reads.one.as_ref().is_some_and(|read| read.subject == what) {
                 let released_session = matches!(what, Subject::Session(_));
                 let Some(read) = reads.one.take() else { return Ok(()) };
-                watching.reading.remove(&what);
-                if let Subject::Session(slot) = &what {
-                    holds.give_back(slot);
-                    if !watches_session(watching, slot)
-                        && let Some(dropped) = settles.pending.remove(slot)
-                        && !dropped.is_empty()
-                    {
-                        dropped.log_capped(slot);
-                        tracing::debug!(
-                            event_name = "settled_turns_pending_dropped",
-                            slot = %slot.display(),
-                            dropped = dropped.len(),
-                            "updates held behind a settled-turn delta were dropped when the \
-                             seat's read was released with no subscription left",
-                        );
-                    }
+                let capture = watching.end_encode(&what);
+                release_admitted(watching, holds, &what);
+                if let Subject::Session(slot) = &what
+                    && !watches_session(watching, slot)
+                    && let Some(dropped) = settles.pending.remove(slot)
+                    && !dropped.is_empty()
+                {
+                    dropped.log_capped(slot);
+                    tracing::debug!(
+                        event_name = "settled_turns_pending_dropped",
+                        slot = %slot.display(),
+                        dropped = dropped.len(),
+                        "updates held behind a settled-turn delta were dropped when the \
+                         seat's read was released with no subscription left",
+                    );
                 }
                 send(socket, released_subscribe(&what, read.ask))?;
-                // A delta whose outcome was deferred behind this read still
-                // owns its seat's in-flight mark: clear it and release the
-                // updates held behind it through the normal path, so no seat
-                // stays buffered for a read that was released.
-                let Reading { frames, deferred, .. } = read;
-                for outcome in deferred {
+                for outcome in capture.deferred {
                     deliver_settle_outcome(
                         socket,
                         state,
@@ -5103,13 +5159,10 @@ where
                     )
                     .await?;
                 }
-                // **A released SESSION read's captured frames still go out
-                // when a remaining watched subject covers them**, the same
-                // rule the refusal path keeps. A non-session read (Home,
-                // Board) forwarded its frames live while the read ran, so
-                // replaying them here would duplicate every one.
+                // A released SESSION read's captured frames still go out when
+                // a remaining watched subject covers them.
                 if released_session {
-                    for frame in frames {
+                    for frame in capture.frames {
                         if watching.subjects.iter().any(|held| held.covers(&frame.update)) {
                             pump_update(
                                 socket,
@@ -5126,46 +5179,20 @@ where
                 }
                 return Ok(());
             }
-            if let Some(at) = watching.subjects.iter().position(|held| held == &what) {
-                watching.subjects.remove(at);
-                // **The patch base goes with the last hold.** A subject this
-                // connection still watches somewhere keeps its record and any
-                // pending mark; one it no longer watches a single copy of has
-                // no store to patch, so its base goes - or a seat resumed
-                // mid-coalesce could be re-encoded and sent a patch for a
-                // subscription this connection released.
-                if !watching.subjects.iter().any(|held| held == &what) {
-                    watching.streams.remove(&what);
-                    watching.reading.remove(&what);
-                    watching.patch_retries.remove(&what);
-                    if watching.dirty.remove(&what) && watching.dirty.is_empty() {
-                        watching.patches_due = None;
-                    }
-                }
-                if let Subject::Session(slot) = &what {
-                    // Only a hold THIS connection took is given back here,
-                    // for the same reason the clean-up gives back only those:
-                    // a count decremented twice is another viewer's seat, and
-                    // **one release gives back exactly one hold**.
-                    holds.give_back(slot);
-                    // **A seat with no remaining session subscription keeps
-                    // no buffered updates**: the delta they waited behind will
-                    // not be sent to a connection that stopped watching the
-                    // seat. An in-flight build's outcome still lands and
-                    // clears its mark.
-                    if !subscribed_session(watching, slot)
-                        && let Some(dropped) = settles.pending.remove(slot)
-                        && !dropped.is_empty()
-                    {
-                        dropped.log_capped(slot);
-                        tracing::debug!(
-                            event_name = "settled_turns_pending_dropped",
-                            slot = %slot.display(),
-                            dropped = dropped.len(),
-                            "updates held behind a settled-turn delta were dropped when the \
-                             seat's last subscription was released",
-                        );
-                    }
+            if release_admitted(watching, holds, &what) {
+                if let Subject::Session(slot) = &what
+                    && !subscribed_session(watching, slot)
+                    && let Some(dropped) = settles.pending.remove(slot)
+                    && !dropped.is_empty()
+                {
+                    dropped.log_capped(slot);
+                    tracing::debug!(
+                        event_name = "settled_turns_pending_dropped",
+                        slot = %slot.display(),
+                        dropped = dropped.len(),
+                        "updates held behind a settled-turn delta were dropped when the \
+                         seat's last subscription was released",
+                    );
                 }
                 return Ok(());
             }
@@ -5458,10 +5485,10 @@ fn seal_written(pending: &mut Option<oneshot::Receiver<()>>) -> bool {
 /// the subscription eagerly at open, beside its seat subscriptions; once it
 /// holds one, the ordinary watch rule carries the take, and a seat no longer
 /// carries it at all.
-fn forwards(update: &SessionUpdate, watched: &[Subject], me: u64, rotation_visible: bool) -> bool {
+fn forwards(update: &SessionUpdate, watching: &Watching, me: u64, rotation_visible: bool) -> bool {
     vault_rotated_visible(update, rotation_visible)
         && ours_to_hear(update, me)
-        && watched.iter().any(|what| what.covers(update))
+        && watching.forwards_update(update)
 }
 
 /// **A rotation is only an enrolled client's news.** The frame carries the
@@ -5539,14 +5566,14 @@ fn for_a_client(mut update: SessionUpdate, cap: usize) -> SessionUpdate {
 fn forward_queued(
     state: &TransportState,
     frames: Vec<SeatUpdate>,
-    watched: &[Subject],
+    watching: &Watching,
     me: u64,
     rotation_visible: bool,
 ) -> Vec<SeatUpdate> {
     let cap = state.surface.tool_record_cap_bytes();
     frames
         .into_iter()
-        .filter(|frame| forwards(&frame.update, watched, me, rotation_visible))
+        .filter(|frame| forwards(&frame.update, watching, me, rotation_visible))
         .map(|frame| SeatUpdate {
             seq: frame.seq,
             epoch: frame.epoch,
@@ -7653,12 +7680,11 @@ fn watches_session(watching: &Watching, seat: &SessionSlot) -> bool {
         .any(|what| matches!(what, Subject::Session(watched) if watched == seat))
 }
 
-/// Whether this connection holds a completed session subscription for `seat`.
+/// Whether this connection holds a completed (answered) session
+/// subscription for `seat`: its base is seeded, so it hears frames and
+/// settled-turn deltas.
 fn subscribed_session(watching: &Watching, seat: &SessionSlot) -> bool {
-    watching
-        .subjects
-        .iter()
-        .any(|what| matches!(what, Subject::Session(watched) if watched == seat))
+    watching.streams.contains_key(&Subject::Session(seat.clone()))
 }
 
 /// Forward one update through this connection's write path.
@@ -8430,7 +8456,7 @@ where
     for item in pending {
         // Re-check the subscription at delivery: a subject may have been
         // released while the delta was in flight.
-        if !forwards(&item.update, &watching.subjects, me, rotation_visible) {
+        if !forwards(&item.update, watching, me, rotation_visible) {
             continue;
         }
         pump_update(socket, state, watching, held, seal_pending, settles, item).await?;
@@ -12011,6 +12037,157 @@ mod tests {
         }
     }
 
+    /// **One subscribe is one entry and one hold, and the answer adds none.**
+    /// A second subscribe of the same seat is a second entry and a second
+    /// hold; a refused subscribe gives back exactly one.
+    #[tokio::test]
+    async fn a_duplicate_subscribe_is_one_entry_and_one_hold_each() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed(&to_server, &seat);
+        subscribed(&to_server, &seat);
+        until(
+            || seat_snapshot_positions(&written.lock().expect("the frame log"), &seat).len() == 2,
+            "both subscribes answered",
+        )
+        .await;
+        assert_eq!(
+            fleet.workspace().held_seat_count(&seat),
+            2,
+            "two subscribes are two holds, and neither answer added one",
+        );
+        let unsubscribe = |seat: &SessionSlot| {
+            Message::Text(
+                serde_json::to_string(&ClientMessage::Unsubscribe {
+                    what: Subject::Session(seat.clone()),
+                })
+                .expect("the unsubscribe encodes")
+                .into(),
+            )
+        };
+        to_server.send(unsubscribe(&seat)).expect("the first unsubscribe goes");
+        until(
+            || fleet.workspace().held_seat_count(&seat) == 1,
+            "one unsubscribe gives back one hold",
+        )
+        .await;
+        to_server.send(unsubscribe(&seat)).expect("the second unsubscribe goes");
+        until(
+            || fleet.workspace().held_seat_count(&seat) == 0,
+            "the second unsubscribe gives back the last hold",
+        )
+        .await;
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A refused sessionless subscribe has already taken its entry and
+    /// hold, so an unsubscribe releases exactly one of each.** Before
+    /// admission-at-subscribe this was a free release that could steal a
+    /// duplicate's hold.
+    #[tokio::test]
+    async fn a_refused_sessionless_subscribe_unsubscribes_one_entry_and_one_hold() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let absent = SessionSlot::thread("TestOrg", "proj", "nobody");
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Session(absent.clone()),
+                    answering: false,
+                    review: false,
+                    ask: 1,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the subscribe goes");
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Error { what, ask: Some(1), .. } if what == "subscribe"
+                    )
+                })
+            },
+            "the refusal crossed",
+        )
+        .await;
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Unsubscribe {
+                    what: Subject::Session(absent.clone()),
+                })
+                .expect("the unsubscribe encodes")
+                .into(),
+            ))
+            .expect("the unsubscribe goes");
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the fence ping goes");
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .any(|frame| matches!(frame, ServerMessage::Pong))
+            },
+            "the connection drained the unsubscribe",
+        )
+        .await;
+        assert_eq!(
+            fleet.workspace().held_seat_count(&absent),
+            0,
+            "the refused subscribe's single hold came back exactly once",
+        );
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **An answer does not add a subscription entry.** Admission takes the
+    /// one entry; `write_snapshot` only seeds and writes.
+    #[tokio::test]
+    async fn an_answer_never_adds_a_subscription_entry() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let subject = Subject::Home;
+        let mut watching = Watching::default();
+        watching.subjects.push(subject.clone());
+        let (to_server, inbound) = mpsc::unbounded_channel();
+        let fed = Arc::new(Mutex::new(Vec::new()));
+        let mut socket =
+            ClientSocket::new(Feeding { inbound, fed }, false, Arc::new(Progress::new()));
+        write_snapshot(
+            &mut socket,
+            &state,
+            &mut watching,
+            subject.clone(),
+            serde_json::json!({}),
+            1,
+            None,
+        )
+        .expect("the snapshot write is a plain write");
+        assert_eq!(
+            watching.subjects.iter().filter(|what| *what == &subject).count(),
+            1,
+            "the answer added a second subscription entry",
+        );
+        drop(to_server);
+    }
+
     /// **An undecodable frame that names an ask echoes it on the refusal**,
     /// so a client matches the refusal to the ask it sent even when the
     /// frame's shape was one this server cannot decode. A v50 subscribe
@@ -14223,7 +14400,11 @@ mod tests {
             update: Arc::new(SessionUpdate::ChatAppended { key: seat.clone(), source: None, msg }),
         };
 
-        let queued = forward_queued(&state, vec![frame], &[Subject::Session(seat)], 1, false);
+        let mut watching = Watching::default();
+        let subject = Subject::Session(seat.clone());
+        watching.subjects.push(subject.clone());
+        watching.seed(&subject, &serde_json::json!({}));
+        let queued = forward_queued(&state, vec![frame], &watching, 1, false);
 
         assert_eq!(queued.len(), 1, "the frame is forwarded to the seat's watcher");
         let SessionUpdate::ChatAppended {
