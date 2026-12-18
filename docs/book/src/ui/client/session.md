@@ -526,10 +526,11 @@ carries at most one drawn row (whatever its state) and a cursor for older
 history, the column first asks for the page above it. A page with no drawn row
 and a cursor for older history is not an empty seat. That page is the server's
 tail window: the server's held copy of the seat, either rebuilt from a window
-(the server keeps a bounded recent-frame window per held copy) whose front is a
-cut - after memory eviction over the budget, or because the copy fell behind
-that window's reach, needing frames the window no longer holds - or never
-rebuilt, its own retained window having shed its front over the cap; either way
+whose front is a cut, served from the server's bounded recent-frame ring kept
+per seat, after memory eviction over the budget, after a fold-panic discard
+that kept the ring, or because the copy fell behind that window's reach,
+needing frames the window no longer holds - or never rebuilt, the copy's own
+retained window having shed its front over the cap; either way
 the page carries a floor cursor, and a handoff, catch-up or evicted return
 delivers that cursor-bearing page to the column. It holds only frames from that
 point on, and a page reaching its front carries a cursor naming the history
