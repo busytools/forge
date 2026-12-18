@@ -2,13 +2,10 @@
  * The browser's link: the one seam between what the page draws and what the
  * server's browser is driven through.
  *
- * **Two clients, one interface.** Inside the shell the browser is a native
- * overlay the Rust half paints, and the page measures the box it sits in;
- * a page with no shell has no native layer, so it draws the same frames on its
- * own canvas and its takeover is a box the page owns. Everything above this
- * file - the surface store, the strip, the dock, the painter - is the same
- * code either way. A platform check anywhere but here is the defect this
- * interface exists to delete.
+ * Every client draws the takeover on its own canvas over the page socket;
+ * everything above this file - the surface store, the strip, the dock, the
+ * painter - is the same code. A platform check anywhere but here is the
+ * defect this interface exists to delete.
  *
  * **A page with no connection draws no browser.** The link answers with its
  * own refusal rather than invoking something that is not there.
@@ -17,8 +14,7 @@
 import type { BrowserTabList } from '../protocol';
 import type { BrowserFrame, BrowserWire, Connection } from '../socket';
 import type { SessionSlot } from '../wire/types';
-import { canHost, type HideAnswer, type OpenAnswer } from './host';
-import { shellLink } from './shell';
+import type { HideAnswer, OpenAnswer } from './host';
 import { wireLink } from './wire';
 
 /** What the surface store, the strip and the dock read and call. */
@@ -171,12 +167,11 @@ function browserLink(): BrowserLink {
 /**
  * Choose the link for this connection and make it the one every surface uses.
  *
- * **The only platform check in the browser code**: a page inside the shell
- * hands its browser to the native overlay, and a plain page drives it over
- * the socket it already has.
+ * One link on every client: the server's browser is driven over the page
+ * socket, and drawn on the page canvas.
  */
 export function installBrowserLink(connection: Connection): void {
-  active = canHost() ? shellLink() : hasWire(connection) ? wireLink(connection) : OFFLINE;
+  active = hasWire(connection) ? wireLink(connection) : OFFLINE;
 }
 
 /** Give the link up with the connection it was made for. */

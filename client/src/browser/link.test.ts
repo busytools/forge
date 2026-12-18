@@ -101,6 +101,19 @@ describe('the wire link', () => {
     expect(drawsCanvas()).toBe(true);
   });
 
+  /// **One link on every client, marker or no marker**: the page canvas is
+  /// the takeover inside the shell too.
+  it('draws the wire link even when the shell marker is present', () => {
+    vi.stubGlobal('window', { __TAURI_INTERNALS__: {} });
+    try {
+      install();
+      expect(canAttach()).toBe(true);
+      expect(drawsCanvas(), 'the page canvas is the one link').toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   /// **The attach names the seat and the tab the hand-off asked for**, and
   /// answers the pair the server resolved.
   it('attaches through the seat and tab, and answers the resolved pair', async () => {

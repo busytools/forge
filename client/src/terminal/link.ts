@@ -2,16 +2,10 @@
  * The terminal's link: the one seam between what the page draws and the
  * seat's terminal on the server.
  *
- * **Two clients, one interface.** Inside the shell the page does not hold the
- * socket, so every message rides a Tauri command and the output arrives as a
- * `client://terminal-frame` event. A page with no shell holds the socket
- * itself, so the same calls go through the `TerminalWire` half of the
- * connection and the frames arrive on its binary stream.
- *
- * Nothing above this file knows which it is.
+ * Every client holds the page socket, so the calls go through the
+ * `TerminalWire` half of the connection and the output arrives on its binary
+ * stream.
  */
-
-import type { InvokeArgs } from '@tauri-apps/api/core';
 
 import type { Connection, TerminalWire } from '../socket';
 import type { SessionSlot } from '../wire/types';
@@ -109,128 +103,6 @@ function controlOf(value: unknown): TerminalControlMessage | null {
   };
 }
 
-/** The shell's `invoke`, loaded lazily so this module reads outside Tauri. */
-async function invokeShell<T>(command: string, args?: InvokeArgs): Promise<T> {
-  const { invoke } = await import('@tauri-apps/api/core');
-  return await invoke<T>(command, args);
-}
-
-/** Whether this page is inside the client's shell. */
-function inShell(): boolean {
-  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-}
-
-/** The shell's link: Tauri commands out, events in. */
-function shellLink(): TerminalLink {
-  return {
-    attachable: true,
-    async show(seat, id, cols, rows) {
-      const answer: unknown = await invokeShell('client_terminal_view', { seat, id, cols, rows });
-      const held =
-        typeof answer === 'object' && answer !== null ? (answer as Record<string, unknown>) : {};
-      if (held['ok'] !== true) {
-        throw new Error(
-          typeof held['why'] === 'string' && held['why'] !== ''
-            ? held['why']
-            : 'the terminal could not be opened',
-        );
-      }
-      if (typeof held['id'] !== 'number') throw new Error('the attach named no terminal');
-      return held['id'];
-    },
-    async hide() {
-      await invokeShell('client_terminal_detach');
-    },
-    input(id, bytes) {
-      void invokeShell('client_terminal_input', { id, bytes: Array.from(bytes) }).catch((why) => {
-        console.warn('a terminal input frame could not be sent', why);
-      });
-    },
-    resize(seat, id, cols, rows) {
-      void invokeShell('client_terminal_resize', { seat, id, cols, rows }).catch((why) => {
-        console.warn('the terminal was not resized', why);
-      });
-    },
-    pause(paused) {
-      void invokeShell('client_terminal_pause', { paused }).catch((why) => {
-        console.warn('the terminal stream was not paused', why);
-      });
-    },
-    control(seat, id, take) {
-      void invokeShell('client_terminal_control', { seat, id, take }).catch((why) => {
-        console.warn('the terminal control did not change', why);
-      });
-    },
-    onFrame(listener) {
-      let stop: (() => void) | null = null;
-      let live = true;
-      void (async () => {
-        const { listen } = await import('@tauri-apps/api/event');
-        const off = await listen<{ id: number; seq: number; bytes: string }>(
-          'client://terminal-frame',
-          (event) => {
-            const { id, seq, bytes } = event.payload;
-            // **The bytes stay bytes**: base64 is the shell's JSON carrier,
-            // not a new encoding the surface has to parse.
-            const raw = atob(bytes);
-            const frame = new Uint8Array(raw.length);
-            for (let index = 0; index < raw.length; index += 1) {
-              frame[index] = raw.charCodeAt(index);
-            }
-            listener({ id, seq, bytes: frame });
-          },
-        );
-        if (live) stop = off;
-        else off();
-      })().catch((why) => {
-        console.warn('the terminal frame listener could not start', why);
-      });
-      return () => {
-        live = false;
-        stop?.();
-      };
-    },
-    onView(listener) {
-      let stop: (() => void) | null = null;
-      let live = true;
-      void (async () => {
-        const { listen } = await import('@tauri-apps/api/event');
-        const off = await listen<unknown>('terminal_view', (event) => {
-          const view = viewOf(event.payload);
-          if (view !== null) listener(view);
-        });
-        if (live) stop = off;
-        else off();
-      })().catch((why) => {
-        console.warn('the terminal view listener could not start', why);
-      });
-      return () => {
-        live = false;
-        stop?.();
-      };
-    },
-    onControl(listener) {
-      let stop: (() => void) | null = null;
-      let live = true;
-      void (async () => {
-        const { listen } = await import('@tauri-apps/api/event');
-        const off = await listen<unknown>('terminal_control', (event) => {
-          const state = controlOf(event.payload);
-          if (state !== null) listener(state);
-        });
-        if (live) stop = off;
-        else off();
-      })().catch((why) => {
-        console.warn('the terminal control listener could not start', why);
-      });
-      return () => {
-        live = false;
-        stop?.();
-      };
-    },
-  };
-}
-
 /** The page's link: the connection's own terminal half. */
 function wireLink(connection: Connection & TerminalWire): TerminalLink {
   return {
@@ -278,7 +150,7 @@ let link: TerminalLink | null = null;
 
 /** Install the link for the connection the page draws through. */
 export function installTerminal(connection: Connection): void {
-  link = inShell() ? shellLink() : wireLink(connection as Connection & TerminalWire);
+  link = wireLink(connection as Connection & TerminalWire);
 }
 
 /** Give the link up with the connection it was made for. */

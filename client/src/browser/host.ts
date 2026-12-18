@@ -2,27 +2,11 @@
  * The browser's data, as every client reads it: the tab rows a strip draws and
  * the narrowing every wire shape goes through.
  *
- * **What draws the browser is `link.ts`.** The shell paints the server's
- * frames in a native overlay and a page with no shell paints them on its own
- * canvas; both talk to the same server, and the tab list, the tab rows and the
- * refusal sentences are the same on both.
+ * **What draws the browser is `link.ts`.** The tab list, the tab rows and the
+ * refusal sentences are the same on every client.
  */
 
 import type { BrowserTabList } from '../protocol';
-
-/**
- * Whether this page runs inside the client shell: the Tauri marker is the one
- * gate.
- *
- * **The platform gate the browser code shares**: it picks the link the
- * browser surface drives, and the notification path asks it too. It is not
- * the only platform check in the code - the shell's own link also asks
- * whether the phone paints its frames itself. What the surface, the strip and
- * the dock talk to is the link, never this.
- */
-export function canHost(): boolean {
-  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-}
 
 /**
  * The reason a rejected command carried, as a sentence.
