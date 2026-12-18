@@ -140,11 +140,6 @@
   /** The element that had the keyboard before the bar took it. */
   let restoreTo: HTMLElement | null = null;
 
-  /** Whether the keyboard is in the bar right now. **The pane chord's hint
-   *  belongs to the pane that does not have it**: showing it over a bar that
-   *  already owns the keys would name a move the person has made. */
-  let barFocused = $state(false);
-
   /** Whether the host claims the browser-reserved Command chords, so the
    *  history arrows may name them. */
   const shellChords = platform().shellBrowserChords();
@@ -223,26 +218,19 @@
     // handler ends the event before it bubbles to this bar, so a Tab pressed
     // in the last stop would leave the surface.
     bar?.addEventListener('keydown', keys, true);
-    // **A focus inside the bar is the keyboard's too.** On a link that wraps
-    // a native page, a take's landing and the push-to-talk key can put the
-    // caret in the note field while AppKit's first responder still holds the
-    // keys, so the shell is asked to hand it over; on today's canvas link the
-    // keys are already in this document and no ask is made.
+    // **A focus inside the bar takes the keyboard from the page.** The page
+    // canvas and the bar share this document on every client, so the focus
+    // event is the whole move; the link's `pageHoldsKeyboard` door stays for
+    // a host whose native layer holds the keys instead.
     const keepKeyboard = (): void => {
-      barFocused = true;
+      surface.pageKeys = false;
       if (!pageHoldsKeyboard()) return;
       const ask = focusBar();
       if (ask !== null) {
         void ask.catch((why: unknown) => console.warn('the keyboard did not come in', why));
       }
     };
-    // The hint is for the pane that does NOT have the keyboard, so it goes as
-    // soon as the focus is in the bar and comes back when it leaves.
-    const leftBar = (event: FocusEvent): void => {
-      if (!bar?.contains(event.relatedTarget as Node | null)) barFocused = false;
-    };
     bar?.addEventListener('focusin', keepKeyboard);
-    bar?.addEventListener('focusout', leftBar);
     const toBar = (): void => {
       bar?.focus({ preventScroll: true });
     };
@@ -252,11 +240,29 @@
     };
     window.addEventListener('forge-bar-focus', toBar);
     window.addEventListener('forge-page-focus', toPage);
+    // **The pane chord works from body focus too.** A controller whose focus
+    // fell to the body has no bar keydown to hear; the window-level handler
+    // claims the chord for the two panes, sending focus to the bar when it
+    // is not already there. Watchers get no hint and no focus move.
+    const onWindowKey = (event: KeyboardEvent): void => {
+      if (surface.phase !== 'live' || !holdsControl() || !isPaneChord(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && bar?.contains(active) === true) {
+        handToPage();
+        return;
+      }
+      const ask = focusBar();
+      if (ask !== null) {
+        void ask.catch((why: unknown) => console.warn('the keyboard did not come in', why));
+      }
+    };
+    window.addEventListener('keydown', onWindowKey);
     // **The takeover opens with the keyboard in the bar**, so a key cannot
     // land in the chat behind the page; a fine pointer's surface takes it to
     // the page field once it holds control.
     bar?.focus({ preventScroll: true });
-    barFocused = bar !== null && document.activeElement === bar;
     // **Everything behind the bar is inert, and the bar is inside that page**:
     // the walk marks each sibling on the bar's own path, so the chat, rail
     // and composer stop being tabbable while the picture covers them. **The
@@ -279,9 +285,9 @@
     return () => {
       bar?.removeEventListener('keydown', keys, true);
       bar?.removeEventListener('focusin', keepKeyboard);
-      bar?.removeEventListener('focusout', leftBar);
       window.removeEventListener('forge-bar-focus', toBar);
       window.removeEventListener('forge-page-focus', toPage);
+      window.removeEventListener('keydown', onWindowKey);
       for (const behind of gated) behind.removeAttribute('inert');
       // **Only focus this bar still holds goes back**: a person who clicked
       // elsewhere has chosen their own place. A detached bar leaves focus on
@@ -385,9 +391,7 @@
   class="takeover-bar"
   role="region"
   aria-label="the browser takeover"
-  aria-keyshortcuts={pagePaneUp() && !barFocused
-    ? 'Meta+Alt+ArrowDown Meta+Alt+ArrowUp'
-    : undefined}
+  aria-keyshortcuts={surface.pageKeys ? 'Meta+Alt+ArrowDown Meta+Alt+ArrowUp' : undefined}
   tabindex="-1"
   bind:this={barEl}
 >
@@ -416,7 +420,7 @@
       </button>
     </span>
     <span class="tb-title">{title}</span>
-    {#if pagePaneUp() && !barFocused}
+    {#if surface.pageKeys}
       <!-- **The keyboard is in the page and this bar is one chord away.** A
            keyboard-only reader who cannot see this has to conclude the bar is
            mouse-only, which is the defect the pane routing fixed. -->

@@ -277,6 +277,7 @@
 
   function tellKeyboard(): void {
     const active = pageHasKeyboard();
+    surface.pageKeys = active;
     if (sentKeyboard === active) return;
     sentKeyboard = active;
     platform().setBrowserKeyboard(active);
@@ -638,6 +639,7 @@
     if (!painting) return;
     if (!holdsControl()) {
       imeEl?.blur();
+      surface.pageKeys = false;
       return;
     }
     if (typeof matchMedia !== 'undefined' && matchMedia('(pointer: fine)').matches) {
@@ -761,6 +763,7 @@
       document.removeEventListener('focusin', bumpKeyboard);
       document.removeEventListener('focusout', bumpKeyboard);
       window.removeEventListener('forge-page-focus', focusPagePane);
+      surface.pageKeys = false;
       if (sentKeyboard === true) platform().setBrowserKeyboard(false);
       sentKeyboard = null;
     };

@@ -132,6 +132,7 @@ beforeEach(() => {
   surface.attachedProfile = null;
   surface.profile = null;
   surface.editable = null;
+  surface.pageKeys = false;
   chordSink = null;
   perf.input.mockClear();
   perf.paint.mockClear();
@@ -334,6 +335,34 @@ describe('the shell-forwarded chords', () => {
     chordSink({ chord: 'v', text: null });
     flushSync();
     expect(events).toEqual([]);
+  });
+});
+
+describe('the page keyboard state', () => {
+  it('records whether the page field holds the keyboard for the bar hint', () => {
+    const { ime } = open();
+    expect(surface.pageKeys, 'the focused live page holds the keys').toBe(true);
+    const other = document.createElement('button');
+    document.body.appendChild(other);
+    other.focus();
+    flushSync();
+    expect(surface.pageKeys, 'focus left the page field').toBe(false);
+    ime.focus();
+    flushSync();
+    expect(surface.pageKeys, 'and came back').toBe(true);
+    surface.controller = null;
+    flushSync();
+    expect(surface.pageKeys, 'a watcher holds no page keyboard').toBe(false);
+  });
+
+  it('clears the page keyboard state when the surface unmounts', async () => {
+    open();
+    expect(surface.pageKeys).toBe(true);
+    const mounted = shown;
+    shown = null;
+    if (mounted !== null) await unmount(mounted);
+    flushSync();
+    expect(surface.pageKeys).toBe(false);
   });
 });
 

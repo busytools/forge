@@ -65,6 +65,7 @@ async function stop(): Promise<void> {
   surface.tab = null;
   surface.tabs = null;
   surface.phase = 'closed';
+  surface.pageKeys = false;
 }
 
 /** One bar, mounted for one test; never re-mounted inside a test. The
@@ -1047,6 +1048,7 @@ describe("the takeover bar's keyboard over the page canvas", () => {
     const page = document.createElement('input');
     document.body.appendChild(page);
     page.focus();
+    surface.pageKeys = true;
     flushSync();
     expect(bar?.getAttribute('aria-keyshortcuts')).toBe('Meta+Alt+ArrowDown Meta+Alt+ArrowUp');
     expect(target.querySelector('.tb-hint')?.textContent, 'the hint is readable').toContain(
@@ -1063,6 +1065,83 @@ describe("the takeover bar's keyboard over the page canvas", () => {
       bar?.getAttribute('aria-keyshortcuts'),
       'and the bar that holds the keys announces no move',
     ).toBeNull();
+  });
+
+  /// **The hint follows the real keyboard holder, not the bar's focus**:
+  /// a surface whose field does not have the keys (a watcher, or a
+  /// controller whose focus went to the body) advertises no pane move.
+  it('draws no hint or chord while the page field does not hold the keys', async () => {
+    const target = await canvasBar('live');
+    const bar = target.querySelector('.takeover-bar');
+    expect(surface.pageKeys).toBe(false);
+    expect(target.querySelector('.tb-hint'), 'no page pane holds the keys').toBeNull();
+    expect(bar?.getAttribute('aria-keyshortcuts'), 'and none is announced').toBeNull();
+    surface.pageKeys = true;
+    flushSync();
+    expect(target.querySelector('.tb-hint'), 'the page field has them now').not.toBeNull();
+    expect(bar?.getAttribute('aria-keyshortcuts')).toBe('Meta+Alt+ArrowDown Meta+Alt+ArrowUp');
+    surface.pageKeys = false;
+    flushSync();
+    expect(target.querySelector('.tb-hint'), 'the field let them go').toBeNull();
+    expect(bar?.getAttribute('aria-keyshortcuts')).toBeNull();
+  });
+
+  /// **The pane chord works from body focus too**: a controller whose focus
+  /// fell to the body asks the bar for the keyboard instead of leaving the
+  /// chord dead.
+  it('takes the keyboard into the bar on the pane chord from body focus', async () => {
+    const target = await canvasBar('live');
+    const outside = document.createElement('div');
+    outside.tabIndex = -1;
+    document.body.appendChild(outside);
+    outside.focus();
+    expect(document.activeElement).toBe(outside);
+    const chord = paneChord(outside, 'ArrowDown');
+    expect(chord.defaultPrevented, 'the pane chord is claimed').toBe(true);
+    expect(askBar, 'the controller asks the bar for the keyboard').toHaveBeenCalledTimes(1);
+    expect(ask, 'and the page is not asked').not.toHaveBeenCalled();
+    expect(target.querySelector('.takeover-bar'), 'the bar is mounted').not.toBeNull();
+  });
+
+  /// **A window-targeted chord while the bar holds the keys hands them to
+  /// the page**, the other half of the window-level routing.
+  it('hands the keyboard to the page from a window chord while the bar holds focus', async () => {
+    const target = await canvasBar('live');
+    const bar = target.querySelector<HTMLElement>('.takeover-bar');
+    if (bar === null) throw new Error('the bar was not drawn');
+    bar.focus();
+    const chord = new KeyboardEvent('keydown', {
+      key: 'ArrowUp',
+      metaKey: true,
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    window.dispatchEvent(chord);
+    flushSync();
+    expect(chord.defaultPrevented).toBe(true);
+    expect(ask, 'the page field is asked for the keyboard').toHaveBeenCalledTimes(1);
+    expect(askBar, 'the bar already had it').not.toHaveBeenCalled();
+  });
+
+  /// **A watcher is not thrown around by the chord**: it has no page
+  /// keyboard to drive, so a body-focused chord leaves focus and the event
+  /// alone, and no hint advertises a move that does nothing.
+  it('leaves a watcher on body focus and steals no focus on the pane chord', async () => {
+    const target = await canvasBar('live');
+    surface.controller = null;
+    surface.pageKeys = false;
+    flushSync();
+    const outside = document.createElement('div');
+    outside.tabIndex = -1;
+    document.body.appendChild(outside);
+    outside.focus();
+    const chord = paneChord(outside, 'ArrowUp');
+    expect(chord.defaultPrevented, 'a watcher claims nothing').toBe(false);
+    expect(ask, 'no page keyboard to hand over').not.toHaveBeenCalled();
+    expect(askBar, 'and no focus to take').not.toHaveBeenCalled();
+    expect(document.activeElement, 'the watcher keeps its focus').toBe(outside);
+    expect(target.querySelector('.tb-hint'), 'no hint for a move that does not exist').toBeNull();
   });
 
   it('takes the keyboard when the page hands it over', async () => {

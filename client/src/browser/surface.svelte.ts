@@ -78,9 +78,10 @@ interface Surface {
    */
   seat: SessionSlot | null;
   /**
-   * The viewed profile's tabs, for the bar's picker. The strip reads its own
-   * copy; this one follows the surface, so the picker cannot list a profile
-   * the page is no longer showing.
+   * The viewed profile's tabs: **the bar's page label names the shown row
+   * from this list, and the popup follow and hand-back read it**. The strip
+   * reads its own copy; this one follows the surface, so a list for a
+   * profile the page is no longer showing is not this surface's.
    */
   tabs: BrowserTabList | null;
   /**
@@ -110,6 +111,15 @@ interface Surface {
    */
   editable: boolean | null;
   /**
+   * Whether the page's hidden keyboard field actually holds the document's
+   * keyboard: the surface is live, this viewer holds control, the field has
+   * focus and the window has focus. **The bar's pane hint and
+   * aria-keyshortcuts are drawn only while this is true**, so a watcher or a
+   * controller whose focus fell to the body is not advertised a move that
+   * does nothing.
+   */
+  pageKeys: boolean;
+  /**
    * The dock's bar height, which the page area starts under.
    *
    * **The bar is DOM above the page area**, so anything the bar grows by
@@ -137,6 +147,7 @@ export const surface: Surface = $state({
   viewer: null,
   controller: null,
   editable: null,
+  pageKeys: false,
   barHeight: 38,
   downloadRefusal: null,
 });
@@ -315,8 +326,8 @@ export interface RememberedRow {
 /**
  * **The page each seat's surface last showed, one row per seat.** A person
  * window that followed the surface in is unreachable once the takeover is
- * lowered - the picker was its only door - so the badge reopens the
- * remembered page when its listing still carries it. One row, never a list.
+ * lowered, so the badge reopens the remembered page when its listing still
+ * carries it. One row, never a list.
  */
 const remembered = new SvelteMap<string, RememberedRow>();
 
@@ -381,6 +392,7 @@ export async function openSurface(
     // **A new open starts with no answer yet**: the attach's own
     // `browser_view` carries the page's current focus.
     surface.editable = null;
+    surface.pageKeys = false;
     surface.downloadRefusal = null;
     // The link's install is the normal one; this retries it after a listener
     // that was refused then, so a rejected fetch cannot cost the page its
@@ -427,8 +439,8 @@ export async function openSurface(
     surface.phase = 'live';
     surface.reason = null;
     pushHistory();
-    // **The picker is an aid, not the open**: a slow read must not delay the
-    // caller that is waiting to hear the raise landed.
+    // **The tab list is an aid, not the open**: a slow read must not delay
+    // the caller that is waiting to hear the raise landed.
     void readSurfaceTabs(seat);
   }
   return null;
@@ -512,17 +524,17 @@ export async function selectTab(tab: number | null): Promise<string | null> {
   return null;
 }
 
-/** The token of the newest picker read; an older answer must not overwrite it. */
+/** The token of the newest tabs read; an older answer must not overwrite it. */
 let tabsRead = 0;
 
-/** The profile's tabs, read for the bar's picker; a failed read leaves the last. */
+/** The profile's tabs, read for the bar's page label and popup follow; a failed read leaves the last. */
 async function readSurfaceTabs(seat: SessionSlot | null): Promise<void> {
   const token = (tabsRead += 1);
   try {
     const list = await listTabs(seat);
     // **A slower read must not replace a newer one's rows**, and a list for
-    // another profile must never become this picker's: a pick from it would
-    // ask for a tab number that belongs to a browser the page is not on.
+    // another profile must never become this surface's: its rows would name
+    // a page in a browser the surface is not on.
     if (token !== tabsRead) return;
     if (surface.attachedProfile !== null && list.profile !== surface.attachedProfile) return;
     if (surface.phase !== 'closed') {
@@ -533,7 +545,7 @@ async function readSurfaceTabs(seat: SessionSlot | null): Promise<void> {
     }
   } catch (why) {
     if (token !== tabsRead) return;
-    // The picker is an aid, not the surface: a read that could not run is
+    // The tab list is an aid, not the surface: a read that could not run is
     // said in the console and the last list stays drawn.
     console.warn(`the browser's tabs could not be read: ${whyText(why)}`);
   }
@@ -577,6 +589,7 @@ export async function closeSurface(
   surface.viewer = null;
   surface.controller = null;
   surface.editable = null;
+  surface.pageKeys = false;
   surface.downloadRefusal = null;
   // **An open file prompt goes with the takeover.** Cancelling it first pops
   // its own history entry (it sits above the takeover's) and answers the
@@ -743,6 +756,7 @@ function markFailed(why: string): void {
   // **A page that stopped has no focused field**, so the keyboard it held
   // drops with it.
   surface.editable = false;
+  surface.pageKeys = false;
   // The surface is gone with the host; the store keeps the sentence up until
   // the person answers the hand-off.
   void hideBrowser(surface.profile);
@@ -859,9 +873,10 @@ function viewed(state: Record<string, unknown>): void {
 }
 
 /**
- * **The bar's picker follows the pushed list**, so a tab opening or closing
- * under the person moves the picker with it. A list for another profile is not
- * this surface's.
+ * **The surface follows the pushed list**: the bar's page label names the
+ * shown row from it and the popup follow and hand-back read it, so a tab
+ * opening or closing under the person moves the surface with it. A list for
+ * another profile is not this surface's.
  */
 function tabs(list: BrowserTabList): void {
   if (surface.attachedProfile !== null && list.profile !== surface.attachedProfile) return;
@@ -921,7 +936,7 @@ function sameSlot(one: SessionSlot, other: SessionSlot): boolean {
 
 /**
  * **A subscribe lives with its socket.** A reconnect starts a new one, so the
- * picker re-reads the tabs it was following rather than freezing on the last
+ * surface re-reads the tabs it was following rather than freezing on the last
  * list the dead socket pushed.
  */
 function reconnect(): void {

@@ -54,7 +54,7 @@ export interface TabRow {
   /**
    * **The row's own name, kind included**: `window 4` for a person window,
    * `tab 4` otherwise. The strips and the title fallback read this one
-   * value, and the picker names a window by it and a tab by its bare number.
+   * value, and the bar names a window by it and a tab by its bare number.
    */
   name: string;
   /**
