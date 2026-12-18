@@ -316,8 +316,9 @@ impl CallOutputScan {
         }
         let target = match named {
             Some(path) => Some(CallOutputTarget::Named(path)),
-            None => started
-                .map(|(session_id, task_id)| CallOutputTarget::Task { session_id, task_id }),
+            None => {
+                started.map(|(session_id, task_id)| CallOutputTarget::Task { session_id, task_id })
+            }
         };
         Self { target, settled }
     }

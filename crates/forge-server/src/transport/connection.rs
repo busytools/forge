@@ -447,16 +447,10 @@ fn release_admitted(watching: &mut Watching, holds: &mut Holds<'_>, subject: &Su
 
 /// Stop a released seat's call-output watches once no subscription or pending
 /// watch keeps the seat held.
-fn release_seat_watches(
-    watching: &Watching,
-    watches: &mut CallOutputWatches,
-    slot: &SessionSlot,
-) {
-    let still_held = watching
-        .subjects
-        .iter()
-        .any(|what| matches!(what, Subject::Session(held) if held == slot))
-        || watching.pending.iter().any(|pending| pending.slot == *slot);
+fn release_seat_watches(watching: &Watching, watches: &mut CallOutputWatches, slot: &SessionSlot) {
+    let still_held =
+        watching.subjects.iter().any(|what| matches!(what, Subject::Session(held) if held == slot))
+            || watching.pending.iter().any(|pending| pending.slot == *slot);
     if !still_held {
         watches.drop_seat(slot);
     }
@@ -4597,8 +4591,7 @@ where
         }
         release_admitted(watching, holds, &subject);
         if let Subject::Session(seat) = &subject {
-            prune_push(socket, state, watching, held, seal_pending, settles, reads, seat)
-                .await?;
+            prune_push(socket, state, watching, held, seal_pending, settles, reads, seat).await?;
         }
         send(
             socket,
@@ -6582,8 +6575,7 @@ where
             if reads.one.as_ref().is_some_and(|read| read.subject == what) {
                 let released_session = matches!(what, Subject::Session(_));
                 let Some(read) = reads.one.take() else { return Ok(()) };
-                let capture =
-                    watching.end_encode(&what, read.generation).unwrap_or_default();
+                let capture = watching.end_encode(&what, read.generation).unwrap_or_default();
                 release_admitted(watching, holds, &what);
                 if let Subject::Session(slot) = &what {
                     prune_push(socket, state, watching, held, seal_pending, settles, reads, slot)
@@ -9113,13 +9105,9 @@ async fn seat_range(
                 frames: Vec::new(),
                 ask,
             };
-            let base_len =
-                serde_json::to_vec(&empty).map_or(SEAT_RANGE_TRANSCRIPT_MAX_BYTES, |bytes| {
-                    bytes.len()
-                });
-            let budget = SEAT_RANGE_TRANSCRIPT_MAX_BYTES
-                .saturating_sub(base_len)
-                .saturating_sub(1);
+            let base_len = serde_json::to_vec(&empty)
+                .map_or(SEAT_RANGE_TRANSCRIPT_MAX_BYTES, |bytes| bytes.len());
+            let budget = SEAT_RANGE_TRANSCRIPT_MAX_BYTES.saturating_sub(base_len).saturating_sub(1);
             transcript_frames(state, &slot, &cwd, from, to, budget).await
         }
     };
@@ -10043,10 +10031,7 @@ fn more_boundary_refused(seat: &SessionSlot) -> String {
 
 /// A `more` refusal for a window or transcript fold that did not finish.
 fn more_fold_unfinished(seat: &SessionSlot) -> String {
-    format!(
-        "the fold over {} did not finish, so this page cannot be answered",
-        seat.display()
-    )
+    format!("the fold over {} did not finish, so this page cannot be answered", seat.display())
 }
 
 /// One `More` page, read off the connection loop so the loop keeps beating.
@@ -10369,8 +10354,7 @@ impl CallOutputWatches {
         }
         self.next_generation = self.next_generation.saturating_add(1);
         let generation = self.next_generation;
-        let task =
-            spawn_call_output_watch(state, key.clone(), call_id.clone(), generation, reply);
+        let task = spawn_call_output_watch(state, key.clone(), call_id.clone(), generation, reply);
         self.active.insert((key, call_id), ActiveWatch { generation, task });
     }
 
@@ -10441,7 +10425,8 @@ impl CallOutputTailCache {
             len: meta.len(),
             modified: meta.modified().ok(),
         });
-        if stamp.is_some() && stamp == self.stamp
+        if stamp.is_some()
+            && stamp == self.stamp
             && let Some(output) = &self.output
         {
             return output.clone();
@@ -10492,10 +10477,8 @@ impl CallOutputWatchCache {
         if history.len() == self.scanned_len {
             return;
         }
-        let fresh = forge_workspace::output_tail::CallOutputScan::of(
-            &history[self.scanned_len..],
-            call_id,
-        );
+        let fresh =
+            forge_workspace::output_tail::CallOutputScan::of(&history[self.scanned_len..], call_id);
         if let Some(target) = fresh.target {
             let replace = match (&self.target, &target) {
                 (_, forge_workspace::output_tail::CallOutputTarget::Named(_)) => true,
@@ -10736,10 +10719,8 @@ async fn call_output_read(
                 return (CallOutput::NoPath, false);
             };
             let conversation = held.lock();
-            let scan = forge_workspace::output_tail::CallOutputScan::of(
-                conversation.messages(),
-                &call_id,
-            );
+            let scan =
+                forge_workspace::output_tail::CallOutputScan::of(conversation.messages(), &call_id);
             (scan.target, scan.settled)
         };
         let Some(target) = target else {
@@ -11904,15 +11885,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("out.log");
         std::fs::write(&path, "one\n").expect("write the first tail");
-        let modified = std::fs::metadata(&path)
-            .expect("metadata")
-            .modified()
-            .expect("mtime");
+        let modified = std::fs::metadata(&path).expect("metadata").modified().expect("mtime");
         let mut tail = CallOutputTailCache::default();
-        assert_eq!(
-            tail.read(&path),
-            forge_primitives::CallOutput::Lines(vec!["one".to_owned()]),
-        );
+        assert_eq!(tail.read(&path), forge_primitives::CallOutput::Lines(vec!["one".to_owned()]),);
 
         // Same length, restored mtime: the metadata is unchanged, so the
         // cached tail is returned without reading the new bytes.
@@ -12010,11 +11985,8 @@ mod tests {
                 .into(),
             ))
             .expect("the watch goes");
-        until(
-            || pushed_lines(&written) == vec![vec!["one".to_owned()]],
-            "the initial tail pushed",
-        )
-        .await;
+        until(|| pushed_lines(&written) == vec![vec!["one".to_owned()]], "the initial tail pushed")
+            .await;
         to_server
             .send(Message::Text(
                 serde_json::to_string(&ClientMessage::Unsubscribe {
@@ -12076,10 +12048,7 @@ mod tests {
         );
         assert!(watches.active.contains_key(&key), "the newer watch stays armed");
         watches.ended(&seat, "tu-1", second_generation);
-        assert!(
-            !watches.active.contains_key(&key),
-            "the live watch's own end removes it",
-        );
+        assert!(!watches.active.contains_key(&key), "the live watch's own end removes it",);
     }
 
     /// **A watch beyond the connection's cap is ignored, and a seat this
@@ -13669,10 +13638,7 @@ mod tests {
         forge_workspace::set_seat_ring_cap(&fleet.workspace(), 1);
         let seat = orchestrator();
         for at in 0..4 {
-            fleet.emit(a_chat_update(
-                &seat,
-                a_said_row(&format!("ring-{at}"), "ring frame"),
-            ));
+            fleet.emit(a_chat_update(&seat, a_said_row(&format!("ring-{at}"), "ring frame")));
         }
         let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
         (dir, state, seat)
@@ -13814,11 +13780,13 @@ mod tests {
         hold.release.add_permits(1);
         until(
             || {
-                written.lock().expect("the frame log").iter().any(|frame| matches!(
-                    frame,
-                    ServerMessage::SeatFrames { ask: 13, frames, .. }
-                        if frames.len() == SEAT_RANGE_TRANSCRIPT_MAX_FRAMES
-                ))
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::SeatFrames { ask: 13, frames, .. }
+                            if frames.len() == SEAT_RANGE_TRANSCRIPT_MAX_FRAMES
+                    )
+                })
             },
             "the bounded seat_frames answer crossed after its encode was released",
         )
@@ -15099,10 +15067,7 @@ mod tests {
         subscribed(&first.to_server, &seat);
         subscribed(&second.to_server, &seat);
         until(
-            || {
-                seat_snapshot_in(&first.written, &seat)
-                    && seat_snapshot_in(&second.written, &seat)
-            },
+            || seat_snapshot_in(&first.written, &seat) && seat_snapshot_in(&second.written, &seat),
             "both subscriptions answered",
         )
         .await;
@@ -15115,14 +15080,16 @@ mod tests {
                         .lock()
                         .expect("the frame log")
                         .iter()
-                        .filter(|frame| matches!(
-                            frame,
-                            ServerMessage::Snapshot {
-                                subject: Subject::Session(slot),
-                                push: Some(SnapshotPush::Replacement),
-                                ..
-                            } if slot == &seat
-                        ))
+                        .filter(|frame| {
+                            matches!(
+                                frame,
+                                ServerMessage::Snapshot {
+                                    subject: Subject::Session(slot),
+                                    push: Some(SnapshotPush::Replacement),
+                                    ..
+                                } if slot == &seat
+                            )
+                        })
                         .count()
                         == 1
                 },
@@ -15163,11 +15130,13 @@ mod tests {
             || {
                 let frames = written.lock().expect("the frame log");
                 [1_u64, 2].into_iter().all(|ask| {
-                    frames.iter().any(|frame| matches!(
-                        frame,
-                        ServerMessage::Error { what, ask: Some(seen), .. }
-                            if what == "subscribe" && *seen == ask
-                    ))
+                    frames.iter().any(|frame| {
+                        matches!(
+                            frame,
+                            ServerMessage::Error { what, ask: Some(seen), .. }
+                                if what == "subscribe" && *seen == ask
+                        )
+                    })
                 })
             },
             "both sessionless watches refused",
@@ -15206,15 +15175,17 @@ mod tests {
         fleet.emit(connected_seal(&seat, "7d3e4f5a-6b70-4c82-9d39-1e2f3a4b5c6d", Vec::new()));
         until(
             || {
-                written.lock().expect("the frame log").iter().any(|frame| matches!(
-                    frame,
-                    ServerMessage::Snapshot {
-                        subject: Subject::Session(slot),
-                        ask: None,
-                        push: Some(SnapshotPush::Session),
-                        ..
-                    } if slot == &seat
-                ))
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Snapshot {
+                            subject: Subject::Session(slot),
+                            ask: None,
+                            push: Some(SnapshotPush::Session),
+                            ..
+                        } if slot == &seat
+                    )
+                })
             },
             "the remaining watch pushed the session record",
         )
@@ -15269,32 +15240,35 @@ mod tests {
         hold.release.add_permits(1);
         tokio::task::yield_now().await;
         fleet.add_worker("TestOrg", "proj", "w-race").expect("the worker registers");
-        fleet.workspace().set_session_id_in_domain(
-            &seat,
-            Some(forge_primitives::SessionId::from(occupant)),
-        );
+        fleet
+            .workspace()
+            .set_session_id_in_domain(&seat, Some(forge_primitives::SessionId::from(occupant)));
         fleet.emit(connected_seal(&seat, occupant, Vec::new()));
         until(
             || {
                 let frames = written.lock().expect("the frame log");
-                let refused = frames.iter().any(|frame| matches!(
-                    frame,
-                    ServerMessage::Error { what, ask: Some(7), .. } if what == "subscribe"
-                ));
+                let refused = frames.iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Error { what, ask: Some(7), .. } if what == "subscribe"
+                    )
+                });
                 let connected = frames.iter().any(|frame| matches!(
                     frame,
                     ServerMessage::Update { update, .. }
                         if matches!(&**update, SessionUpdate::Connected { key, .. } if key == &seat)
                 ));
-                let pushed = frames.iter().any(|frame| matches!(
-                    frame,
-                    ServerMessage::Snapshot {
-                        subject: Subject::Session(slot),
-                        ask: None,
-                        push: Some(SnapshotPush::Session),
-                        ..
-                    } if slot == &seat
-                ));
+                let pushed = frames.iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Snapshot {
+                            subject: Subject::Session(slot),
+                            ask: None,
+                            push: Some(SnapshotPush::Session),
+                            ..
+                        } if slot == &seat
+                    )
+                });
                 refused && connected && pushed
             },
             "the refusal, the seal and the one session push crossed",
@@ -15313,15 +15287,17 @@ mod tests {
             let pushes: Vec<(usize, &ServerMessage)> = frames
                 .iter()
                 .enumerate()
-                .filter(|(_, frame)| matches!(
-                    frame,
-                    ServerMessage::Snapshot {
-                        subject: Subject::Session(slot),
-                        ask: None,
-                        push: Some(SnapshotPush::Session),
-                        ..
-                    } if slot == &seat
-                ))
+                .filter(|(_, frame)| {
+                    matches!(
+                        frame,
+                        ServerMessage::Snapshot {
+                            subject: Subject::Session(slot),
+                            ask: None,
+                            push: Some(SnapshotPush::Session),
+                            ..
+                        } if slot == &seat
+                    )
+                })
                 .collect();
             assert_eq!(pushes.len(), 1, "one session push");
             let (push_at, push) = pushes[0];
@@ -16034,14 +16010,16 @@ mod tests {
             .expect("the upgrade subscribe goes");
         until(
             || {
-                written.lock().expect("the frame log").iter().any(|frame| matches!(
-                    frame,
-                    ServerMessage::Snapshot {
-                        subject: Subject::Session(slot),
-                        push: Some(SnapshotPush::Replacement),
-                        ..
-                    } if slot == &seat
-                ))
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Snapshot {
+                            subject: Subject::Session(slot),
+                            push: Some(SnapshotPush::Replacement),
+                            ..
+                        } if slot == &seat
+                    )
+                })
             },
             "the seal replayed from the replaced stream started one push",
         )
@@ -16294,10 +16272,9 @@ mod tests {
 
         // The seal and a later frame are captured by the read while the delta
         // is still in flight; the queue of the push is owed behind them.
-        fleet.workspace().set_session_id_in_domain(
-            &seat,
-            Some(forge_primitives::SessionId::from(occupant)),
-        );
+        fleet
+            .workspace()
+            .set_session_id_in_domain(&seat, Some(forge_primitives::SessionId::from(occupant)));
         fleet.emit(a_session_replaced(&seat, occupant));
         fleet.emit(a_chat_update(&seat, a_said_row("later-after-push", "later")));
         for _ in 0..50 {
@@ -16461,10 +16438,12 @@ mod tests {
             .expect("the unsubscribe goes");
         until(
             || {
-                written.lock().expect("the frame log").iter().any(|frame| matches!(
-                    frame,
-                    ServerMessage::Error { what, ask: Some(1), .. } if what == "subscribe"
-                ))
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Error { what, ask: Some(1), .. } if what == "subscribe"
+                    )
+                })
             },
             "the released pending answered",
         )
@@ -16548,10 +16527,7 @@ mod tests {
         fleet.emit(seal.clone());
         hold.entered.notified().await;
         // A frame landing while the push encodes is held by its capture.
-        fleet.emit(a_chat_update(
-            &seat,
-            a_said_row("held-behind-push", "captured during push"),
-        ));
+        fleet.emit(a_chat_update(&seat, a_said_row("held-behind-push", "captured during push")));
         for _ in 0..50 {
             tokio::task::yield_now().await;
         }
@@ -16587,10 +16563,12 @@ mod tests {
             .expect("the unsubscribe goes");
         until(
             || {
-                written.lock().expect("the frame log").iter().any(|frame| matches!(
-                    frame,
-                    ServerMessage::Error { what, ask: Some(2), .. } if what == "subscribe"
-                ))
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Error { what, ask: Some(2), .. } if what == "subscribe"
+                    )
+                })
             },
             "the settled waiter was released",
         )
@@ -16635,14 +16613,16 @@ mod tests {
                 .expect("the trigger seal crossed");
             let push_at = frames
                 .iter()
-                .position(|frame| matches!(
-                    frame,
-                    ServerMessage::Snapshot {
-                        subject: Subject::Session(slot),
-                        push: Some(SnapshotPush::Replacement),
-                        ..
-                    } if slot == &seat
-                ))
+                .position(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Snapshot {
+                            subject: Subject::Session(slot),
+                            push: Some(SnapshotPush::Replacement),
+                            ..
+                        } if slot == &seat
+                    )
+                })
                 .expect("the push crossed");
             let held_at = frames
                 .iter()
