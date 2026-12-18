@@ -185,9 +185,13 @@ approve with this device`, or `Unlock and approve with the device password` wher
 fallback is the password - with `use the Vaultwarden password` one link beneath it; the
 helper line under the unlock block reads `Unlocking approves and runs this call.` and Enter
 runs the gesture, its hint reading `Enter unlocks and approves with this device` (or `the
-device password` on that fallback). **A refused gesture never settles the call**: the card
+device password` on that fallback). **A locally refused platform gesture never settles the
+call**: the platform authenticator's cancellation or unavailability sends nothing, the card
 stands, says the platform's own reason under the button, and the password it offers is still
-one click away. **A lock frame turns a waiting card into the unlock card**: where the device
+one click away. A released-material refusal by the server is a different stage: the answer
+crossed, so the spent card settles approved and a retry card re-parks with `the device
+unlock was refused; enter the master password to retry`. **A lock frame turns a waiting card
+into the unlock card**: where the device
 holds an enrolment it offers the gesture again with the Vaultwarden password one link beneath,
 and otherwise it asks for the password. The frame is the only announcement the idle lock
 makes: a quiet session with no read in between has no frame yet, so a quiet session's first
@@ -268,7 +272,10 @@ the audit JSONL lines' `item_name` fields (a fill row's summary also carries the
 origins; actions with no decryptable item stay as they were), while the headline stays the
 count line; a fill whose
 tab origin does not match the item's URI after unlock fails only that item while the rest
-still run. As on a single call, a refused unlock that a retype fixes settles the spent card as
+still run. A locally refused platform gesture (cancelled or unavailable) sends nothing and
+leaves the batch card standing with the reason under the button and the password one link
+away; only a released-material refusal the server answers settles the spent card. As on a
+single call, a refused unlock that a retype fixes settles the spent card as
 approved, records the failure class in the audit, and re-parks the batch card as a failure
 card whose headline is the refusal sentence (`the master password was refused; type it again
 to retry`, `the vault locked while the card waited; unlock it again to retry`, or `the device

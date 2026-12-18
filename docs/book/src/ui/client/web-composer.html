@@ -1285,9 +1285,12 @@ on the folded bar.</p>
             <span><span class="k">esc</span> declines</span></div>
         </div></div></div>
       </div></div>
-      <p class="note" style="margin:8px 0 0">A refused gesture never settles the call: the card
-      stands, says the platform's own reason under the button, and the password it offers is the
-      same link as before. Only a release that succeeds sends the approval.</p>
+      <p class="note" style="margin:8px 0 0">A platform gesture refused locally (cancelled or
+      unavailable) sends nothing and never settles the call: the card stands, says the platform's
+      own reason under the button, and the password it offers is the same link as before. This is
+      not the server's refusal of released material: that card's answer crossed, so the spent card
+      settles approved and a retry card re-parks with <code>the device unlock was refused; enter
+      the master password to retry</code>. Only a release that succeeds sends the approval.</p>
     </div>
     <div class="col">
       <div class="lab">held vault call, locked &middot; the gesture running <span class="h">340px</span></div>
@@ -1707,7 +1710,11 @@ on the folded bar.</p>
       showed, and only a card parked while locked is key-free; its retry unlock runs the batch
       with no further approval card. The alert line under the unlock block is where a refusal the
       card itself raises draws - a press that could not send, a timed-out answer, a refused
-      gesture - and every verb answers again once the card is waiting. If the session locks while
+      gesture - and every verb answers again once the card is waiting. A locally refused platform
+      gesture sends nothing and leaves the card standing with its reason under the button and the
+      password one link away; a released-material refusal by the server is the answered-card retry
+      above (<code>the device unlock was refused; enter the master password to retry</code>). If
+      the session locks while
       the batch card waits, the card draws the unlock fields: an approval carrying unlock
       material offered on the card itself (a typed master password or the device gesture) opens
       the session in place and the batch already approved runs; a quiet session's first approve
