@@ -3321,10 +3321,11 @@ details.leaf.nrow details.raw pre { margin: 4px 0 2px; padding: 6px 9px; border:
 /* The card's one body slot: exactly one of the field (with its notice above),
    an ask, a take's card or a blocked line. The row carries the padding,
    because the row is the only thing in it that draws edge to edge. **This is
-   the only scroller in the composer**: when the card is taller than the room
+   the card body's layout scroller** (the field textarea and the popovers'
+   own lists scroll independently): when the card is taller than the room
    below the header the slot shrinks (`min-height: 0`) and scrolls its body
    while the live row stays put; the popovers (`.ac` in `.surf`, `.pop` in
-   `.comp`) are outside it and never clipped. */
+   `.comp`) sit outside it and are never clipped. */
 .slot { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0;
   overflow-y: auto; }
 /* The ask hidden under the reader's draft: still mounted, so nothing it holds

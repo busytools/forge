@@ -6305,10 +6305,11 @@ describe('the one body slot', () => {
     expect(sheetRule('.surf > .ac'), 'the popover is back in the flow').toContain(
       'position: absolute',
     );
-    // **The body slot is the only scroller**, so neither popover can be
-    // clipped by an ancestor that scrolls an over-tall card: the list is a
-    // child of `.surf` beside `.slot`, and the dictation panel a child of
-    // `.comp` beside `.surf`.
+    // **The body slot is the card body's layout scroller**, and neither
+    // popover sits inside it, so neither can be clipped by the scroller of
+    // an over-tall card: the list is a child of `.surf` beside `.slot`, and
+    // the dictation panel a child of `.comp` beside `.surf` (the field
+    // textarea and the popovers' own lists scroll independently).
     expect(sheetRule('.slot'), 'the card body slot stopped scrolling').toContain(
       'overflow-y: auto',
     );
