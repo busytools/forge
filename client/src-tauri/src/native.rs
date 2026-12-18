@@ -157,8 +157,9 @@ pub async fn client_pick_files(
 
 /// The chosen files' names and bytes, under the upload caps.
 ///
-/// **Over the caps answers empty**: the dialog is cancelled the way a
-/// dismissed one is, rather than sending bytes the server would refuse.
+/// **Over the caps or an unreadable file answers empty**: the dialog is
+/// cancelled the way a dismissed one is, rather than sending bytes the server
+/// would refuse or a partial selection that silently drops a chosen file.
 fn read_picked_files<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     paths: Vec<tauri_plugin_fs::FilePath>,
@@ -196,11 +197,11 @@ fn read_picked_files<R: tauri::Runtime>(
         let bytes = match open_picked(app, &path, remaining) {
             Ok(bytes) => bytes,
             Err(why) => {
-                tauri_plugin_log::log::warn!(
-                    "a chosen file could not be read (event_name \
-                     client_browser_file_unreadable, {name}): {why}"
+                tauri_plugin_log::log::info!(
+                    "a chosen file could not be read and the dialog is cancelled (event_name \
+                     client_browser_file_unreadable, name {name}): {why}"
                 );
-                continue;
+                return Ok(Vec::new());
             }
         };
         let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
@@ -712,6 +713,41 @@ mod tests {
             Vec::new(),
             "a file past the byte cap is cancelled",
         );
+    }
+
+    /// **A chosen file the shell cannot read cancels the whole selection**
+    /// rather than silently dropping that file from the answer: the page
+    /// would otherwise receive a partial selection that looks complete. The
+    /// line is `info` - the person's own file is not a forge warning.
+    #[test]
+    fn an_unreadable_chosen_file_cancels_the_selection() {
+        use tauri_plugin_log::log::Level;
+
+        let _held = crate::log_capture::capture();
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let notes = dir.path().join("notes.txt");
+        std::fs::write(&notes, b"hello").expect("this test's own file");
+        let gone = dir.path().join("gone.txt");
+        let picked = read_picked_files(
+            &mock_app(),
+            vec![
+                tauri_plugin_fs::FilePath::Path(notes),
+                tauri_plugin_fs::FilePath::Path(gone),
+            ],
+        )
+        .expect("answers");
+        assert_eq!(
+            picked,
+            Vec::new(),
+            "one unreadable file cancels the whole selection rather than returning the rest"
+        );
+        let lines = crate::log_capture::records();
+        let line = lines
+            .iter()
+            .find(|line| line.message.contains("client_browser_file_unreadable"))
+            .expect("the unreadable file is logged");
+        assert_eq!(line.level, Level::Info, "the person's own file is not a forge warning");
+        assert!(line.message.contains("gone.txt"), "the line names the file");
     }
 
     /// **A cancel answers the pending ask empty**, and a second ask raised
