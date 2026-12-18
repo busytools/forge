@@ -126,7 +126,9 @@ client, and three things about it are worth knowing before changing them:
   that opened it.** No tool names a profile: `forge.toml` resolves the org's
   (or a project's override), and a session's calls land on its own tab. A
   hand-off names the tab to show, so the person sees exactly the page the
-  agent meant, and the bar carries a picker over the profile's tabs.
+  agent meant; the bar's page label names the one page the surface shows
+  (never a list of the profile's tabs), and a popup opened by the page follows
+  the surface in while the takeover is up.
 
 `src/socket.ts` is the one transport's frame reader on every client;
 `src/browser/host.ts` is the browser's wire narrowing and its pure tab-row
@@ -588,8 +590,8 @@ the phone first, since Android cannot replace an app across signatures.
   card, the lifecycle mark, the brand mark, the icon sprite. One theme, one
   copy of each.
 
-**The sprite is inlined by the shell on every page, and every icon a page
-draws is a `<use>` reference to it.** `Sprite.svelte` inlines it once per
+**The sprite is inlined by the Svelte app shell on every page, and every icon
+a page draws is a `<use>` reference to it.** `Sprite.svelte` inlines it once per
 page and rows and pages draw through `Icon.svelte`, which is what lets a
 page's own rule colour an icon by the row it sits in. The set is Lucide's
 (MIT) with one exception: the Slack brand mark ships beside it, because a
@@ -662,5 +664,5 @@ the one URL that names no page of its own.
 
 `/connect` is where a failed launch is easiest to see: the door is already on
 screen when the attempt lands, so the reason arrives on it after the fact
-rather than opening it. That is why the door follows the shell's failure
-instead of seeding it once.
+rather than opening it. That is why the door follows the Svelte app shell's
+failure instead of seeding it once.
