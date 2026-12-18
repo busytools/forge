@@ -151,10 +151,18 @@ export const tauriPlatform: Platform = {
     };
   },
 
-  setBrowserKeyboard(active: boolean): void {
-    void emit('client://browser-keyboard', { active }).catch((why: unknown) => {
-      console.debug('the shell was not told whether the page holds the keyboard', why);
-    });
+  setBrowserKeyboard(active: boolean): Promise<void> {
+    return emit('client://browser-keyboard', { active });
+  },
+
+  /**
+   * Whether the shell's macOS key monitor claims the three host chords
+   * (Cmd+W, Cmd+[, Cmd+]) before the page's DOM sees them. The shell's macOS
+   * monitor is the only one that claims them; every other client receives
+   * them through the DOM.
+   */
+  shellBrowserChords(): boolean {
+    return /Macintosh/i.test(navigator.userAgent);
   },
 
   micDevices(): Promise<MicDevice[]> {
