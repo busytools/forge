@@ -331,6 +331,15 @@ pub fn run() -> u8 {
 
     let builder = tauri::Builder::default().plugin(client_logger().build());
 
+    // **A WKWebView content-process crash does not destroy the window or exit
+    // the app**, so neither run-event reset fires: the page that reported the
+    // keyboard is gone, and a stale claim would keep the monitor claiming the
+    // app's chords with nothing listening.
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(|_webview| {
+        crate::chords::reset_keyboard();
+    });
+
     // The updater plugin stops at the desktop; the phone's fetch, download,
     // signer check and installer handoff live in its own Kotlin plugin. Both
     // platforms answer the same commands, so the client's update line is one
@@ -460,14 +469,12 @@ pub fn run() -> u8 {
         // **A destroyed window or an exiting app takes the page keyboard with
         // it**: no page is left to report that it released the chords, and a
         // stale flag would keep the monitor claiming them with nothing
-        // listening.
+        // listening. A dead web content process is the same loss while the
+        // window and the app stay alive, and arrives through the builder's
+        // termination hook instead.
         #[cfg(target_os = "macos")]
-        match &event {
-            tauri::RunEvent::Exit => crate::chords::reset_keyboard(),
-            tauri::RunEvent::WindowEvent { event: tauri::WindowEvent::Destroyed, .. } => {
-                crate::chords::reset_keyboard();
-            }
-            _ => {}
+        if releases_page_keyboard(&event) {
+            crate::chords::reset_keyboard();
         }
         // The held microphone goes with the client too, so the indicator is
         // out the moment the window is; a crash and a SIGKILL release it the
@@ -528,6 +535,25 @@ fn attention(event: &tauri::WindowEvent) -> Option<bool> {
         tauri::WindowEvent::Resumed => Some(true),
         _ => None,
     }
+}
+
+/// Whether a run event says the page that reported the keyboard is gone: the
+/// app is exiting or its window was destroyed. A WKWebView content-process
+/// crash is neither - the window and the app survive it - so the builder's
+/// `on_web_content_process_terminate` hook clears the flag on its own.
+#[cfg(target_os = "macos")]
+fn releases_page_keyboard(event: &tauri::RunEvent) -> bool {
+    match event {
+        tauri::RunEvent::Exit => true,
+        tauri::RunEvent::WindowEvent { event, .. } => destroyed_window(event),
+        _ => false,
+    }
+}
+
+/// Whether a window event says its window was destroyed.
+#[cfg(target_os = "macos")]
+fn destroyed_window(event: &tauri::WindowEvent) -> bool {
+    matches!(event, tauri::WindowEvent::Destroyed)
 }
 
 /// What this platform is doing to the microphone right now, or `None` where
@@ -1024,6 +1050,21 @@ mod tests {
         );
         let renamed: BTreeSet<&str> = ["client_notify", "client_pick_file"].into_iter().collect();
         assert_ne!(names, renamed, "a one-sided rename does not compare equal");
+    }
+
+    /// **An exiting app and a destroyed window release the page keyboard**,
+    /// and no other run event does: a WKWebView content-process crash arrives
+    /// through the builder's termination hook rather than a run event.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_exit_or_destroyed_window_releases_the_page_keyboard() {
+        use super::{destroyed_window, releases_page_keyboard};
+
+        assert!(releases_page_keyboard(&tauri::RunEvent::Exit));
+        assert!(!releases_page_keyboard(&tauri::RunEvent::Ready));
+        assert!(!releases_page_keyboard(&tauri::RunEvent::MainEventsCleared));
+        assert!(destroyed_window(&tauri::WindowEvent::Destroyed));
+        assert!(!destroyed_window(&tauri::WindowEvent::Focused(true)));
     }
 
     /// **A blur is the moment the rule must look again**, and no frame

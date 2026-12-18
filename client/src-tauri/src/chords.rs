@@ -15,9 +15,9 @@
 //! webview window with no sheet attached, so the file picker, the save panel
 //! and the download refusal alert keep Cmd+A/X/C/V/Z/W for themselves.
 //!
-//! **The page keyboard flag is cleared when the window is destroyed or the
-//! app exits**, because a webview that is gone can no longer report that it
-//! released the keyboard.
+//! **The page keyboard flag is cleared when the window is destroyed, the web
+//! content process dies or the app exits**, because a webview that is gone
+//! can no longer report that it released the keyboard.
 
 #![allow(
     unsafe_code,
@@ -51,12 +51,14 @@ const KEYBOARD_EVENT: &str = "client://browser-keyboard";
 /// on Tauri's event thread, so the flag is the only shared state.
 static PAGE_KEYBOARD: AtomicBool = AtomicBool::new(false);
 
-/// Clear the page-keyboard flag when its window or the app goes away.
+/// Clear the page-keyboard flag when its window, its web content process or
+/// the app goes away.
 ///
 /// **A dead page can no longer release the monitor**: after the webview is
-/// destroyed or the app exits the page's own `false` never arrives, and a
-/// stale `true` would keep claiming the app's chords with nothing listening.
-/// The shell calls this from its run-event handler.
+/// destroyed, its content process crashes or the app exits the page's own
+/// `false` never arrives, and a stale `true` would keep claiming the app's
+/// chords with nothing listening. The shell calls this from its run-event
+/// handler and from the builder's web-content-process termination hook.
 pub(crate) fn reset_keyboard() {
     PAGE_KEYBOARD.store(false, Ordering::Relaxed);
 }
