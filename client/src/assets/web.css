@@ -1873,15 +1873,16 @@ main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; 
 /* The conversation's own box, below the seat's header: a flex column holding
    the scrolling list (flex 1) and the in-flow queue pile at its foot, so the
    list shrinks as the pile grows and restores as it shrinks. The floor
-   (min(128px, 25dvh)) keeps the box - and with it the queue pile's 50% cap
-   and the conversation's last rows - alive when an over-tall composer would
-   otherwise take the whole room below the header; the composer shrinks into
-   the rest and its body slot scrolls. The states the column pins to an edge -
-   the older-page line at the top, the way back at the foot, anchored to this
-   box's bottom - have this as their containing block rather than the page's
-   column. */
+   (min(180px, 30dvh)) keeps the box - and with it room for the queue pile's
+   50% cap to hold the pinned header and one full 64px face card (89px of cap
+   against the 178px content box) and for the conversation's last rows - alive
+   when an over-tall composer would otherwise take the whole room below the
+   header; the composer shrinks into the rest and its body slot scrolls. The
+   states the column pins to an edge - the older-page line at the top, the way
+   back at the foot, anchored to this box's bottom - have this as their
+   containing block rather than the page's column. */
 .conv-body { position: relative; display: flex; flex-direction: column; flex: 1;
-  min-height: min(128px, 25dvh); padding-top: 2px;
+  min-height: min(180px, 30dvh); padding-top: 2px;
   /* **The conversation's own container, and only the conversation's.** The
      width guard on a stacked table asks the column's width, which the rail
      folds under - so it cannot be the window. It also cannot be `main.chat`:

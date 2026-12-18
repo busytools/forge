@@ -183,7 +183,7 @@
      shrinks; the conversation box ends at the composer top (the scroller ends
      at the pile top when a pile is drawn, otherwise at the composer top), so
      no chat content draws under it. An over-tall composer shrinks into the room left below the
-     conversation box's 128px floor (min(128px, 25dvh)) and its body slot
+     conversation box's 180px floor (min(180px, 30dvh)) and its body slot
      scrolls internally, keeping its bottom on screen, with its controls
      reachable by scrolling the body slot, while the pile and last rows stay
      alive. The
@@ -565,11 +565,11 @@
      fit a descender under a line of monospace. */
   /* The conversation's own box below the header is a flex column holding the
      scroller (flex 1) and the in-flow queue pile at its foot; its floor
-     min(128px, 25dvh) keeps the pile's cap and the last rows alive under an
+     min(180px, 30dvh) keeps the pile's cap and the last rows alive under an
      over-tall composer. The states the column pins to an edge anchor here
      rather than to the page's column. */
   .conv-body { position: relative; display: flex; flex-direction: column; flex: 1;
-    min-height: min(128px, 25dvh); padding-top: 2px;
+    min-height: min(180px, 30dvh); padding-top: 2px;
     /* The conversation's own container: the width guard on a stacked table
        asks the column, and this element holds the chat and nothing else. */
     container-type: inline-size; }

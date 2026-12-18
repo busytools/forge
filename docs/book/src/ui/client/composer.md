@@ -17,8 +17,8 @@ content draws under the composer. Its 8px right padding
 matches the conversation's own 8px right padding, lining the card up with
 the conversation's content edge. When the composer alone is taller than
 the room below the header - a very tall card or a short viewport - it
-shrinks into the room left below the conversation box's 128px floor
-(`min(128px, 25dvh)`) and its body slot scrolls internally, keeping its
+shrinks into the room left below the conversation box's 180px floor
+(`min(180px, 30dvh)`) and its body slot scrolls internally, keeping its
 bottom on screen, with its controls reachable by scrolling the body slot,
 while the queue pile and the conversation's last rows stay alive. Layout owns
 the height (no script-measured height is reserved or published), so a seat

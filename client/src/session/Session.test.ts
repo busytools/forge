@@ -957,7 +957,7 @@ describe('the app grid', () => {
     expect(
       convBody,
       'the conversation box keeps a floor under an over-tall composer so the pile and rows stay alive',
-    ).toContain('min-height: min(128px, 25dvh)');
+    ).toContain('min-height: min(180px, 30dvh)');
     for (const declaration of ['display: flex', 'flex-direction: column', 'flex: 1']) {
       expect(convBody, `the conversation box shrinks as a flex column: ${declaration}`).toContain(
         declaration,
