@@ -148,12 +148,14 @@ Work top-down; the first match wins.
     goes in `forge-server`. The
     test is "does this render?" - if it does, it is the view's.
 12. **A widget, screen, layout or per-view presentation state** goes in
-    the client: draw it in `client/src/`, and take anything that needs
-    the OS, a process or the socket to the shell behind the typed invoke
-    surface. A further Rust view is a crate of its own, built against
-    the socket in `forge-server` rather than against the core, and a
-    read of the core goes through the view surface in `forge-server`,
-    never through `forge-workspace`.
+    the client: draw it in `client/src/`. The page holds the single socket
+    on every client (`client/src/socket.ts`), so anything that reads or
+    writes the core stays in the page; anything that needs the OS crosses
+    the no-defaults `Platform` seam (`client/src/platform/`) to the thin
+    Tauri host's commands and events. A further Rust view is a crate of its
+    own, built against the socket in `forge-server` rather than against the
+    core, and a read of the core goes through the view surface in
+    `forge-server`, never through `forge-workspace`.
 13. **A wire-conformance scenario** goes in `forge-test-harness`.
 14. **An integration's MCP family** (its tools, input schemas and the
     facade trait, with its production implementation where the crate can
@@ -229,12 +231,15 @@ crate and a deeper one, push it down.
 
 Five patterns get caught in review repeatedly:
 
-- **Work in a view that belongs behind the port.** A page draws;
-  anything needing the OS, a process or the socket belongs on the
-  shell's side, behind the typed invoke surface. In Rust, a probe or scan
-  a view asks for spawns its subprocess in `forge-env` and is exposed as a
-  workspace method; the subprocess that IS the agent belongs to
-  `forge-sdk`.
+- **Work in a view that belongs behind the port.** A page draws; anything
+  needing the OS goes behind the no-defaults `Platform` seam
+  (`client/src/platform/`) and the thin Tauri host's native picker and save
+  dialog, notifications, share intake, microphone capture, clipboard,
+  biometrics, updates and perf sink. The socket is the page's own
+  (`client/src/socket.ts`) on every client and is not routed through the
+  host or the browser host. In Rust, a probe or scan a view asks for spawns
+  its subprocess in `forge-env` and is exposed as a workspace method; the
+  subprocess that IS the agent belongs to `forge-sdk`.
 - **Adding a `SessionUpdate` variant for data that never leaves one
   view.** If both producer and consumer are the same view, use a
   separate channel.
