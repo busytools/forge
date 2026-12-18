@@ -42,9 +42,10 @@ bottom margin, capped at half the conversation box, its pile body
 a pile or ending line is drawn the 44px follow circle lifts above the
 pile's extent - the pile's height plus the 8px bottom margin plus the 14px
 clearance - clamped 14px inside the room's top edge: the room is the clear
-space below any status line standing above the conversation (the conversation
-box less its 2px top inset and any status line above the scroller: the
-scroller plus the pile and its 8px bottom margin). When the pile's top reaches
+space below any status line standing above the conversation (a refusal or
+catching-up line), the conversation box less its 2px top inset and any such
+line above the scroller: the scroller plus the pile and its 8px bottom margin.
+When the pile's top reaches
 the top 72px of that room (the 44px circle plus two 14px gaps) the
 circle sits 14px under its top edge, or 14px above the foot for a room under
 72px tall. A laid-out box leaving a room under 63px (the 44px circle, its 14px
@@ -293,7 +294,7 @@ default. A click turns it on and the seat's listener count comes back; a
 second click turns it off. The control draws its state as a shape, not a
 colour: a struck-through speaker when off, a plain speaker when on, and a
 mark beside it while a reply is sounding.
-While more than one client is listening, the switch draws the room's count
+While more than one client is listening, the switch draws the listening room's count
 beside the icon and its title names it; the count is the seat's own answer,
 seeded from the seat read on a late attach.
 
