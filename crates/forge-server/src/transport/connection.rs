@@ -1760,9 +1760,14 @@ enum Answer {
     /// time.
     CopyWait { ask: u64, ready: bool },
     /// One call-output watch's tail, ready to push.
-    WatchOutput { key: SessionSlot, call_id: String, output: forge_primitives::CallOutput },
+    WatchOutput {
+        key: SessionSlot,
+        call_id: String,
+        generation: u64,
+        output: forge_primitives::CallOutput,
+    },
     /// A call-output watch stopped because the call settled.
-    WatchEnded { key: SessionSlot, call_id: String },
+    WatchEnded { key: SessionSlot, call_id: String, generation: u64 },
     /// An answer to one of the client's id-less reads, held until every
     /// earlier such ask has been written.
     ///
@@ -3349,22 +3354,24 @@ where
                         )
                         .await?;
                     }
-                    Answer::WatchOutput { key, call_id, output } => {
-                        send(
-                            socket,
-                            ServerMessage::Update {
-                                update: Box::new(SessionUpdate::CallOutput {
-                                    key,
-                                    call_id,
-                                    output,
-                                }),
-                                seq: None,
-                                span: 1,
-                            },
-                        )?;
+                    Answer::WatchOutput { key, call_id, generation, output } => {
+                        if watches.is_current(&key, &call_id, generation) {
+                            send(
+                                socket,
+                                ServerMessage::Update {
+                                    update: Box::new(SessionUpdate::CallOutput {
+                                        key,
+                                        call_id,
+                                        output,
+                                    }),
+                                    seq: None,
+                                    span: 1,
+                                },
+                            )?;
+                        }
                     }
-                    Answer::WatchEnded { key, call_id } => {
-                        watches.ended(&key, &call_id);
+                    Answer::WatchEnded { key, call_id, generation } => {
+                        watches.ended(&key, &call_id, generation);
                     }
                 }
             }
@@ -10076,11 +10083,18 @@ async fn more_page(
 /// and no reply (the frame has none).
 const MAX_CALL_OUTPUT_WATCHES: usize = 32;
 
+/// One live call-output watch: its generation identity and its task.
+struct ActiveWatch {
+    generation: u64,
+    task: AbortOnDrop,
+}
+
 /// The call-output tail watches this connection holds, one task per
 /// `(seat, call id)`, started by `call_output_watch { watch: true }`.
 #[derive(Default)]
 struct CallOutputWatches {
-    active: HashMap<(SessionSlot, String), AbortOnDrop>,
+    active: HashMap<(SessionSlot, String), ActiveWatch>,
+    next_generation: u64,
 }
 
 impl CallOutputWatches {
@@ -10095,8 +10109,8 @@ impl CallOutputWatches {
         call_id: String,
     ) {
         let slot = (key.clone(), call_id.clone());
-        if let Some(task) = self.active.get(&slot) {
-            if !task.is_finished() {
+        if let Some(entry) = self.active.get(&slot) {
+            if !entry.task.is_finished() {
                 return;
             }
             self.active.remove(&slot);
@@ -10111,8 +10125,18 @@ impl CallOutputWatches {
             );
             return;
         }
-        let task = spawn_call_output_watch(state, key.clone(), call_id.clone(), reply);
-        self.active.insert((key, call_id), task);
+        self.next_generation = self.next_generation.saturating_add(1);
+        let generation = self.next_generation;
+        let task =
+            spawn_call_output_watch(state, key.clone(), call_id.clone(), generation, reply);
+        self.active.insert((key, call_id), ActiveWatch { generation, task });
+    }
+
+    /// Whether the live watch for `key` is `generation`.
+    fn is_current(&self, key: &SessionSlot, call_id: &str, generation: u64) -> bool {
+        self.active
+            .get(&(key.clone(), call_id.to_owned()))
+            .is_some_and(|entry| entry.generation == generation)
     }
 
     /// Stop the watch for `key`; an unknown key is a no-op.
@@ -10126,9 +10150,12 @@ impl CallOutputWatches {
         self.active.retain(|(key, _), _| key != seat);
     }
 
-    /// Forget a watch whose task reported its call settled.
-    fn ended(&mut self, key: &SessionSlot, call_id: &str) {
-        self.active.remove(&(key.clone(), call_id.to_owned()));
+    /// Forget a watch whose task reported its call settled, only when the
+    /// end belongs to the live watch's own generation.
+    fn ended(&mut self, key: &SessionSlot, call_id: &str, generation: u64) {
+        if self.is_current(key, call_id, generation) {
+            self.active.remove(&(key.clone(), call_id.to_owned()));
+        }
     }
 }
 
@@ -10151,6 +10178,7 @@ fn spawn_call_output_watch(
     state: Arc<TransportState>,
     key: SessionSlot,
     call_id: String,
+    generation: u64,
     reply: mpsc::UnboundedSender<Answer>,
 ) -> AbortOnDrop {
     AbortOnDrop(tokio::spawn(async move {
@@ -10169,6 +10197,7 @@ fn spawn_call_output_watch(
                     .send(Answer::WatchOutput {
                         key: key.clone(),
                         call_id: call_id.clone(),
+                        generation,
                         output: read.output,
                     })
                     .is_err()
@@ -10177,7 +10206,7 @@ fn spawn_call_output_watch(
                 }
             }
             if read.settled {
-                let _ = reply.send(Answer::WatchEnded { key, call_id });
+                let _ = reply.send(Answer::WatchEnded { key, call_id, generation });
                 return;
             }
             // Wait for this seat's own news: a frame folded into its copy
@@ -11449,6 +11478,36 @@ mod tests {
         );
         drop(to_server);
         let _ = driven.await;
+    }
+
+    /// **A late end from an old watch task does not remove a newer watch.**
+    /// The generation identity keys both the removal and the output push.
+    #[tokio::test]
+    async fn a_late_watch_end_does_not_remove_a_newer_watch() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        let (reply, _answers) = mpsc::unbounded_channel::<Answer>();
+        let mut watches = CallOutputWatches::default();
+        let key = (seat.clone(), "tu-1".to_owned());
+        watches.watch(Arc::clone(&state), reply.clone(), seat.clone(), "tu-1".to_owned());
+        let first_generation = watches.active.get(&key).expect("the first watch").generation;
+        watches.unwatch(&seat, "tu-1");
+        watches.watch(Arc::clone(&state), reply.clone(), seat.clone(), "tu-1".to_owned());
+        let second_generation = watches.active.get(&key).expect("the second watch").generation;
+        assert_ne!(first_generation, second_generation, "each watch has its own generation");
+        watches.ended(&seat, "tu-1", first_generation);
+        assert!(
+            watches.is_current(&seat, "tu-1", second_generation),
+            "a stale end leaves the new watch and its output live",
+        );
+        assert!(watches.active.contains_key(&key), "the newer watch stays armed");
+        watches.ended(&seat, "tu-1", second_generation);
+        assert!(
+            !watches.active.contains_key(&key),
+            "the live watch's own end removes it",
+        );
     }
 
     /// **A watch beyond the connection's cap is ignored, and a seat this
