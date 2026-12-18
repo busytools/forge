@@ -283,6 +283,21 @@ fn seat_liveness(update: &SessionUpdate) -> bool {
     )
 }
 
+/// Why the server pushed a whole record on a live subscription.
+///
+/// **A push is not an answer.** A subscribe answer carries `ask`; a pushed
+/// record carries `push` and no `ask`, and a pushed record is adopted as the
+/// server's current full record for the subscription.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SnapshotPush {
+    /// A sessionless subscription's session appeared: the refused
+    /// subscription receives its full record on the same subscription.
+    Session,
+    /// A numbered `connected` or `session_replaced` frame crossed a watched seat.
+    Replacement,
+}
+
 /// What a client sends.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -588,6 +603,19 @@ pub enum ClientMessage {
     ClientPerf {
         records: Vec<serde_json::Value>,
     },
+    /// Start or stop tailing one call's output on this connection.
+    ///
+    /// **A state assertion, not a request**: set semantics per
+    /// `(connection, session, call_id)`. `watch: true` starts one watch - a
+    /// duplicate `true` adds nothing - that pushes the current tail, then
+    /// each change, then one final tail when the call's ending frame is
+    /// folded, and stops. `watch: false` stops it, and an unknown key is a
+    /// no-op. Nothing answers it.
+    CallOutputWatch {
+        session: SessionSlot,
+        call_id: String,
+        watch: bool,
+    },
 }
 
 /// One chosen file on the wire: its name and its bytes, base64.
@@ -634,8 +662,14 @@ pub enum ServerMessage {
         version: StreamVersion,
         data: serde_json::Value,
         /// The ask id the subscribe carried, echoed so a client matches the
-        /// whole read to the ask it minted.
-        ask: u64,
+        /// whole read to the ask it minted. **A wire snapshot carries exactly
+        /// one of `ask` and `push`**: `ask` is a subscribe's answer, `push` is
+        /// a whole record the server pushed on a live subscription.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ask: Option<u64>,
+        /// Why the server pushed this record, when it is not an answer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        push: Option<SnapshotPush>,
     },
     /// One subject's change: the typed patch its record's twin defines.
     ///
@@ -2266,6 +2300,76 @@ mod tests {
                 initiator: None,
             }),
             "nor may a take seal another take",
+        );
+    }
+
+    /// **A snapshot answers with `ask` and never with `push`.** Both fields
+    /// are omitted when absent, so the wire carries exactly one of them.
+    #[test]
+    fn snapshot_answer_carries_ask_without_push() {
+        let message = ServerMessage::Snapshot {
+            subject: Subject::Home,
+            version: StreamVersion(1),
+            data: serde_json::json!({}),
+            ask: Some(7),
+            push: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&message).expect("the snapshot encodes"),
+            r#"{"kind":"snapshot","subject":"home","version":1,"data":{},"ask":7}"#,
+            "an answer carries ask and no push",
+        );
+    }
+
+    /// **A pushed record carries `push` and never `ask`**, with both push
+    /// words in snake_case.
+    #[test]
+    fn snapshot_push_carries_push_without_ask() {
+        let replacement = ServerMessage::Snapshot {
+            subject: Subject::Home,
+            version: StreamVersion(1),
+            data: serde_json::json!({}),
+            ask: None,
+            push: Some(SnapshotPush::Replacement),
+        };
+        assert_eq!(
+            serde_json::to_string(&replacement).expect("the snapshot encodes"),
+            r#"{"kind":"snapshot","subject":"home","version":1,"data":{},"push":"replacement"}"#,
+            "a replacement push carries push and no ask",
+        );
+        let session = ServerMessage::Snapshot {
+            subject: Subject::Home,
+            version: StreamVersion(1),
+            data: serde_json::json!({}),
+            ask: None,
+            push: Some(SnapshotPush::Session),
+        };
+        assert_eq!(
+            serde_json::to_string(&session).expect("the snapshot encodes"),
+            r#"{"kind":"snapshot","subject":"home","version":1,"data":{},"push":"session"}"#,
+            "a session push carries push and no ask",
+        );
+    }
+
+    /// **The watch frame round-trips on its own wire name**, as a strict
+    /// boolean set on a seat and a call id.
+    #[test]
+    fn a_call_output_watch_round_trips_as_its_name() {
+        let frame = r#"{"kind":"call_output_watch","session":{"org":"TestOrg","project":"proj","label":"orchestrator"},"call_id":"toolu_1","watch":true}"#;
+        let decoded: ClientMessage = serde_json::from_str(frame).expect("the watch frame decodes");
+        assert!(
+            matches!(
+                decoded,
+                ClientMessage::CallOutputWatch { ref session, ref call_id, watch: true }
+                    if session == &SessionSlot::orchestrator("TestOrg", "proj")
+                        && call_id == "toolu_1"
+            ),
+            "the watch frame decoded as {decoded:?}",
+        );
+        assert_eq!(
+            serde_json::to_string(&decoded).expect("the watch frame re-encodes"),
+            frame,
+            "the frame re-encodes to the client's exact bytes",
         );
     }
 }

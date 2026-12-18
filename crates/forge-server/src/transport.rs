@@ -571,10 +571,21 @@ pub mod wire;
 /// notice names the halves. `baselines/socket/56/` is the record a v56
 /// server emits.
 ///
+/// **v57 marks a pushed whole record and adds call-output watches.** A
+/// `snapshot` carries exactly one of `ask` and `push`: `ask` answers a
+/// `subscribe` as before, and `push` (`session` or `replacement`) marks a
+/// whole record the server pushed on a live subscription - a sessionless
+/// seat's session coming up, or a numbered `connected`/`session_replaced`
+/// frame crossing a watched seat. A v56 client does not know `push` and does
+/// not adopt a pushed record; the two halves move together. A client gains
+/// the `call_output_watch` frame for a running call's tail, and the server
+/// pushes `call_output` updates while it is watched. `baselines/socket/57/`
+/// is the record a v57 server emits.
+///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 56;
+pub const PROTOCOL_VERSION: u32 = 57;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long

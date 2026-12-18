@@ -3377,7 +3377,7 @@ where
     let subject_name = subject_label(&subject);
     let write = send_frame_timed(
         socket,
-        ServerMessage::Snapshot { subject, version, data, ask },
+        ServerMessage::Snapshot { subject, version, data, ask: Some(ask), push: None },
         &SystemClock,
     )?;
     if let Some(report) = report {
@@ -5207,6 +5207,8 @@ where
             }
             Ok(())
         }
+        // **A call-output watch is a state assertion; nothing answers it.**
+        ClientMessage::CallOutputWatch { .. } => Ok(()),
         // **The peer's own liveness probe, answered here rather than by the
         // core.** Any inbound frame is proof the peer is reading, so this
         // costs the workspace nothing; the reply is what lets a client with
@@ -11482,7 +11484,7 @@ mod tests {
                     );
                     served |= matches!(
                         &message,
-                        ServerMessage::Snapshot { subject: Subject::Home, ask: 2, .. }
+                        ServerMessage::Snapshot { subject: Subject::Home, ask: Some(2), .. }
                     );
                 }
                 refused && served
@@ -11881,7 +11883,7 @@ mod tests {
         assert!(
             until_frame(&fed, |message| matches!(
                 message,
-                ServerMessage::Snapshot { subject: Subject::Home, ask: 7, .. }
+                ServerMessage::Snapshot { subject: Subject::Home, ask: Some(7), .. }
             ))
             .await,
             "the home snapshot carried the subscribe's ask",
@@ -12130,7 +12132,7 @@ mod tests {
                 let seat = written_frame(&frames, |message| {
                     matches!(
                         message,
-                        ServerMessage::Snapshot { subject: Subject::Session(_), ask: 10, .. }
+                        ServerMessage::Snapshot { subject: Subject::Session(_), ask: Some(10), .. }
                     )
                 });
                 let withdrawn = written_frame(&frames, |message| {
@@ -12149,7 +12151,7 @@ mod tests {
                 let kept = written_frame(&frames, |message| {
                     matches!(
                         message,
-                        ServerMessage::Snapshot { subject: Subject::Home, ask: 12, .. }
+                        ServerMessage::Snapshot { subject: Subject::Home, ask: Some(12), .. }
                     )
                 });
                 matches!((seat, withdrawn, kept), (Some(s), Some(w), Some(k)) if s < w && w < k)
@@ -13845,7 +13847,8 @@ mod tests {
             subject: Subject::Home,
             version: StreamVersion(1),
             data: json!({ "padding": "x".repeat(100_000) }),
-            ask: 1,
+            ask: Some(1),
+            push: None,
         };
         let text = serde_json::to_string(&large).expect("the frame encodes").len();
         let clock = FakeClock { starts: std::cell::RefCell::new(Vec::new()), base: Instant::now() };
@@ -13879,7 +13882,8 @@ mod tests {
                 subject: Subject::Home,
                 version: StreamVersion(1),
                 data: json!({ "pad": "" }),
-                ask: 1,
+                ask: Some(1),
+                push: None,
             })
             .expect("the frame encodes")
             .len();
@@ -13888,7 +13892,8 @@ mod tests {
                 subject: Subject::Home,
                 version: StreamVersion(1),
                 data: json!({ "pad": pad }),
-                ask: 1,
+                ask: Some(1),
+                push: None,
             })
             .expect("the frame encodes");
             assert_eq!(text.len(), len, "precondition: the frame is exactly {len} bytes");

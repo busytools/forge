@@ -60,7 +60,9 @@ use forge_primitives::plugins::{
 use forge_primitives::{Message, SessionSlot};
 use forge_sdk::transport::codec::{DecodedLine, decode_dispatch};
 use forge_server::transport::PROTOCOL_VERSION;
-use forge_server::transport::envelope::{ClientMessage, ClientSettings, ServerMessage, Subject};
+use forge_server::transport::envelope::{
+    ClientMessage, ClientSettings, ServerMessage, SnapshotPush, Subject,
+};
 use forge_server::transport::wire::{
     ArchivedWire, OutdatedReasonWire, ProjectArchivedWire, ProjectIdentity, ReviewedThreadWire,
     StreamVersion, ThreadResolutionWire, TurnWire,
@@ -408,6 +410,7 @@ census!(ClientMessage,
         DocumentRead struct,
         FileContent struct,
         ClientPerf struct,
+        CallOutputWatch struct,
     ],
     client_message_census, CLIENT_MESSAGE_VARIANTS);
 
@@ -937,7 +940,8 @@ fn frames_record() -> Value {
             subject: Subject::Home,
             version: StreamVersion(1),
             data: Value::Null,
-            ask: 1,
+            ask: Some(1),
+            push: None,
         },
         ServerMessage::Update {
             update: Box::new(SessionUpdate::CatalogLoaded),
@@ -1080,6 +1084,11 @@ fn frames_record() -> Value {
                 "run_id": "r",
                 "ts_ms": 3,
             })],
+        },
+        ClientMessage::CallOutputWatch {
+            session: seat.clone(),
+            call_id: "toolu_1".to_owned(),
+            watch: true,
         },
     ];
     for sample in &client_messages {
@@ -1952,7 +1961,31 @@ fn frames_record() -> Value {
                 "../../forge-server/tests/wire_fixtures/home.json"
             ))
             .expect("the home fixture parses"),
-            ask: 1,
+            ask: Some(1),
+            push: None,
+        }),
+    );
+    // **A pushed whole record's shape.** `ask` is absent and `push` names the
+    // cause; the field record must show `push` and a null-free identity, so a
+    // rename on either side moves this record.
+    payload_sampled.insert(
+        "SnapshotPushReplacement".to_owned(),
+        shape_of(&ServerMessage::Snapshot {
+            subject: Subject::Session(SessionSlot::orchestrator("TestOrg", "proj")),
+            version: StreamVersion(1),
+            data: json!({ "header": { "seq": 1 } }),
+            ask: None,
+            push: Some(SnapshotPush::Replacement),
+        }),
+    );
+    payload_sampled.insert(
+        "SnapshotPushSession".to_owned(),
+        shape_of(&ServerMessage::Snapshot {
+            subject: Subject::Session(SessionSlot::orchestrator("TestOrg", "proj")),
+            version: StreamVersion(1),
+            data: json!({ "header": { "seq": 1 } }),
+            ask: None,
+            push: Some(SnapshotPush::Session),
         }),
     );
     // **One delta, as the client will read it**: a home patch's outer shape
@@ -2005,7 +2038,8 @@ fn frames_record() -> Value {
                 "../../forge-server/tests/wire_fixtures/board.json"
             ))
             .expect("the board fixture parses"),
-            ask: 1,
+            ask: Some(1),
+            push: None,
         }),
     );
     // **The archived read, built from the server's own types.** Its rows are
@@ -2049,7 +2083,8 @@ fn frames_record() -> Value {
     let mut archived_sample = shape_of(&ServerMessage::Snapshot {
         subject: Subject::Archived,
         version: StreamVersion(1),
-        ask: 1,
+        ask: Some(1),
+        push: None,
         data: serde_json::to_value(ArchivedWire {
             projects: vec![ProjectArchivedWire {
                 project: ProjectIdentity { org: "TestOrg".to_owned(), name: "proj".to_owned() },
@@ -2093,7 +2128,8 @@ fn frames_record() -> Value {
         shape_of(&ServerMessage::Snapshot {
             subject: Subject::Extensions,
             version: StreamVersion(1),
-            ask: 1,
+            ask: Some(1),
+            push: None,
             data: serde_json::to_value(forge_server::transport::wire::ExtensionsWire {
                 snapshot: Some(PluginsInventorySnapshot {
                     installed: vec![InstalledPluginEntry {

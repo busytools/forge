@@ -4892,7 +4892,7 @@ async fn a_subscribe_with_an_ask_answers_with_the_same_ask() {
         panic!("a subscribe is answered with its snapshot")
     };
     assert_eq!(subject, Subject::Home, "the answer is the subject the ask named");
-    assert_eq!(ask, 42, "and carries the ask the client minted");
+    assert_eq!(ask, Some(42), "and carries the ask the client minted");
 }
 
 /// Paging a seat forge holds no session for is refused in the same words: the
