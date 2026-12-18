@@ -64,6 +64,7 @@ const { followBottom } = await import('./follow-lift');
 const { default: Chat } = await import('./Chat.svelte');
 const { default: Seats } = await import('./testing/Seats.svelte');
 const { default: SeatSwitch } = await import('./testing/seat-switch.svelte');
+const { default: WakeSwitch } = await import('./testing/wake-switch.svelte');
 
 const { clearObservers, installResizeObserver, resized } = await import('./testing/viewport');
 
@@ -7446,23 +7447,37 @@ describe('the remembered row heights and the resized viewport', () => {
       document.querySelector('button.follow'),
       'the zero-row branch draws no circle',
     ).toBeNull();
-    expect(hold.tabIndex, 'the hold box is a programmatic focus target').toBe(-1);
+    expect(hold.hasAttribute('tabindex'), 'the hold box is a programmatic focus target').toBe(true);
+    expect(hold.getAttribute('tabindex')).toBe('-1');
     expect(
       document.activeElement,
       'unmounting the focused circle hands focus to the hold box',
     ).toBe(hold);
 
-    // The focus flag is cleared: when rows return and the room later drops,
-    // the old focus must not pull focus back from a control the reader chose.
+    // Rows return: the hold box gives its focus to the list it is replaced
+    // by, so the keyboard is not dropped on the document body.
     server.page([spoken('t1'), spoken('t2')]);
     await settle();
+    const conv = document.querySelector<HTMLElement>('.conv');
+    if (conv === null) throw new Error('the list re-mounted no scroller');
+    expect(conv.hasAttribute('tabindex'), 'the scroller is the focus target').toBe(true);
+    expect(document.activeElement, 'the returning list takes the handback').toBe(conv);
+
+    // The focus flag is cleared: once the reader is parked again with a
+    // circle and moves focus to another control, a later room drop must not
+    // pull focus back from that control.
+    layOut(40);
+    readerAt(50);
+    await settle();
+    expect(
+      document.querySelector('button.follow'),
+      'precondition: the re-parked reader draws the circle',
+    ).not.toBeNull();
     const input = document.createElement('input');
     document.body.appendChild(input);
     input.focus();
     flushSync();
     expect(document.activeElement, 'precondition: the reader focused another control').toBe(input);
-    const conv = document.querySelector<HTMLElement>('.conv');
-    if (conv === null) throw new Error('the list re-mounted no scroller');
     const box = document.createElement('div');
     box.className = 'conv-body';
     conv.parentNode?.insertBefore(box, conv);
@@ -7478,6 +7493,73 @@ describe('the remembered row heights and the resized viewport', () => {
       document.body.appendChild(conv);
       box.remove();
     }
+  });
+
+  it('hands focus through replaced and refused hold boxes', async () => {
+    const server = stub();
+    await parkedWith(server, 's1');
+    const circle = document.querySelector<HTMLButtonElement>('button.follow');
+    if (circle === null) throw new Error('the parked reader drew no follow circle');
+    circle.focus();
+    flushSync();
+    expect(document.activeElement, 'the circle holds focus').toBe(circle);
+
+    // A same-occupant replacement empties the record while the reader is
+    // still parked: the !loaded hold box takes the handback.
+    server.replaced('s1');
+    await settle();
+    const loaded = document.querySelector<HTMLElement>('.conv');
+    if (loaded === null) throw new Error('the !loaded branch drew no conversation box');
+    expect(document.querySelector('button.follow'), 'no list draws a circle').toBeNull();
+    expect(loaded.hasAttribute('tabindex'), 'the !loaded box is a focus target').toBe(true);
+    expect(loaded.getAttribute('tabindex')).toBe('-1');
+    expect(document.activeElement, 'the !loaded hold box takes the handback').toBe(loaded);
+
+    // A refusal with no turns replaces that box; the focused hold box hands
+    // focus on to the refusal's box.
+    server.refuse();
+    await settle();
+    const refused = document.querySelector<HTMLElement>('.conv');
+    if (refused === null) throw new Error('the refused branch drew no conversation box');
+    expect(refused, 'the refused branch mounted a new box').not.toBe(loaded);
+    expect(refused.hasAttribute('tabindex'), 'the refused box is a focus target').toBe(true);
+    expect(document.activeElement, 'the refusal hold box takes the handback').toBe(refused);
+  });
+
+  it('hands focus to the waking hold box when waking empties the list', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    const column = mount(WakeSwitch, {
+      target: document.body,
+      props: { connection: server.connection, slot: ORCHESTRATOR },
+    }) as unknown as { flip: () => void };
+    app = column;
+    flushSync();
+    server.session('s1');
+    server.page([spoken('t1'), spoken('t2'), spoken('t3')]);
+    await settle();
+    layOut(40);
+    readerAt(50);
+    await settle();
+    const circle = document.querySelector<HTMLButtonElement>('button.follow');
+    if (circle === null) throw new Error('the parked reader drew no follow circle');
+    circle.focus();
+    flushSync();
+    expect(document.activeElement, 'the circle holds focus').toBe(circle);
+
+    // The seat starts waking as its record empties: the waking hold branch
+    // replaces the list and takes the handback.
+    column.flip();
+    flushSync();
+    server.replaced('s1');
+    await settle();
+    const waking = document.querySelector<HTMLElement>('.conv');
+    if (waking === null) throw new Error('the waking branch drew no conversation box');
+    expect(document.querySelector('button.follow'), 'the waking branch draws no circle').toBeNull();
+    expect(waking.hasAttribute('tabindex'), 'the waking box is a focus target').toBe(true);
+    expect(document.activeElement, 'the waking hold box takes the handback').toBe(waking);
   });
 
   it('clamps the follow circle against the room below status lines, not the whole box', async () => {

@@ -974,11 +974,25 @@
    * -1, not a Tab stop): where focus returns when the list and its scroller
    * have unmounted. */
   let holdBox = $state<HTMLElement | null>(null);
+  /** Whether the non-list hold box holds keyboard focus, so its own
+   * replacement (a list returning, or another hold branch) takes the same
+   * handback the follow circle's unmount does. */
+  let holdFocused = $state(false);
   function holdBoxAttach(node: HTMLElement): () => void {
     node.tabIndex = -1;
     holdBox = node;
+    const onFocus = () => (holdFocused = true);
+    const onBlur = () => (holdFocused = false);
+    node.addEventListener('focus', onFocus);
+    node.addEventListener('blur', onBlur);
     return () => {
+      node.removeEventListener('focus', onFocus);
+      node.removeEventListener('blur', onBlur);
       if (holdBox === node) holdBox = null;
+      if (holdFocused) {
+        holdFocused = false;
+        handback = true;
+      }
     };
   }
   /** Whether the follow button holds keyboard focus, so hiding or unmounting
