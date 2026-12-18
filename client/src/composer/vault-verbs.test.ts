@@ -29,4 +29,20 @@ describe('vaultVerb', () => {
   it('draws no word for an empty tool name', () => {
     expect(vaultVerb('')).toEqual({ label: '', destructive: false });
   });
+  it('never reads a prototype key as a tool word', () => {
+    const cases: [string, string][] = [
+      ['constructor', 'constructor'],
+      ['toString', 'toString'],
+      ['__proto__', 'proto'],
+      ['hasOwnProperty', 'hasOwnProperty'],
+    ];
+    for (const [tool, label] of cases) {
+      expect(vaultVerb(tool), tool).toEqual({ label, destructive: false });
+    }
+  });
+  it('trims a padded tool name before the lookup and the prefix strip', () => {
+    expect(vaultVerb(' vault__get ')).toEqual({ label: 'read', destructive: false });
+    expect(vaultVerb(' vault__trash ')).toEqual({ label: 'trash', destructive: true });
+    expect(vaultVerb('   ')).toEqual({ label: '', destructive: false });
+  });
 });

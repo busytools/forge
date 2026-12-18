@@ -11,30 +11,36 @@ export interface VaultVerb {
   destructive: boolean;
 }
 
-const LABELS: Record<string, string> = {
-  vault__search: 'search',
-  vault__get: 'read',
-  vault__create: 'create',
-  vault__update: 'update',
-  vault__trash: 'trash',
-  vault__restore: 'restore',
-  vault__fill: 'fill',
-  vault__attachment_get: 'save file',
-  vault__attachment_put: 'upload',
-  vault__folder_list: 'list folders',
-  vault__folder_create: 'new folder',
-  vault__folder_update: 'rename folder',
-  vault__folder_delete: 'delete folder',
-};
+// A Map, not an object literal: a wire tool named `constructor` or
+// `__proto__` must take the tail-words fallback, not find Object.prototype
+// through the lookup.
+const LABELS = new Map<string, string>([
+  ['vault__search', 'search'],
+  ['vault__get', 'read'],
+  ['vault__create', 'create'],
+  ['vault__update', 'update'],
+  ['vault__trash', 'trash'],
+  ['vault__restore', 'restore'],
+  ['vault__fill', 'fill'],
+  ['vault__attachment_get', 'save file'],
+  ['vault__attachment_put', 'upload'],
+  ['vault__folder_list', 'list folders'],
+  ['vault__folder_create', 'new folder'],
+  ['vault__folder_update', 'rename folder'],
+  ['vault__folder_delete', 'delete folder'],
+]);
 
 const DESTRUCTIVE = new Set(['vault__trash', 'vault__folder_delete']);
 
 export function vaultVerb(tool: string): VaultVerb {
-  const label =
-    LABELS[tool] ??
-    tool
-      .replace(/^vault__/, '')
-      .replaceAll('_', ' ')
-      .trim();
-  return { label, destructive: DESTRUCTIVE.has(tool) };
+  const name = tool.trim();
+  return {
+    label:
+      LABELS.get(name) ??
+      name
+        .replace(/^vault__/, '')
+        .replaceAll('_', ' ')
+        .trim(),
+    destructive: DESTRUCTIVE.has(name),
+  };
 }
