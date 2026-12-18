@@ -90,8 +90,9 @@
     /** The waiting prompts, drawn above the pinned row: the page owns the
      *  queue's data, and its place is the column's foot. */
     queue?: Snippet | undefined;
-    /** Report of the column's own `loaded` flag, which the band's read wait
-     *  is drawn from. */
+    /** Report of whether the column's read wait is over: false while the
+     *  first page, or the history below an empty tail window's floor, is
+     *  still to land; the band draws its wait from it. */
     onloaded?: (loaded: boolean) => void;
   } = $props();
 
@@ -163,10 +164,10 @@
    */
   let held = $state.raw<Conversation>(NOTHING);
 
-  // **The column reports its own `loaded` flag.** The band draws the read
-  // wait from it, and this column is the only thing that knows when the first
-  // page landed. An empty window above a floor is still a read wait: its
-  // history is below the floor and the floor walk has not landed it yet.
+  // **The column reports whether its read wait is over.** The band draws the
+  // read wait from it, and this column is the only thing that knows when the
+  // first page landed. An empty window above a floor is still a read wait:
+  // its history is below the floor and the floor walk has not landed it yet.
   $effect(() => {
     onloaded(held.loaded && !floorWaiting(held));
   });
