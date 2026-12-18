@@ -247,10 +247,13 @@ function stubPileGeometry(scroll: () => number, client: () => number): () => voi
 }
 
 /** The composed harness's own state, which a test moves the way a page re-renders. */
-function pageOf(instance: Record<string, unknown>): { rows: QueuedPromptRow[] } {
+function pageOf(instance: Record<string, unknown>): {
+  rows: QueuedPromptRow[];
+  ended: QueueEnding | null;
+} {
   const held = instance['page'];
   if (held === null || typeof held !== 'object') throw new Error('the harness exposed no props');
-  return held as { rows: QueuedPromptRow[] };
+  return held as { rows: QueuedPromptRow[]; ended: QueueEnding | null };
 }
 
 function key(target: HTMLElement, name: string): void {
