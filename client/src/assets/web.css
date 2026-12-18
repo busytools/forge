@@ -71,7 +71,8 @@
 
 /* ---------- one scrollbar skin for every scroller on the page ----------
    The root viewport (the home page scrolls the document), the rail, the chat,
-   the autocomplete, the segment list, the dictation popover, both text
+   the composer card's body slot, the queue's pile body, the
+   autocomplete, the segment list, the dictation popover, both text
    fields - the composer's and the dock's - and the dock's own scrollers, its
    option list, its preview panels, its batch list and its masked-diff blocks.
    An unstyled bar is a white or grey strip against the dark panels. The parts
@@ -83,6 +84,8 @@ html::-webkit-scrollbar,
 .doc-page::-webkit-scrollbar,
 .rail .scroll::-webkit-scrollbar,
 .conv::-webkit-scrollbar,
+.slot::-webkit-scrollbar,
+.qbody::-webkit-scrollbar,
 .ac .rows::-webkit-scrollbar,
 .sg-list::-webkit-scrollbar,
 .pop::-webkit-scrollbar,
@@ -101,6 +104,8 @@ html::-webkit-scrollbar-track,
 .doc-page::-webkit-scrollbar-track,
 .rail .scroll::-webkit-scrollbar-track,
 .conv::-webkit-scrollbar-track,
+.slot::-webkit-scrollbar-track,
+.qbody::-webkit-scrollbar-track,
 .ac .rows::-webkit-scrollbar-track,
 .sg-list::-webkit-scrollbar-track,
 .pop::-webkit-scrollbar-track,
@@ -119,6 +124,8 @@ html::-webkit-scrollbar-corner,
 .doc-page::-webkit-scrollbar-corner,
 .rail .scroll::-webkit-scrollbar-corner,
 .conv::-webkit-scrollbar-corner,
+.slot::-webkit-scrollbar-corner,
+.qbody::-webkit-scrollbar-corner,
 .ac .rows::-webkit-scrollbar-corner,
 .sg-list::-webkit-scrollbar-corner,
 .pop::-webkit-scrollbar-corner,
@@ -137,6 +144,8 @@ html::-webkit-scrollbar-thumb,
 .doc-page::-webkit-scrollbar-thumb,
 .rail .scroll::-webkit-scrollbar-thumb,
 .conv::-webkit-scrollbar-thumb,
+.slot::-webkit-scrollbar-thumb,
+.qbody::-webkit-scrollbar-thumb,
 .ac .rows::-webkit-scrollbar-thumb,
 .sg-list::-webkit-scrollbar-thumb,
 .pop::-webkit-scrollbar-thumb,
@@ -156,6 +165,8 @@ html::-webkit-scrollbar-thumb:hover,
 .doc-page::-webkit-scrollbar-thumb:hover,
 .rail .scroll::-webkit-scrollbar-thumb:hover,
 .conv::-webkit-scrollbar-thumb:hover,
+.slot::-webkit-scrollbar-thumb:hover,
+.qbody::-webkit-scrollbar-thumb:hover,
 .ac .rows::-webkit-scrollbar-thumb:hover,
 .sg-list::-webkit-scrollbar-thumb:hover,
 .pop::-webkit-scrollbar-thumb:hover,
@@ -173,6 +184,8 @@ html::-webkit-scrollbar-thumb:active,
 .doc-page::-webkit-scrollbar-thumb:active,
 .rail .scroll::-webkit-scrollbar-thumb:active,
 .conv::-webkit-scrollbar-thumb:active,
+.slot::-webkit-scrollbar-thumb:active,
+.qbody::-webkit-scrollbar-thumb:active,
 .ac .rows::-webkit-scrollbar-thumb:active,
 .sg-list::-webkit-scrollbar-thumb:active,
 .pop::-webkit-scrollbar-thumb:active,
@@ -1568,18 +1581,22 @@ details[open] > summary .arw { transform: rotate(90deg); }
   backdrop-filter: blur(2px); opacity: 0; pointer-events: none;
   transition: opacity .18s ease; }
 .session-page.rail-open:not(.rail-peek) .scrim { opacity: 1; pointer-events: auto; }
-/* The composer overlays the chat column's foot as an absolutely positioned
-   box inside `main.chat` (already position: relative): the overlay is out of
-   flow, so its chrome changes never resize the conversation viewport. The
-   scroller reserves only the resting composer height (--composer-rest).
-   `.conv-body` is layout-contained, so the composer's own stacking context
-   (z-index 7) paints above the follow circle and the queue pile. Its right
-   padding clears the 8px scrollbar gutter, so the overlay never covers or
-   intercepts the column's scrollbar. */
+/* The composer is the last in-flow flex child of `main.chat` (already
+   position: relative and a shrinking column), below `.conv-body`: the
+   conversation viewport shrinks as the composer grows and restores as it
+   shrinks; the conversation box ends at the composer top (the scroller ends
+   at the pile top when a pile is drawn, otherwise at the composer top), so
+   no chat content draws under the composer. When the composer alone is taller than the room below the
+   header it shrinks into the room left after the conversation box's minimum height and its body slot (`.slot`) scrolls internally;
+   the composer itself is NOT a scroll container, because both popovers (`.ac`
+   inside `.surf`, `.pop` inside `.comp`) hang above its top edge and would be
+   clipped by any overflow on an ancestor. It stays its own stacking context
+   (z-index 7) so its floating popovers paint above the conversation and the
+   queue pile, and its 8px right padding clears the scroller's 8px scrollbar
+   gutter and lines the card up with the pile's right edge. */
 .session-page main.chat { grid-column: 1; grid-row: 1; }
-.session-page .composer { position: absolute; left: 0; right: 0; bottom: 0;
-  z-index: 7; pointer-events: none; padding: 0 8px 2px 0; }
-.comp { pointer-events: auto; }
+.session-page .composer { position: relative; display: flex; flex-direction: column;
+  flex: 0 1 auto; min-height: 0; z-index: 7; padding: 0 8px 2px 0; }
 
 /* ---------- the command palette ---------- */
 
@@ -1853,11 +1870,20 @@ main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; 
    it and none is left standing alone; the tier that folds the then-first fact
    moves the dot off the one that becomes first. */
 .sess .facts > .fact + .fact::before { content: '\00b7'; color: var(--line); margin-right: 13px; }
-/* The conversation's own box, below the seat's header: the list scrolls
-   inside it and the queue stands at its foot, and the states the column pins
-   to an edge - the older-page line at the top, the way back at the foot -
-   have this as their containing block rather than the page's column. */
-.conv-body { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0;
+/* The conversation's own box, below the seat's header: a flex column holding
+   the scrolling list (flex 1) and the in-flow queue pile at its foot, so the
+   list shrinks as the pile grows and restores as it shrinks. The floor
+   (min(180px, 50dvh): 180px in any viewport at least 360px tall, scaling
+   below) keeps the box - and with it room for the queue pile's
+   50% cap to hold the pinned header and one full 64px face card (89px of cap
+   against the 178px content box) and for the conversation's last rows - alive
+   when an over-tall composer would otherwise take the whole room below the
+   header; the composer shrinks into the rest and its body slot scrolls. The
+   states the column pins to an edge - the older-page line at the top, the way
+   back at the foot, anchored to this box's bottom - have this as their
+   containing block rather than the page's column. */
+.conv-body { position: relative; display: flex; flex-direction: column; flex: 1;
+  min-height: min(180px, 50dvh); padding-top: 2px;
   /* **The conversation's own container, and only the conversation's.** The
      width guard on a stacked table asks the column's width, which the rail
      folds under - so it cannot be the window. It also cannot be `main.chat`:
@@ -1873,7 +1899,7 @@ main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; 
    so the rails, the home and the composer keep the leading they were drawn
    with. */
 .conv { display: flex; flex-direction: column; overflow-y: auto; flex: 1;
-  padding: 2px 8px var(--composer-rest, 0px) 0; scrollbar-gutter: stable; line-height: 1.35; }
+  min-height: 0; padding: 0 8px 0 0; scrollbar-gutter: stable; line-height: 1.35; }
 /* The conversation sits at its column's foot: an auto top margin on the first
    child - the virtualiser's own content box, or a state's line - takes the
    slack, so a short conversation hugs the composer instead of leaving a void
@@ -2802,10 +2828,13 @@ details.leaf.running > summary { color: var(--text); }
    **44 square everywhere.** The touch rules raise every button's height, which
    left this one 34 wide and 44 tall - an oval a finger has to find the middle
    of; a circle that is a finger's target on one axis is one on both.
-   It floats above the resting composer surface (`--composer-rest`) and sits
-   below the composer's stacking context, so a taller draft or transient
-   composer chrome stays on top of it. */
-.follow { position: absolute; right: 18px; bottom: calc(var(--composer-rest, 0px) + 14px); z-index: 6;
+   It sits 14px above the conversation box's bottom edge, which is the
+   composer top in the in-flow foot, and below the composer's stacking
+   context. Above an in-flow pile the conversation lifts it through an inline
+   bottom offset, clamped 14px inside the room's top edge below any status
+   line, keeping 14px above the foot when the room is under 72px tall; a
+   laid-out box leaving a room under 63px hides it. */
+.follow { position: absolute; right: 18px; bottom: 14px; z-index: 6;
   width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center;
   background: var(--s2); border: 1px solid var(--ctl); color: var(--muted);
   cursor: pointer; }
@@ -3124,7 +3153,7 @@ details.leaf.nrow details.raw pre { margin: 4px 0 2px; padding: 6px 9px; border:
    scroller: the row clips the frame before it is measured, and the +N is the
    door for whatever does not fit. */
 .live-row { position: relative; display: flex; align-items: center; gap: 2px;
-  flex-wrap: nowrap; padding: 5px 10px 5px 8px;
+  flex: none; flex-wrap: nowrap; padding: 5px 10px 5px 8px;
   border-bottom: 1px solid var(--line); overflow: hidden;
   font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); }
 /* The turn's figures lead, in the strip's own order and its own component. */
@@ -3226,15 +3255,15 @@ details.leaf.nrow details.raw pre { margin: 4px 0 2px; padding: 6px 9px; border:
    animate. */
 
 /* The composer wrapper's padding for any surface that mounts it outside the
-   session page (dev specimens): the session page's own overlay rule,
-   `.session-page .composer` above, carries the positioning and the same
-   padding. The 8px right inset keeps the box clear of a scroller's scrollbar
-   gutter; the scroller reserves only the resting height (`.conv`'s bottom
-   padding reads `--composer-rest`). No top padding: the last row's own
-   trailing space is the whole of the foot's gap, so the end reads like the
-   middle. */
+   session page (dev specimens): the session page's own in-flow rule,
+   `.session-page .composer` above, carries the flow sizing and the same
+   padding. The 8px right inset clears the scroller's 8px scrollbar gutter and
+   lines the card up with the pile's right edge; no
+   top padding: the last row's own trailing space is the whole of
+   the foot's gap, so the end reads like the middle. */
 .composer { padding: 0 8px 2px 0; }
-.comp { position: relative; display: flex; flex-direction: column; gap: 2px; }
+.comp { position: relative; display: flex; flex-direction: column; gap: 2px;
+  flex: 0 1 auto; min-height: 0; }
 /* The one surface: the strip lane, the prompt lane and the composer lane are
    children of this box and split by hairlines. Its ring is the box's state -
    recording, transcribing, the landed beat and an error each take it, and at
@@ -3248,7 +3277,7 @@ details.leaf.nrow details.raw pre { margin: 4px 0 2px; padding: 6px 9px; border:
   border: 1.5px solid var(--ctl); border-radius: 16px;
   background: linear-gradient(180deg, rgba(20,25,38,.72), rgba(13,17,26,.78));
   backdrop-filter: blur(10px); box-shadow: 0 14px 38px rgba(0,0,0,.42);
-  display: flex; flex-direction: column;
+  display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0;
   transition: border-color .3s ease; }
 /* The card draws its own hairlines where a row has one: the live row's border
    is the line under it, so the surface adds no separator of its own between
@@ -3293,8 +3322,14 @@ details.leaf.nrow details.raw pre { margin: 4px 0 2px; padding: 6px 9px; border:
 /* A lane of the surface now, not a box of its own: the ring lives on `.surf`. */
 /* The card's one body slot: exactly one of the field (with its notice above),
    an ask, a take's card or a blocked line. The row carries the padding,
-   because the row is the only thing in it that draws edge to edge. */
-.slot { display: flex; flex-direction: column; }
+   because the row is the only thing in it that draws edge to edge. **This is
+   the card body's layout scroller** (the field textarea and the popovers'
+   own lists scroll independently): when the card is taller than the room
+   below the header the slot shrinks (`min-height: 0`) and scrolls its body
+   while the live row stays put; the popovers (`.ac` in `.surf`, `.pop` in
+   `.comp`) sit outside it and are never clipped. */
+.slot { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0;
+  overflow-y: auto; }
 /* The ask hidden under the reader's draft: still mounted, so nothing it holds
    is lost, and out of the page for the keyboard and the eye alike. */
 .ask-body { display: flex; flex-direction: column; }

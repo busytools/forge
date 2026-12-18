@@ -63,15 +63,17 @@
   /* ---------- the card ---------- */
   /* One bar: a live row of what this seat is doing, and one body slot holding
      exactly one of the field, an ask, a take's card or a blocked line. On the
-     session page the composer is an absolutely positioned overlay over the
-     column's foot, so only the card takes the pointer. */
+     session page the composer is the column's in-flow foot, the last flex
+     child of `main.chat` below the conversation box, so the conversation box
+     ends at its top (with a pile drawn the scroller ends at the pile top) and
+     its body slot scrolls an over-tall card. */
   .comp { position: relative; display: flex; flex-direction: column; gap: 2px;
-    pointer-events: auto; }
+    flex: 0 1 auto; min-height: 0; }
   .surf { position: relative; container-type: inline-size;
     border: 1.5px solid var(--ctl); border-radius: 16px;
     background: linear-gradient(180deg, rgba(20,25,38,.72), rgba(13,17,26,.78));
     backdrop-filter: blur(10px); box-shadow: 0 14px 38px rgba(0,0,0,.42);
-    display: flex; flex-direction: column;
+    display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0;
     transition: border-color .3s ease; }
   .surf.rec { border-color: color-mix(in srgb, var(--accent) 35%, var(--hot)); }
   .surf.tr { border-color: var(--blue); }
@@ -93,7 +95,7 @@
   /* Never wraps: the chips past the measured width collapse behind +N, and
      the row clips rather than scrolling sideways. */
   .live-row { position: relative; display: flex; align-items: center; gap: 2px;
-    flex-wrap: nowrap; padding: 5px 10px 5px 8px;
+    flex: none; flex-wrap: nowrap; padding: 5px 10px 5px 8px;
     border-bottom: 1px solid var(--line); overflow: hidden;
     font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); }
   .live-fig { display: inline-flex; align-items: center; gap: 6px; flex: none;
@@ -138,7 +140,8 @@
   .live-panel .lp-row { display: flex; align-items: center; padding: 3px 6px; }
 
   /* ---------- the body slot ---------- */
-  .slot { display: flex; flex-direction: column; }
+  .slot { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0;
+    overflow-y: auto; }
   .line { display: flex; align-items: center; gap: 8px; padding: 10px 12px 10px 14px; }
   .line .txt { flex: 1; min-width: 0; font-size: var(--fs-prose); line-height: 1.5;
     white-space: pre-wrap; word-break: break-word; }
@@ -158,7 +161,7 @@
   .voice.on { color: var(--accent); }
   .voice .dot { position: absolute; top: 0; right: 0; width: 6px; height: 6px;
     border-radius: 50%; background: var(--accent); }
-  /* The room, when more than this client is listening: the count beside
+  /* The listening room, when more than this client is listening: the count beside
      the icon, so a second listener is visible rather than only announced. */
   .voice .room { position: absolute; left: -3px; bottom: -3px;
     font-family: var(--mono); font-size: 9px; line-height: 1; color: var(--accent); }
@@ -461,7 +464,7 @@
   .prose p + p { margin-top: 20px; }
   .ask-body.covered { display: none; }
 
-  /* ---------- autocomplete: a popover over the conversation ---------- */
+  /* ---------- autocomplete: a floating popover above the card ---------- */
   .ac { position: absolute; left: 12px; right: 12px; bottom: calc(100% + 8px); z-index: 5;
     border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
     background: linear-gradient(180deg, var(--s2), var(--s1));
@@ -498,32 +501,38 @@
     color: transparent; animation: shimmer 1.4s cubic-bezier(.37, 0, .63, 1) infinite; }
 
   /* ---------- the queued pile above the bar ---------- */
-  /* The pile hangs above the composer's live box: positioned absolutely
-     against the column's bottom, lifted by the composer's live height (every
-     transient lane included, resting height as fallback) plus the 8px gap
-     above the box, so opening or closing it never resizes the conversation
-     list. Its right edge stops at the scrollbar gutter so the column's
-     scrollbar stays clear. The ending-only line (a cancelled or refused
-     prompt's) rides the same overlay rule in the app. Inside the
-     conversation column's stacking context it sits above the follow
-     circle's resting position (z-index 6) and below the composer's own
-     stacking context; while a pile or ending line is drawn the 44px follow
-     circle lifts above the pile's extent - the pile's own height plus the
-     8px gap above the composer's live box plus the circle's 14px
-     clearance. Once the box height is measured the lift is clamped inside
-     the conversation box: when the pile's top reaches the top 72px of the
-     box the circle sits 14px under the box top, or 14px above the foot
-     for a box under 72px tall. While the lift is unclamped the circle
-     keeps its 14px clearance above the pile and the pile never covers it;
-     once clamped, a pile whose top reaches the pinned circle's band -
-     including any pile deeper than the column - can cover it. */
-  .queue-pile { position: absolute; left: 0; right: 8px;
-    bottom: calc(var(--composer-live, var(--composer-rest, 0px)) + 8px); z-index: 7;
-    margin-top: 0; margin-bottom: 0;
-    display: flex; flex-direction: column; gap: 4px; }
-  /* Drawing room only: the specimen leaves empty column above the card for
-     the overlaid pile to draw into, as the session page's conversation does. */
-  .pilecol .comp { --composer-rest: 82px; --composer-live: 82px; margin-top: 84px; }
+  /* The pile sits in flow above the card as it does at the conversation
+     box's foot on the session page: it takes its own height, shrinking the
+     conversation viewport by that height plus its 8px bottom margin, matches
+     the scroller's 8px scrollbar gutter with its 8px right margin, lining the
+     pile up with the composer card's right edge, and is capped at half the
+     conversation box with its pile body scrolling the card list and any
+     ending lines under the pinned header. In this
+     specimen the card is the whole foot,
+     so the pile draws in column flow above it. In the stacking context the
+     conversation box sits in (the box creates none of its own), the pile's
+     z-index 7 paints over the follow circle's base position (z-index 6), and
+     the app's `.session-page .composer` rule - the composer's own z-index-7
+     stacking context, later in tree order - paints above both; while a pile
+     or ending line is drawn the 44px follow circle lifts above the pile's
+     extent - the pile's own height plus its 8px bottom margin plus the
+     circle's 14px clearance - clamped 14px inside the room's top edge (the
+     room is the space below any status line standing above the conversation,
+     a refusal, catching-up or unread-update line: the scroller plus the pile
+     and its 8px margin): when the pile's top
+     reaches the top 72px of that room (the 44px circle
+     plus two 14px gaps) the circle sits 14px under its top edge, or 14px
+     above the foot for a room under 72px tall; a laid-out box leaving a room
+     under 63px (the 44px circle, its 14px foot gap and the 5px badge overhang)
+     hides the circle, including a room collapsed to zero or negative by status
+     lines, while a box reporting no layout leaves it. Once a short room clamps
+     it, the pile can cover the circle since the pile paints over it. */
+  .queue-pile { position: relative; flex: 0 1 auto; min-height: 0;
+    max-height: 50%; overflow: hidden; display: flex; flex-direction: column;
+    gap: 4px; z-index: 7; margin: 0 8px 8px 0; }
+  /* Drawing only: no flex gap between the specimen's pile and card, so the
+     pile's 8px bottom margin is the whole gap above the composer. */
+  .pilecol .comp { gap: 0; }
   .qrow { display: flex; align-items: center; gap: 9px; padding: 5px 12px;
     border: 1px solid var(--line); border-radius: 10px; background: var(--s1);
     font-size: var(--fs-data); color: var(--muted); }
@@ -600,10 +609,14 @@
 <p class="lede">The composer's band is one bar. A live row at its top carries the running
 turn's figures and the seat's segments; one body slot below holds exactly one of the field, an
 ask, a take's card or the reason it cannot take input. The autocomplete leaves the bar for a
-popover, and every ask folds to a single line. On a session page the band is anchored at the
-column's foot and grows upward over the conversation; the conversation reserves only the resting
-row, so a dock, a take, a notice, a menu or the queue pile draws over the column rather than
-resizing it. Each state below is drawn at 1258px with its measured height.</p>
+floating popover, and every ask folds to a single line. On a session page the band is the
+chat column's in-flow foot, the last flex child of <span class="mono">main.chat</span>, so the
+conversation box ends at its top (with a pile drawn, the scroller ends at the pile top): a dock, a take, a notice or a pasted image grows the band
+and shrinks the conversation viewport, never drawing over chat content, while an open menu
+floats above the card and moves nothing. The queue pile is in flow below the scroller and above
+the composer, shrinking the conversation viewport by its height plus its 8px bottom margin,
+capped at half the conversation box, its pile body scrolling the card list and any ending lines under the pinned header. Each state below is
+drawn at 1258px with its measured height.</p>
 
 <h2>The bar</h2>
 <p class="note"><b>The body is one slot, not a stack.</b> What is drawn there is one thing at a
@@ -625,7 +638,7 @@ not fit collapse behind <span class="mono">+N</span>, which lists them.</p>
       <p class="note" style="margin:8px 0 0">Nothing to report, so the live row does not draw
       and the field is the whole bar. The voice switch beside the mic draws when
       <span class="mono">[tts] enabled</span> is set; a click turns the agent's voice on, a second
-      click turns it off. The count beside the icon is the room: two other clients are listening
+      click turns it off. The count beside the icon is the listening room: two other clients are listening
       while this one's switch is off, and the title names it.</p>
     </div>
     <div class="col">
@@ -643,7 +656,7 @@ not fit collapse behind <span class="mono">+N</span>, which lists them.</p>
         </div></div>
       </div></div>
       <p class="note" style="margin:8px 0 0">off (a struck speaker), on (a plain one), a reply
-      sounding (the mark), and the room when a second client listens. The notice row is for a
+      sounding (the mark), and the listening room when a second client listens. The notice row is for a
       command's own refusal; <b>a refused send draws no line here</b> - its words and reason stay
       on the pile's card (see <span class="mono">web-queue.html</span>).</p>
     </div>
@@ -2252,9 +2265,9 @@ on the folded bar.</p>
 </div>
 
 <h2>Menus leave the bar</h2>
-<p class="note"><b>The autocomplete is a popover over the conversation.</b> It was a lane of the
-box, and it took the band from 121px to 557px while it was open. The bar's height does not move
-with a list.</p>
+<p class="note"><b>The autocomplete is a floating popover above the card.</b> It was a lane of the
+box, and it took the band from 121px to 557px while it was open. Neither the bar's height nor
+the conversation's viewport moves with a list.</p>
 <div class="stage">
   <div class="row">
     <div class="col">
@@ -2613,7 +2626,7 @@ stands above it; the order the states are read in is the one a reader has to be 
       </div></div>
     </div>
     <div class="col pilecol">
-      <div class="lab">a prompt queued, and a cron's <span class="h">82px + overlay pile</span></div>
+      <div class="lab">a prompt queued, and a cron's <span class="h">82px + in-flow pile</span></div>
       <div class="comp">
         <div class="queue-pile">
           <div class="qrow"><span class="src cron">cron</span><span>nightly sweep: re-run the bench suite</span><span class="pos">2nd</span></div>
@@ -2632,18 +2645,35 @@ stands above it; the order the states are read in is the one a reader has to be 
         </div>
       </div>
       <p class="note" style="margin:8px 0 0">The pile (and the ending-only line a
-      cancelled or refused prompt draws) overlays the conversation above the
-      composer's live box, clear of the scrollbar gutter; neither adds height
-      to the column. While a pile or ending line is drawn the 44px follow circle
-      lifts above its extent - the pile's own height plus the 8px gap above the
-      composer's live box plus the 14px clearance. Once the box height is
-      measured the lift is clamped inside the conversation box: when the pile's
-      top reaches the top 72px of the box the circle sits 14px under the box
-      top, or 14px above the foot for a box under 72px tall. While the lift is
-      unclamped the circle keeps its 14px clearance above the pile and the pile
-      never covers it; once clamped, a pile whose top reaches the pinned
-      circle's band - including any pile deeper than the column - can cover
-      it; the composer stays above both.</p>
+      cancelled or refused prompt draws) sits in flow below the scroller and
+      above the composer, taking its own height: the conversation viewport
+      shrinks by the pile's height plus its 8px bottom margin and restores
+      when the pile leaves, and its 8px right margin clears the scroller's 8px
+      scrollbar gutter and lines the pile up with the composer card's right edge.
+      A pile deeper than half the conversation box is capped there: the
+      <span class="mono">queued N</span> header stays pinned above the pile
+      body, which scrolls the card list and any ending lines as one region;
+      the walk parks the body so the face card (the walked row, or the newest
+      while the walk is in the box) sits above any ending lines; a new ending
+      line parks the body at its foot to show it (a reader who scrolled the body
+      up keeps their place; a line taller than the body leaves its top above the
+      viewport, and its retry control too once the overflow passes the control's
+      height; the `.qends` focus stop reaches the clipped control). While a
+      pile or ending line is drawn the 44px follow circle lifts above its
+      extent - the pile's own height plus the 8px bottom margin plus the 14px
+      clearance - clamped inside the room below any status line above the
+      conversation, using that room's measured height (the conversation box
+      less its 2px top inset and any status line above the scroller: the
+      scroller plus the pile and its 8px margin; with no box mounted, the
+      scroller plus the pile and its 8px margin is the fallback): when the pile's top reaches
+      the top 72px of that room the circle sits 14px under its top edge, or
+      14px above the foot for a room under 72px tall; a laid-out box leaving a
+      room under 63px (the 44px circle, its 14px foot gap and the 5px badge
+      overhang) hides
+      the circle, including a room collapsed to zero or negative by status
+      lines, while a box reporting no layout leaves it. Once a short room
+      clamps it, the pile can cover the circle since the pile paints over it
+      (z-index 7 over 6); the composer paints over both.</p>
     </div>
     <div class="col">
       <div class="lab">a send that never left <span class="h">120px</span></div>

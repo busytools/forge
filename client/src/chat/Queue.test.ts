@@ -221,11 +221,85 @@ function pile(): HTMLElement {
   return found;
 }
 
+/**
+ * Stub the pile body's scroll geometry for every element on the prototype
+ * chain. jsdom defines `scrollHeight` and `clientHeight` on `Element.prototype`,
+ * so an own getter on `HTMLElement.prototype` shadows them until deleted;
+ * restoring a captured descriptor does not work because there is none there.
+ */
+function stubPileGeometry(
+  scroll: () => number,
+  client: () => number,
+  ends: () => number = () => 0,
+): () => void {
+  Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.classList?.contains('qbody') ? scroll() : 0;
+    },
+  });
+  Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.classList?.contains('qbody') ? client() : 0;
+    },
+  });
+  Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.classList?.contains('qends') ? ends() : 0;
+    },
+  });
+  return () => {
+    Reflect.deleteProperty(HTMLElement.prototype, 'scrollHeight');
+    Reflect.deleteProperty(HTMLElement.prototype, 'clientHeight');
+    Reflect.deleteProperty(HTMLElement.prototype, 'offsetHeight');
+  };
+}
+
+/** A manual ResizeObserver stub for tests that drive a body resize. */
+function stubResizeObserver(): { fire: (node: Element) => void; restore: () => void } {
+  const Original = Reflect.get(globalThis, 'ResizeObserver');
+  const observers: Array<{ callback: ResizeObserverCallback; nodes: Element[] }> = [];
+  class Watching {
+    record: { callback: ResizeObserverCallback; nodes: Element[] };
+    constructor(callback: ResizeObserverCallback) {
+      this.record = { callback, nodes: [] };
+      observers.push(this.record);
+    }
+    observe(node: Element): void {
+      this.record.nodes.push(node);
+    }
+    unobserve(): void {
+      return undefined;
+    }
+    disconnect(): void {
+      return undefined;
+    }
+  }
+  Reflect.set(globalThis, 'ResizeObserver', Watching);
+  return {
+    fire: (node: Element): void => {
+      for (const record of observers) {
+        if (record.nodes.includes(node)) {
+          record.callback([], undefined as unknown as ResizeObserver);
+        }
+      }
+    },
+    restore: (): void => {
+      Reflect.set(globalThis, 'ResizeObserver', Original);
+    },
+  };
+}
+
 /** The composed harness's own state, which a test moves the way a page re-renders. */
-function pageOf(instance: Record<string, unknown>): { rows: QueuedPromptRow[] } {
+function pageOf(instance: Record<string, unknown>): {
+  rows: QueuedPromptRow[];
+  ended: QueueEnding | null;
+} {
   const held = instance['page'];
   if (held === null || typeof held !== 'object') throw new Error('the harness exposed no props');
-  return held as { rows: QueuedPromptRow[] };
+  return held as { rows: QueuedPromptRow[]; ended: QueueEnding | null };
 }
 
 function key(target: HTMLElement, name: string): void {
@@ -279,48 +353,76 @@ describe('the queue pile', () => {
     expect(host.querySelector('.pile')).toBeNull();
   });
 
-  it('overlays the column above the resting composer and never resizes the list', () => {
-    // The pile hangs absolutely above the resting composer surface: it never
-    // takes flow height, so its appearing or leaving cannot resize the list.
+  it('sits in flow inside the conversation box and shrinks the list', () => {
+    // The pile takes its own flow height at the foot of `.conv-body`, after
+    // the scroller, so its appearing or leaving resizes the conversation
+    // viewport rather than overlaying it. The 50% cap bounds it against
+    // `.conv-body`, and its body `.qbody` is the one scroller for the cards
+    // and any ending lines under the pinned header.
     const { connection } = recording();
     draw(rows('one'), connection);
 
-    // The rule is read from the component's own style block and the app's
-    // sheet, so a move between them still resolves; the presence check below
-    // fails loudly rather than letting an absent rule read as NaN. Only the
-    // rule is fed to the parser: the app sheet carries syntax this jsdom
-    // cannot read, and a whole-sheet parse would drop it.
-    const markup = host.innerHTML;
-    const css = `${SHEET}\n${QUEUE_STYLE}`;
-    const rule = /\.pile\s*\{[^}]*\}/.exec(css)?.[0] ?? '';
-    expect(rule, 'the pile rule is in one of the sheets').toContain('position: absolute');
-    expect(rule, 'it hangs above the composer live box, resting height as fallback').toContain(
-      'bottom: calc(var(--composer-live, var(--composer-rest, 0px)) + 8px)',
-    );
-    expect(rule, 'it leaves the scrollbar gutter clear on the right').toContain('right: 8px');
-    expect(rule, 'it sits over the conversation column and the follow circle').toContain(
+    const rule = /\.pile\s*\{[^}]*\}/.exec(QUEUE_STYLE)?.[0] ?? '';
+    expect(rule, 'the pile rule is in the component style').not.toBe('');
+    for (const declaration of [
+      'position: relative',
+      'flex: 0 1 auto',
+      'min-height: 0',
+      'max-height: 50%',
+      'overflow: hidden',
+      'display: flex',
+      'flex-direction: column',
       'z-index: 7',
-    );
+      'margin: 0 8px 8px 0',
+    ]) {
+      expect(rule, `the pile rule declares ${declaration}`).toContain(declaration);
+    }
+    for (const stale of ['position: absolute', 'bottom:', '--composer-live', '--composer-rest']) {
+      expect(rule, `the pile rule drops ${stale}`).not.toContain(stale);
+    }
+    const bodyRule = /\.qbody\s*\{[^}]*\}/.exec(QUEUE_STYLE)?.[0] ?? '';
+    expect(bodyRule, 'the pile body rule is in the component style').not.toBe('');
+    for (const declaration of ['overflow-y: auto', 'min-height: 0', 'flex: 0 1 auto']) {
+      expect(bodyRule, `the pile body rule declares ${declaration}`).toContain(declaration);
+    }
+    const listRule = /\.qlist\s*\{[^}]*\}/.exec(QUEUE_STYLE)?.[0] ?? '';
+    expect(listRule, 'the card list rule is in the component style').not.toBe('');
+    expect(listRule, 'the card list is not its own scroller').not.toContain('overflow-y');
+    const css = `${SHEET}\n${QUEUE_STYLE}`;
     const followZ = Number(/\.follow \{([^}]*)\}/.exec(css)?.[1]?.match(/z-index:\s*(\d+)/)?.[1]);
     const pileZ = Number(rule.match(/z-index:\s*(\d+)/)?.[1]);
     expect(pileZ, 'the pile paints above the parked reader follow circle').toBeGreaterThan(followZ);
-    expect(rule, 'no seam above the pile').toContain('margin-top: 0');
-    expect(rule, 'no margin below it either').toContain('margin-bottom: 0');
-    const dom = new JSDOM(
-      `<!doctype html><html><head><style>${rule}</style></head><body><div class="conv-body">${markup}</div></body></html>`,
-      { pretendToBeVisual: true },
+    // The right margin is the 8px gutter clear of the scrollbar; the bottom
+    // margin is the 8px gap above the composer.
+    expect(rule, 'the pile keeps its 8px right gutter and foot gap').toContain(
+      'margin: 0 8px 8px 0',
     );
-    const held = dom.window.document.querySelector('.pile');
-    if (held === null) throw new Error('the pile did not draw');
-    const style = dom.window.getComputedStyle(held);
-    expect(style.position, 'the pile is out of flow').toBe('absolute');
-    expect(Number.parseFloat(style.marginTop), 'no seam above the pile').toBe(0);
-    expect(Number.parseFloat(style.marginBottom), 'no margin below it').toBe(0);
+    const pileRoot = host.querySelector('.pile');
+    const kids = pileRoot === null ? [] : [...pileRoot.children];
+    const head = kids.find((child) => child.classList.contains('qcount')) ?? null;
+    const body = kids.find((child) => child.classList.contains('qbody')) ?? null;
+    const list = body?.querySelector('.qlist') ?? null;
+    expect(head, 'the queued header is a direct child of the pile').not.toBeNull();
+    expect(body, 'the pile body is a direct child of the pile').not.toBeNull();
+    expect(list, 'the card list sits inside the pile body').not.toBeNull();
+    expect(
+      head !== null && body !== null && body.contains(head),
+      'the queued header sits inside the scrolling body and would scroll away',
+    ).toBe(false);
+    expect(
+      head !== null && body !== null && (head.compareDocumentPosition(body) & 4) !== 0,
+      'the queued header precedes the scrolling body',
+    ).toBe(true);
+    expect(
+      /\.qcount\s*\{[^}]*\}/.exec(QUEUE_STYLE)?.[0] ?? '',
+      'the queued header pins its own height instead of shrinking with the body',
+    ).toContain('flex: none');
   });
 
-  it('draws the ending-only line in the same overlay', () => {
-    // The queue is empty and a card left with a word: that line must ride the
-    // absolute overlay too, or its appearing resizes the conversation list.
+  it('draws the ending-only line in the same in-flow pile', () => {
+    // The queue is empty and a card left with a word: that line rides the
+    // in-flow pile too, so its appearing shrinks the conversation viewport
+    // rather than overlaying the list.
     const { connection } = recording();
     mount(Queue, {
       target: host,
@@ -339,10 +441,262 @@ describe('the queue pile', () => {
     flushSync();
 
     const held = host.querySelector('.pile.endings');
-    expect(held, 'the ending-only branch draws inside the pile overlay').not.toBeNull();
+    expect(held, 'the ending-only branch draws inside the pile').not.toBeNull();
     expect(held?.querySelector('.ended')?.textContent, 'and the ending line is in it').toContain(
       'not sent',
     );
+    expect(
+      held?.classList.contains('pile'),
+      'the ending-only branch carries the pile class and its in-flow rule',
+    ).toBe(true);
+    expect(
+      `${SHEET}\n${QUEUE_STYLE}`,
+      'no .pile.endings override rule takes the ending pile out of flow',
+    ).not.toMatch(/\.pile\.endings\s*\{/);
+  });
+
+  it('scrolls a tall stack of ending lines inside the capped pile', () => {
+    const { connection } = recording();
+    const seat = subjectKey({ session: SLOT });
+    for (const id of ['r1', 'r2', 'r3']) {
+      echoes.post(seat, id, `refused ${id}`, false, echoes.mint());
+    }
+    for (const id of ['r1', 'r2', 'r3']) echoes.refuse(seat, id, 'the socket closed');
+    draw([], connection);
+
+    const ends = host.querySelector('.qends');
+    expect(ends, 'the endings sit in the pile body').not.toBeNull();
+    expect(ends?.querySelectorAll('.ended'), 'every ending draws').toHaveLength(3);
+    expect(
+      ends?.querySelectorAll('.retry'),
+      'every refused ending keeps its retry control',
+    ).toHaveLength(3);
+    const body = host.querySelector('.qbody');
+    expect(body?.contains(ends ?? null), 'the endings scroll in the pile body').toBe(true);
+    const bodyRule = /\.qbody\s*\{[^}]*\}/.exec(QUEUE_STYLE)?.[0] ?? '';
+    expect(bodyRule, 'the pile body scrolls inside the cap').toContain('overflow-y: auto');
+    expect(bodyRule, 'the pile body can shrink inside the pile').toContain('min-height: 0');
+    expect(bodyRule, 'the pile body takes the pile remainder').toContain('flex: 0 1 auto');
+    const endsRule = /\.qends\s*\{[^}]*\}/.exec(QUEUE_STYLE)?.[0] ?? '';
+    expect(endsRule, 'the endings do not open a second scroller').not.toContain('overflow-y');
+  });
+
+  it('keeps ending lines outside the listbox when cards and endings share the pile', () => {
+    const { connection } = recording();
+    const seat = subjectKey({ session: SLOT });
+    echoes.post(seat, 'r1', 'refused one', false, echoes.mint());
+    echoes.refuse(seat, 'r1', 'the socket closed');
+    draw(rows('one', 'two'), connection);
+    const pileRoot = host.querySelector('.pile');
+    const body = pileRoot?.querySelector(':scope > .qbody') ?? null;
+    const list = body?.querySelector(':scope > .qlist') ?? null;
+    const ends = body?.querySelector(':scope > .qends') ?? null;
+    expect(pileRoot, 'the pile drew').not.toBeNull();
+    expect(body, 'the pile body is a direct child of the pile').not.toBeNull();
+    expect(list, 'the card list is a direct child of the body').not.toBeNull();
+    expect(ends, 'the endings are a direct child of the body').not.toBeNull();
+    expect(ends?.getAttribute('tabindex'), 'the mixed-branch endings take focus').toBe('0');
+    expect(ends?.getAttribute('role'), 'the mixed-branch endings are a named group').toBe('group');
+    expect(
+      ends?.getAttribute('aria-label'),
+      'the mixed-branch endings carry the accessible name',
+    ).toBe('Refused sends and queue endings');
+    expect(
+      list !== null && ends !== null && (list.compareDocumentPosition(ends) & 4) !== 0,
+      'the ending lines follow the card list in the body',
+    ).toBe(true);
+    expect(
+      ends !== null && ends.closest('[role="listbox"]') === null,
+      'the ending lines sit outside the listbox role',
+    ).toBe(true);
+    expect(
+      list?.querySelector('.ended') ?? null,
+      'no ending row is drawn inside the card list',
+    ).toBeNull();
+  });
+
+  it('makes the ending lines a keyboard focus stop inside the scrolled pile body', () => {
+    const { connection } = recording();
+    const seat = subjectKey({ session: SLOT });
+    echoes.post(seat, 'r1', 'refused one', false, echoes.mint());
+    echoes.refuse(seat, 'r1', 'the socket closed');
+    draw([], connection);
+    const ends = host.querySelector<HTMLElement>('.qends');
+    expect(ends, 'the ending lines draw').not.toBeNull();
+    expect(ends?.getAttribute('tabindex'), 'the endings take keyboard focus').toBe('0');
+    expect(ends?.getAttribute('role'), 'the endings are a named group').toBe('group');
+    expect(ends?.getAttribute('aria-label'), 'the group has an accessible name').toBe(
+      'Refused sends and queue endings',
+    );
+    ends?.focus();
+    expect(document.activeElement, 'a keyboard reader can land on the endings').toBe(ends);
+    const focusRule = /\.qends:focus-visible\s*\{[^}]*\}/.exec(QUEUE_STYLE)?.[0] ?? '';
+    expect(
+      focusRule,
+      'the focus ring draws inside the box so the scroll clip cannot hide it',
+    ).toContain('outline-offset: -2px');
+  });
+
+  it('focuses the listbox when a card is clicked so the walk keys work', () => {
+    const { connection } = recording();
+    draw(rows('one', 'two'), connection);
+    const list = pile();
+    const face = host.querySelector<HTMLElement>('.qcard:not(.back)');
+    if (face === null) throw new Error('the pile drew no face card');
+    face.click();
+    flushSync();
+    expect(document.activeElement, 'a click on a card lands focus on the listbox').toBe(list);
+    expect(list.querySelector('.qcard.cur')?.getAttribute('id'), 'entering on the newest').toBe(
+      'u1',
+    );
+    key(list, 'ArrowUp');
+    expect(
+      list.querySelector('.qcard.cur')?.getAttribute('id'),
+      'the walk keys reach the focused listbox',
+    ).toBe('u0');
+  });
+
+  it('parks the pile body at its foot when a new ending line arrives, unless the reader scrolled up', () => {
+    const { connection } = recording();
+    const seat = subjectKey({ session: SLOT });
+    let height = 480;
+    const restore = stubPileGeometry(
+      () => height,
+      () => 120,
+      () => 28,
+    );
+    try {
+      draw(rows('one', 'two'), connection);
+      const scroller = host.querySelector<HTMLElement>('.qbody');
+      if (scroller === null) throw new Error('the pile body did not draw');
+      expect(scroller.scrollTop, 'the initial park is at the foot of the 480px stack').toBe(360);
+
+      // A refused send appends a 28px ending line below the cards: the body
+      // re-parks at the foot so the new line and its retry are in view, not at
+      // the face foot above it.
+      height = 530;
+      echoes.post(seat, 'r1', 'refused one', false, echoes.mint());
+      echoes.refuse(seat, 'r1', 'the socket closed');
+      flushSync();
+      expect(scroller.scrollTop, 'a new ending line parks the body at its foot').toBe(410);
+
+      // A reader who scrolled the pile up keeps their place on the next ending.
+      scroller.scrollTop = 100;
+      scroller.dispatchEvent(new Event('scroll'));
+      height = 580;
+      echoes.post(seat, 'r2', 'refused two', false, echoes.mint());
+      echoes.refuse(seat, 'r2', 'the socket closed');
+      flushSync();
+      expect(scroller.scrollTop, 'a scrolled-up reader keeps their place').toBe(100);
+    } finally {
+      restore();
+    }
+  });
+
+  it('parks the card list at its foot as the walk moves so the face card stays visible', () => {
+    const { connection } = recording();
+    draw(rows('oldest', 'middle', 'newest', 'fourth'), connection);
+    const list = pile();
+    const scroller = host.querySelector<HTMLElement>('.qbody');
+    if (scroller === null) throw new Error('the pile body did not draw');
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 480 });
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 120 });
+
+    key(list, 'ArrowUp');
+    // The walk enters at the newest, which is already the face; the next step
+    // moves the face and parks the body at its foot.
+    scroller.scrollTop = 0;
+    key(list, 'ArrowUp');
+    expect(scroller.scrollTop, 'the face card stays visible at the foot of the list').toBe(360);
+
+    scroller.scrollTop = 0;
+    key(list, 'ArrowUp');
+    expect(scroller.scrollTop, 'and stays parked as the walk reaches the oldest').toBe(360);
+  });
+
+  it('parks the walk above ending lines so the face card stays in view', () => {
+    const { connection } = recording();
+    const seat = subjectKey({ session: SLOT });
+    echoes.post(seat, 'r1', 'refused one', false, echoes.mint());
+    echoes.refuse(seat, 'r1', 'the socket closed');
+    draw(rows('oldest', 'middle', 'newest'), connection);
+    const list = pile();
+    const scroller = host.querySelector<HTMLElement>('.qbody');
+    const ends = host.querySelector<HTMLElement>('.qends');
+    if (scroller === null || ends === null) throw new Error('the mixed pile did not draw');
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 480 });
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 120 });
+    Object.defineProperty(ends, 'offsetHeight', { configurable: true, get: () => 56 });
+
+    scroller.scrollTop = 0;
+    key(list, 'ArrowUp');
+    key(list, 'ArrowUp');
+    expect(
+      scroller.scrollTop,
+      'the face park stops at the card stack foot, 56px above the ending foot',
+    ).toBe(304);
+  });
+
+  it('re-parks when the walk enters on the newest row and when the list shrinks at the foot', () => {
+    const Original = Reflect.get(globalThis, 'ResizeObserver');
+    const observers: Array<{ callback: ResizeObserverCallback; nodes: Element[] }> = [];
+    class Watching {
+      record: { callback: ResizeObserverCallback; nodes: Element[] };
+      constructor(callback: ResizeObserverCallback) {
+        this.record = { callback, nodes: [] };
+        observers.push(this.record);
+      }
+      observe(node: Element): void {
+        this.record.nodes.push(node);
+      }
+      unobserve(): void {
+        return undefined;
+      }
+      disconnect(): void {
+        return undefined;
+      }
+    }
+    Reflect.set(globalThis, 'ResizeObserver', Watching);
+    try {
+      const { connection } = recording();
+      draw(rows('oldest', 'middle', 'newest'), connection);
+      const list = pile();
+      const scroller = host.querySelector<HTMLElement>('.qbody');
+      if (scroller === null) throw new Error('the pile body did not draw');
+      Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 480 });
+      Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 120 });
+      const fire = (): void => {
+        for (const record of observers) {
+          if (record.nodes.includes(scroller)) {
+            record.callback([], undefined as unknown as ResizeObserver);
+          }
+        }
+      };
+
+      // Entering the walk from the composer selects the newest row: the face
+      // index does not change, but the active row does and the body re-parks.
+      scroller.scrollTop = 200;
+      scroller.dispatchEvent(new Event('scroll'));
+      key(list, 'ArrowUp');
+      expect(scroller.scrollTop, 'entering the walk on the newest parks the body').toBe(360);
+
+      // A body height shrink while the reader is at the foot re-parks it;
+      // a reader who scrolled the body up keeps their place.
+      fire();
+      scroller.scrollTop = 360;
+      scroller.dispatchEvent(new Event('scroll'));
+      Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 60 });
+      fire();
+      expect(scroller.scrollTop, 'a resize at the foot re-parks the body').toBe(420);
+
+      scroller.scrollTop = 100;
+      scroller.dispatchEvent(new Event('scroll'));
+      Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 40 });
+      fire();
+      expect(scroller.scrollTop, 'a reader scrolled up in the list keeps their place').toBe(100);
+    } finally {
+      Reflect.set(globalThis, 'ResizeObserver', Original);
+    }
   });
 
   it('grounds the pile header and ending line on an opaque surface', () => {
@@ -854,6 +1208,450 @@ describe('the walk and the box in one composer', () => {
     harness.page.rows = [];
     flushSync();
     expect(document.activeElement, 'the pile going takes nothing with it').toBe(harness.box());
+  });
+
+  it('hands focus back to the box when the ending region is replaced by the drawn pile', () => {
+    const { connection } = recording();
+    const seat = subjectKey({ session: SLOT });
+    echoes.post(seat, 'r1', 'refused one', false, echoes.mint());
+    echoes.refuse(seat, 'r1', 'the socket closed');
+    const harness = composed([], connection);
+    const ends = host.querySelector<HTMLElement>('.qends');
+    if (ends === null) throw new Error('the ending-only pile drew no endings');
+    ends.focus();
+    flushSync();
+    expect(document.activeElement, 'the ending region took focus').toBe(ends);
+    harness.page.rows = rows('arrived');
+    flushSync();
+    expect(document.activeElement, 'the replaced ending region hands focus to the box').toBe(
+      harness.box(),
+    );
+  });
+
+  it('does not steal focus from another control after the pile was blurred to the body', async () => {
+    const { connection } = recording();
+    const seat = subjectKey({ session: SLOT });
+    const harness = composed(rows('one', 'two'), connection);
+    const other = document.createElement('button');
+    document.body.append(other);
+    try {
+      const list = harness.pile();
+      list.focus();
+      flushSync();
+      expect(document.activeElement, 'the listbox holds focus').toBe(list);
+      list.blur();
+      other.focus();
+      await Promise.resolve();
+      echoes.post(seat, 'p1', 'arriving', false, echoes.mint());
+      flushSync();
+      expect(document.activeElement, 'an outside control keeps focus').toBe(other);
+      echoes.clearSeat(seat);
+      flushSync();
+      expect(document.activeElement, 'an emptied pile does not steal focus').toBe(other);
+    } finally {
+      other.remove();
+    }
+  });
+
+  it('parks a freshly mounted deep pile at its foot and keeps a scrolled-up reader on a non-face arrival', () => {
+    const restore = stubPileGeometry(
+      () => 480,
+      () => 120,
+    );
+    try {
+      const { connection } = recording();
+      const harness = composed(rows('oldest', 'middle', 'newest'), connection);
+      const list = harness.pile();
+      const scroller = host.querySelector<HTMLElement>('.qbody');
+      if (scroller === null) throw new Error('the pile body did not draw');
+      expect(scroller.scrollTop, 'a freshly mounted capped pile parks at its face foot').toBe(360);
+
+      // The walk sits on the newest row; a new prompt arrives below it while
+      // the face row is unchanged: the stack did not grow, so a reader who
+      // scrolled the list up keeps their place instead of being yanked.
+      key(list, 'ArrowUp');
+      scroller.scrollTop = 100;
+      scroller.dispatchEvent(new Event('scroll'));
+      harness.page.rows = rows('oldest', 'middle', 'newest', 'arrived');
+      flushSync();
+      expect(scroller.scrollTop, 'an arrival while walking keeps the list place').toBe(100);
+    } finally {
+      restore();
+    }
+  });
+
+  it('re-parks the pile body when an arrival changes the face while the walk is in the box', () => {
+    const restore = stubPileGeometry(
+      () => 480,
+      () => 120,
+    );
+    try {
+      const { connection } = recording();
+      const harness = composed(rows('oldest', 'middle'), connection);
+      const scroller = host.querySelector<HTMLElement>('.qbody');
+      if (scroller === null) throw new Error('the pile body did not draw');
+      scroller.scrollTop = 100;
+      scroller.dispatchEvent(new Event('scroll'));
+      harness.page.rows = rows('oldest', 'middle', 'newest');
+      flushSync();
+      expect(scroller.scrollTop, 'an arrival in the box re-parks at the face foot').toBe(360);
+    } finally {
+      restore();
+    }
+  });
+
+  it('parks the ending-only pile at its foot when the last card leaves for ending lines', () => {
+    const { connection } = recording();
+    const seat = subjectKey({ session: SLOT });
+    echoes.post(seat, 'r1', 'refused one', false, echoes.mint());
+    echoes.post(seat, 'r2', 'refused two', false, echoes.mint());
+    let height = 480;
+    const restore = stubPileGeometry(
+      () => height,
+      () => 120,
+      () => 56,
+    );
+    try {
+      draw([], connection);
+      expect(host.querySelectorAll('.qcard'), 'two pending cards drew').toHaveLength(2);
+      echoes.refuse(seat, 'r1', 'the socket closed');
+      flushSync();
+      expect(host.querySelectorAll('.qcard'), 'one card remains').toHaveLength(1);
+      expect(host.querySelectorAll('.qends .ended'), 'the first ending draws').toHaveLength(1);
+      height = 560;
+      echoes.refuse(seat, 'r2', 'the socket closed');
+      flushSync();
+      expect(host.querySelectorAll('.qcard'), 'no cards remain').toHaveLength(0);
+      expect(host.querySelectorAll('.qends .ended'), 'both endings draw').toHaveLength(2);
+      const scroller = host.querySelector<HTMLElement>('.qbody');
+      if (scroller === null) throw new Error('the ending-only body did not draw');
+      expect(scroller.scrollTop, 'the ending-only pile parks at its foot').toBe(440);
+    } finally {
+      restore();
+    }
+  });
+
+  it('parks the pile body at its foot when the queue-ended line arrives on a drawn pile', () => {
+    const { connection } = recording();
+    let height = 480;
+    const restore = stubPileGeometry(
+      () => height,
+      () => 120,
+      () => 28,
+    );
+    try {
+      const harness = composed(rows('one', 'two'), connection);
+      const scroller = host.querySelector<HTMLElement>('.qbody');
+      if (scroller === null) throw new Error('the pile body did not draw');
+      expect(scroller.scrollTop, 'the mount park is at the foot').toBe(360);
+      height = 505;
+      harness.page.ended = {
+        text: 'the lost one',
+        state: 'not_sent',
+        reason: 'the session ended before this prompt ran',
+        source: 'you',
+      };
+      flushSync();
+      expect(scroller.scrollTop, 'the queue-ended line parks the body at its foot').toBe(385);
+    } finally {
+      restore();
+    }
+  });
+
+  it('parks the face and the foot on fractional layout metrics', () => {
+    const { connection } = recording();
+    const restoreGeometry = stubPileGeometry(
+      () => 152,
+      () => 64,
+      () => 56,
+    );
+    const rect = (height: number): DOMRect => ({
+      height,
+      width: 0,
+      top: 0,
+      left: 0,
+      right: 0,
+      bottom: 0,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'getBoundingClientRect');
+    const original =
+      descriptor === undefined ? undefined : (descriptor.value as (this: Element) => DOMRect);
+    Object.defineProperty(HTMLElement.prototype, 'getBoundingClientRect', {
+      configurable: true,
+      value(this: HTMLElement) {
+        if (this.classList?.contains('qbody')) return rect(64.25);
+        if (this.classList?.contains('qlist')) return rect(96);
+        if (this.classList?.contains('qends')) return rect(56.1);
+        return original === undefined ? rect(0) : original.call(this);
+      },
+    });
+    try {
+      const harness = composed(rows('oldest', 'middle', 'newest'), connection);
+      const scroller = host.querySelector<HTMLElement>('.qbody');
+      if (scroller === null) throw new Error('the pile body did not draw');
+      expect(scroller.scrollTop, 'the face park rounds the fractional target up').toBe(32);
+      harness.page.ended = {
+        text: 'ended',
+        state: 'not_sent',
+        reason: 'the session ended before this prompt ran',
+        source: 'you',
+      };
+      flushSync();
+      expect(scroller.scrollTop, 'the foot park rounds the fractional target up').toBe(88);
+      key(harness.pile(), 'ArrowUp');
+      key(harness.pile(), 'ArrowUp');
+      expect(
+        scroller.scrollTop,
+        'the face park above the ending rounds the fractional target up',
+      ).toBe(32);
+    } finally {
+      Reflect.deleteProperty(HTMLElement.prototype, 'getBoundingClientRect');
+      restoreGeometry();
+    }
+  });
+
+  it('keeps the face park when a body growth clamps the scroll to the new foot', () => {
+    const ro = stubResizeObserver();
+    const { connection } = recording();
+    const seat = subjectKey({ session: SLOT });
+    echoes.post(seat, 'r1', 'refused one', false, echoes.mint());
+    echoes.refuse(seat, 'r1', 'the socket closed');
+    let client = 120;
+    const restore = stubPileGeometry(
+      () => 480,
+      () => client,
+      () => 56,
+    );
+    try {
+      draw(rows('oldest', 'middle', 'newest'), connection);
+      const list = pile();
+      const scroller = host.querySelector<HTMLElement>('.qbody');
+      if (scroller === null) throw new Error('the pile body did not draw');
+      key(list, 'ArrowUp');
+      key(list, 'ArrowUp');
+      expect(scroller.scrollTop, 'the walk parks the face above the ending').toBe(304);
+      // The body grows: the old face position clamps to the new foot before
+      // the resize observer answers.
+      client = 200;
+      scroller.scrollTop = 280;
+      scroller.dispatchEvent(new Event('scroll'));
+      ro.fire(scroller);
+      expect(scroller.scrollTop, 'the clamp keeps the face park').toBe(224);
+    } finally {
+      restore();
+      ro.restore();
+    }
+  });
+
+  it('keeps the foot park when the reader scrolls to the foot and then resizes', () => {
+    const ro = stubResizeObserver();
+    const { connection } = recording();
+    const seat = subjectKey({ session: SLOT });
+    echoes.post(seat, 'r1', 'refused one', false, echoes.mint());
+    echoes.refuse(seat, 'r1', 'the socket closed');
+    let client = 120;
+    const restore = stubPileGeometry(
+      () => 480,
+      () => client,
+      () => 56,
+    );
+    try {
+      draw(rows('oldest', 'middle', 'newest'), connection);
+      const list = pile();
+      const scroller = host.querySelector<HTMLElement>('.qbody');
+      if (scroller === null) throw new Error('the pile body did not draw');
+      key(list, 'ArrowUp');
+      key(list, 'ArrowUp');
+      expect(scroller.scrollTop, 'the walk parks the face above the ending').toBe(304);
+      scroller.scrollTop = 360;
+      scroller.dispatchEvent(new Event('scroll'));
+      client = 80;
+      ro.fire(scroller);
+      expect(scroller.scrollTop, 'the resize keeps the foot the reader scrolled to').toBe(400);
+    } finally {
+      restore();
+      ro.restore();
+    }
+  });
+
+  it('treats the top of an overflowing ending-only pile as scrolled away', () => {
+    const { connection } = recording();
+    const seat = subjectKey({ session: SLOT });
+    echoes.post(seat, 'r1', 'refused one', false, echoes.mint());
+    echoes.refuse(seat, 'r1', 'the socket closed');
+    let height = 300;
+    const restore = stubPileGeometry(
+      () => height,
+      () => 120,
+      () => height,
+    );
+    try {
+      const harness = composed([], connection);
+      const scroller = host.querySelector<HTMLElement>('.qbody');
+      if (scroller === null) throw new Error('the ending-only body did not draw');
+      expect(scroller.scrollTop, 'the ending-only pile mounts at its foot').toBe(180);
+      scroller.scrollTop = 0;
+      scroller.dispatchEvent(new Event('scroll'));
+      height = 330;
+      harness.page.ended = {
+        text: 'ended',
+        state: 'not_sent',
+        reason: 'the session ended before this prompt ran',
+        source: 'you',
+      };
+      flushSync();
+      expect(scroller.scrollTop, 'the scrolled-up reader keeps the top').toBe(0);
+    } finally {
+      restore();
+    }
+  });
+
+  it('keeps a scrolled-up reader place when the first ending line mounts', () => {
+    const { connection } = recording();
+    const seat = subjectKey({ session: SLOT });
+    let height = 480;
+    const restore = stubPileGeometry(
+      () => height,
+      () => 120,
+      () => 56,
+    );
+    try {
+      draw(rows('one', 'two'), connection);
+      const scroller = host.querySelector<HTMLElement>('.qbody');
+      if (scroller === null) throw new Error('the pile body did not draw');
+      scroller.scrollTop = 100;
+      scroller.dispatchEvent(new Event('scroll'));
+      height = 530;
+      echoes.post(seat, 'r1', 'refused one', false, echoes.mint());
+      echoes.refuse(seat, 'r1', 'the socket closed');
+      flushSync();
+      expect(scroller.scrollTop, 'a scrolled-up reader keeps their place').toBe(100);
+    } finally {
+      restore();
+    }
+  });
+
+  it('parks a remounted mixed pile at its foot like a fresh mount', () => {
+    const { connection } = recording();
+    const restore = stubPileGeometry(
+      () => 480,
+      () => 120,
+      () => 28,
+    );
+    const ended: QueueEnding = {
+      text: 'the lost one',
+      state: 'not_sent',
+      reason: 'the session ended before this prompt ran',
+      source: 'you',
+    };
+    try {
+      const harness = composed(rows('one', 'two'), connection);
+      harness.page.ended = ended;
+      flushSync();
+      // Empty the pile completely, then remount cards and an ending together.
+      harness.page.rows = [];
+      harness.page.ended = null;
+      flushSync();
+      expect(host.querySelector('.pile'), 'the empty pile unmounts').toBeNull();
+      harness.page.rows = rows('one', 'two');
+      harness.page.ended = ended;
+      flushSync();
+      const scroller = host.querySelector<HTMLElement>('.qbody');
+      if (scroller === null) throw new Error('the remounted pile drew no body');
+      expect(scroller.scrollTop, 'the remount parks at the foot like a first mount').toBe(360);
+    } finally {
+      restore();
+    }
+  });
+
+  it('parks a freshly mounted mixed pile at its foot when ending lines draw', () => {
+    const { connection } = recording();
+    const seat = subjectKey({ session: SLOT });
+    echoes.post(seat, 'r1', 'refused one', false, echoes.mint());
+    echoes.refuse(seat, 'r1', 'the socket closed');
+    const restore = stubPileGeometry(
+      () => 480,
+      () => 120,
+      () => 56,
+    );
+    try {
+      draw(rows('one', 'two'), connection);
+      const scroller = host.querySelector<HTMLElement>('.qbody');
+      if (scroller === null) throw new Error('the pile body did not draw');
+      expect(scroller.scrollTop, 'the mixed mount parks at the body foot').toBe(360);
+    } finally {
+      restore();
+    }
+  });
+
+  it('re-parks the face above ending lines on a body resize while the reader has not scrolled away', () => {
+    const ro = stubResizeObserver();
+    const { connection } = recording();
+    const seat = subjectKey({ session: SLOT });
+    echoes.post(seat, 'r1', 'refused one', false, echoes.mint());
+    echoes.refuse(seat, 'r1', 'the socket closed');
+    let client = 120;
+    const restore = stubPileGeometry(
+      () => 480,
+      () => client,
+      () => 56,
+    );
+    try {
+      draw(rows('oldest', 'middle', 'newest'), connection);
+      const list = pile();
+      const scroller = host.querySelector<HTMLElement>('.qbody');
+      if (scroller === null) throw new Error('the pile body did not draw');
+      key(list, 'ArrowUp');
+      key(list, 'ArrowUp');
+      expect(scroller.scrollTop, 'the walk parks the face above the 56px ending').toBe(304);
+      client = 80;
+      ro.fire(scroller);
+      expect(scroller.scrollTop, 'a body shrink re-parks the face above the ending').toBe(344);
+    } finally {
+      restore();
+      ro.restore();
+    }
+  });
+
+  it('parks the body at its foot when an ending arrives while the reader is face-parked', () => {
+    const ro = stubResizeObserver();
+    const { connection } = recording();
+    const seat = subjectKey({ session: SLOT });
+    echoes.post(seat, 'r1', 'refused one', false, echoes.mint());
+    echoes.refuse(seat, 'r1', 'the socket closed');
+    let height = 480;
+    let client = 120;
+    const restore = stubPileGeometry(
+      () => height,
+      () => client,
+      () => 56,
+    );
+    try {
+      const harness = composed(rows('oldest', 'middle', 'newest'), connection);
+      const scroller = host.querySelector<HTMLElement>('.qbody');
+      if (scroller === null) throw new Error('the pile body did not draw');
+      key(harness.pile(), 'ArrowUp');
+      key(harness.pile(), 'ArrowUp');
+      expect(scroller.scrollTop, 'the walk parks the face above the ending').toBe(304);
+      height = 505;
+      harness.page.ended = {
+        text: 'ended',
+        state: 'not_sent',
+        reason: 'the session ended before this prompt ran',
+        source: 'you',
+      };
+      flushSync();
+      expect(scroller.scrollTop, 'the new ending parks the body at its foot').toBe(385);
+      client = 80;
+      ro.fire(scroller);
+      expect(scroller.scrollTop, 'the resize after the ending keeps the foot park').toBe(425);
+    } finally {
+      restore();
+      ro.restore();
+    }
   });
 
   it('the row revealed behind a cancelled one draws its words', () => {
