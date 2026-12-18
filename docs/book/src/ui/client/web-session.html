@@ -189,8 +189,9 @@
      shrinks, and the scroller box ends at the composer top so no chat content
      draws under it. An over-tall composer shrinks into the room left below the
      conversation box's 128px floor (min(128px, 25dvh)) and its body slot
-     scrolls internally, keeping its bottom on screen while the pile and last
-     rows stay alive. The
+     scrolls internally, keeping its bottom on screen, with its controls
+     reachable by scrolling the body slot, while the pile and last rows stay
+     alive. The
      composer is its own stacking context (z-index 7) so its floating
      popovers paint above the conversation and the queue pile, and its right
      padding clears the 8px scrollbar gutter. The queue pile sits in flow
