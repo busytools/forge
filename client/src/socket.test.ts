@@ -1696,7 +1696,10 @@ describe('the connection', () => {
       { kind: 'call_output_watch', session: ORCHESTRATOR, call_id: 'toolu_1', watch: false },
     ]);
     conn.close();
+    const before = server.received.length;
     expect(() => conn.watchCallOutput(ORCHESTRATOR, 'toolu_1', true)).not.toThrow();
+    await quiet(50);
+    expect(server.received.length, 'a closed socket sent a watch frame').toBe(before);
   });
 
   /// **The page's perf records ride its own socket**, and a socket that is
@@ -3110,6 +3113,43 @@ describe('the browser viewer', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+describe('the terminal wire', () => {
+  /** One kind-4 output frame: the tag, id u16 LE, seq u32 LE, then bytes. */
+  function terminalFrame(id: number, seq: number, payload: number[]): Buffer {
+    const bytes = Buffer.alloc(7 + payload.length);
+    bytes[0] = 4;
+    bytes.writeUInt16LE(id, 1);
+    bytes.writeUInt32LE(seq, 3);
+    Buffer.from(payload).copy(bytes, 7);
+    return bytes;
+  }
+
+  it('hands a kind-4 terminal frame to onTerminalFrame', async () => {
+    const { server, conn } = await connected();
+    const heard: { id: number; seq: number; bytes: Uint8Array }[] = [];
+    const stop = conn.onTerminalFrame((frame) => heard.push(frame));
+
+    server.sendBinary(terminalFrame(258, 9, [0x1b, 0x5b, 0x41]));
+    await until(() => heard.length === 1, 'the terminal frame to arrive');
+    expect(heard[0]?.id, 'the id reads little-endian').toBe(258);
+    expect(heard[0]?.seq).toBe(9);
+    expect([...(heard[0]?.bytes ?? [])], 'the payload is untouched').toEqual([0x1b, 0x5b, 0x41]);
+    stop();
+  });
+
+  it('sends terminal input as the kind-5 binary frame', async () => {
+    const { server, conn } = await connected();
+    expect(conn.terminalInput(258, new Uint8Array([0x61, 0x62]))).toBe(true);
+    await until(() => server.binary.length === 1, 'the terminal input frame');
+    expect([...(server.binary[0] ?? [])], 'the input frame header and bytes').toEqual([
+      5, 2, 1, 0x61, 0x62,
+    ]);
+
+    conn.close();
+    expect(conn.terminalInput(1, new Uint8Array([0x63])), 'a closed socket took input').toBe(false);
   });
 });
 
