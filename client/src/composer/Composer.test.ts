@@ -8671,6 +8671,21 @@ describe('the dock', () => {
 
     expect(commands(harness), 'nothing was sent').toEqual([]);
     expect(drawn(), 'the card says why it did not send').toContain('the vault is locked');
+    const alert = document.querySelector('.dock .unlock [role="alert"]');
+    expect(alert?.textContent, 'the guard refusal draws inside the unlock block').toContain(
+      'the vault is locked',
+    );
+    const helper = Array.from(document.querySelectorAll('.dock .desc')).find(
+      (line) => line.textContent?.trim() === 'Unlocking approves and runs this call.',
+    );
+    expect(helper, 'the helper line draws below the unlock block').toBeDefined();
+    expect(helper?.closest('.unlock'), 'outside the unlock block').toBeNull();
+    expect(
+      alert !== null && helper !== undefined
+        ? (alert.compareDocumentPosition(helper) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+        : false,
+      'the refusal precedes the helper line',
+    ).toBe(true);
     expect(document.querySelector('.dock'), 'and the card stays open').not.toBeNull();
   });
 

@@ -673,10 +673,22 @@ describe('the locked vault batch card', () => {
       new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
     );
     flushSync();
+    const alert = document.querySelector('.dock .unlock [role="alert"]');
+    expect(alert?.textContent, 'the locked guard says why nothing was sent').toContain(
+      'the vault is locked',
+    );
+    const helper = Array.from(document.querySelectorAll('.dock .desc')).find(
+      (line) =>
+        line.textContent?.trim() === 'Unlocking approves and runs every action, in this order.',
+    );
+    expect(helper, 'the helper line draws below the unlock block').toBeDefined();
+    expect(helper?.closest('.unlock'), 'outside the unlock block').toBeNull();
     expect(
-      document.querySelector('.dock [role="alert"]')?.textContent,
-      'the locked guard says why nothing was sent',
-    ).toContain('the vault is locked');
+      alert !== null && helper !== undefined
+        ? (alert.compareDocumentPosition(helper) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+        : false,
+      'the refusal precedes the helper line',
+    ).toBe(true);
 
     typeInto(password, 'typed-secret');
     sendLock(false);
