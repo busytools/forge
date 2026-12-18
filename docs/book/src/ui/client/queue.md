@@ -55,7 +55,9 @@ when it leaves. Its 8px right margin clears the scroller's 8px scrollbar
 gutter and lines the pile up with the composer card's right edge.
 A pile deeper than half the conversation box
 is capped there, so the conversation keeps the rest - the other half less the
-pile's 8px bottom margin - and the composer stays fully on screen. The pile is
+pile's 8px bottom margin - and a composer that fits stays fully on screen (an
+over-tall one shrinks into the room left after the conversation box's minimum
+height, keeping its bottom on screen with its body slot scrollable). The pile is
 a flex column with the `queued N` header pinned above its body (`.qbody`),
 and the body is the one scroller: the card list (`.qlist`) and any ending
 lines (`.qends`: the refused sends and the queue-ended line) scroll together
