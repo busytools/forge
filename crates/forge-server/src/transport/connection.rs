@@ -39,9 +39,8 @@ use super::wire::{
     CopyEpoch, FileContentWire, NotReady, OpenTimings, ReadFailure, ReviewedThreadWire,
     SettledRead, SettledSnapshot, StreamVersion, cap_message_record, cap_tool_records, catch_up,
     copy_epoch_state, copy_looks_current, encode_seat_patch, encode_subject, encode_subject_timed,
-    encode_subject_timed_at,
-    floor_cursor, page_conversation, page_within, patch_for_record, patch_projection,
-    placement_wire, project_patch, wait_for_copy_current,
+    encode_subject_timed_at, floor_cursor, page_conversation, page_within, patch_for_record,
+    patch_projection, placement_wire, project_patch, wait_for_copy_current,
 };
 use super::{PROTOCOL_VERSION, TransportState, WRITE_BOUND, WriteStalled, write_within};
 use crate::live::Live;
@@ -2897,8 +2896,19 @@ where
         let capture = aborted
             .and_then(|generation| watching.end_encode(&subject, generation))
             .unwrap_or_default();
-        deliver_capture(socket, state, watching, held, seal_pending, settles, reads, capture, true, None)
-            .await?;
+        deliver_capture(
+            socket,
+            state,
+            watching,
+            held,
+            seal_pending,
+            settles,
+            reads,
+            capture,
+            true,
+            None,
+        )
+        .await?;
         start_push(watching, state, reads, settles, &subject);
         return Ok(());
     }
@@ -4528,13 +4538,8 @@ where
 {
     let subject = Subject::Session(seat.clone());
     let version = watching.seed(&subject, &data);
-    let shared = Arc::new(ServerMessage::Snapshot {
-        subject,
-        version,
-        data,
-        ask: None,
-        push: Some(cause),
-    });
+    let shared =
+        Arc::new(ServerMessage::Snapshot { subject, version, data, ask: None, push: Some(cause) });
     let body = Arc::clone(&shared);
     let deflate = socket.deflate;
     let joined = tokio::task::spawn_blocking(move || {
@@ -7123,7 +7128,8 @@ async fn transcript_frames(
                         },
                     },
                 };
-                let marker_len = serde_json::to_vec(&marker).map_or(usize::MAX, |bytes| bytes.len());
+                let marker_len =
+                    serde_json::to_vec(&marker).map_or(usize::MAX, |bytes| bytes.len());
                 if marker_len <= byte_budget {
                     newest_first.push(marker);
                 }
@@ -12134,9 +12140,10 @@ mod tests {
             "message": {"role": "user", "content": "unrelated"},
         }))
         .expect("an unrelated row");
-        state
-            .conversations
-            .insert(&seat, crate::transport::conversation::Conversation::new(vec![unrelated.clone()], 0, 0));
+        state.conversations.insert(
+            &seat,
+            crate::transport::conversation::Conversation::new(vec![unrelated.clone()], 0, 0),
+        );
         let epoch = state.conversations.copy_stream_epoch(&seat);
         let (cache, _) = call_output_watch_step(
             &state.conversations,
@@ -12156,13 +12163,8 @@ mod tests {
             epoch,
             "precondition: the replacement keeps the same stream epoch",
         );
-        let (cache, _) = call_output_watch_step(
-            &state.conversations,
-            &state.surface,
-            &seat,
-            "tu-1",
-            cache,
-        );
+        let (cache, _) =
+            call_output_watch_step(&state.conversations, &state.surface, &seat, "tu-1", cache);
         assert_eq!(
             cache.target,
             Some(CallOutputTarget::Task {
@@ -12215,11 +12217,7 @@ mod tests {
         .expect("an unrelated row");
         state.conversations.insert(
             &seat,
-            crate::transport::conversation::Conversation::new(
-                vec![started, notification],
-                0,
-                0,
-            ),
+            crate::transport::conversation::Conversation::new(vec![started, notification], 0, 0),
         );
         let (cache, _) = call_output_watch_step(
             &state.conversations,
@@ -12243,13 +12241,8 @@ mod tests {
                 5,
             ),
         );
-        let (cache, read) = call_output_watch_step(
-            &state.conversations,
-            &state.surface,
-            &seat,
-            "tu-1",
-            cache,
-        );
+        let (cache, read) =
+            call_output_watch_step(&state.conversations, &state.surface, &seat, "tu-1", cache);
         assert_eq!(cache.target, None, "the shed-front copy cleared the old target");
         assert!(!cache.settled, "and its settled fact");
         assert_eq!(cache.scanned_len, 2);
@@ -16304,10 +16297,9 @@ mod tests {
             "tool_use_id": "tu-run",
         }))
         .expect("a task_started frame");
-        state.conversations.insert(
-            &seat,
-            crate::transport::conversation::Conversation::new(vec![started], 0, 0),
-        );
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(vec![started], 0, 0));
         fleet.emit(connected_seal(
             &seat,
             "5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45",
@@ -16453,10 +16445,9 @@ mod tests {
             "tool_use_id": "tu-run",
         }))
         .expect("a task_started frame");
-        state.conversations.insert(
-            &seat,
-            crate::transport::conversation::Conversation::new(vec![started], 0, 0),
-        );
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(vec![started], 0, 0));
         let hold = Arc::new(crate::transport::conversation::PageHold::default());
         state.conversations.hold_reads(Arc::clone(&hold));
         let Driven { to_server, written, driven, .. } = connection(&state);
@@ -17526,7 +17517,7 @@ mod tests {
         until(
             || {
                 let frames = written.lock().expect("the frame log");
-                let seal = frames.iter().any(|frame| matches!(
+                let seal_crossed = frames.iter().any(|frame| matches!(
                     frame,
                     ServerMessage::Update { update, .. }
                         if matches!(&**update, SessionUpdate::SessionReplaced { key, .. } if key == &seat)
@@ -17540,7 +17531,7 @@ mod tests {
                         ..
                     } if slot == &seat
                 ));
-                seal && push
+                seal_crossed && push
             },
             "the replayed seal and the queued replacement push crossed",
         )
@@ -17557,15 +17548,17 @@ mod tests {
                 .expect("the replayed seal crossed");
             let push_at = frames
                 .iter()
-                .position(|frame| matches!(
-                    frame,
-                    ServerMessage::Snapshot {
-                        subject: Subject::Session(slot),
-                        ask: None,
-                        push: Some(SnapshotPush::Replacement),
-                        ..
-                    } if slot == &seat
-                ))
+                .position(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Snapshot {
+                            subject: Subject::Session(slot),
+                            ask: None,
+                            push: Some(SnapshotPush::Replacement),
+                            ..
+                        } if slot == &seat
+                    )
+                })
                 .expect("the replacement push crossed");
             assert!(seal_at < push_at, "the replayed seal crosses before the push");
         }
@@ -17706,8 +17699,8 @@ mod tests {
 
         let hold = Arc::new(crate::transport::conversation::PageHold::default());
         state.conversations.hold_reads(Arc::clone(&hold));
-        let seal = a_session_replaced(&seat, occupant);
-        fleet.emit(seal.clone());
+        let trigger_seal = a_session_replaced(&seat, occupant);
+        fleet.emit(trigger_seal.clone());
         tokio::time::timeout(Duration::from_secs(10), hold.entered.notified())
             .await
             .expect("the push encode reached its read hold");
@@ -17750,7 +17743,7 @@ mod tests {
         // Drive the copy as the fold would so the header's watermark clamp
         // covers the captured frame and the cut, not a lower empty value.
         let last = state.surface.seat_next_seq(&seat).saturating_sub(1);
-        state.conversations.apply_at(&seal, Some(1), Some(1));
+        state.conversations.apply_at(&trigger_seal, Some(1), Some(1));
         state.conversations.apply_at(&chat, Some(last), Some(1));
         state.conversations.consumed(&seat, last);
         hold.release.add_permits(4);
@@ -17781,15 +17774,17 @@ mod tests {
             let frames = written.lock().expect("the frame log");
             let push_at = frames
                 .iter()
-                .position(|frame| matches!(
-                    frame,
-                    ServerMessage::Snapshot {
-                        subject: Subject::Session(slot),
-                        ask: None,
-                        push: Some(SnapshotPush::Replacement),
-                        ..
-                    } if slot == &seat
-                ))
+                .position(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Snapshot {
+                            subject: Subject::Session(slot),
+                            ask: None,
+                            push: Some(SnapshotPush::Replacement),
+                            ..
+                        } if slot == &seat
+                    )
+                })
                 .expect("the replacement push crossed");
             let (chat_at, chat_seq) = frames
                 .iter()
@@ -18909,6 +18904,163 @@ mod tests {
             assert!(ordered.take_ready().is_some(), "answer {expected} drains in order");
         }
         assert!(ordered.take_ready().is_none(), "nothing answers out of turn");
+    }
+
+    /// **A pre-encoded answer is measured and released like a message**:
+    /// `push_frame` charges the frame's own wire bytes and
+    /// `take_ready_payload` hands the frame back in ask order among messages.
+    #[test]
+    fn ordered_frame_answers_measure_and_release_in_ask_order() {
+        let seat_frames = ServerMessage::SeatFrames {
+            slot: orchestrator(),
+            epoch: None,
+            frames: Vec::new(),
+            ask: 7,
+        };
+        let frame = frame_for_flag(
+            false,
+            &serde_json::to_string(&seat_frames).expect("the seat_frames answer encodes"),
+        );
+        let frame_len = frame_bytes(&frame);
+        assert_eq!(
+            OrderedPayload::Frame(frame.clone()).measured_bytes(),
+            frame_len,
+            "a frame measures its own wire bytes",
+        );
+        let mut ordered = OrderedAnswers::default();
+        assert!(ordered.push_frame(1, frame.clone()).is_ok(), "the frame is held");
+        assert_eq!(ordered.bytes, frame_len, "the held frame is charged by its bytes");
+        let pong_len = OrderedPayload::Message(ServerMessage::Pong).measured_bytes();
+        assert!(ordered.push(2, ServerMessage::Pong).is_ok(), "the message is held behind it");
+        assert_eq!(ordered.bytes, frame_len + pong_len, "both held answers are charged");
+        assert!(ordered.take_ready_payload().is_none(), "the missing front holds both");
+        assert!(ordered.push(0, ServerMessage::Pong).is_ok(), "the front is taken");
+        assert!(matches!(
+            ordered.take_ready_payload(),
+            Some(OrderedPayload::Message(ServerMessage::Pong))
+        ));
+        let Some(OrderedPayload::Frame(ready)) = ordered.take_ready_payload() else {
+            panic!("the frame releases at its own ask number");
+        };
+        assert_eq!(frame_bytes(&ready), frame_len, "the held frame crossed whole");
+        assert!(matches!(
+            ordered.take_ready_payload(),
+            Some(OrderedPayload::Message(ServerMessage::Pong))
+        ));
+        assert!(ordered.take_ready_payload().is_none(), "nothing releases out of turn");
+        assert_eq!(ordered.bytes, 0, "the drained answers give their bytes back");
+    }
+
+    /// **`write_ordered` keeps mixed messages and pre-encoded frames in ask
+    /// order**: a held seat_frames frame waits behind the slow answer ahead
+    /// of it and crosses right after it, and a front frame crosses before a
+    /// later answer.
+    #[tokio::test]
+    async fn write_ordered_keeps_mixed_messages_and_frames_in_ask_order() {
+        let recorded = Arc::new(Mutex::new(Vec::new()));
+        let mut socket =
+            ClientSocket::new(Recorded(Arc::clone(&recorded)), false, Arc::new(Progress::new()));
+        let mut ordered = OrderedAnswers::default();
+        let seat_frames_text = |ask: u64| {
+            let answer = ServerMessage::SeatFrames {
+                slot: orchestrator(),
+                epoch: None,
+                frames: Vec::new(),
+                ask,
+            };
+            serde_json::to_string(&answer).expect("the seat_frames answer encodes")
+        };
+        let error = |what: &str| ServerMessage::Error {
+            what: what.to_owned(),
+            why: "slow".to_owned(),
+            seat: None,
+            dispatch_id: None,
+            ask: None,
+            epoch: None,
+        };
+
+        // A frame held behind the slow answer at ask 0.
+        assert!(
+            ordered.push_frame(1, frame_for_flag(false, &seat_frames_text(7))).is_ok(),
+            "the held frame fits",
+        );
+        write_ordered(&mut socket, &mut ordered).expect("nothing ready is written");
+        socket.settle().await;
+        assert!(
+            recorded.lock().expect("the frame log").is_empty(),
+            "the held frame waits for the slow answer ahead of it",
+        );
+        assert!(ordered.push(0, error("slow-front")).is_ok(), "the slow front is held");
+        write_ordered(&mut socket, &mut ordered).expect("the slow answer and held frame write");
+        socket.settle().await;
+
+        // A front frame crosses ahead of a later slow answer.
+        assert!(
+            ordered.push_frame(2, frame_for_flag(false, &seat_frames_text(8))).is_ok(),
+            "the next frame is the front",
+        );
+        write_ordered(&mut socket, &mut ordered).expect("the front frame writes");
+        socket.settle().await;
+        assert!(ordered.push(3, error("slow-after")).is_ok(), "the later slow answer is held");
+        write_ordered(&mut socket, &mut ordered).expect("the later slow answer writes");
+        socket.settle().await;
+
+        let frames = recorded.lock().expect("the frame log");
+        let decoded: Vec<ServerMessage> = frames
+            .iter()
+            .map(|frame| {
+                let Message::Text(text) = frame else {
+                    panic!("a plain text frame was written: {frame:?}");
+                };
+                serde_json::from_str(text).expect("every written frame decodes")
+            })
+            .collect();
+        assert_eq!(decoded.len(), 4, "all four answers crossed");
+        assert!(
+            matches!(&decoded[0], ServerMessage::Error { what, .. } if what == "slow-front"),
+            "the slow front answer crossed first",
+        );
+        assert!(
+            matches!(&decoded[1], ServerMessage::SeatFrames { ask: 7, .. }),
+            "the held seat_frames frame crossed directly after it",
+        );
+        assert!(
+            matches!(&decoded[2], ServerMessage::SeatFrames { ask: 8, .. }),
+            "the front seat_frames frame crossed ahead of the later answer",
+        );
+        assert!(
+            matches!(&decoded[3], ServerMessage::Error { what, .. } if what == "slow-after"),
+            "the later slow answer crossed after the frame",
+        );
+    }
+
+    /// **The order queue bounds pre-encoded frames by bytes too**: sixteen
+    /// 4 MiB frames fill `MAX_ORDERED_BYTES`, the seventeenth is refused, and
+    /// the front at the bound drains them all back.
+    #[test]
+    fn the_order_queue_bounds_multiple_large_frames_by_bytes() {
+        assert_eq!(MAX_ORDERED_BYTES, 16 * 4 * 1024 * 1024);
+        let frame_len = 4 * 1024 * 1024;
+        let mut ordered = OrderedAnswers::default();
+        for seq in 1..=16u64 {
+            let frame = Message::Binary(vec![0u8; frame_len].into());
+            assert!(ordered.push_frame(seq, frame).is_ok(), "frame {seq} fits the 64 MiB budget");
+        }
+        assert_eq!(ordered.bytes, MAX_ORDERED_BYTES);
+        let past = Message::Binary(vec![0u8; frame_len].into());
+        assert!(
+            matches!(ordered.push_frame(17, past), Err(OrderedBound::Bytes)),
+            "the seventeenth 4 MiB frame is past the byte bound",
+        );
+        assert!(ordered.push(0, ServerMessage::Pong).is_ok(), "the front is accepted at the bound");
+        let mut drained = 0usize;
+        while let Some(payload) = ordered.take_ready_payload() {
+            if matches!(payload, OrderedPayload::Frame(_)) {
+                drained += 1;
+            }
+        }
+        assert_eq!(drained, 16, "all sixteen frames drain in ask order");
+        assert_eq!(ordered.bytes, 0, "the drained frames' bytes are given back");
     }
 
     /// **Each bound's refusal names itself**: a byte-budget ending reported as
