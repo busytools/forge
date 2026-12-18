@@ -14088,6 +14088,37 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     }
   });
 
+  it('walks the floor cursor for a held return want when a repeated-cursor page leaves the floor waiting', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(record([], '1'));
+    expect(server.more(), 'precondition: the empty tail sends the below-floor read').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+    ]);
+    server.send(rereadFrame());
+    expect(server.more(), 'the reread waits behind the in-flight read').toHaveLength(1);
+
+    const queued = 'u-queued';
+    server.update({
+      prompt_queued: { key: ORCHESTRATOR, uuid: queued, source: 'you', text: 'queued' },
+    });
+    // The in-flight answer repeats the cursor; its row stays in the pile's
+    // hold, leaving the window floor-waiting with askedFor on that cursor.
+    server.send(page([{ key: null, messages: [forgedUnder('queued', queued)] }], '1'));
+    const held = get(chat.value);
+    expect(held.turns, 'precondition: the held-back row draws nothing').toEqual([]);
+    expect(held.cursor, 'precondition: the window stays floor-waiting').toBe('1');
+    expect(held.askedFor, 'precondition: the repeated cursor is marked asked').toBe('1');
+    expect(server.more().at(-1), 'the held return want still walks the floor cursor').toEqual({
+      kind: 'more',
+      conversation: ORCHESTRATOR,
+      before: '1',
+      turns: MORE_TURNS,
+    });
+    stop();
+  });
+
   it('does not walk an empty snapshot with the fresh fill when a live turn is already held', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
