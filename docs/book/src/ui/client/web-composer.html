@@ -2754,7 +2754,10 @@ the key hints stand down; the row clips rather than wrapping.</p>
       inside each row, the list keeps its capped scroll, the verbs keep 44px targets under
       <span class="mono">pointer: coarse</span>, and the key hints row draws as on every other
       card. The same markup draws on desktop, Android and web because it is one Svelte
-      component in the shared dock.</p>
+      component in the shared dock. The desktop (macOS Touch ID) and Android platform-biometric
+      gate lead with the gesture where the device is enrolled; the web client uses its
+      passkey/platform gate where available and enrolled and falls back to the password form
+      otherwise (no device gesture where the platform has no gate).</p>
     </div>
   </div>
 </div>

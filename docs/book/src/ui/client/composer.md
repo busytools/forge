@@ -273,7 +273,11 @@ so a late or duplicate answer is refused.
 A batch whose action list cannot be read draws the alert `this batch carries no readable
 actions` with Approve and Send back with a note unavailable; Decline and Escape still answer it
 and run nothing, and the tab hints are not drawn. The same Svelte `Dock` component draws the
-card on the desktop app, the Android app and the web client.
+card on the desktop app (macOS), the Android app and the web client. The desktop (macOS
+Touch ID) and Android platform-biometric gate lead with the gesture where the device is
+enrolled; the web client uses its passkey/platform gate where available and enrolled, and
+falls back to the password form otherwise (no device gesture where the platform has no
+gate).
 
 ## The five lists
 
