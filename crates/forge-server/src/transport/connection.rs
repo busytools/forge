@@ -5501,6 +5501,9 @@ where
             // among them carries its settled delta in order.
             for frame in queued {
                 let epoch = note_update_epoch(settles, &frame.update, frame.epoch);
+                let seal = seal_occupant(&frame.update)
+                    .filter(|_| frame.seq.is_some())
+                    .map(|(slot, occupant)| (slot.clone(), occupant.clone()));
                 pump_update(
                     socket,
                     state,
@@ -5511,6 +5514,20 @@ where
                     PendingUpdate { seq: frame.seq, update: frame.update, epoch },
                 )
                 .await?;
+                if let Some((slot, occupant)) = seal {
+                    Box::pin(handle_seal(
+                        socket,
+                        state,
+                        watching,
+                        reads,
+                        held,
+                        seal_pending,
+                        settles,
+                        &slot,
+                        &occupant,
+                    ))
+                    .await?;
+                }
             }
             batch::flush(socket, held.take()).await?;
             // **Admission is once**: the subscription entry and its hold are
@@ -15025,6 +15042,89 @@ mod tests {
                 Some(latest),
                 "the push carries the latest occupant, not the superseded one",
             );
+        }
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A numbered seal replayed from a replaced stream starts its
+    /// replacement push.** The seal is drained from the old receiver by the
+    /// role upgrade's `open_stream` and must still trigger `handle_seal`.
+    #[tokio::test]
+    async fn a_seal_replayed_from_a_replaced_stream_starts_its_push() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        let occupant = "6c2d3e4f-5a60-4b71-c829-0d1e2f3a4b5c";
+        fleet.workspace().register_domain_session(seat.clone(), None);
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed(&to_server, &seat);
+        until(|| seat_snapshot_in(&written, &seat), "the first subscribe answered").await;
+
+        fleet
+            .workspace()
+            .set_session_id_in_domain(&seat, Some(forge_primitives::SessionId::from(occupant)));
+        // Emit the seal and queue the role-upgrade subscribe in one turn: the
+        // socket branch wins the biased select and replaces the stream while
+        // the seal is still queued in the old receiver.
+        fleet.emit(a_session_replaced(&seat, occupant));
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Session(seat.clone()),
+                    answering: true,
+                    review: false,
+                    ask: 2,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the upgrade subscribe goes");
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Snapshot {
+                        subject: Subject::Session(slot),
+                        push: Some(SnapshotPush::Replacement),
+                        ..
+                    } if slot == &seat
+                ))
+            },
+            "the seal replayed from the replaced stream started one push",
+        )
+        .await;
+        {
+            let frames = written.lock().expect("the frame log");
+            let seal_at = frames
+                .iter()
+                .position(|frame| matches!(
+                    frame,
+                    ServerMessage::Update { update, .. }
+                        if matches!(&**update, SessionUpdate::SessionReplaced { key, .. } if key == &seat)
+                ))
+                .expect("the seal crossed");
+            let push_positions: Vec<usize> = frames
+                .iter()
+                .enumerate()
+                .filter_map(|(at, frame)| {
+                    matches!(
+                        frame,
+                        ServerMessage::Snapshot {
+                            subject: Subject::Session(slot),
+                            push: Some(SnapshotPush::Replacement),
+                            ..
+                        } if slot == &seat
+                    )
+                    .then_some(at)
+                })
+                .collect();
+            assert_eq!(push_positions.len(), 1, "exactly one replacement push");
+            assert!(seal_at < push_positions[0], "the seal crosses before the push");
         }
         drop(to_server);
         let _ = driven.await;
