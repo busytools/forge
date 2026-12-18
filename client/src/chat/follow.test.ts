@@ -340,8 +340,7 @@ function stub() {
       send({
         kind: 'snapshot',
         subject: { session: ORCHESTRATOR },
-        ask: 0,
-        provenance: { kind: 'handoff' },
+        push: 'session',
         data: {
           header: {},
           conversation: { turns, cursor, compaction_count: 0 },

@@ -276,24 +276,6 @@ export interface SeatFrame {
 export type SnapshotPush = 'session' | 'replacement';
 
 /**
- * What a snapshot the desktop shell forwards is: the kind of read that
- * answered it, and whether the answer is current or stale. The web build
- * never sees it; the shell stamps it on every snapshot it forwards.
- */
-export interface SnapshotProvenance {
-  kind: 'page' | 'replacement' | 'catch_up' | 'handoff';
-  /**
-   * Whether the answer is current or stale. Present for all shell-stamped
-   * origins, `page` included; absent on `handoff`, which carries the folded
-   * record itself. Alongside its ask marks, the page uses `fresh === false`
-   * to withhold store seeding, read-bound clearing and stale-record adoption.
-   */
-  fresh?: boolean;
-  /** For a replacement read: the occupant it was asked for (null for spawning). */
-  occupant?: string | null;
-}
-
-/**
  * One subscribe or seat_range ask's lifecycle, reported by a transport to the
  * ordering layers: `sent` when its wire frame is written, `lost` when the ask
  * is cancelled or superseded before it is answered.
@@ -662,18 +644,11 @@ export type ServerMessage =
    * only a patch numbered `version + 1`, and treats anything else as a gap -
    * one more whole read, never a loop.
    *
-   * `ask` is the wire ask id the subscribe carried, echoed so the page
-   * matches the answer to the ask it minted by id rather than by position.
-   * Every wire answer carries it; the desktop-only `handoff` snapshot carries
-   * none, because it hands over the shell's folded record rather than
-   * answering a subscribe - its `provenance.kind === 'handoff'` is checked
-   * before any ask is used.
-   *
-   * `provenance` is the desktop shell's own mark on a snapshot it forwards:
-   * the kind of read that answered (`page`, `replacement`, `catch_up` or
-   * `handoff`) and whether the answer is fresh or stale, on a shell-initiated
-   * read and on a page answer the shell judged for its folded record. The web
-   * build never sees it.
+   * **Exactly one of `ask` and `push` is present.** `ask` is the wire ask id
+   * the subscribe carried, echoed so the page matches the answer to the ask
+   * it minted by id rather than by position. `push` names why the server
+   * pushed a whole record on a live subscription; a push answers no ask and
+   * is adopted as the server's current full record.
    */
   | {
       kind: 'snapshot';
@@ -681,7 +656,6 @@ export type ServerMessage =
       version?: number;
       ask?: number;
       push?: SnapshotPush;
-      provenance?: SnapshotProvenance;
       data: unknown;
     }
   /**
