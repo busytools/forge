@@ -910,6 +910,11 @@ describe('the app grid', () => {
     );
     expect(slotRule, 'the card body slot can shrink inside the card').toContain('min-height: 0');
     expect(slotRule, 'the card body slot takes the card remainder').toContain('flex: 0 1 auto');
+    for (const scroller of ['.slot', '.qlist', '.qends']) {
+      expect(sheet, `${scroller} wears the shared scrollbar skin`).toContain(
+        `${scroller}::-webkit-scrollbar,`,
+      );
+    }
     expect(body('.surf'), 'the card shrinks inside the composer column').toContain(
       'min-height: 0',
     );
