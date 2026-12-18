@@ -17550,6 +17550,14 @@ mod tests {
     async fn a_locked_card_decline_and_send_back_run_nothing_and_audit_not_run() {
         use forge_primitives::AskSource;
 
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
         let address: std::net::SocketAddr = "127.0.0.1:1".parse().expect("addr");
         let dir = tempfile::tempdir().expect("tempdir");
         let (workspace, facade, caller, session, mut rx) =
@@ -17596,6 +17604,29 @@ mod tests {
         assert_eq!(lines[1]["tool"], "vault__get");
         assert_eq!(lines[1]["decision"], "send_back");
         assert_eq!(lines[1]["result"], "not run");
+        let log = String::from_utf8_lossy(&capture.0.lock().expect("log capture")).into_owned();
+        let first_id = first.id.to_string();
+        let declined_lines: Vec<&str> = log
+            .lines()
+            .filter(|line| line.contains("vault_ask_resolved") && line.contains(&first_id))
+            .collect();
+        assert_eq!(declined_lines.len(), 1, "one ending for the declined card: {log}");
+        assert!(
+            declined_lines[0].contains("ending=\"declined\""),
+            "the decline's ending label: {}",
+            declined_lines[0],
+        );
+        let second_id = second.id.to_string();
+        let sent_lines: Vec<&str> = log
+            .lines()
+            .filter(|line| line.contains("vault_ask_resolved") && line.contains(&second_id))
+            .collect();
+        assert_eq!(sent_lines.len(), 1, "one ending for the sent-back card: {log}");
+        assert!(
+            sent_lines[0].contains("ending=\"sent_back\""),
+            "the send-back's ending label: {}",
+            sent_lines[0],
+        );
     }
 
     /// **An approval with no unlock material on a card drawn locked returns
