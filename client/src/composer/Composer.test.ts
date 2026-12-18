@@ -8658,6 +8658,10 @@ describe('the dock', () => {
       record: record({ pending_asks: [vaultAsk({ needs_unlock: true })] }),
     });
 
+    expect(drawn(), 'the locked card draws no item line').not.toContain('item:');
+    expect(drawn(), 'nor any decrypted item name').not.toContain('bank');
+    expect(drawn(), 'only the id the core named').toContain('id: cipher-id');
+
     const twoFactor = [...document.querySelectorAll<HTMLInputElement>('.dock .unlock input')][1];
     if (twoFactor === undefined) throw new Error('the locked card drew no 2FA field');
     twoFactor.dispatchEvent(
@@ -8667,15 +8671,30 @@ describe('the dock', () => {
 
     expect(commands(harness), 'nothing was sent').toEqual([]);
     expect(drawn(), 'the card says why it did not send').toContain('the vault is locked');
+    const alert = document.querySelector('.dock .unlock [role="alert"]');
+    expect(alert?.textContent, 'the guard refusal draws inside the unlock block').toContain(
+      'the vault is locked',
+    );
+    const helper = Array.from(document.querySelectorAll('.dock .desc')).find(
+      (line) => line.textContent?.trim() === 'Unlocking approves and runs this call.',
+    );
+    expect(helper, 'the helper line draws below the unlock block').toBeDefined();
+    expect(helper?.closest('.unlock'), 'outside the unlock block').toBeNull();
+    expect(
+      alert !== null && helper !== undefined
+        ? (alert.compareDocumentPosition(helper) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+        : false,
+      'the refusal precedes the helper line',
+    ).toBe(true);
     expect(document.querySelector('.dock'), 'and the card stays open').not.toBeNull();
   });
 
   /**
    * **A crossing answer marks the card it was pressed on, never its
    * successor.** The vault's answered mark lands after the frame crossed, and
-   * the ask can settle and a fresh card arrive inside that window (the unlock
-   * card resolving into the operation card is exactly that shape). The stale
-   * mark must not stand the next card down as answered.
+   * the ask can settle and a fresh card arrive inside that window (a refused
+   * unlock settling and its retry card arriving is exactly that shape). The
+   * stale mark must not stand the next card down as answered.
    */
   it('does not mark the next card answered when the ask changes under the crossing', async () => {
     const harness = open({ record: record({ pending_asks: [vaultAsk()] }) });
@@ -8974,10 +8993,17 @@ describe('the dock', () => {
       record: record({ pending_asks: [vaultAsk({ needs_unlock: true })] }),
     });
 
+    expect(drawn(), 'the locked card draws no item line').not.toContain('item:');
+    expect(drawn(), 'nor any decrypted item name').not.toContain('bank');
+    expect(drawn(), 'only the id the core named').toContain('id: cipher-id');
+
     const password = document.querySelector('.dock input[type="password"]');
     if (!(password instanceof HTMLInputElement)) {
       throw new Error('the locked card drew no masked password field');
     }
+    expect(drawn(), 'the locked card says unlocking approves and runs this call').toContain(
+      'Unlocking approves and runs this call.',
+    );
     expect(
       [...document.querySelectorAll('.dock .unlock input')],
       'the optional 2FA field is drawn beside it',
@@ -9002,9 +9028,12 @@ describe('the dock', () => {
     await crossed();
 
     expect(commands(harness)).toEqual([vaultAnswerFrames.approve]);
+    for (const phrase of ['operation card', 'second phase', 'fresh id']) {
+      expect(drawn(), `the locked card never says ${phrase}`).not.toContain(phrase);
+    }
   });
 
-  it('re-parks a locked vault card as the operation approval after the unlock', async () => {
+  it('draws a retry card under a fresh id after the refused unlock', async () => {
     const harness = open({
       record: record({
         pending_asks: [
@@ -9035,8 +9064,9 @@ describe('the dock', () => {
       vaultAnswerFrames.approve,
     ]);
 
-    // **The unlock card's id is spent and the operation gets a fresh one**:
-    // a press still in flight for the old card cannot approve the operation.
+    // **The spent card's id is settled, and the refused unlock re-parks a
+    // retry card under a fresh id**: a press still in flight for the old card
+    // cannot answer the retry.
     harness.say({
       kind: 'update',
       update: {
@@ -9047,43 +9077,59 @@ describe('the dock', () => {
         },
       },
     });
-    const operation = vaultAsk({
+    const retry = vaultAsk({
       id: '0192e1c0-0000-7000-8000-0000000000dd',
-      needs_unlock: false,
-      item_name: 'bank',
-      summary: "read password for 'bank'",
-      destination: '/tmp/forge-vault-1',
+      needs_unlock: true,
+      item_name: null,
+      summary: 'the master password was refused; type it again to retry',
     }) as { request: Record<string, unknown> };
     harness.say({
       kind: 'update',
-      update: { vault_ask_pending: { key: SLOT, draft: operation.request } },
+      update: { vault_ask_pending: { key: SLOT, draft: retry.request } },
     });
-    harness.page.record = record({ pending_asks: [operation] });
+    harness.page.record = record({ pending_asks: [retry] });
     flushSync();
 
+    expect(drawn(), 'the retry card names the refusal').toContain(
+      'the master password was refused; type it again to retry',
+    );
+    expect(drawn(), 'the key-free retry card names no item').not.toContain('item:');
     expect(
-      document.querySelector('.dock input[type="password"]'),
-      'the operation card asks for no unlock',
-    ).toBeNull();
-    expect(drawn(), 'the operation card names the item').toContain('bank');
-    const approve = action('Approve');
+      document.querySelectorAll('.dock .unlock input'),
+      'the retry card draws the unlock fields',
+    ).toHaveLength(2);
+    const retryPassword = document.querySelector('.dock input[type="password"]');
+    if (!(retryPassword instanceof HTMLInputElement)) {
+      throw new Error('the retry card drew no masked password field');
+    }
     expect(
-      approve.hasAttribute('disabled'),
-      'the operation approval is available without the password',
-    ).toBe(false);
-    approve.click();
+      action('Approve').hasAttribute('disabled'),
+      'the retry approve waits for the master password',
+    ).toBe(true);
+
+    retryPassword.value = 'open sesame again';
+    retryPassword.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    expect(action('Approve').hasAttribute('disabled'), 'a password makes it available').toBe(false);
+    action('Approve').click();
     await crossed();
 
-    expect(commands(harness), 'the second answer carries no unlock material').toEqual([
+    expect(
+      commands(harness),
+      'the retry answer carries the master password on the retry id',
+    ).toEqual([
       vaultAnswerFrames.approve,
       {
         respond_vault_ask: {
           key: SLOT,
           id: '0192e1c0-0000-7000-8000-0000000000dd',
-          answer: { decision: 'approve' },
+          answer: { decision: 'approve', master_password: 'open sesame again' },
         },
       },
     ]);
+    for (const phrase of ['operation card', 'second phase', 'fresh id']) {
+      expect(drawn(), `the retry card never says ${phrase}`).not.toContain(phrase);
+    }
   });
 
   /**
@@ -9128,6 +9174,10 @@ describe('the dock', () => {
     const harness = open({
       record: record({ pending_asks: [vaultAsk({ needs_unlock: true })] }),
     });
+
+    expect(drawn(), 'the locked card draws no item line').not.toContain('item:');
+    expect(drawn(), 'nor any decrypted item name').not.toContain('bank');
+    expect(drawn(), 'only the id the core named').toContain('id: cipher-id');
 
     const password = document.querySelector('.dock input[type="password"]');
     if (!(password instanceof HTMLInputElement)) {

@@ -54,9 +54,12 @@ function aVaultAsk(needsUnlock = true): Ask {
     request: {
       id: 'vault-1',
       tool: 'vault__get',
-      summary: "read the password for 'bank'",
-      itemId: 'item-1',
-      itemName: 'bank',
+      // **A locked card carries no decrypted name**: the core sends an id-only
+      // summary and no item name until the session unlocks, so the locked
+      // fixture holds no key and the unlocked one keeps the named item.
+      summary: needsUnlock ? 'read password for item cipher-id' : "read the password for 'bank'",
+      itemId: 'cipher-id',
+      itemName: needsUnlock ? null : 'bank',
       field: 'password',
       destination: null,
       maskedDiff: null,
@@ -145,14 +148,23 @@ describe('the locked vault card with an enrolment', () => {
     mountDock(aVaultAsk());
     await settled();
 
-    expect(button('Unlock with this device'), 'the gesture is the primary action').not.toBeNull();
+    expect(
+      button('Unlock and approve with this device'),
+      'the gesture is the primary action',
+    ).not.toBeNull();
     expect(button('use the Vaultwarden password'), 'the password is one click away').not.toBeNull();
+    expect(drawn(), 'the card says unlocking approves and runs this call').toContain(
+      'Unlocking approves and runs this call.',
+    );
+    expect(drawn(), 'the locked card draws no item line').not.toContain('item:');
+    expect(drawn(), 'nor any decrypted item name').not.toContain('bank');
+    expect(drawn(), 'only the id the core named').toContain('id: cipher-id');
     expect(
       document.querySelector('input[type="password"]'),
       'the password fields stay closed until they are asked for',
     ).toBeNull();
     expect(
-      document.activeElement?.textContent?.trim().startsWith('Unlock with this device'),
+      document.activeElement?.textContent?.trim().startsWith('Unlock and approve with this device'),
       'the keyboard lands on the gesture, so Enter runs it',
     ).toBe(true);
   });
@@ -191,6 +203,89 @@ describe('the locked vault card with an enrolment', () => {
   });
 
   /**
+   * **The device password is the fallback gesture.** Where the platform
+   * answers availability without a biometric sensor, the one-step approval
+   * still leads with the gesture button, named for the device password, and
+   * Enter runs it.
+   */
+  it('names the device password when the platform falls back to it', async () => {
+    shell.answers.set('biometric_availability', () => ({ available: true, biometric: false }));
+    consumer.releaseVaultMaterial.mockResolvedValue({
+      outcome: 'released',
+      material: { refresh_token: 'refresh-1', user_key: 'user-key-1' },
+    });
+    mountDock(aVaultAsk());
+    await settled();
+
+    expect(
+      button('Unlock and approve with the device password'),
+      'the gesture is named for the device password',
+    ).not.toBeNull();
+    expect(drawn(), 'and the Enter hint names it too').toContain(
+      'Enter unlocks and approves with the device password',
+    );
+
+    const card = document.querySelector('.dock');
+    if (!(card instanceof HTMLElement)) throw new Error('the dock did not draw');
+    card.focus();
+    card.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+    );
+    await settled();
+
+    expect(consumer.releaseVaultMaterial, 'Enter runs the gesture').toHaveBeenCalledOnce();
+    expect(dispatched, 'one answer').toEqual([
+      [
+        {
+          respond_vault_ask: {
+            key: SLOT,
+            id: 'vault-1',
+            answer: {
+              decision: 'approve',
+              released: { refresh_token: 'refresh-1', user_key: 'user-key-1' },
+            },
+          },
+        },
+        SLOT,
+      ],
+    ]);
+  });
+
+  /**
+   * The fallback gesture's button runs the same release and approval on its
+   * own fresh card, one release and one answer for the press.
+   */
+  it('runs the device-password fallback gesture from its button', async () => {
+    shell.answers.set('biometric_availability', () => ({ available: true, biometric: false }));
+    consumer.releaseVaultMaterial.mockResolvedValue({
+      outcome: 'released',
+      material: { refresh_token: 'refresh-1', user_key: 'user-key-1' },
+    });
+    mountDock(aVaultAsk());
+    await settled();
+
+    button('Unlock and approve with the device password')?.click();
+    await settled();
+
+    expect(consumer.releaseVaultMaterial, 'the button runs the gesture').toHaveBeenCalledOnce();
+    expect(dispatched, 'one answer').toEqual([
+      [
+        {
+          respond_vault_ask: {
+            key: SLOT,
+            id: 'vault-1',
+            answer: {
+              decision: 'approve',
+              released: { refresh_token: 'refresh-1', user_key: 'user-key-1' },
+            },
+          },
+        },
+        SLOT,
+      ],
+    ]);
+  });
+
+  /**
    * **One approval, one release, and no keychain read to decide the drawing.**
    * The card asks the platform only whether it can answer a gesture at all;
    * whether this client holds an item comes from its own record (the id an
@@ -212,7 +307,7 @@ describe('the locked vault card with an enrolment', () => {
     ).toEqual(['biometric_availability']);
     expect(consumer.enrolmentIdIfMinted, 'the record decides the gesture').toHaveBeenCalled();
 
-    button('Unlock with this device')?.click();
+    button('Unlock and approve with this device')?.click();
     await settled();
 
     expect(consumer.releaseVaultMaterial, 'one gesture for the approval').toHaveBeenCalledTimes(1);
@@ -229,7 +324,7 @@ describe('the locked vault card with an enrolment', () => {
     mountDock(aVaultAsk());
     await settled();
 
-    button('Unlock with this device')?.click();
+    button('Unlock and approve with this device')?.click();
     await settled();
     const working = button('waiting for this device');
     expect(working, 'the card says what it is waiting for').not.toBeNull();
@@ -249,7 +344,7 @@ describe('the locked vault card with an enrolment', () => {
     mountDock(aVaultAsk());
     await settled();
 
-    button('Unlock with this device')?.click();
+    button('Unlock and approve with this device')?.click();
     await settled();
 
     expect(button('waiting for this device'), 'the working state ends').toBeNull();
@@ -281,9 +376,39 @@ describe('the locked vault card with an enrolment', () => {
     }
     await settled();
 
-    expect(button('Unlock with this device'), 'the card now asks for the unlock').not.toBeNull();
+    expect(
+      button('Unlock and approve with this device'),
+      'the card now asks for the unlock',
+    ).not.toBeNull();
     expect(button('use the Vaultwarden password'), 'and offers the password path').not.toBeNull();
     expect(button('Approve'), 'a bare approve cannot run without unlock material').toBeNull();
+
+    button('use the Vaultwarden password')?.click();
+    await settled();
+    const password = document.querySelector('.dock input[type="password"]');
+    if (!(password instanceof HTMLInputElement)) {
+      throw new Error('the lock frame drew no masked password field');
+    }
+    password.value = 'open sesame';
+    password.dispatchEvent(new Event('input', { bubbles: true }));
+    flushSync();
+    const approve = button('Approve');
+    expect(approve?.disabled, 'a typed password makes the approve available').toBe(false);
+    approve?.click();
+    await settled();
+
+    expect(dispatched, 'the approval carries the unlock material').toEqual([
+      [
+        {
+          respond_vault_ask: {
+            key: SLOT,
+            id: 'vault-1',
+            answer: { decision: 'approve', master_password: 'open sesame' },
+          },
+        },
+        SLOT,
+      ],
+    ]);
   });
 
   it('keeps the card standing on a refusal, says why, and offers the password', async () => {
@@ -294,12 +419,30 @@ describe('the locked vault card with an enrolment', () => {
     mountDock(aVaultAsk());
     await settled();
 
-    button('Unlock with this device')?.click();
+    button('Unlock and approve with this device')?.click();
     await settled();
 
     expect(document.body.textContent).toContain('the authenticator refused the gesture');
+    const alert = document.querySelector('.dock .unlock [role="alert"]');
+    expect(alert?.textContent, 'the refusal draws inside the unlock block').toBe(
+      'the authenticator refused the gesture',
+    );
+    const helper = Array.from(document.querySelectorAll('.dock .desc')).find(
+      (line) => line.textContent?.trim() === 'Unlocking approves and runs this call.',
+    );
+    expect(helper, 'the helper line draws below the unlock block').toBeDefined();
+    expect(helper?.closest('.unlock'), 'outside the unlock block').toBeNull();
+    expect(
+      alert !== null && helper !== undefined
+        ? (alert.compareDocumentPosition(helper) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+        : false,
+      'the refusal precedes the helper line',
+    ).toBe(true);
     expect(dispatched, 'a refused gesture never settles the call').toHaveLength(0);
-    expect(button('Unlock with this device'), 'the card is still the card').not.toBeNull();
+    expect(
+      button('Unlock and approve with this device'),
+      'the card is still the card',
+    ).not.toBeNull();
 
     button('use the Vaultwarden password')?.click();
     await settled();
@@ -319,7 +462,7 @@ describe('the locked vault card with an enrolment', () => {
     mountDock(aVaultAsk());
     await settled();
 
-    button('Unlock with this device')?.click();
+    button('Unlock and approve with this device')?.click();
     await settled();
 
     expect(document.body.textContent).toContain('this device has nothing enrolled');
@@ -344,7 +487,7 @@ describe('the locked vault card with an enrolment', () => {
     mountDock(ask);
     await settled();
     expect(
-      button('Unlock with this device'),
+      button('Unlock and approve with this device'),
       'precondition: the gesture is the primary action',
     ).not.toBeNull();
 
@@ -448,7 +591,7 @@ describe('the locked vault card with an enrolment', () => {
     vi.useFakeTimers();
     try {
       wedgeDispatch = true;
-      button('Unlock with this device')?.click();
+      button('Unlock and approve with this device')?.click();
       for (let turn = 0; turn < 6; turn += 1) await Promise.resolve();
       flushSync();
       await vi.advanceTimersByTimeAsync(NO_WORD_AFTER_MS);
@@ -457,9 +600,12 @@ describe('the locked vault card with an enrolment', () => {
 
       expect(drawn(), 'the approve timed out').toContain('may still go through');
       expect(drawn(), 'the hint still promises Enter unlocks').toContain(
-        'Enter unlocks with this device',
+        'Enter unlocks and approves with this device',
       );
-      expect(button('Unlock with this device')?.disabled, 'the gesture answers again').toBe(false);
+      expect(
+        button('Unlock and approve with this device')?.disabled,
+        'the gesture answers again',
+      ).toBe(false);
       expect(
         consumer.releaseVaultMaterial,
         'one gesture before the timeout',
@@ -507,6 +653,10 @@ describe('the vault card with the vault already unlocked', () => {
     mountDock(aVaultAsk(false));
     await settled();
 
+    expect(drawn(), 'the unlocked card has no fields to tab between').toContain(
+      'Tab between the verbs',
+    );
+    expect(drawn(), 'and does not promise a field stop').not.toContain("the card's verbs");
     expect(shell.calls, 'no probe while no unlock is needed').toEqual([]);
     button('Approve')?.click();
     await settled();
@@ -525,9 +675,15 @@ describe('the locked vault card without an enrolment', () => {
     mountDock(aVaultAsk());
     await settled();
 
-    expect(button('Unlock with this device')).toBeNull();
+    expect(button('Unlock and approve with this device')).toBeNull();
     expect(document.querySelector('input[type="password"]')).not.toBeNull();
     expect(button('Approve'), 'the password card keeps its approve').not.toBeNull();
+    expect(drawn(), 'the password card says unlocking approves and runs this call').toContain(
+      'Unlocking approves and runs this call.',
+    );
+    expect(drawn(), 'the locked card tabs between the fields and the verbs').toContain(
+      "Tab between the fields and the card's verbs",
+    );
     expect(
       shell.calls.map((call) => call.command),
       'the keychain is never read to answer this',
@@ -543,7 +699,61 @@ describe('the locked vault card without an enrolment', () => {
     mountDock(aVaultAsk());
     await settled();
 
-    expect(button('Unlock with this device')).toBeNull();
+    expect(button('Unlock and approve with this device')).toBeNull();
     expect(document.querySelector('input[type="password"]')).not.toBeNull();
+    expect(drawn(), 'the password card says unlocking approves and runs this call').toContain(
+      'Unlocking approves and runs this call.',
+    );
+  });
+});
+
+/** A single-card update draft as the core shapes one, so its masked diff is a Tab stop. */
+function withDiff(locked: boolean): Ask {
+  return {
+    kind: 'vault',
+    request: {
+      id: 'vault-1',
+      tool: 'vault__update',
+      summary: locked ? "change password on 'cipher-id'" : "change password on 'bank'",
+      itemId: 'cipher-id',
+      itemName: locked ? null : 'bank',
+      field: null,
+      destination: null,
+      maskedDiff: 'password changed',
+      attachment: null,
+      needsUnlock: locked,
+    },
+  };
+}
+
+describe('the single vault card with a masked diff', () => {
+  it('names the diff stop in the locked card hint', async () => {
+    shell.answers.set('biometric_availability', () => ({
+      available: false,
+      biometric: false,
+      reason: 'this platform has no biometric gate yet',
+    }));
+    mountDock(withDiff(true));
+    await settled();
+    expect(drawn(), 'the locked hint names the diff, the fields and the verbs').toContain(
+      'Tab through the diff, the fields and the verbs',
+    );
+  });
+
+  it('names the diff stop in the unlocked card hint', async () => {
+    mountDock(withDiff(false));
+    await settled();
+    expect(drawn(), 'the unlocked hint names the diff and the verbs').toContain(
+      'Tab through the diff and the verbs',
+    );
+    expect(drawn(), 'and does not promise a field stop').not.toContain("the card's verbs");
+  });
+
+  it('names the diff stop in the locked biometric card hint', async () => {
+    mountDock(withDiff(true));
+    await settled();
+    expect(drawn(), 'the biometric hint names the diff stop before the password').toContain(
+      'Tab through the diff, the password, the send-back or the decline',
+    );
   });
 });

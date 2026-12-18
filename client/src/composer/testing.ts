@@ -198,17 +198,21 @@ export function settingsWriteAsk(over: Record<string, unknown> = {}): unknown {
  * A held vault call as the core offers one, with whatever the test overrides.
  *
  * The request is the draft itself: the core sends it beside `kind`, and every
- * field on it is safe to draw - no secret value has a key here.
+ * field on it is safe to draw - no secret value has a key here. A locked
+ * fixture of an existing item carries the id-only summary and no item name,
+ * matching the core's key-free draft, while a caller-supplied create or
+ * folder-create name stays; the unlocked one keeps the named item.
  */
 export function vaultAsk(over: Record<string, unknown> = {}): unknown {
+  const locked = over['needs_unlock'] === true;
   return {
     kind: 'vault',
     request: {
       id: '0192e1c0-0000-7000-8000-0000000000cc',
       tool: 'vault__get',
-      summary: "read the password for 'bank'",
+      summary: locked ? 'read password for item cipher-id' : "read the password for 'bank'",
       item_id: 'cipher-id',
-      item_name: 'bank',
+      item_name: locked ? null : 'bank',
       field: 'password',
       masked_diff: null,
       attachment: null,
@@ -222,36 +226,63 @@ export function vaultAsk(over: Record<string, unknown> = {}): unknown {
  * A held vault batch as the core offers one, with whatever the test overrides.
  *
  * The request is the batch draft itself: the core sends it beside `kind`, and
- * every field on it is safe to draw - no secret value has a key here.
+ * every field on it is safe to draw - no secret value has a key here. A locked
+ * fixture carries id-only summaries and no item names for existing items,
+ * matching the core's key-free draft; the caller-supplied folder-create name
+ * is key-free too and stays. The unlocked one keeps the named items.
  */
 export function vaultBatchAsk(over: Record<string, unknown> = {}): unknown {
+  const locked = over['needs_unlock'] === true;
   return {
     kind: 'vault_batch',
     request: {
       id: '0192e1c0-0000-7000-8000-0000000000db',
       summary: '3 vault actions, applied in order',
-      actions: [
-        {
-          tool: 'vault__update',
-          summary: "change password, notes on 'bank'",
-          item_id: 'cipher-bank',
-          item_name: 'bank',
-          masked_diff: 'notes, password changed',
-          attachment: null,
-        },
-        {
-          tool: 'vault__trash',
-          summary: "move 'old forum' to the trash",
-          item_id: 'cipher-forum',
-          item_name: 'old forum',
-        },
-        {
-          tool: 'vault__folder_create',
-          summary: "create folder 'Finance'",
-          item_id: 'cipher-folder',
-          item_name: 'Finance',
-        },
-      ],
+      actions: locked
+        ? [
+            {
+              tool: 'vault__update',
+              summary: "change password, notes on 'cipher-bank'",
+              item_id: 'cipher-bank',
+              item_name: null,
+              masked_diff: 'notes, password changed',
+              attachment: null,
+            },
+            {
+              tool: 'vault__trash',
+              summary: "move 'cipher-forum' to the trash",
+              item_id: 'cipher-forum',
+              item_name: null,
+            },
+            {
+              tool: 'vault__folder_create',
+              summary: "create folder 'Finance'",
+              item_id: null,
+              item_name: 'Finance',
+            },
+          ]
+        : [
+            {
+              tool: 'vault__update',
+              summary: "change password, notes on 'bank'",
+              item_id: 'cipher-bank',
+              item_name: 'bank',
+              masked_diff: 'notes, password changed',
+              attachment: null,
+            },
+            {
+              tool: 'vault__trash',
+              summary: "move 'old forum' to the trash",
+              item_id: 'cipher-forum',
+              item_name: 'old forum',
+            },
+            {
+              tool: 'vault__folder_create',
+              summary: "create folder 'Finance'",
+              item_id: 'cipher-folder',
+              item_name: 'Finance',
+            },
+          ],
       needs_unlock: false,
       ...over,
     },

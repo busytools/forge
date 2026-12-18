@@ -3848,9 +3848,17 @@ button.chip:hover { border-color: var(--ctl); color: var(--text); }
   .dock .thr { flex-wrap: wrap; row-gap: 0; }
   .dock .thr .ex { flex: 1 1 100%; min-width: 0; }
   .dock .d-head .q { font-size: var(--fs-label); }
+  /* The single vault head keeps its badge on one line and its longer tool
+     names whole at a narrow width. */
+  .dock .d-head.vault-head { gap: 3px; }
+  .dock .d-head.vault-head .tag { flex: none; white-space: nowrap; }
+  .dock .d-head.vault-head .chevb { margin-left: 3px; }
 }
 .dock .reason { color: var(--warn); font-size: var(--fs-base); }
 .dock .desc { color: var(--dim); font-size: var(--fs-base); }
+/* A refusal that draws outside the unlock block still speaks in the failure
+   tone: an unlocked card's refused answer, and the empty batch alert. */
+.dock .desc.why { color: var(--bad); }
 /* A held write's values, verbatim: a config value can be a number, a list or
    an object, so both blocks are monospace and wrap rather than a form this
    dock would have to invent a control for. */
