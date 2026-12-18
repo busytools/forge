@@ -1905,6 +1905,18 @@ export class Chat {
    * seal, an occupant change, or a record whose next sequence rewound.
    */
   private foldedFrames: { from: number; to: number }[] = [];
+  /**
+   * The highest folded sequence number at the moment the most recent `more`
+   * ask went out, before anything folded while it was in flight.
+   *
+   * **The reference a same-occupant record's `header.seq` is judged against.**
+   * A server restart on the same occupant lowers the count below what this
+   * conversation had folded before asking; judging against the current highest
+   * instead would read an answer merely outrun by frames folded after the ask
+   * as a restart and wipe the dedupe set. Null when no frames were folded at
+   * ask time, or when the folded set has since been cleared for a new run.
+   */
+  private askFoldedHigh: number | null = null;
 
   /**
    * Turn-end deltas that arrived while the first page was still loading.
@@ -2438,13 +2450,16 @@ export class Chat {
   }
 
   /**
-   * Clear the folded numbers when a record's next sequence rewound past
-   * them: the same occupant restarted its count at 1.
+   * Clear the folded numbers when a same-occupant record's next sequence fell
+   * at or below the pre-ask high-water: the same occupant restarted its count
+   * at 1.
    */
   private rewindFolded(seq: number | null): void {
-    if (seq === null) return;
-    const highest = this.foldedFrames.at(-1)?.to;
-    if (highest !== undefined && seq <= highest) this.foldedFrames = [];
+    if (seq === null || this.askFoldedHigh === null) return;
+    if (seq <= this.askFoldedHigh) {
+      this.foldedFrames = [];
+      this.askFoldedHigh = null;
+    }
   }
 
   /**
@@ -3320,6 +3335,7 @@ export class Chat {
       this.inFlightToken = noteAsk(this.connection, this.key);
       this.owed.add(this.inFlightToken);
       this.lastOlderAsk = before;
+      this.askFoldedHigh = this.foldedFrames.at(-1)?.to ?? null;
       // A committed newest-page ask is the evicted return's newest-page read.
       if (before === null) this.evictedReturn = false;
       // The cursor an older ask went out for is the fill's stop until a
@@ -3606,6 +3622,13 @@ export class Chat {
               : null;
           const sameOccupant =
             occupant === null || this.held.sessionId === null || occupant === this.held.sessionId;
+          // **A same-occupant record whose count fell below the pre-ask
+          // high-water signals a restarted run.** Decided before the page
+          // branches so it holds while an ask is in flight and even when no
+          // page is taken; an answer merely outrun by frames folded after the
+          // ask stays above the pre-ask high-water and leaves the dedupe set
+          // alone.
+          if (sameOccupant) this.rewindFolded(headerSeq);
           const data = (message.data ?? {}) as { conversation?: unknown };
           const conversation = (data.conversation ?? {}) as {
             turns?: unknown;
@@ -3622,7 +3645,6 @@ export class Chat {
           const cursor = typeof conversation.cursor === 'string' ? conversation.cursor : null;
           const named = validPage;
           if (pushed) {
-            this.rewindFolded(headerSeq);
             if (occupant !== null && !sameOccupant) {
               // **A pushed record naming another occupant is the swap the
               // page missed**, the server's current record replacing a
@@ -3699,7 +3721,6 @@ export class Chat {
             // page is empty** - otherwise a hidden seat sits unloaded while
             // every turn end queues a delta behind it. The page is taken FIRST
             // so the ask survives `takePage`'s in-flight clear.
-            this.rewindFolded(headerSeq);
             if (validPage) {
               this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
             } else {
@@ -3720,7 +3741,6 @@ export class Chat {
               if (!validPage) {
                 report('a seat snapshot carried no conversation cursor', message.data);
               } else {
-                this.rewindFolded(headerSeq);
                 this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
               }
             }
@@ -3758,6 +3778,7 @@ export class Chat {
             // **A numbered seal restarts the seat's count at 1.** Its own
             // number closes the old run and is not folded into the new one.
             this.foldedFrames = [];
+            this.askFoldedHigh = null;
             if (this.pendingReplay !== null) {
               if (ours) {
                 pushCapped(
@@ -5341,7 +5362,10 @@ export class Chat {
     // the oldest genuinely-left id.
     this.adoptOccupant(nextId);
     if (leaving !== null && leaving !== nextId) this.leaveOccupant(leaving);
-    if (leaving !== nextId) this.foldedFrames = [];
+    if (leaving !== nextId) {
+      this.foldedFrames = [];
+      this.askFoldedHigh = null;
+    }
     // **A replacement is not proof the conversation changed.** A re-spawn that
     // resumes the same claude session announces one with the SAME id, and the
     // transcript the reader's place belongs to is still its own - so only an

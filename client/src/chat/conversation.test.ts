@@ -264,12 +264,17 @@ const recordOf = (
   turns: PageTurn[],
   cursor: string | null = null,
   running = false,
+  seq?: number,
 ): ServerMessage => ({
   kind: 'snapshot',
   subject: { session: ORCHESTRATOR },
   ask: 0,
   data: {
-    header: { session_id: session, turn_in_flight: running },
+    header: {
+      session_id: session,
+      turn_in_flight: running,
+      ...(seq === undefined ? {} : { seq }),
+    },
     conversation: { turns, cursor, compaction_count: 0, handoff: null },
   },
 });
@@ -10420,6 +10425,89 @@ describe('the conversation the chat draws', () => {
     });
 
     expect(words(chat), 'the restarted run frame was skipped').toContain('second run line');
+    stop();
+  });
+
+  /**
+   * **A reconnect answer that lowers the run's count clears the folded set.**
+   *
+   * The server restarted its per-seat counter for the same occupant while the
+   * socket was down. The reconnect's own newest-page ask is in flight when the
+   * subscribe's record lands, so no page is taken - yet the new run's live
+   * frames carry numbers the old run already folded and must not be dropped.
+   */
+  it('folds a live frame of a lowered reconnect answer inside the old folded range', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'first')], 'c1'));
+    for (const [seq, text] of [
+      [1, 'old run one'],
+      [2, 'old run two'],
+      [3, 'old run three'],
+    ] as const) {
+      server.send({
+        kind: 'update',
+        update: { notice: { key: ORCHESTRATOR, severity: 'warning', text } },
+        seq,
+        span: 1,
+      });
+    }
+    expect(words(chat), 'precondition: the old run folded').toContain('old run three');
+
+    server.reach('closed');
+    server.reach('open');
+    expect(newestReads(server), 'the reconnect asked the newest page').toBe(1);
+
+    // The subscribe answer lands while that ask is in flight: same occupant,
+    // lowered count, and no page taken.
+    server.send(recordOf('occ', [], 'c1', false, 1));
+
+    server.send({
+      kind: 'update',
+      update: { notice: { key: ORCHESTRATOR, severity: 'warning', text: 'new run line' } },
+      seq: 1,
+      span: 1,
+    });
+    expect(words(chat), 'the new run frame was skipped as a duplicate').toContain('new run line');
+    stop();
+  });
+
+  /**
+   * **An answer outrun by frames folded during the first load leaves the
+   * dedupe set alone.** Those numbers belong to the run the answer's count
+   * lags behind, not to a restarted one; wiping them would let a forwarded
+   * repair of an already-folded number draw it a second time.
+   */
+  it('keeps a first-load folded frame when the snapshot answer is outrun', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    const streak = {
+      notice: { key: ORCHESTRATOR, severity: 'warning', text: 'early line' },
+    };
+    server.send({ kind: 'update', update: streak, seq: 5, span: 1 });
+    expect(words(chat), 'precondition: the frame folded while loading').toContain('early line');
+
+    // The subscribe record was encoded before seq 5: its count is at or below
+    // the number already folded.
+    server.send(recordOf('occ', [turn('t1', 'first')], 'c1', false, 5));
+    expect(
+      words(chat).split('early line').length - 1,
+      'precondition: the folded frame drew once',
+    ).toBe(1);
+
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [{ seq: 5, update: streak }],
+    });
+    expect(
+      words(chat).split('early line').length - 1,
+      'a forwarded duplicate refolded after the outrun answer',
+    ).toBe(1);
     stop();
   });
 
