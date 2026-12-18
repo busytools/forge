@@ -4502,7 +4502,13 @@ fn log_open(report: &OpenReport, write: &FrameWrite, subject: &str) {
 /// Write one pushed whole record: the same promotion a subscribe answer
 /// makes (seed the base, advance the stream version), through a frame that
 /// carries `push` and no `ask`, with the push's own log records.
-fn write_push<S>(
+///
+/// **The snapshot's serialise and gzip run on the blocking pool**, never on
+/// the connection's runtime worker; pending pushes such as a sessionless
+/// watch's record were the last whole-record encode still inline. The frame
+/// still crosses before the replayed capture because the encoding finishes
+/// before this returns to its caller.
+async fn write_push<S>(
     socket: &mut ClientSocket<S>,
     watching: &mut Watching,
     seat: &SessionSlot,
@@ -4511,15 +4517,62 @@ fn write_push<S>(
     peer: std::net::SocketAddr,
 ) -> anyhow::Result<()>
 where
-    S: futures_util::Sink<Message, Error = axum::Error> + Unpin,
+    S: futures_util::Sink<Message, Error = axum::Error> + Unpin + Send,
 {
     let subject = Subject::Session(seat.clone());
     let version = watching.seed(&subject, &data);
-    let write = send_frame_timed(
-        socket,
-        ServerMessage::Snapshot { subject, version, data, ask: None, push: Some(cause) },
-        &SystemClock,
-    )?;
+    let shared = Arc::new(ServerMessage::Snapshot {
+        subject,
+        version,
+        data,
+        ask: None,
+        push: Some(cause),
+    });
+    let body = Arc::clone(&shared);
+    let deflate = socket.deflate;
+    let joined = tokio::task::spawn_blocking(move || {
+        let at = Instant::now();
+        let text = serde_json::to_string(&*body)?;
+        let frame = frame_for_flag(deflate, &text);
+        Ok::<_, serde_json::Error>((frame, at.elapsed().as_secs_f64() * 1000.0))
+    })
+    .await;
+    let (frame, prep_ms) = match joined {
+        Ok(Ok((frame, prep_ms))) => (frame, prep_ms),
+        Ok(Err(error)) => return Err(error.into()),
+        Err(error) if error.is_panic() => {
+            tracing::error!(
+                event_name = "snapshot_push_encode_panicked",
+                slot = %seat.display(),
+                peer = %peer,
+                push = push_label(cause),
+                error = %error,
+                "a pushed snapshot's blocking encode panicked; an uncompressed text frame \
+                 follows",
+            );
+            let at = Instant::now();
+            let text = serde_json::to_string(&*shared)?;
+            (frame_for_flag(false, &text), at.elapsed().as_secs_f64() * 1000.0)
+        }
+        Err(error) => {
+            tracing::debug!(
+                event_name = "snapshot_push_encode_cancelled",
+                slot = %seat.display(),
+                peer = %peer,
+                push = push_label(cause),
+                error = %error,
+                "a pushed snapshot's encode was cancelled, as at runtime shutdown; no frame \
+                 follows",
+            );
+            return Err(anyhow::anyhow!("the pushed snapshot's encode was cancelled: {error}"));
+        }
+    };
+    let bytes = frame_bytes(&frame);
+    let waited = socket.writer.outstanding() > 0;
+    let at = Instant::now();
+    socket.write(frame);
+    let write_ms = at.elapsed().as_secs_f64() * 1000.0;
+    let write = FrameWrite { bytes, prep_ms, write_ms, waited };
     log_push(seat, peer, &write, cause);
     Ok(())
 }
@@ -5119,7 +5172,7 @@ where
                         && matches!(pending.state, PendingState::Sessionless))
                 });
             }
-            write_push(socket, watching, &done.seat, data, done.cause, done.peer)?;
+            write_push(socket, watching, &done.seat, data, done.cause, done.peer).await?;
             deliver_capture(
                 socket,
                 state,
