@@ -94,7 +94,7 @@ of its own.
   terminal 2 to go quiet`, ``typed `make test` into terminal 1``, `pressed
   ctrl_c in terminal 1` - and a run titles by the description the call gave,
   or by its command when it has none, with that command leading its body
-  above the output. It chips the shell's state in words (`running`,
+  above the output. It chips the terminal shell's state in words (`running`,
   `exit 2`), keeps `truncated` when a bound cut the text, and
   quotes the screen or the command's own text; a run carries no exit chip: a
   non-zero exit, or a signal kill's 128 + the signal (`Exit code 137` for a
