@@ -18169,6 +18169,61 @@ mod tests {
         assert_eq!(lines.len(), 1, "{audit}");
     }
 
+    /// **A locked batch card approved with no unlock material returns
+    /// `Locked`, audits the existing sentence once per action and parks no
+    /// retry card.**
+    #[tokio::test]
+    async fn a_locked_batch_approval_without_unlock_material_audits_and_returns_locked() {
+        use forge_primitives::AskSource;
+
+        let address: std::net::SocketAddr = "127.0.0.1:1".parse().expect("addr");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, facade, caller, session, mut rx) =
+            locked_unlockable_workspace(address, dir.path());
+        let asked = caller.clone();
+        let mut call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade
+                    .batch(
+                        &asked,
+                        vec![
+                            VaultAction::Get {
+                                id: "item-1".to_owned(),
+                                fields: vec!["password".to_owned()],
+                            },
+                            VaultAction::FolderList,
+                        ],
+                    )
+                    .await
+            })
+        };
+        let first = parked_batch(&mut rx).await;
+        assert!(first.needs_unlock, "the batch card asks for the unlock");
+        approve(&workspace, &caller, first.id);
+        let outcome = finish_without_new_cards(
+            &mut call,
+            &mut rx,
+            &[first.id],
+            "the no-material approval returns without a card",
+        )
+        .await;
+        assert!(matches!(outcome, Err(VaultToolError::Locked)), "{outcome:?}");
+        assert!(session.is_locked(), "nothing unlocked the session");
+        assert!(workspace.asks.asks(&caller).is_empty(), "no retry card parks");
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 2, "one line per action: {}", audit_text(&dir));
+        assert_eq!(lines[0]["tool"], "vault__get");
+        assert_eq!(lines[1]["tool"], "vault__folder_list");
+        for line in &lines {
+            assert_eq!(line["decision"], "approve");
+            assert_eq!(
+                line["result"],
+                "failed: a locked session was approved without the master password"
+            );
+        }
+    }
+
     /// **The unlock-phase approval writes both audit lines.** The unlock
     /// lifecycle line stays and the operation's per-action line is written
     /// once, with `ok`.
