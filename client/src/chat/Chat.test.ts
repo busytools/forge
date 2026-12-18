@@ -740,7 +740,7 @@ describe('the chat column as it draws', () => {
     expect(reports.at(-1), 'the column did not report the page landing').toBe(true);
   });
 
-  it('keeps reporting the read wait for an empty floor until the below-floor page lands', async () => {
+  it('keeps reporting the read wait for an empty tail window above a floor until the below-floor page lands', async () => {
     // **An empty page with a cursor is not a landed conversation.** The
     // server answered a tail window whose history is below its floor; the
     // column walks that cursor, so the band's wait stays up and the empty
@@ -756,7 +756,7 @@ describe('the chat column as it draws', () => {
       data: { header: {}, conversation: { turns: [], cursor: '1', compaction_count: 0 } },
     });
     flushSync();
-    expect(reports.at(-1), 'the empty floor is still a read wait').toBe(false);
+    expect(reports.at(-1), 'the empty tail window above a floor is still a read wait').toBe(false);
     expect(drawn(), 'the empty copy is not drawn for a window above a floor').not.toContain(
       'Nothing said yet',
     );

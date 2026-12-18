@@ -13910,6 +13910,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     expect(held.turns, 'nothing to draw').toEqual([]);
     expect(held.cursor, 'the repeated cursor ends the floor').toBeNull();
     expect(held.reaskAt, 'no retry beat is armed').toBeNull();
+    // Returning must not re-walk an ended floor: showing() sends nothing.
     chat.leaving();
     chat.showing();
     expect(chat.older(), 'the stopped floor asks nothing more').toBe(false);
