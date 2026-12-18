@@ -1792,6 +1792,20 @@ impl Conversations {
         watch.send_replace(seq);
     }
 
+    /// A watch of the fold's consumed watermark for `slot`, for a waiter that
+    /// races it against the seed notice. **Create it before the look**, so a
+    /// frame consumed during the look is still seen.
+    pub(crate) fn consumed_watch(&self, slot: &SessionSlot) -> tokio::sync::watch::Receiver<u64> {
+        let mut watches = self.consumed.lock().unwrap_or_else(PoisonError::into_inner);
+        watches
+            .entry(slot.clone())
+            .or_insert_with(|| {
+                let (tx, _rx) = tokio::sync::watch::channel(0);
+                tx
+            })
+            .subscribe()
+    }
+
     /// Wait, up to `within`, for the fold to have consumed `want` for `slot`,
     /// answering whether it did.
     ///
@@ -1804,16 +1818,7 @@ impl Conversations {
         want: u64,
         within: std::time::Duration,
     ) -> bool {
-        let mut watch = {
-            let mut watches = self.consumed.lock().unwrap_or_else(PoisonError::into_inner);
-            watches
-                .entry(slot.clone())
-                .or_insert_with(|| {
-                    let (tx, _rx) = tokio::sync::watch::channel(0);
-                    tx
-                })
-                .subscribe()
-        };
+        let mut watch = self.consumed_watch(slot);
         if *watch.borrow() >= want {
             return true;
         }

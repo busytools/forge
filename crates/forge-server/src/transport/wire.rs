@@ -2858,6 +2858,51 @@ fn copy_is_current(
     }
 }
 
+/// Whether `slot`'s copy looks answerable right now: a current copy for the
+/// header's occupant whose consumed watermark covers the next sequence number.
+///
+/// The look a settling wait runs after enabling its notifications; the
+/// subscribe answer itself is still `catch_up`'s to make.
+pub(crate) fn copy_looks_current(state: &TransportState, slot: &SessionSlot) -> bool {
+    let want = state.surface.seat_next_seq(slot).saturating_sub(1);
+    let occupant = state.surface.header(slot).session_id;
+    state.conversations.get(slot).is_some_and(|held| {
+        copy_is_current(&state.surface, slot, &held, occupant.as_ref())
+            && (want == 0 || state.conversations.consumed_for(slot) >= want)
+    })
+}
+
+/// Wait until the seat's copy looks answerable, or `deadline` passes.
+///
+/// **The notifications are enabled before the look**, as `await_current`
+/// does, so a copy that becomes current between a failed read and this wait
+/// is still seen on this pass. Answers whether the copy looks current; the
+/// caller re-runs its read on a `true` and faults on a `false`.
+pub(crate) async fn wait_for_copy_current(
+    state: &TransportState,
+    slot: &SessionSlot,
+    deadline: tokio::time::Instant,
+) -> bool {
+    loop {
+        let seeded = state.conversations.seeded_notice();
+        tokio::pin!(seeded);
+        seeded.as_mut().enable();
+        let mut consumed = state.conversations.consumed_watch(slot);
+        if copy_looks_current(state, slot) {
+            return true;
+        }
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        tokio::select! {
+            () = seeded.as_mut() => {}
+            _ = consumed.changed() => {}
+            () = tokio::time::sleep(left) => return false,
+        }
+    }
+}
+
 /// The seat's conversation, answering from its own transcript when the
 /// stream holds none.
 ///
