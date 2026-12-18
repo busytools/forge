@@ -46,38 +46,74 @@ function aBatchAsk(needsUnlock = false): Ask {
     request: {
       id: 'batch-1',
       summary: '3 vault actions, applied in order',
-      actions: [
-        {
-          tool: 'vault__update',
-          summary: "change password, notes on 'bank'",
-          itemId: 'cipher-bank',
-          itemName: 'bank',
-          field: null,
-          destination: null,
-          maskedDiff: 'notes, password changed',
-          attachment: null,
-        },
-        {
-          tool: 'vault__get',
-          summary: "read password for 'bank'",
-          itemId: 'cipher-bank',
-          itemName: 'bank',
-          field: 'password',
-          destination: '/tmp/forge-vault-1/a-1',
-          maskedDiff: null,
-          attachment: null,
-        },
-        {
-          tool: 'vault__attachment_put',
-          summary: "replace 'recovery.txt' on 'bank' with 'codes.txt'",
-          itemId: 'cipher-bank',
-          itemName: 'bank',
-          field: null,
-          destination: null,
-          maskedDiff: null,
-          attachment: { name: 'codes.txt', size: 2048, replaces: 'recovery.txt' },
-        },
-      ],
+      // **A locked batch carries no decrypted names**: the core sends id-only
+      // summaries and no item names until the session unlocks, while the
+      // unlocked rows keep the names it resolved.
+      actions: needsUnlock
+        ? [
+            {
+              tool: 'vault__update',
+              summary: "change password on 'cipher-bank'",
+              itemId: 'cipher-bank',
+              itemName: null,
+              field: null,
+              destination: null,
+              maskedDiff: 'notes, password changed',
+              attachment: null,
+            },
+            {
+              tool: 'vault__get',
+              summary: 'read password for item cipher-notes',
+              itemId: 'cipher-notes',
+              itemName: null,
+              field: 'password',
+              destination: '/tmp/forge-vault-1/a-1',
+              maskedDiff: null,
+              attachment: null,
+            },
+            {
+              tool: 'vault__attachment_put',
+              summary: "replace 'recovery.txt' on 'cipher-bank' with 'codes.txt'",
+              itemId: 'cipher-bank',
+              itemName: null,
+              field: null,
+              destination: null,
+              maskedDiff: null,
+              attachment: { name: 'codes.txt', size: 2048, replaces: 'recovery.txt' },
+            },
+          ]
+        : [
+            {
+              tool: 'vault__update',
+              summary: "change password, notes on 'bank'",
+              itemId: 'cipher-bank',
+              itemName: 'bank',
+              field: null,
+              destination: null,
+              maskedDiff: 'notes, password changed',
+              attachment: null,
+            },
+            {
+              tool: 'vault__get',
+              summary: "read password for 'bank'",
+              itemId: 'cipher-bank',
+              itemName: 'bank',
+              field: 'password',
+              destination: '/tmp/forge-vault-1/a-1',
+              maskedDiff: null,
+              attachment: null,
+            },
+            {
+              tool: 'vault__attachment_put',
+              summary: "replace 'recovery.txt' on 'bank' with 'codes.txt'",
+              itemId: 'cipher-bank',
+              itemName: 'bank',
+              field: null,
+              destination: null,
+              maskedDiff: null,
+              attachment: { name: 'codes.txt', size: 2048, replaces: 'recovery.txt' },
+            },
+          ],
       needsUnlock,
     },
   };
@@ -483,6 +519,13 @@ describe('the locked vault batch card', () => {
     expect(drawn(), 'the card says unlocking approves and runs every action').toContain(
       'Unlocking approves and runs every action, in this order.',
     );
+    expect(drawn(), 'the locked batch draws no item lines').not.toContain('item:');
+    expect(
+      drawn().replaceAll('cipher-bank', ''),
+      'nor any decrypted item name beyond its cipher id',
+    ).not.toContain('bank');
+    expect(drawn(), 'and names the ids the core sent').toContain('id: cipher-bank');
+    expect(drawn()).toContain('id: cipher-notes');
   });
 
   it('sends the master password with the batch id when the locked card approves', async () => {

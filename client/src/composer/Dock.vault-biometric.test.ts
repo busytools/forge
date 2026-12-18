@@ -54,9 +54,14 @@ function aVaultAsk(needsUnlock = true): Ask {
     request: {
       id: 'vault-1',
       tool: 'vault__get',
-      summary: "read the password for 'bank'",
-      itemId: 'item-1',
-      itemName: 'bank',
+      // **A locked card carries no decrypted name**: the core sends an id-only
+      // summary and no item name until the session unlocks, so the locked
+      // fixture holds no key and the unlocked one keeps the named item.
+      summary: needsUnlock
+        ? 'read the password for item cipher-id'
+        : "read the password for 'bank'",
+      itemId: 'cipher-id',
+      itemName: needsUnlock ? null : 'bank',
       field: 'password',
       destination: null,
       maskedDiff: null,
@@ -153,6 +158,9 @@ describe('the locked vault card with an enrolment', () => {
     expect(drawn(), 'the card says unlocking approves and runs this call').toContain(
       'Unlocking approves and runs this call.',
     );
+    expect(drawn(), 'the locked card draws no item line').not.toContain('item:');
+    expect(drawn(), 'nor any decrypted item name').not.toContain('bank');
+    expect(drawn(), 'only the id the core named').toContain('id: cipher-id');
     expect(
       document.querySelector('input[type="password"]'),
       'the password fields stay closed until they are asked for',
