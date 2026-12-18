@@ -785,6 +785,22 @@ seat's first answer is in flight is not that line**: the answer on its way
 carries it, and the column withholds the unread-update line while the store is
 loading; a later version gap draws it beside the catching-up line.
 
+**A pushed full record is adopted, never re-asked.** A `snapshot` carrying
+`push: "session"` or `push: "replacement"` answers no ask and consumes no ask
+mark: the page adopts it as the server's current record, seeds its patch base
+at the pushed version, resets its seat run to the pushed epoch and count, and
+clears any refusal the seat held. A sessionless seat's refused read stays
+subscribed, so when its session appears that push replaces the refusal and
+draws the seat with no `more` or second `subscribe`; a drawn seat whose
+occupant is swapped receives `push: "replacement"` after the seal frame and
+before later numbered frames, and the conversation swaps with it and asks
+nothing. A push never triggers the missed-range replay; a reconnect's fresh
+answer in the same epoch does, once. **A push that faults** sends an `error`
+with `what: "snapshot_push"`, `seat` naming the seat and no `ask`: the seat's
+column draws its refusal line, `This forge would not answer for the seat:
+<why>`, and the refusal clears on the next push or fresh answer - no timer
+re-asks it.
+
 - **A seat with a conversation**, which is the ordinary case.
 - **Waking**: a seat nothing has started. Opening an orchestrator's page starts it,
   and a thread's seat with nothing behind it draws `not running` and the

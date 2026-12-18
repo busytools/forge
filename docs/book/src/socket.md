@@ -1307,9 +1307,25 @@ either side.
   is present**: `ask` answers a `subscribe` and is the id the subscribe
   carried; `push` is `"session"` (a sessionless subscription's session came
   up) or `"replacement"` (a numbered `connected` or `session_replaced` frame
-  crossed a watched seat). A pushed record is the server's current full
-  record for the live subscription and is adopted as such; an `ask`-bearing
-  answer still matches its ask by id.
+  crossed a watched seat). A pushed record answers no ask and consumes no ask
+  mark, seeds the subject's patch base at its `version`, and is adopted as
+  the server's current full record for the live subscription; an `ask`-bearing
+  answer still matches its ask by id. **A replacement push is ordered after
+  its trigger seal and before later numbered frames for that seat**: the
+  numbered `connected` or `session_replaced` frame crosses first, the pushed
+  record follows once it encodes, and later numbered frames for the seat wait
+  behind it. A subscribe read in flight replays its captured frames and
+  answers, then the push follows; `spawning` never pushes, and only a seat
+  the connection watches (an answered subscription, a read in flight or a
+  sessionless watch) is pushed to. **Triggers coalesce to one push for the
+  latest occupant**: a repeated trigger while a push is owed or encoding adds
+  nothing, and a seal naming a newer occupant aborts the superseded encode,
+  replays its held trigger and encodes the latest occupant once. **A push
+  that cannot finish inside its 240-second bound is an `error`**, not a
+  snapshot: `what: "snapshot_push"`, `seat` naming the seat, `why`, and no
+  `ask`, and the subscription keeps watching. **A push clears a prior refusal
+  on the seat** (the page replaces the record and its refused state), and a
+  push never triggers the missed-range replay.
 - **`patch {subject, version, data}`** - one subject's change, as the
   record type's own patch: **an absent field means unchanged**, a present
   `null` clears an optional value, and a list field crosses as `set` or
@@ -1551,15 +1567,15 @@ content_hash, threads, reviews}`** - in answer to `document_read`: the
   or not a viewer took it.
 - **`error {what, why, seat, dispatch_id, ask, epoch}`** - `what` failed and `why`, in
   the core's own words. `seat` names the conversation a refusal belongs to
-  where it belongs to one - a refused `subscribe` names the seat it refused
-  as well as a refused `more` - and `dispatch_id` the dispatch the refused
+  where it belongs to one - a refused `subscribe`, `more` or `snapshot_push`
+  fault names the seat it refused - and `dispatch_id` the dispatch the refused
   press made, so only that press hears its own refusal; both are `null` where
   they do not apply. `ask` rides a subscribe or `seat_range` error and echoes
   the ask id that failed, or a `client_message` decode-failure error echoing
   the raw frame's `ask`; it is absent when the frame named none and on every
-  other error. `epoch` rides only a `seat_range` error and echoes the epoch
-  that ask named; the key is omitted when the ask named none and on every
-  other error, never `null`.
+  other error, a `snapshot_push` fault included. `epoch` rides only a
+  `seat_range` error and echoes the epoch that ask named; the key is omitted
+  when the ask named none and on every other error, never `null`.
 
 ## What a subject carries
 
