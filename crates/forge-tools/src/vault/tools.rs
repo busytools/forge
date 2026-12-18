@@ -248,16 +248,16 @@ impl VaultTools {
          Approving a locked card unlocks the shared session and runs the actions in \
          one step, with no second card - except a destination confirmation when a \
          reveal destination moved. The trigger is any lock or cleared reveal root \
-         that makes the refresh re-prepare a batch get's reveal directory (including \
-         a lock during or after the post-unlock refill), not only a lock during the \
-         batch card's wait. When that happens, the gate parks a second \
+         that makes the vault ask gate re-prepare a batch get's stale reveal \
+         directory (including a lock during or after the post-unlock refill), not \
+         only a lock during the batch card's wait. When that happens, the vault ask \
+         gate parks a second \
          vault_batch_ask_pending card under a fresh id whose headline is \
          `the reveal destination moved; approving runs the batch at the new destination`; \
          the blocked call waits for respond_vault_ask { key, id, answer } addressed to \
          that new id (not the original batch id). Its rows carry the refreshed \
-         destinations, and their names and summaries are refreshed too when the \
-         batch was parked on an unlocked session; when the batch was parked locked \
-         the rows stay key-free. Nothing has run before this card: the get runs only \
+         destinations, names and summaries; the card parks on an unlocked session. \
+         Nothing has run before this card: the get runs only \
          after the confirmation card is approved, and when no destination changed \
          there is no second card. A decline or send-back at the confirmation card \
          runs nothing (the whole batch is audited not run). A retry card from it \
@@ -265,7 +265,10 @@ impl VaultTools {
          the names or summaries the unlock refilled. A lock during the confirmation \
          card's wait that clears the root fails the batch with the Locked error \
          (the vault session is locked; the next call asks for the master password) \
-         before any action runs. The locked \
+         before any action runs and never parks another confirmation card; the same \
+         Locked failure follows when the card's own unlock opens the session but \
+         the refreshed destination moved again, with the audit recording that the \
+         destination moved again and nothing ran. The locked \
          card's rows carry only what needs no keys (each fill action still reads the \
          tab's origin), and after the \
          unlock the result rows' summary carries the refilled summary while each \
@@ -1874,11 +1877,11 @@ mod tests {
         );
         assert!(description.contains("Its rows carry the refreshed destinations"), "{description}");
         assert!(
-            description.contains("the batch was parked on an unlocked session"),
+            description.contains("the card parks on an unlocked session"),
             "{description}"
         );
         assert!(
-            description.contains("when the batch was parked locked the rows stay key-free"),
+            description.contains("never parks another confirmation card"),
             "{description}"
         );
         assert!(
