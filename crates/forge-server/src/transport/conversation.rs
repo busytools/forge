@@ -1285,6 +1285,11 @@ pub struct Conversations {
     /// was armed for: another subject's encode passes through it.
     #[cfg(any(test, feature = "testing"))]
     encode_hold: Mutex<Option<(Subject, Arc<PageHold>)>>,
+    /// A test's hold on the next `seat_frames` answer's off-loop encode, so a
+    /// test can prove the connection loop keeps answering while a large
+    /// answer serialises and compresses. One-shot.
+    #[cfg(any(test, feature = "testing"))]
+    seat_frames_hold: Mutex<Option<Arc<PageHold>>>,
     /// A test's armed panic for the next record encode of one subject:
     /// one-shot, taken when it matches. Drives the patch cycle's panic guard
     /// without a production fault.
@@ -1937,6 +1942,25 @@ impl Conversations {
     pub fn hold_the_encode(&self, subject: &Subject, hold: Arc<PageHold>) {
         *self.encode_hold.lock().unwrap_or_else(PoisonError::into_inner) =
             Some((subject.clone(), hold));
+    }
+
+    /// Hold the next `seat_frames` answer's off-loop encode at its start, so a
+    /// test can prove the connection loop keeps answering while it encodes.
+    /// One-shot.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn hold_seat_frames_encode(&self, hold: Arc<PageHold>) {
+        *self.seat_frames_hold.lock().unwrap_or_else(PoisonError::into_inner) = Some(hold);
+    }
+
+    /// Park at the seat-frames encode hold when one is armed: say it arrived,
+    /// then wait to be let go. One-shot.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn pass_the_seat_frames_hold(&self) {
+        let hold = self.seat_frames_hold.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(hold) = hold {
+            hold.entered.notify_one();
+            let _release = hold.release.acquire().await;
+        }
     }
 
     /// Park at a test's encode hold when one was armed for `subject`: one-shot,

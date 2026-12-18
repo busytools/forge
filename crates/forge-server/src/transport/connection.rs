@@ -1780,6 +1780,28 @@ enum Answer {
     /// read served from a task can finish in any order, so its answer parks
     /// in [`OrderedAnswers`] until every earlier ask's has crossed.
     Ordered { seq: u64, message: Box<ServerMessage> },
+    /// A pre-encoded id-less answer (`seat_frames`), released in ask order so
+    /// the loop only writes the frame its task already serialised and
+    /// compressed.
+    OrderedFrame { seq: u64, frame: Message },
+}
+
+/// One ordered answer: a message the loop still serialises, or a frame a
+/// task already encoded and compressed off the loop.
+enum OrderedPayload {
+    Message(ServerMessage),
+    Frame(Message),
+}
+
+impl OrderedPayload {
+    fn measured_bytes(&self) -> usize {
+        match self {
+            Self::Message(message) => {
+                serde_json::to_vec(message).map_or(usize::MAX, |bytes| bytes.len())
+            }
+            Self::Frame(frame) => frame_bytes(frame),
+        }
+    }
 }
 
 /// Answers to the client's id-less reads, released in ask order.
@@ -1790,7 +1812,7 @@ enum Answer {
 /// serving the reads from tasks.
 struct OrderedAnswers {
     next: u64,
-    held: std::collections::BTreeMap<u64, ServerMessage>,
+    held: std::collections::BTreeMap<u64, OrderedPayload>,
     /// The measured size of each held answer that was measured.
     sizes: std::collections::BTreeMap<u64, usize>,
     /// The sum of [`OrderedAnswers::sizes`].
@@ -1848,14 +1870,19 @@ impl OrderedAnswers {
     /// at once and is not measured, so the extra encode happens exactly when
     /// answers are out of order - the case the budget exists for.
     fn push(&mut self, seq: u64, message: ServerMessage) -> Result<(), OrderedBound> {
+        self.push_payload(seq, OrderedPayload::Message(message))
+    }
+
+    /// Hold one pre-encoded frame for its turn.
+    fn push_frame(&mut self, seq: u64, frame: Message) -> Result<(), OrderedBound> {
+        self.push_payload(seq, OrderedPayload::Frame(frame))
+    }
+
+    fn push_payload(&mut self, seq: u64, payload: OrderedPayload) -> Result<(), OrderedBound> {
         if seq != self.next && self.held.len() >= MAX_ORDERED_ANSWERS {
             return Err(OrderedBound::Count);
         }
-        let measured = if seq == self.next {
-            0
-        } else {
-            serde_json::to_vec(&message).map_or(usize::MAX, |bytes| bytes.len())
-        };
+        let measured = if seq == self.next { 0 } else { payload.measured_bytes() };
         if seq != self.next && self.bytes.saturating_add(measured) > self.byte_cap {
             return Err(OrderedBound::Bytes);
         }
@@ -1863,7 +1890,7 @@ impl OrderedAnswers {
             self.bytes = self.bytes.saturating_add(measured);
             self.sizes.insert(seq, measured);
         }
-        self.held.insert(seq, message);
+        self.held.insert(seq, payload);
         Ok(())
     }
 
@@ -1873,13 +1900,22 @@ impl OrderedAnswers {
     }
 
     /// The next answer in ask order, when every ask before it has answered.
+    #[cfg(test)]
     fn take_ready(&mut self) -> Option<ServerMessage> {
-        let message = self.held.remove(&self.next)?;
+        match self.take_ready_payload()? {
+            OrderedPayload::Message(message) => Some(message),
+            OrderedPayload::Frame(_) => None,
+        }
+    }
+
+    /// The next answer in ask order, message or pre-encoded frame.
+    fn take_ready_payload(&mut self) -> Option<OrderedPayload> {
+        let payload = self.held.remove(&self.next)?;
         if let Some(size) = self.sizes.remove(&self.next) {
             self.bytes = self.bytes.saturating_sub(size);
         }
         self.next += 1;
-        Some(message)
+        Some(payload)
     }
 }
 
@@ -3050,6 +3086,127 @@ impl Reads {
         });
         self.tasks.push(task);
     }
+
+    /// Serve one id-less read whose answer is encoded and compressed off the
+    /// loop before crossing [`OrderedAnswers`], the way `compress_frame`
+    /// serves a settled-turn delta. Used for `seat_range`, whose
+    /// `seat_frames` answer can carry a transcript tail.
+    fn serve_frame(
+        &mut self,
+        seq: u64,
+        seat: Option<SessionSlot>,
+        family: &'static str,
+        deflate: bool,
+        state: Arc<TransportState>,
+        log_slot: SessionSlot,
+        unanswered: impl Fn(ReadUnanswered) -> ServerMessage + Send + 'static,
+        work: impl std::future::Future<Output = ServerMessage> + Send + 'static,
+    ) {
+        self.tasks.retain(|task| !task.is_finished());
+        let in_flight = self.in_flight.load(std::sync::atomic::Ordering::Relaxed);
+        if in_flight >= MAX_IN_FLIGHT_READS {
+            let slot = seat.as_ref().map_or_else(|| "<none>".to_owned(), SessionSlot::display);
+            tracing::debug!(
+                target: "forge_server::transport",
+                event_name = "record_read_refused",
+                slot = %slot,
+                family,
+                in_flight,
+                cap = MAX_IN_FLIGHT_READS,
+                "a client's read was refused because the connection already had its share in \
+                 flight",
+            );
+            let message = unanswered(ReadUnanswered::Busy);
+            let _ = self.reply.send(Answer::Ordered { seq, message: Box::new(message) });
+            return;
+        }
+        self.in_flight.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        read_started(self.who, seat.as_ref(), family);
+        let reply = self.reply.clone();
+        let in_flight = Arc::clone(&self.in_flight);
+        let task = tokio::spawn(async move {
+            let _counted = Counted(in_flight);
+            let mut answer =
+                AnswerOnce { reply, seq, unanswered: Some(Box::new(unanswered)), answered: false };
+            match tokio::time::timeout(READ_BOUND, work).await {
+                Ok(message) => {
+                    if let Some(frame) =
+                        encode_seat_frames_frame(&state, deflate, &log_slot, message).await
+                    {
+                        answer.send_frame(frame);
+                    } else {
+                        answer.unfinished();
+                    }
+                }
+                Err(_) => {
+                    let slot =
+                        seat.as_ref().map_or_else(|| "<none>".to_owned(), SessionSlot::display);
+                    tracing::warn!(
+                        target: "forge_server::transport",
+                        event_name = "record_read_unfinished",
+                        slot = %slot,
+                        family,
+                        bound_seconds = READ_BOUND.as_secs(),
+                        "a client's record read did not finish inside its bound, so it is \
+                         answered as unfinished",
+                    );
+                    answer.unfinished();
+                }
+            }
+        });
+        self.tasks.push(task);
+    }
+}
+
+/// Serialize and compress one `seat_frames` answer off the connection loop,
+/// leaving the loop only to hand the finished frame to the writer.
+async fn encode_seat_frames_frame(
+    state: &Arc<TransportState>,
+    deflate: bool,
+    slot: &SessionSlot,
+    message: ServerMessage,
+) -> Option<Message> {
+    #[cfg(any(test, feature = "testing"))]
+    state.conversations.pass_the_seat_frames_hold().await;
+    #[cfg(not(any(test, feature = "testing")))]
+    let _ = state;
+    let shared = Arc::new(message);
+    let body = Arc::clone(&shared);
+    let joined = tokio::task::spawn_blocking(move || {
+        serde_json::to_string(&*body).ok().map(|text| frame_for_flag(deflate, &text))
+    })
+    .await;
+    match joined {
+        Ok(Some(frame)) => Some(frame),
+        Ok(None) => {
+            tracing::error!(
+                event_name = "seat_frames_encode_failed",
+                slot = %slot.display(),
+                "a seat_frames answer could not be encoded; an empty stretch follows",
+            );
+            None
+        }
+        Err(error) if error.is_panic() => {
+            tracing::error!(
+                event_name = "seat_frames_encode_panicked",
+                slot = %slot.display(),
+                error = %error,
+                "a seat_frames answer's blocking encode panicked; an uncompressed text frame \
+                 follows",
+            );
+            serde_json::to_string(&*shared).ok().map(|text| frame_for_flag(false, &text))
+        }
+        Err(error) => {
+            tracing::debug!(
+                event_name = "seat_frames_encode_cancelled",
+                slot = %slot.display(),
+                error = %error,
+                "a seat_frames answer's encode was cancelled, as at runtime shutdown; no frame \
+                 follows",
+            );
+            None
+        }
+    }
 }
 
 /// One id-less read's answer, answered exactly once however its task ends.
@@ -3068,6 +3225,11 @@ impl AnswerOnce {
         // A send that fails is a connection that ended first; its own
         // teardown owns the ending, so there is nothing to say here.
         let _ = self.reply.send(Answer::Ordered { seq: self.seq, message: Box::new(message) });
+    }
+
+    fn send_frame(&mut self, frame: Message) {
+        self.answered = true;
+        let _ = self.reply.send(Answer::OrderedFrame { seq: self.seq, frame });
     }
 
     /// The family's answer for a read that could not finish, once.
@@ -3274,9 +3436,18 @@ where
                                 ordered.held_len(),
                             );
                         }
-                        while let Some(message) = ordered.take_ready() {
-                            send(socket, message)?;
+                        write_ordered(socket, &mut ordered)?;
+                    }
+                    Answer::OrderedFrame { seq, frame } => {
+                        if let Err(bound) = ordered.push_frame(seq, frame) {
+                            anyhow::bail!(
+                                "the order queue refused an id-less answer ({}; {} held); the \
+                                 connection is ended rather than grown without bound",
+                                bound_sentence(bound),
+                                ordered.held_len(),
+                            );
                         }
+                        write_ordered(socket, &mut ordered)?;
                     }
                     Answer::Read(read) => {
                         finish_read(
@@ -5790,17 +5961,24 @@ where
         // the numbers.
         ClientMessage::SeatRange { slot, epoch, from, to, ask } => {
             // **Off the loop**: a range the window shed is read from the
-            // transcript's file, so it answers through the lane (a40b8164).
+            // transcript's file, and its answer is serialised and compressed
+            // there too, so a large `seat_frames` never blocks the loop.
             let seq = reads.next_ask();
-            let state = Arc::clone(state);
+            let deflate = socket.deflate;
+            let state_for_encode = Arc::clone(state);
+            let state_for_read = Arc::clone(state);
+            let log_slot = slot.clone();
             let refused_slot = slot.clone();
             let refused_epoch = epoch.clone();
-            reads.serve(
+            reads.serve_frame(
                 seq,
                 Some(slot.clone()),
                 "seat_range",
+                deflate,
+                state_for_encode,
+                log_slot,
                 move |_| seat_range_unanswered(&refused_slot, refused_epoch.as_ref(), ask),
-                async move { seat_range(&state, slot, epoch, from, to, ask).await },
+                async move { seat_range(&state_for_read, slot, epoch, from, to, ask).await },
             );
             Ok(())
         }
@@ -6694,6 +6872,18 @@ fn text_chars(event: &BrowserInputEvent) -> Option<usize> {
     }
 }
 
+/// Most transcript rows one `seat_range` fallback answer may carry.
+///
+/// The reconnect missed-range replay over a shed ring asks for the whole gap,
+/// but every transcript frame is `chat_appended` (record-backed) so replaying
+/// more than a small newest tail buys nothing; this bounds the answer.
+const SEAT_RANGE_TRANSCRIPT_MAX_FRAMES: usize = 256;
+
+/// Most JSON bytes one transcript-fallback `seat_frames` answer may carry,
+/// well under the client socket's 256 MiB inflate bound so a huge gap can
+/// never build an oversized frame.
+const SEAT_RANGE_TRANSCRIPT_MAX_BYTES: usize = 4 * 1024 * 1024;
+
 /// The frames a range ask is answered with once the seat's own window has shed
 /// them: the conversation's own rows, numbered to END at the range's end.
 ///
@@ -6704,14 +6894,18 @@ fn text_chars(event: &BrowserInputEvent) -> Option<usize> {
 /// was reading rather than asking again for a stretch that can never arrive,
 /// and the numbers it holds stay the numbers of one sequence rather than
 /// restarting at one.
+///
+/// The answer is bounded to the newest rows that fit the frame and byte
+/// budgets; the newest tail still ends at `to`.
 async fn transcript_frames(
     state: &TransportState,
     slot: &SessionSlot,
     cwd: &Path,
     from: u64,
     to: u64,
+    byte_budget: usize,
 ) -> Vec<SeatFrameWire> {
-    if to < from {
+    if to < from || byte_budget == 0 {
         return Vec::new();
     }
     let want = (to - from).saturating_add(1);
@@ -6729,23 +6923,36 @@ async fn transcript_frames(
         return Vec::new();
     };
     let rows = &read.messages;
-    let kept = u64::try_from(rows.len()).unwrap_or(u64::MAX).min(want);
-    let first = to.saturating_add(1).saturating_sub(kept);
+    let available = usize::try_from(want)
+        .unwrap_or(usize::MAX)
+        .min(rows.len())
+        .min(SEAT_RANGE_TRANSCRIPT_MAX_FRAMES);
     // A repaired frame is served like every other one (#2374): the transcript
     // keeps the record whole, and the client gets the same bound a page gets.
     let cap = state.surface.tool_record_cap_bytes();
-    rows.iter()
-        .skip(rows.len().saturating_sub(usize::try_from(kept).unwrap_or(usize::MAX)))
-        .enumerate()
-        .map(|(at, msg)| {
-            let mut msg = msg.clone();
-            cap_message_record(&mut msg, cap, slot);
-            SeatFrameWire {
-                seq: first.saturating_add(u64::try_from(at).unwrap_or(u64::MAX)),
-                update: SessionUpdate::ChatAppended { key: slot.clone(), source: None, msg },
-            }
-        })
-        .collect()
+    let mut newest_first: Vec<SeatFrameWire> = Vec::new();
+    let mut used = 0usize;
+    for at in 0..available {
+        let Some(row) = rows.get(rows.len().saturating_sub(1).saturating_sub(at)) else {
+            break;
+        };
+        let mut msg = row.clone();
+        cap_message_record(&mut msg, cap, slot);
+        let seq = to.saturating_sub(u64::try_from(at).unwrap_or(u64::MAX));
+        let wire = SeatFrameWire {
+            seq,
+            update: SessionUpdate::ChatAppended { key: slot.clone(), source: None, msg },
+        };
+        let len = serde_json::to_vec(&wire).map_or(usize::MAX, |bytes| bytes.len());
+        let added = len.saturating_add(usize::from(!newest_first.is_empty()));
+        if used.saturating_add(added) > byte_budget {
+            break;
+        }
+        used = used.saturating_add(added);
+        newest_first.push(wire);
+    }
+    newest_first.reverse();
+    newest_first
 }
 
 /// Whether this connection is one of an update's readers.
@@ -8116,6 +8323,23 @@ where
     Ok(bytes)
 }
 
+/// Write every ordered answer now ready in ask order.
+fn write_ordered<S>(
+    socket: &mut ClientSocket<S>,
+    ordered: &mut OrderedAnswers,
+) -> anyhow::Result<()>
+where
+    S: futures_util::Sink<Message, Error = axum::Error> + Unpin,
+{
+    while let Some(payload) = ordered.take_ready_payload() {
+        match payload {
+            OrderedPayload::Message(message) => send(socket, message)?,
+            OrderedPayload::Frame(frame) => socket.write(frame),
+        }
+    }
+    Ok(())
+}
+
 /// One frame's handoff, measured: its size, the time the read half spent
 /// handing it over, and whether another write was still ahead of it.
 struct FrameWrite {
@@ -8880,8 +9104,24 @@ async fn seat_range(
                 })
             })
             .collect(),
-        // The window has shed it, so the transcript answers.
-        _ => transcript_frames(state, &slot, &cwd, from, to).await,
+        // The window has shed it, so the transcript answers, within the
+        // bounded frame/byte budget its answer may carry.
+        _ => {
+            let empty = ServerMessage::SeatFrames {
+                slot: slot.clone(),
+                epoch: epoch.clone(),
+                frames: Vec::new(),
+                ask,
+            };
+            let base_len =
+                serde_json::to_vec(&empty).map_or(SEAT_RANGE_TRANSCRIPT_MAX_BYTES, |bytes| {
+                    bytes.len()
+                });
+            let budget = SEAT_RANGE_TRANSCRIPT_MAX_BYTES
+                .saturating_sub(base_len)
+                .saturating_sub(1);
+            transcript_frames(state, &slot, &cwd, from, to, budget).await
+        }
     };
     ServerMessage::SeatFrames { slot, epoch, frames, ask }
 }
@@ -13410,6 +13650,179 @@ mod tests {
         )
         .await;
         hold.release.add_permits(1);
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// A transport state whose seat has a seeded transcript and a ring that
+    /// has shed all but its newest frame, so a range from 1 falls back to the
+    /// transcript.
+    fn transcript_state(rows: &[String]) -> (tempfile::TempDir, Arc<TransportState>, SessionSlot) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
+            .expect("the fleet builds");
+        fleet.start("TestOrg", "proj").expect("a live orchestrator session");
+        let borrowed: Vec<&str> = rows.iter().map(String::as_str).collect();
+        fleet
+            .seed_transcript("TestOrg", "proj", "orchestrator", &borrowed)
+            .expect("the session's transcript");
+        forge_workspace::set_seat_ring_cap(&fleet.workspace(), 1);
+        let seat = orchestrator();
+        for at in 0..4 {
+            fleet.emit(a_chat_update(
+                &seat,
+                a_said_row(&format!("ring-{at}"), "ring frame"),
+            ));
+        }
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        (dir, state, seat)
+    }
+
+    /// **A huge range over a shed ring answers a bounded transcript tail**:
+    /// the frame cap holds the answer to its newest rows, numbered to end at
+    /// the range's end, and the serialised frame stays inside the byte cap.
+    #[tokio::test]
+    async fn a_huge_range_over_a_shed_ring_answers_a_bounded_transcript_tail() {
+        let rows: Vec<String> = (0..400)
+            .map(|at| {
+                format!(
+                    "{{\"type\":\"user\",\"uuid\":\"u{at}\",\"session_id\":\"s\",\
+                     \"message\":{{\"role\":\"user\",\"content\":\"row {at}\"}}}}"
+                )
+            })
+            .collect();
+        let (_dir, state, seat) = transcript_state(&rows);
+        let answer = seat_range(&state, seat.clone(), None, 1, 100_000, 9).await;
+        let ServerMessage::SeatFrames { frames, ask, .. } = &answer else {
+            panic!("a range answer is seat_frames");
+        };
+        assert_eq!(*ask, 9, "the ask is echoed");
+        assert_eq!(
+            frames.len(),
+            SEAT_RANGE_TRANSCRIPT_MAX_FRAMES,
+            "the transcript tail is capped by frame count",
+        );
+        assert_eq!(
+            frames.last().map(|frame| frame.seq),
+            Some(100_000),
+            "the bounded tail still ends at the range's end",
+        );
+        assert_eq!(
+            frames.first().map(|frame| frame.seq),
+            Some(100_000 - (SEAT_RANGE_TRANSCRIPT_MAX_FRAMES as u64 - 1)),
+            "the kept rows are the newest contiguous tail",
+        );
+        let bytes = serde_json::to_vec(&answer).expect("the answer encodes");
+        assert!(
+            bytes.len() <= SEAT_RANGE_TRANSCRIPT_MAX_BYTES,
+            "the answer is {} bytes, inside the {} byte bound",
+            bytes.len(),
+            SEAT_RANGE_TRANSCRIPT_MAX_BYTES,
+        );
+    }
+
+    /// **The transcript fallback also honours the byte cap**: large rows trim
+    /// the tail below the frame cap while still ending at the range's end.
+    #[tokio::test]
+    async fn a_large_transcript_tail_is_bounded_by_answer_bytes() {
+        let big = "x".repeat(700_000);
+        let rows: Vec<String> = (0..8)
+            .map(|at| {
+                format!(
+                    "{{\"type\":\"user\",\"uuid\":\"u{at}\",\"session_id\":\"s\",\
+                     \"message\":{{\"role\":\"user\",\"content\":\"{big}-{at}\"}}}}"
+                )
+            })
+            .collect();
+        let (_dir, state, seat) = transcript_state(&rows);
+        let answer = seat_range(&state, seat.clone(), None, 1, 100_000, 11).await;
+        let ServerMessage::SeatFrames { frames, .. } = &answer else {
+            panic!("a range answer is seat_frames");
+        };
+        assert!(
+            !frames.is_empty() && frames.len() < 8,
+            "the byte cap trims the tail: {} frames",
+            frames.len(),
+        );
+        assert_eq!(frames.last().map(|frame| frame.seq), Some(100_000));
+        let bytes = serde_json::to_vec(&answer).expect("the answer encodes");
+        assert!(
+            bytes.len() <= SEAT_RANGE_TRANSCRIPT_MAX_BYTES,
+            "the answer is {} bytes, inside the {} byte bound",
+            bytes.len(),
+            SEAT_RANGE_TRANSCRIPT_MAX_BYTES,
+        );
+    }
+
+    /// **A seat_frames answer serialises and compresses off the loop**: the
+    /// loop answers a ping while the encode is parked at the off-loop hold,
+    /// and the bounded answer crosses once released.
+    #[tokio::test]
+    async fn a_ping_is_answered_while_a_large_seat_frames_answer_encodes() {
+        let rows: Vec<String> = (0..400)
+            .map(|at| {
+                format!(
+                    "{{\"type\":\"user\",\"uuid\":\"u{at}\",\"session_id\":\"s\",\
+                     \"message\":{{\"role\":\"user\",\"content\":\"row {at}\"}}}}"
+                )
+            })
+            .collect();
+        let (_dir, state, seat) = transcript_state(&rows);
+        let hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_seat_frames_encode(Arc::clone(&hold));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::SeatRange {
+                    slot: seat.clone(),
+                    epoch: None,
+                    from: 1,
+                    to: 100_000,
+                    ask: 13,
+                })
+                .expect("the range encodes")
+                .into(),
+            ))
+            .expect("the range ask goes");
+        tokio::time::timeout(Duration::from_secs(5), hold.entered.notified())
+            .await
+            .expect("the seat_frames encode reached its off-loop hold");
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the ping goes");
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .any(|frame| matches!(frame, ServerMessage::Pong))
+            },
+            "the ping was answered while the seat_frames encode was parked off the loop",
+        )
+        .await;
+        assert!(
+            !written
+                .lock()
+                .expect("the frame log")
+                .iter()
+                .any(|frame| matches!(frame, ServerMessage::SeatFrames { ask: 13, .. })),
+            "the parked seat_frames answer had not crossed yet",
+        );
+        hold.release.add_permits(1);
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::SeatFrames { ask: 13, frames, .. }
+                        if frames.len() == SEAT_RANGE_TRANSCRIPT_MAX_FRAMES
+                ))
+            },
+            "the bounded seat_frames answer crossed after its encode was released",
+        )
+        .await;
         drop(to_server);
         let _ = driven.await;
     }
