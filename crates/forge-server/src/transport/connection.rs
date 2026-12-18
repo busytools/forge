@@ -61,8 +61,44 @@ struct Holds<'a> {
 /// Frames and settled-turn deltas held behind one subject's record encode.
 #[derive(Default)]
 struct Capture {
-    frames: Vec<PendingUpdate>,
+    frames: Vec<(PendingUpdate, usize)>,
+    bytes: usize,
     deferred: Vec<SettleOutcome>,
+}
+
+impl Capture {
+    /// Hold one update with its measured wire bytes, dropping the oldest
+    /// ringed updates until both the frame count and byte caps hold. **An
+    /// unringed epoch frame is never chosen as a victim**: losing it loses
+    /// the client's epoch.
+    fn push(&mut self, subject: &Subject, item: PendingUpdate, bytes: usize) {
+        self.frames.push((item, bytes));
+        self.bytes = self.bytes.saturating_add(bytes);
+        while self.frames.len() > MAX_HELD_READ_FRAMES || self.bytes > MAX_HELD_READ_BYTES {
+            let Some(at) =
+                self.frames.iter().position(|(held, _)| !is_unringed_update(&held.update))
+            else {
+                break;
+            };
+            let (dropped, dropped_bytes) = self.frames.remove(at);
+            self.bytes = self.bytes.saturating_sub(dropped_bytes);
+            let label = match subject {
+                Subject::Session(slot) => slot.display().clone(),
+                other => format!("{other:?}"),
+            };
+            tracing::debug!(
+                event_name = "read_held_frame_dropped",
+                subject = %label,
+                variant = %update_variant(&dropped.update),
+                seq = dropped.seq.unwrap_or_default(),
+                cap = MAX_HELD_READ_FRAMES,
+                byte_cap = MAX_HELD_READ_BYTES,
+                bytes = self.bytes,
+                "a frame held behind a subscribe read was dropped to keep the read's buffer \
+                 bounded",
+            );
+        }
+    }
 }
 
 /// A subscribe this connection admitted that cannot answer yet.
@@ -1991,6 +2027,15 @@ enum Queued {
 /// newest are the ones worth keeping; a read that never ends stays bounded.
 const MAX_HELD_READ_FRAMES: usize = 1024;
 
+/// The wire bytes frames held behind one seat's read may weigh before the
+/// oldest ringed ones are dropped.
+///
+/// The frame count alone bounds a buffer of tiny updates, not a buffer of
+/// large rows; this adds the byte bound (8 MiB, the same as the settled-turn
+/// queue's) while the frame count stays [`MAX_HELD_READ_FRAMES`]. An unringed
+/// epoch frame is never chosen as a victim.
+const MAX_HELD_READ_BYTES: usize = 8 * 1024 * 1024;
+
 /// Frames held behind one seat's in-flight settled-turn delta, bounded like
 /// [`MAX_HELD_READ_FRAMES`]: the newest are the ones the client will not
 /// discard by seq, so the oldest ringed updates are dropped when the queue
@@ -2779,7 +2824,7 @@ where
         )
         .await?;
     }
-    for frame in capture.frames {
+    for (frame, _bytes) in capture.frames {
         if watching.subjects.iter().any(|held| held.covers(&frame.update)) {
             pump_update(socket, state, watching, held, seal_pending, settles, frame).await?;
         }
@@ -3701,36 +3746,16 @@ where
                     && let Some(capture) = watching.captures.get_mut(&subject)
                 {
                     let client = Arc::new(for_a_client((*update).clone(), cap));
+                    let bytes = update_json_bytes(&client);
                     // The newest are the ones the client will not discard by
                     // seq, so the oldest ringed frames go first when a read
                     // runs long. **An unringed epoch frame is never evicted**:
                     // losing it loses the client's epoch.
-                    if capture.frames.len() >= MAX_HELD_READ_FRAMES
-                        && let Some(at) = capture
-                            .frames
-                            .iter()
-                            .position(|held| !is_unringed_update(&held.update))
-                    {
-                        let dropped = capture.frames.remove(at);
-                        let subject = match &subject {
-                            Subject::Session(slot) => slot.display().clone(),
-                            other => format!("{other:?}"),
-                        };
-                        tracing::debug!(
-                            event_name = "read_held_frame_dropped",
-                            subject = %subject,
-                            variant = %update_variant(&dropped.update),
-                            seq = dropped.seq.unwrap_or_default(),
-                            cap = MAX_HELD_READ_FRAMES,
-                            "a frame held behind a subscribe read was dropped to keep the \
-                             read's buffer bounded",
-                        );
-                    }
-                    capture.frames.push(PendingUpdate {
-                        seq: frame.seq,
-                        update: Arc::clone(&client),
-                        epoch,
-                    });
+                    capture.push(
+                        &subject,
+                        PendingUpdate { seq: frame.seq, update: Arc::clone(&client), epoch },
+                        bytes,
+                    );
                     client_update = Some(client);
                 }
                 // The fold is the transport's, not this connection's: it runs
@@ -4699,11 +4724,11 @@ where
         .await?;
     }
     if keep_frames {
-        for frame in capture.frames {
+        for (frame, bytes) in capture.frames {
             if let Some(subject) = watching.capture_subject(&frame.update)
                 && let Some(capture) = watching.captures.get_mut(&subject)
             {
-                capture.frames.push(frame);
+                capture.push(&subject, frame, bytes);
                 continue;
             }
             let seal = seal_occupant(&frame.update)
@@ -5012,7 +5037,7 @@ where
         .await?;
     }
     if matches!(subject, Subject::Session(_)) {
-        for frame in capture.frames {
+        for (frame, _bytes) in capture.frames {
             if watching.subjects.iter().any(|what| what.covers(&frame.update)) {
                 pump_update(socket, state, watching, held, seal_pending, settles, frame).await?;
             }
@@ -6591,7 +6616,7 @@ where
                     .await?;
                 }
                 if matches!(what, Subject::Session(_)) {
-                    for frame in capture.frames {
+                    for (frame, _bytes) in capture.frames {
                         if watching.subjects.iter().any(|held| held.covers(&frame.update)) {
                             pump_update(
                                 socket,
@@ -6651,7 +6676,7 @@ where
                 // seal is handled the way any replay does, and a replacement
                 // push the capture queued starts once the replay has crossed.
                 if released_session {
-                    for frame in capture.frames {
+                    for (frame, _bytes) in capture.frames {
                         if watching.subjects.iter().any(|held| held.covers(&frame.update)) {
                             let seal = seal_occupant(&frame.update)
                                 .filter(|_| frame.seq.is_some())
@@ -10053,7 +10078,8 @@ where
         if let Some(subject) = watching.capture_subject(&item.update)
             && let Some(capture) = watching.captures.get_mut(&subject)
         {
-            capture.frames.push(item);
+            let bytes = update_json_bytes(&item.update);
+            capture.push(&subject, item, bytes);
             continue;
         }
         let seal = seal_occupant(&item.update)
@@ -28990,6 +29016,49 @@ mod tests {
             "the unringed seal was never evicted",
         );
         assert_eq!(frames[1].seq, Some(3), "the newest frame stayed");
+    }
+
+    /// **A held read's capture is byte-bounded as well as frame-bounded**:
+    /// a burst of large frames evicts the oldest ringed ones and never evicts
+    /// an unringed epoch frame.
+    #[test]
+    fn capture_byte_cap_drops_oldest_ringed_and_keeps_unringed() {
+        let subject = Subject::Session(orchestrator());
+        let mut capture = Capture::default();
+        capture.push(
+            &subject,
+            PendingUpdate {
+                seq: Some(1),
+                update: Arc::new(SessionUpdate::Releasing { key: orchestrator() }),
+                epoch: 0,
+            },
+            4,
+        );
+        let half = MAX_HELD_READ_BYTES / 2 + 1;
+        for seq in [2u64, 3, 4] {
+            capture.push(
+                &subject,
+                PendingUpdate {
+                    seq: Some(seq),
+                    update: Arc::new(SessionUpdate::CatalogLoaded),
+                    epoch: 0,
+                },
+                half,
+            );
+        }
+        assert!(
+            capture.bytes <= MAX_HELD_READ_BYTES,
+            "the byte cap bounds the burst: {} bytes",
+            capture.bytes,
+        );
+        let frames: Vec<PendingUpdate> =
+            capture.frames.into_iter().map(|(frame, _)| frame).collect();
+        assert_eq!(frames.len(), 2, "only the unringed seal and the newest frame stay");
+        assert!(
+            matches!(&*frames[0].update, SessionUpdate::Releasing { .. }),
+            "the unringed seal was never evicted",
+        );
+        assert_eq!(frames[1].seq, Some(4), "the newest frame stayed");
     }
 
     /// Drive the released-read duplicate case for one non-session subject:
