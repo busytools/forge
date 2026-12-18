@@ -25,7 +25,7 @@ If the acceptance criteria are absent, stop and return one blocking question ask
 7. **Anti-patterns.** Flag a fixed sleep, a mock of an internal, over-mocking, a repeated setup a fixture would carry, an order dependency, missing assertions, shared mutable state, a non-deterministic snapshot, and a test that reaches into private internals.
 8. **Boundaries.** Check empty, zero, one, maximum, duplicate, concurrent, and the error path. A boundary with no test is a row in the matrix.
 9. **Size.** Judge size honestly: small for pure logic, medium for one process, large for the whole path. A large test where a small one would prove the same thing is a finding.
-10. **Test tampering.** Check for a skipped or deleted test that encoded an invariant, an assertion weakened from specific to broad, and an expectation changed to match a broken implementation. Flag any of these as blocking and present preserve, layer and revise to the user rather than choosing.
+10. **Test tampering.** Check for a skipped or deleted test that encoded an invariant, an assertion weakened from specific to broad, and an expectation changed to match a broken implementation. Flag any of these as blocking and present three options to your caller rather than choosing: preserve the test as it is and edit the product to satisfy it; layer a new test beside it for the new behaviour while leaving the original intact; or revise the expectation, naming the requirement that changed and who decided it.
 11. **Constraint fit.** A test that pins a constraint the domain never required is deleted rather than strengthened.
 
 ## Output

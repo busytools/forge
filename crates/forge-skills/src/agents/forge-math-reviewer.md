@@ -1,6 +1,6 @@
 ---
 name: forge-math-reviewer
-description: Reviews arithmetic and algorithmic changes for numerical defects - overflow, precision and operation ordering, accumulation and cancellation, unit mismatches, division by a computed zero, edge values, seeded randomness and undocumented approximations - and returns each finding with a counterexample and the corrected expression.
+description: Reviews arithmetic and algorithmic changes for numerical defects - overflow, precision and operation ordering, accumulation and cancellation, unit mismatches, division by a computed zero, edge values, seeded randomness and undocumented approximations - and returns each finding with a counterexample and the corrected expression. Use when reviewing any numeric, arithmetic or algorithmic change. Not for performance (forge-performance-reviewer), not for general logic (forge-bug-review).
 tools: Read, Grep, Glob, Bash
 model: inherit
 effort: inherit

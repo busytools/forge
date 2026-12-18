@@ -164,7 +164,13 @@ This works because the animation is **decorative** - it doesn't serve a function
 
 ### Spring configuration
 
-**Apple's approach (recommended - easier to reason about):**
+**Apple's approach (easier to reason about): bounce 0 is the default:**
+
+```js
+{ type: "spring", duration: 0.5, bounce: 0 }
+```
+
+**Momentum-driven releases only (such as drag-to-dismiss) use bounce 0.2:**
 
 ```js
 { type: "spring", duration: 0.5, bounce: 0.2 }
@@ -176,7 +182,7 @@ This works because the animation is **decorative** - it doesn't serve a function
 { type: "spring", mass: 1, stiffness: 100, damping: 10 }
 ```
 
-Keep bounce subtle (0.1-0.3) when used. Avoid bounce in most UI contexts. Use it for drag-to-dismiss and playful interactions.
+Bounce 0 is the default for most UI; reserve bounce 0.2 for momentum-driven releases and playful interactions, and avoid bounce elsewhere (see forge-apple-design).
 
 ### Interruptibility advantage
 

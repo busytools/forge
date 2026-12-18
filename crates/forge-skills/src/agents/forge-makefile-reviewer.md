@@ -1,6 +1,6 @@
 ---
 name: forge-makefile-reviewer
-description: Reviews a Makefile or build recipe for portability and safety - include chain, phony targets, tab versus spaces, shell and quoting, pipefail, prerequisites, parallel safety, idempotence, duplication and destructive-command guards - and names the platform each finding breaks on.
+description: Reviews a Makefile or build recipe for portability and safety - include chain, phony targets, tab versus spaces, shell and quoting, pipefail, prerequisites, parallel safety, idempotence, duplication and destructive-command guards - and names the platform each finding breaks on. Use when a diff changes a Makefile or build script. Not for shell script review (forge-shell-reviewer), not for CI workflow review (forge-ci-reviewer).
 tools: Read, Grep, Glob, Bash
 model: inherit
 effort: inherit

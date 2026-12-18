@@ -130,11 +130,12 @@ Need a curve that isn't here? Take it from a maintained easing-curve reference r
 **Reach for a spring instead** when the motion is drag with momentum, an element that should feel alive, a gesture the user can interrupt or reverse, or decorative mouse-tracking:
 
 ```js
-{ type: "spring", duration: 0.5, bounce: 0.2 }        // Apple-style - easier to reason about
+{ type: "spring", duration: 0.5, bounce: 0 }          // Apple-style default - easier to reason about
+{ type: "spring", duration: 0.5, bounce: 0.2 }        // momentum-driven releases only
 { type: "spring", mass: 1, stiffness: 100, damping: 10 }  // traditional physics - more control
 ```
 
-Keep bounce at 0.1-0.3, and avoid bounce in most UI - reserve it for drag-to-dismiss and playful interactions.
+Bounce 0 is the default; reserve bounce 0.2 for momentum-driven releases such as drag-to-dismiss and playful interactions (see forge-apple-design).
 
 ### 6. Interruption and exit
 

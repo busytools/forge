@@ -63,14 +63,17 @@ Find curves at a maintained easing-curve reference - don't hand-roll from scratc
 Feel natural because they simulate physics; no fixed duration - they settle on parameters. Use for: drag with momentum, "alive" elements (Dynamic Island), interruptible gestures, decorative mouse-tracking.
 
 ```js
-// Apple-style (easier to reason about) - recommended
+// Apple-style (easier to reason about) - bounce 0 is the default
+{ type: "spring", duration: 0.5, bounce: 0 }
+
+// Momentum-driven releases only, such as drag-to-dismiss
 { type: "spring", duration: 0.5, bounce: 0.2 }
 
 // Traditional physics (more control)
 { type: "spring", mass: 1, stiffness: 100, damping: 10 }
 ```
 
-Keep bounce subtle (0.1-0.3); avoid bounce in most UI - reserve for drag-to-dismiss and playful interactions. Springs maintain velocity when interrupted (keyframes restart from zero), so they're ideal for gestures users may reverse mid-motion.
+Bounce 0 is the default; use bounce 0.2 only for momentum-driven releases and playful interactions (see forge-apple-design). Springs maintain velocity when interrupted (keyframes restart from zero), so they're ideal for gestures users may reverse mid-motion.
 
 Mouse interactions: interpolate with `useSpring` rather than tying value directly to mouse position (direct = artificial, no momentum). Only do this when the motion is decorative.
 

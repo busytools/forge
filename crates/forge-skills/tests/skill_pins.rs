@@ -411,11 +411,18 @@ fn surface_tokens(text: &str) -> Vec<&str> {
         .collect()
 }
 
+/// One shipped agent's content by name.
+fn agent_contents(name: &str) -> Option<&'static str> {
+    shipped_agents().iter().find_map(|agent| (agent.name == name).then_some(agent.contents))
+}
+
 /// The text with fenced code blocks and inline code spans removed. The
-/// plugin-shaped and slash-command guards look for prose references to
-/// foreign skills and commands, not technical tokens inside code
-/// examples (XML prefixes like `w:r`, CSS pseudo-selectors like
-/// `button:active`, relative paths like `../out.docx`, `<sub>` tags).
+/// plugin-shaped and slash-command guards deliberately read prose
+/// outside fenced blocks and inline code, an accepted deviation recorded
+/// in spec G2's review round 1: the technical upstream examples that
+/// motivated it are CSS pseudo-selectors like `button:active`, XML
+/// prefixes like `w:r`, closing tags, and relative paths like
+/// `../out.docx`.
 fn prose_without_code(text: &str) -> String {
     let mut out = String::new();
     let mut in_fence = false;
@@ -436,30 +443,21 @@ fn prose_without_code(text: &str) -> String {
             in_code = !in_code;
             rest = &rest[pos + 1..];
         }
-        if !in_code {
-            out.push_str(rest);
-        }
+        // Text after the last closing backtick is prose; when the line
+        // ends inside a span, the unclosed remainder is prose too.
+        out.push_str(rest);
         out.push('\n');
     }
     out
 }
 
-fn shipped_surface_violations(text: &str) -> Vec<String> {
+/// The personal, local-environment and banned user-scope references in
+/// `text`: the named offenders, the ordinary-word skill shapes, and the
+/// home-path and personal-name patterns. Run over every shipped file,
+/// prose or code.
+fn personal_or_banned_violations(text: &str) -> Vec<String> {
     let mut violations = Vec::new();
-    let shipped: Vec<&str> = shipped_agents().iter().map(|agent| agent.name).collect();
     let tokens = surface_tokens(text);
-    for token in &tokens {
-        // A trailing colon introduces a clause (`forge-land: merge on
-        // your press`); the name before it is still the name.
-        let token = token.trim_end_matches(':');
-        if token.starts_with("forge-")
-            && token.len() > "forge-".len()
-            && !shipped.contains(&token)
-            && !GUIDANCE_COMPOUNDS.contains(&token)
-        {
-            violations.push(format!("names '{token}', which is not a shipped agent"));
-        }
-    }
     // **A trailing colon ends a label or a namespace; the name before it
     // is still the name.** Without the trim, `superpowers:` would pass a
     // token-based check that the old contains-based one caught.
@@ -486,6 +484,34 @@ fn shipped_surface_violations(text: &str) -> Vec<String> {
             }
         }
     }
+    for (pattern, why) in [
+        ("~/.claude", "a path in one machine's home"),
+        ("/Users/", "a path in one machine's home"),
+        ("Ved", "one person's name"),
+    ] {
+        if text.contains(pattern) {
+            violations.push(format!("names '{pattern}' ({why})"));
+        }
+    }
+    violations
+}
+
+fn shipped_surface_violations(text: &str) -> Vec<String> {
+    let mut violations = Vec::new();
+    let shipped: Vec<&str> = shipped_agents().iter().map(|agent| agent.name).collect();
+    let tokens = surface_tokens(text);
+    for token in &tokens {
+        // A trailing colon introduces a clause (`forge-land: merge on
+        // your press`); the name before it is still the name.
+        let token = token.trim_end_matches(':');
+        if token.starts_with("forge-")
+            && token.len() > "forge-".len()
+            && !shipped.contains(&token)
+            && !GUIDANCE_COMPOUNDS.contains(&token)
+        {
+            violations.push(format!("names '{token}', which is not a shipped agent"));
+        }
+    }
     let name_part = |part: &str| {
         !part.is_empty()
             && part.chars().any(|c| c.is_ascii_lowercase())
@@ -509,15 +535,7 @@ fn shipped_surface_violations(text: &str) -> Vec<String> {
             violations.push(format!("names the command-shaped token '{token}'"));
         }
     }
-    for (pattern, why) in [
-        ("~/.claude", "a path in one machine's home"),
-        ("/Users/", "a path in one machine's home"),
-        ("Ved", "one person's name"),
-    ] {
-        if text.contains(pattern) {
-            violations.push(format!("names '{pattern}' ({why})"));
-        }
-    }
+    violations.extend(personal_or_banned_violations(text));
     violations
 }
 
@@ -585,14 +603,30 @@ fn is_markdown_asset(file: &str) -> bool {
     has_extension(file, "md")
 }
 
+/// The fail-closed extension allowlist for shipped skill files: prose,
+/// shell and the upstream code and schema data the Office skills carry.
+/// Any other extension is rejected until it is added here deliberately.
+fn allowed_shipped_extension(file: &str) -> bool {
+    ["md", "sh", "py", "js", "xsd", "xml"].iter().any(|ext| has_extension(file, ext))
+}
+
 /// **The guard is a shipped-surface rule, not a review-loop rule.** Every
 /// skill forge installs must pass it, so a path (`/tmp`), a shipped
 /// command (`/handoff`) or the ordinary word `logs` in prose cannot be
-/// what the check calls a violation.
+/// what the check calls a violation. The personal, local-environment and
+/// banned-name checks run over every shipped file, including code and
+/// schema data; the token and prose guards run over prose assets only.
 #[test]
 fn every_shipped_skill_passes_the_shipped_surface_rules() {
     for skill in shipped_skills() {
         for (file, contents) in skill.files {
+            let personal = personal_or_banned_violations(contents);
+            assert!(
+                personal.is_empty(),
+                "{}/{} breaks the personal or banned-surface rules: {personal:?}",
+                skill.name,
+                file,
+            );
             if !is_prose_asset(file) {
                 continue;
             }
@@ -600,6 +634,28 @@ fn every_shipped_skill_passes_the_shipped_surface_rules() {
             assert!(
                 violations.is_empty(),
                 "{}/{} breaks the shipped-surface rules: {violations:?}",
+                skill.name,
+                file,
+            );
+        }
+    }
+}
+
+/// **The extension allowlist fails closed.** Every shipped file name ends
+/// in an allowed extension, and a control proves the helper rejects
+/// `.txt` and `.html` names.
+#[test]
+fn every_shipped_skill_file_has_an_allowed_extension() {
+    assert!(!allowed_shipped_extension("notes.txt"), "a .txt file is rejected");
+    assert!(!allowed_shipped_extension("page.html"), "an .html file is rejected");
+    assert!(!allowed_shipped_extension("README"), "an extensionless file is rejected");
+    assert!(allowed_shipped_extension("SKILL.MD"), "the extension check is case-insensitive");
+    for skill in shipped_skills() {
+        for (file, _) in skill.files {
+            assert!(
+                allowed_shipped_extension(file),
+                "{}/{} has an extension outside the fail-closed allowlist \
+                 (md, sh, py, js, xsd, xml)",
                 skill.name,
                 file,
             );
@@ -693,6 +749,12 @@ fn every_new_shipped_skill_has_a_description_and_neighbours() {
             .expect("a frontmatter description");
         let description = description.trim().trim_matches('"').trim();
         assert!(!description.is_empty(), "{} carries a description", skill.name);
+        assert!(
+            description.chars().count() <= 1024,
+            "{}'s description is {} chars, past the 1024-char cap",
+            skill.name,
+            description.chars().count(),
+        );
         assert!(
             description.contains("Not for "),
             "{}'s description carries its Not-for clause",
@@ -1339,9 +1401,9 @@ fn the_orchestrator_skill_delegates_live_mutations_and_evaluation() {
         .find(|agent| agent.name == "forge-design-reviewer")
         .expect("the design reviewer agent ships");
     assert!(
-        design_reviewer
-            .contents
-            .contains("when a UI cut reaches its anchor review - the cut's thread runs it"),
+        design_reviewer.contents.contains(
+            "when a UI cut reaches the orchestrator's anchor read - the cut's thread runs it"
+        ),
         "the design reviewer agent names the cut's thread, not the orchestrator, as its runner",
     );
 }
@@ -1400,9 +1462,20 @@ fn the_notice_file_records_both_upstream_licences() {
         "Apache License",
         "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
         "c82f95bc9d46711013adb11f692bcd915f559ce0",
+        "https://github.com/emilkowalski/skills",
+        "https://github.com/anthropics/skills",
+        "Changes made for forge",
+        "TERMS AND CONDITIONS FOR USE",
+        "THE SOFTWARE IS PROVIDED \"AS IS\"",
+        "Permission is hereby granted, free of charge",
     ] {
         assert!(notice.contains(clause), "NOTICE.md misses '{clause}'");
     }
+    assert!(
+        notice.matches("Retrieved: 2026-12-18").count() >= 2,
+        "NOTICE.md records the retrieval date for both upstreams: {}",
+        notice.matches("Retrieved: 2026-12-18").count(),
+    );
     assert!(
         !shipped_skills().iter().any(|skill| skill.name == "NOTICE"),
         "NOTICE.md is not a shipped asset",
@@ -1419,24 +1492,61 @@ fn retired_skills_are_disjoint_from_shipped_skills() {
             "'{retired}' is both shipped and retired",
         );
     }
-    assert_eq!(forge_skills::retired_skills().len(), 19, "nineteen skills retire in this cut");
+    let mut retired = forge_skills::retired_skills().to_vec();
+    retired.sort_unstable();
+    let expected = [
+        "forge-design-review",
+        "forge-friction-detector",
+        "forge-makefile-review",
+        "forge-math-review",
+        "forge-metacognitive-self-mod",
+        "forge-methodology-curator",
+        "forge-modular-skills",
+        "forge-performance-review",
+        "forge-progressive-loading",
+        "forge-rust-review",
+        "forge-safety-critical-patterns",
+        "forge-shell-review",
+        "forge-skill-authoring",
+        "forge-skill-graph-audit",
+        "forge-skill-portfolio-review",
+        "forge-skills-eval",
+        "forge-subagent-testing",
+        "forge-test-review",
+        "forge-testing-quality-standards",
+    ];
+    assert_eq!(retired, expected.to_vec(), "the exact nineteen retired skill names");
 }
 
-/// Every shipped file path is a safe relative path.
+/// Every retired skill name is a single safe directory component.
+#[test]
+fn retired_skill_names_are_safe_single_components() {
+    for retired in forge_skills::retired_skills() {
+        assert!(!retired.is_empty(), "a retired skill name is empty");
+        assert!(!retired.contains('/'), "'{retired}' is not a single path component");
+        assert!(*retired != "." && *retired != "..", "'{retired}' escapes its directory");
+        assert!(!retired.starts_with('.'), "'{retired}' is a hidden name");
+    }
+}
+
+/// Every shipped file path is a safe relative path, and so is every
+/// retired entry the installer may sweep.
 #[test]
 fn every_shipped_skill_file_path_is_safe() {
     for skill in shipped_skills() {
-        for (file, _) in skill.files {
-            assert!(!file.is_empty(), "{} carries an empty file name", skill.name);
-            assert!(!file.starts_with('/'), "{}/{} is absolute", skill.name, file);
-            for component in file.split('/') {
-                assert!(!component.is_empty(), "{}/{} has an empty component", skill.name, file);
-                assert!(component != "." && component != "..", "{}/{} escapes", skill.name, file);
+        let files = skill.files.iter().map(|(file, _)| ("file", *file));
+        let retired = skill.retired.iter().map(|path| ("retired path", *path));
+        for (kind, path) in files.chain(retired) {
+            assert!(!path.is_empty(), "{} carries an empty {kind} name", skill.name);
+            assert!(!path.starts_with('/'), "{}/{} is absolute", skill.name, path);
+            for component in path.split('/') {
+                assert!(!component.is_empty(), "{}/{} has an empty component", skill.name, path);
+                assert!(component != "." && component != "..", "{}/{} escapes", skill.name, path);
                 assert!(
                     !component.starts_with('.'),
                     "{}/{} has a hidden component",
                     skill.name,
-                    file,
+                    path,
                 );
             }
         }
@@ -1597,5 +1707,253 @@ fn a_plugin_or_command_token_in_prose_is_caught_and_a_code_token_is_not() {
             "a code token is not a prose reference: {text:?} -> {:?}",
             shipped_surface_violations(text),
         );
+    }
+}
+
+/// **An unclosed inline-code span ends at the newline.** The remainder
+/// after the opening backtick is still prose, so a command-shaped token
+/// there is caught; a closed span stays ignored.
+#[test]
+fn an_unclosed_backtick_span_still_reads_as_prose() {
+    let caught = shipped_surface_violations("run `foo /unknown");
+    assert!(
+        caught.iter().any(|violation| violation.contains("'/unknown'")),
+        "the remainder after an unclosed backtick is still prose: {caught:?}",
+    );
+    assert!(
+        shipped_surface_violations("run `foo /unknown`").is_empty(),
+        "a closed span is still ignored: {:?}",
+        shipped_surface_violations("run `foo /unknown`"),
+    );
+}
+
+/// **The folded reviewer agents keep the checks from their retired
+/// leaves.** Each edited reviewer agent carries the distinctive checks
+/// and the `Use when` / `Not for` contract clauses its folded leaf held.
+#[test]
+fn folded_leaf_checks_live_in_the_agent_contracts() {
+    let cases: [(&str, &[&str]); 10] = [
+        (
+            "forge-test-reviewer",
+            &[
+                "coverage tool",
+                "uncovered lines",
+                "preserve the test as it is and edit the product to satisfy it",
+                "layer a new test beside it",
+                "revise the expectation",
+                "your caller",
+                "A coverage percentage is not the bar",
+            ],
+        ),
+        (
+            "forge-rust-soundness-reviewer",
+            &["transmute_copy", "unsafe impl Send", "git dependency without a pinned rev"],
+        ),
+        ("forge-rust-concurrency-reviewer", &["`async fn` with no `await`", "`#[cfg(test)]`"]),
+        ("forge-rust-api-reviewer", &["lossy `as` cast", "SQL assembled from strings"]),
+        (
+            "forge-shell-reviewer",
+            &[
+                "PIPESTATUS",
+                "Script structure",
+                "Use when a diff changes a shell, bash or Nix script",
+                "Not for Makefile review (forge-makefile-reviewer)",
+            ],
+        ),
+        (
+            "forge-makefile-reviewer",
+            &[
+                "make -p",
+                "DELETE_ON_ERROR",
+                "Use when a diff changes a Makefile or build script",
+                "Not for shell script review (forge-shell-reviewer)",
+            ],
+        ),
+        (
+            "forge-math-reviewer",
+            &[
+                "catastrophic cancellation",
+                "property test",
+                "Use when reviewing any numeric, arithmetic or algorithmic change",
+                "Not for performance (forge-performance-reviewer)",
+            ],
+        ),
+        (
+            "forge-performance-reviewer",
+            &[
+                "string concatenation",
+                "recursion with repeated work",
+                "Use when a diff grows a hot path or the user asks why it is slow",
+                "Not for live profiling",
+            ],
+        ),
+        (
+            "forge-safety-critical-reviewer",
+            &[
+                "per-rule verdict",
+                "at least two runtime assertions",
+                "Use when the user says safety critical or high reliability",
+                "Not for general security (forge-harden)",
+            ],
+        ),
+        (
+            "forge-design-reviewer",
+            &[
+                "screenshot per state",
+                "Back closing every overlay",
+                "when a UI cut reaches the orchestrator's anchor read - the cut's thread runs it",
+            ],
+        ),
+    ];
+    for (agent, clauses) in cases {
+        let text = agent_contents(agent).expect("the folded reviewer agent ships");
+        for clause in clauses {
+            assert!(text.contains(clause), "{agent} drops the folded check '{clause}'");
+        }
+    }
+}
+
+/// **The D2 adaptation pins.** The registered portfolio carries no
+/// `disable-model-invocation` key (the pre-existing forge-handoff and
+/// forge-wizard keep their explicit `disable-model-invocation: false`,
+/// which leaves them model-invocable), the two skills that needed a
+/// version note carry it, and forge-pick-ui-library carries its
+/// library-bias caveat.
+#[test]
+fn imported_skills_carry_the_d2_adaptation() {
+    for skill in shipped_skills() {
+        if PRE_EXISTING_SKILLS.contains(&skill.name) {
+            continue;
+        }
+        for &(file, contents) in skill.files {
+            assert!(
+                !contents.contains("disable-model-invocation"),
+                "{}/{} keeps the imported disable-model-invocation key",
+                skill.name,
+                file,
+            );
+        }
+    }
+    for skill in shipped_skills() {
+        for &(file, contents) in skill.files {
+            assert!(
+                !contents.contains("disable-model-invocation: true"),
+                "{}/{} disables model invocation",
+                skill.name,
+                file,
+            );
+        }
+    }
+    for (name, phrase) in [
+        ("forge-write-swift", "Last verified: 2026-12-18"),
+        ("forge-animate-expo", "Last verified: 2026-12-18"),
+        ("forge-pick-ui-library", "React/Next-leaning"),
+    ] {
+        let text = skill_file(name, "SKILL.md").expect("the adapted skill ships SKILL.md");
+        assert!(text.contains(phrase), "{name}/SKILL.md drops '{phrase}'");
+    }
+}
+
+/// **The E2 document skills route to each other and to
+/// forge-document-conversion, and carry no per-skill licence frontmatter.**
+#[test]
+fn document_skills_route_to_each_other_and_carry_no_licence_frontmatter() {
+    let cases: [(&str, [&str; 4]); 4] = [
+        ("forge-docx", ["forge-pdf", "forge-pptx", "forge-xlsx", "forge-document-conversion"]),
+        ("forge-pdf", ["forge-docx", "forge-pptx", "forge-xlsx", "forge-document-conversion"]),
+        ("forge-pptx", ["forge-docx", "forge-pdf", "forge-xlsx", "forge-document-conversion"]),
+        ("forge-xlsx", ["forge-docx", "forge-pdf", "forge-pptx", "forge-document-conversion"]),
+    ];
+    for (name, neighbours) in cases {
+        let text = skill_file(name, "SKILL.md").expect("the document skill ships SKILL.md");
+        let frontmatter = text
+            .strip_prefix("---\n")
+            .and_then(|rest| rest.find("\n---").map(|end| &rest[..end]))
+            .expect("a closed frontmatter block");
+        let description = frontmatter
+            .lines()
+            .find_map(|line| line.strip_prefix("description: "))
+            .expect("a frontmatter description");
+        let not_for =
+            text.lines().find(|line| line.starts_with("Not for ")).expect("a body 'Not for ' line");
+        for neighbour in neighbours {
+            assert!(
+                description.contains(neighbour),
+                "{name}'s description does not name '{neighbour}'",
+            );
+            assert!(
+                not_for.contains(neighbour),
+                "{name}'s body Not-for line does not name '{neighbour}'"
+            );
+        }
+        assert!(
+            !frontmatter.lines().any(|line| line.trim_start().starts_with("license:")),
+            "{name} carries a frontmatter licence line",
+        );
+    }
+}
+
+/// **The shared `scripts/office/` files carry identical bytes across
+/// forge-docx, forge-pptx and forge-xlsx.**
+#[test]
+fn shared_office_files_are_identical_across_office_skills() {
+    let office_skills = ["forge-docx", "forge-pptx", "forge-xlsx"];
+    let mut shared: Vec<&str> = Vec::new();
+    for name in office_skills {
+        let skill = skill_named(name).expect("the office skill ships");
+        for &(file, _) in skill.files {
+            if file.starts_with("scripts/office/") && !shared.contains(&file) {
+                shared.push(file);
+            }
+        }
+    }
+    assert!(!shared.is_empty(), "the office skills carry shared scripts/office/ files");
+    for path in shared {
+        let docx =
+            skill_file("forge-docx", path).expect("forge-docx carries every shared office file");
+        let pptx =
+            skill_file("forge-pptx", path).expect("forge-pptx carries every shared office file");
+        let xlsx =
+            skill_file("forge-xlsx", path).expect("forge-xlsx carries every shared office file");
+        assert_eq!(docx, pptx, "forge-pptx differs from forge-docx at {path}");
+        assert_eq!(docx, xlsx, "forge-xlsx differs from forge-docx at {path}");
+    }
+}
+
+/// **The F1 UI-branch pins.** The thread and build skills route UI work
+/// through the design reviewer and motion leaves; the review skill's UI
+/// row names every UI and motion leaf.
+#[test]
+fn ui_branch_pins_ride_thread_build_and_review() {
+    let thread = body("forge-thread").expect("the thread skill ships SKILL.md");
+    for clause in [
+        "prove the rendered states with the forge-design-reviewer agent",
+        "enter motion, gesture and platform-polish work through forge-design-eng and forge-animate",
+    ] {
+        assert!(thread.contains(clause), "forge-thread drops '{clause}'");
+    }
+    let build = body("forge-build").expect("the build skill ships SKILL.md");
+    for clause in [
+        "prove the rendered states with the forge-design-reviewer agent",
+        "enter motion work through forge-design-eng and forge-animate",
+        "forge-docx, forge-pdf, forge-pptx or forge-xlsx",
+    ] {
+        assert!(build.contains(clause), "forge-build drops '{clause}'");
+    }
+    let review = body("forge-review").expect("the review skill ships SKILL.md");
+    let ui_row = review
+        .lines()
+        .find(|line| line.starts_with("- TypeScript or Svelte:"))
+        .expect("the review skill's TypeScript/Svelte UI row");
+    for name in [
+        "forge-ux-review",
+        "forge-accessibility",
+        "forge-touch-and-mobile",
+        "forge-design-reviewer",
+        "forge-review-animations",
+        "forge-interrupt-ui",
+        "forge-animation-performance",
+    ] {
+        assert!(ui_row.contains(name), "the review skill's UI row drops '{name}': {ui_row}");
     }
 }

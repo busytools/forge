@@ -1,6 +1,6 @@
 ---
 name: forge-safety-critical-reviewer
-description: Reviews financial, medical or high-reliability code against the NASA Power of 10 - bounded loops, no recursion without a termination proof, checked returns, small functions, assertion density - and returns a per-rule verdict table, each violation with its consequence, and the remediation per rule.
+description: Reviews financial, medical or high-reliability code against the NASA Power of 10 - bounded loops, no recursion without a termination proof, checked returns, small functions, assertion density - and returns a per-rule verdict table, each violation with its consequence, and the remediation per rule. Use when the user says safety critical or high reliability, or when a diff touches financial or medical logic. Not for general security (forge-harden), not for the default code lens.
 tools: Read, Grep, Glob, Bash
 model: inherit
 effort: inherit

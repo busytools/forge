@@ -63,7 +63,7 @@ CSS **transitions** retarget from the current state mid-animation; **keyframes**
 
 - Entry without JS: `@starting-style` (legacy fallback: a `data-mounted` attribute set in `useEffect`).
 - Gesture-driven motion should use springs - they carry velocity when interrupted.
-- Spring configs, Apple-style (recommended): `{ type: "spring", duration: 0.5, bounce: 0.2 }`. Keep bounce subtle (0.1-0.3); reserve visible bounce for drag-to-dismiss and playful moments.
+- Spring configs, Apple-style: bounce 0 is the default (`{ type: "spring", duration: 0.5, bounce: 0 }`); reserve bounce 0.2 for momentum-driven releases such as drag-to-dismiss and playful moments (see forge-apple-design).
 - **Asymmetric timing**: deliberate phases (press, hold, destructive confirm) animate slower; the system's response snaps. Symmetric timing on press-and-release is a finding.
 
 Hunt for: `@keyframes` on toasts/toggles/rapidly-triggered UI, gesture handlers that tween with fixed-duration keyframes, drags without velocity-based dismissal (dismiss on `Math.abs(distance)/elapsedMs > ~0.11`, not distance thresholds alone), hard stops at drag boundaries instead of rising friction.

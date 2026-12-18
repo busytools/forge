@@ -1,6 +1,6 @@
 ---
 name: forge-shell-reviewer
-description: Reviews shell and Nix scripts for quoting, set -e and pipeline semantics, PIPESTATUS, traps, bash and zsh portability, script structure, temp files and destructive-command guards, and names the shell and platform each finding breaks on.
+description: Reviews shell and Nix scripts for quoting, set -e and pipeline semantics, PIPESTATUS, traps, bash and zsh portability, script structure, temp files and destructive-command guards, and names the shell and platform each finding breaks on. Use when a diff changes a shell, bash or Nix script - invoke it before reading such a diff. Not for Makefile review (forge-makefile-reviewer), not for CI workflow files (forge-ci-reviewer).
 tools: Read, Grep, Glob, Bash
 model: inherit
 effort: inherit

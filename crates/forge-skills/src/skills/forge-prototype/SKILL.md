@@ -1,15 +1,15 @@
 ---
 name: forge-prototype
-description: "Build multiple genuinely different versions of a UI piece you describe, rendered behind a visual picker so you can flip through them live and promote the one that feels right. Use when the user wants several design variants or prototypes of a UI piece to compare and pick from. Not for reviewing existing UI (forge-review-animations), not for planning fixes for it (forge-improve-animations), not for choosing dependencies (forge-pick-ui-library)."
+description: "Build multiple genuinely different versions of a UI piece you describe, rendered behind a visual picker so you can flip through them live and promote the one that feels right. Use when the user wants several design variants or prototypes of a UI piece to compare and pick from. Not for reviewing existing UI (forge-ux-review for the code-level review, the forge-design-reviewer agent for rendered states), not for motion audits (forge-improve-animations), not for choosing dependencies (forge-pick-ui-library)."
 ---
 
 # forge-prototype
 
-Not for reviewing existing UI (forge-review-animations), not for planning fixes for it (forge-improve-animations), not for choosing dependencies (forge-pick-ui-library).
+Not for reviewing existing UI (forge-ux-review for the code-level review, the forge-design-reviewer agent for rendered states), not for motion audits (forge-improve-animations), not for choosing dependencies (forge-pick-ui-library).
 
 Board: the variant set, the picker path and the chosen direction on the row.
 
-A divergence skill. It does one thing: take a described piece of UI ("a toast", "the pricing card", "a hold-to-delete button"), build several genuinely different versions of it, and put them behind a visual picker so the user can flip through them live and choose a winner. It does not review existing UI (that's forge-review-animations), plan fixes for it (that's forge-improve-animations), or choose dependencies (that's forge-pick-ui-library).
+A divergence skill. It does one thing: take a described piece of UI ("a toast", "the pricing card", "a hold-to-delete button"), build several genuinely different versions of it, and put them behind a visual picker so the user can flip through them live and choose a winner. It does not review existing UI (that's forge-ux-review for the code and the forge-design-reviewer agent for rendered states), audit motion (that's forge-improve-animations), or choose dependencies (that's forge-pick-ui-library).
 
 ## Operating Posture
 

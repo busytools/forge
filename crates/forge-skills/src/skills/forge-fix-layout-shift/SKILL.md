@@ -1,13 +1,13 @@
 ---
 name: forge-fix-layout-shift
-description: "Find and fix every layout shift in an app - content that jumps when fonts, images, or data arrive, buttons that move right before you click them, text that changes width when a number updates, and shifts that happen after interaction, not just on load. Loads every page on a slow connection with the cache disabled at mobile and desktop widths, records each shift with the elements that moved, fixes the cause instead of the symptom, and records a before/after video of every fix. Use when asked to find, audit, or fix layout shift, CLS, jumping or jumpy content, janky loading, 'the button moved when I clicked', or flicker on load. Not for motion that feels wrong (forge-review-animations), not for dropped frames or motion performance (forge-animation-performance), not for worst-case data stress testing (forge-break-ui), not for visual polish (forge-design-eng)."
+description: "Find and fix every layout shift in an app - content that jumps when fonts, images, or data arrive, buttons that move right before you click them, text that changes width when a number updates, and shifts that happen after interaction, not just on load. Loads every page on a slow connection with the cache disabled at mobile and desktop widths, records each shift with the elements that moved, fixes the cause instead of the symptom, and records a before/after video of every fix. An audit-only run promises no fixes, and a run without a browser records DevTools captures instead of before/after videos. Use when asked to find, audit, or fix layout shift, CLS, jumping or jumpy content, janky loading, 'the button moved when I clicked', or flicker on load. Not for motion that feels wrong (forge-review-animations), not for dropped frames or motion performance (forge-animation-performance), not for worst-case data stress testing (forge-break-ui), not for visual polish (forge-design-eng)."
 ---
 
 # forge-fix-layout-shift
 
 Not for motion that feels wrong (forge-review-animations), not for dropped frames (forge-animation-performance), not for worst-case data (forge-break-ui).
 
-Board: the shift audit, the before/after videos and the fixes on the row.
+Board: the shift audit, the before/after videos (or DevTools captures when no browser is available) and the fixes on the row; an audit-only run records no fixes.
 
 A hunting skill. It does one thing: find content that moves when the user didn't move it, trace each move to its cause, fix that cause, and prove the fix on video. It does not polish visuals (that's forge-design-eng), stress-test with long data (that's forge-break-ui), or tune motion (that's forge-review-animations).
 
@@ -121,9 +121,9 @@ Fix each cause, at its source, in the project's conventions: in the shared compo
 Run the same harness, unchanged, with the label `after`. Then put each pair of videos side by side, before on the left and after on the right, with ffmpeg on the PATH:
 
 ```bash
-ffmpeg -i before/home-mobile.webm -i after/home-mobile.webm \
+ffmpeg -i out/layout-shift/before/home-mobile.webm -i out/layout-shift/after/home-mobile.webm \
   -filter_complex "[0:v]pad=iw+24:ih:0:0:white[l];[l][1:v]hstack=inputs=2,pad=ceil(iw/2)*2:ceil(ih/2)*2" \
-  -c:v libx264 -crf 18 -pix_fmt yuv420p -movflags +faststart compare/home-mobile.mp4
+  -c:v libx264 -crf 18 -pix_fmt yuv420p -movflags +faststart out/layout-shift/compare/home-mobile.mp4
 ```
 
 That gives one `out/layout-shift/compare/<route>-<width>.mp4` per page. Watch each one. If a red outline still flashes on the right, the fix didn't land: go back to Phase 4 for that shift.

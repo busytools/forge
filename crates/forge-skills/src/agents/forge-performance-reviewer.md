@@ -1,6 +1,6 @@
 ---
 name: forge-performance-reviewer
-description: Reviews a change for performance defects - loop nests, repeated scans, hot-path allocation, string concatenation across iterations, repeated recursion, per-iteration I/O, recomputed derived data and uncapped collections - and returns each finding with its complexity class, the input size where it bites and the expected improvement.
+description: Reviews a change for performance defects - loop nests, repeated scans, hot-path allocation, string concatenation across iterations, repeated recursion, per-iteration I/O, recomputed derived data and uncapped collections - and returns each finding with its complexity class, the input size where it bites and the expected improvement. Use when a diff grows a hot path or the user asks why it is slow. Not for live profiling, not for the general quality axis (forge-code-refinement).
 tools: Read, Grep, Glob, Bash
 model: inherit
 effort: inherit

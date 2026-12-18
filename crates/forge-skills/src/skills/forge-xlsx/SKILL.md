@@ -1,6 +1,6 @@
 ---
 name: forge-xlsx
-description: "Use this skill any time a spreadsheet file is the primary input or output. This means any task where the user wants to: open, read, edit, or fix an existing .xlsx, .xlsm, .xltx, .csv, or .tsv file (e.g., adding columns, computing formulas, formatting, charting, cleaning messy data); create a new spreadsheet from scratch or from other data sources; or convert between tabular file formats. Trigger especially when the user references a spreadsheet file by name or path - even casually (like \"the xlsx in my downloads\") - and wants something done to it or produced from it. Also trigger for cleaning or restructuring messy tabular data files (malformed rows, misplaced headers, junk data) into proper spreadsheets. The deliverable must be a spreadsheet file. Not for a Word document, HTML report, standalone Python script, database pipeline, or Google Sheets API integration as the primary deliverable, even if tabular data is involved; use forge-docx, forge-pdf or forge-pptx for those document formats, and use forge-document-conversion to read or convert a document to markdown."
+description: "Use this skill any time a spreadsheet file is the primary input or output: open, read, edit or fix an existing .xlsx, .xlsm, .xltx, .csv or .tsv file (adding columns, computing formulas, formatting, charting, cleaning messy data); create a new spreadsheet from scratch or other data; or convert between tabular file formats. Trigger especially when the user references a spreadsheet file by name or path - even casually (like \"the xlsx in my downloads\") - and wants something done to it or produced from it, including cleaning messy tabular data (malformed rows, misplaced headers, junk data) into a proper spreadsheet. The deliverable must be a spreadsheet file. Not for a Word document, HTML report, standalone Python script, database pipeline, or Google Sheets API integration as the primary deliverable, even if tabular data is involved; use forge-docx, forge-pdf or forge-pptx for those document formats, and use forge-document-conversion to read or convert a document to markdown."
 ---
 
 # forge-xlsx
@@ -16,9 +16,9 @@ Board: the document deliverable and its verification on the row.
 | **Quick look** at a sheet | `markitdown file.xlsx` - `## SheetName` per sheet; reads `.xlsm` too. No cell coordinates, so don't plan edits from it |
 | **Read** a model (formulas *and* values) | two `load_workbook` passes - see gotchas |
 
-> `openpyxl`, `pandas`, and `markitdown` are preinstalled - do not run `pip install` first; write the script and import directly. Only if an import fails (or the `markitdown` command is missing): `pip install` the missing package.
+> `openpyxl`, `pandas`, and `markitdown` are Python dependencies. Check each import with `python3` (and that `markitdown` is on PATH); if a package is missing, install it in a virtual environment or an isolated directory outside the user's repository (never in the target project's cwd), or ask the user - never `pip install` into the target project silently.
 
-> Script paths below are relative to this skill's directory.
+> Script paths below are relative to this skill's directory. Run script commands from this skill's own directory (installed at `<config_dir>/skills/forge-xlsx/`), or prefix the path, since the session's working directories are the user's project.
 
 ## Requirements for every output
 
@@ -37,7 +37,7 @@ formula cell reads back as `None` to anything reading cached values - `pandas`,
 `load_workbook(data_only=True)`, and most previewers.
 
 ```bash
-python scripts/recalc.py output.xlsx [timeout_seconds]   # default 30
+python3 scripts/recalc.py output.xlsx [timeout_seconds]   # default 30
 ```
 
 LibreOffice computes the formulas **on a copy**, only their values go into your file, and you get JSON:
@@ -67,7 +67,7 @@ until Excel opens the file.
 
 - **Prefer Excel-2007-era functions** - `SUMIFS`, `INDEX`, `MATCH`, `IFERROR`, `SUMPRODUCT` - which need no prefix.
 - **Six post-2007 functions work, but only with an `_xlfn.` prefix**, because openpyxl writes your formula into the XML verbatim and Excel stores post-2007 names prefixed (its UI hides the prefix): `_xlfn.TEXTJOIN`, `_xlfn.CONCAT`, `_xlfn.IFS`, `_xlfn.SWITCH`, `_xlfn.MAXIFS`, `_xlfn.MINIFS`. Written bare, each yields `#NAME?`.
-- **Never use `XLOOKUP`, `XMATCH`, `SORT`, `FILTER`, `UNIQUE`, or `SEQUENCE`.** The runtime's LibreOffice cannot evaluate them, and one that can fills only the top-left cell of their result, since an openpyxl-written file has no spill metadata. Use `INDEX`/`MATCH` for lookups, and sort, filter, and de-duplicate in Python before writing the cells.
+- **Never use `XLOOKUP`, `XMATCH`, `SORT`, `FILTER`, `UNIQUE`, or `SEQUENCE`.** LibreOffice cannot evaluate them, and one that can fills only the top-left cell of their result, since an openpyxl-written file has no spill metadata. Use `INDEX`/`MATCH` for lookups, and sort, filter, and de-duplicate in Python before writing the cells.
 - A missing `)` is reported as `unbalanced brackets`. Too few arguments (`=ROUND(A1)`) is not: LibreOffice returns a value, and Excel may offer to repair the file.
 
 ## openpyxl gotchas
@@ -104,4 +104,6 @@ lone edited cell mid-row is the commonest silent error · guard denominators tha
 
 ## Dependencies
 
-`openpyxl`, `pandas`, `markitdown` (pip, preinstalled - install only if an import fails or the command is missing) · LibreOffice (`soffice`, auto-configured for sandboxed environments via `scripts/office/soffice.py`)
+Prerequisites on the user's machine: Python packages `openpyxl`, `pandas` and `markitdown`; system tool LibreOffice (`soffice`).
+
+Check each import with `python3` and that `markitdown` is on PATH; if a package is missing, install it in a virtual environment or an isolated directory outside the user's repository (never in the target project's cwd), or ask the user - never `pip install` into the target project silently. With LibreOffice installed, run conversions through `scripts/office/soffice.py` (which `scripts/recalc.py` calls), which sets a temporary headless profile and temp dir; bare `soffice` can hang headless.

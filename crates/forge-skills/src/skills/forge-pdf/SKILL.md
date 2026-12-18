@@ -235,7 +235,7 @@ pdftk input.pdf rotate 1east output rotated.pdf
 
 ### Extract Text from Scanned PDFs
 ```python
-# Requires: pip install pytesseract pdf2image
+# Requires: pytesseract and pdf2image (checked with python3; see Dependencies)
 import pytesseract
 from pdf2image import convert_from_path
 
@@ -315,3 +315,11 @@ with open("encrypted.pdf", "wb") as output:
 - For JavaScript libraries (pdf-lib), see REFERENCE-JS.md
 - If you need to fill out a PDF form, follow the instructions in FORMS.md
 - For troubleshooting guides, see REFERENCE.md
+
+## Dependencies
+
+Prerequisites on the user's machine: Python packages `pypdf`, `pdfplumber`, `reportlab`, `pandas`, `pytesseract` and `pdf2image` (OCR only); system tools Poppler (`pdftotext`, `pdftoppm`, `pdfimages`), `qpdf`, and optionally `pdftk`.
+
+Check each import with `python3`; if a package is missing, install it in a virtual environment or an isolated directory outside the user's repository (never in the target project's cwd), or ask the user - never `pip install` into the target project silently. Check that each system tool is installed on the user's machine before relying on it, and use the Python library path when a tool is absent.
+
+Run script commands from this skill's own directory (installed at `<config_dir>/skills/forge-pdf/`), or prefix the path, since the session's working directories are the user's project.
