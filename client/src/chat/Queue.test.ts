@@ -1413,6 +1413,39 @@ describe('the walk and the box in one composer', () => {
     }
   });
 
+  it('keeps the face park when a body growth clamps the scroll to the new foot', () => {
+    const ro = stubResizeObserver();
+    const { connection } = recording();
+    const seat = subjectKey({ session: SLOT });
+    echoes.post(seat, 'r1', 'refused one', false, echoes.mint());
+    echoes.refuse(seat, 'r1', 'the socket closed');
+    let client = 120;
+    const restore = stubPileGeometry(
+      () => 480,
+      () => client,
+      () => 56,
+    );
+    try {
+      draw(rows('oldest', 'middle', 'newest'), connection);
+      const list = pile();
+      const scroller = host.querySelector<HTMLElement>('.qbody');
+      if (scroller === null) throw new Error('the pile body did not draw');
+      key(list, 'ArrowUp');
+      key(list, 'ArrowUp');
+      expect(scroller.scrollTop, 'the walk parks the face above the ending').toBe(304);
+      // The body grows: the old face position clamps to the new foot before
+      // the resize observer answers.
+      client = 200;
+      scroller.scrollTop = 280;
+      scroller.dispatchEvent(new Event('scroll'));
+      ro.fire(scroller);
+      expect(scroller.scrollTop, 'the clamp keeps the face park').toBe(224);
+    } finally {
+      restore();
+      ro.restore();
+    }
+  });
+
   it('keeps the foot park when the reader scrolls to the foot and then resizes', () => {
     const ro = stubResizeObserver();
     const { connection } = recording();

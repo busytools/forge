@@ -228,6 +228,16 @@
    * body resize re-parks the same way while the reader has not scrolled
    * away. */
   let parkMode: 'foot' | 'face' = 'foot';
+  /** The body and content heights last seen at a park or scroll, so a
+   * browser clamp during a layout change is not mistaken for the reader
+   * scrolling to the foot. */
+  let knownBody = 0;
+  let knownContent = 0;
+
+  const noteLayout = (el: HTMLElement): void => {
+    knownBody = bodyHeight(el);
+    knownContent = contentHeight(el);
+  };
 
   /** The ending region's height, read untracked: mounting `.qends` when the
    * first ending arrives must not re-run the face park. Fractional layout
@@ -273,6 +283,7 @@
    * line below the cards. */
   const parkFoot = (el: HTMLElement): void => {
     el.scrollTop = footTarget(el);
+    noteLayout(el);
     parkMode = 'foot';
     scrolledAway = false;
   };
@@ -282,6 +293,7 @@
    * stack. With no ending region this is the foot itself. */
   const parkFace = (el: HTMLElement): void => {
     el.scrollTop = faceTarget(el);
+    noteLayout(el);
     parkMode = 'face';
     scrolledAway = false;
   };
@@ -312,7 +324,16 @@
       // The ending-only pile has no card stack to face-park; its top is
       // scrolled away, never a face position.
       const atFace = queueList !== null && Math.abs(el.scrollTop - faceTarget(el)) <= 2;
+      const body = bodyHeight(el);
+      const content = contentHeight(el);
+      const layoutChanged =
+        Math.abs(body - knownBody) > 0.5 || Math.abs(content - knownContent) > 0.5;
+      knownBody = body;
+      knownContent = content;
       scrolledAway = !atFoot && !atFace;
+      // A body growth clamps a face-parked scroll to the new foot before the
+      // resize observer runs; that clamp is not the reader choosing the foot.
+      if (layoutChanged && atFoot && parkMode === 'face') return;
       if (atFoot) parkMode = 'foot';
       else if (atFace) parkMode = 'face';
     };
