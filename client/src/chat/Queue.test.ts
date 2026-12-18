@@ -961,6 +961,45 @@ describe('the walk and the box in one composer', () => {
     expect(document.activeElement, 'the pile going takes nothing with it').toBe(harness.box());
   });
 
+  it('parks a freshly mounted deep pile at its foot and re-parks on an arrival while walking', () => {
+    const scrollDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight');
+    const clientDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight');
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList?.contains('qlist') ? 480 : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList?.contains('qlist') ? 120 : 0;
+      },
+    });
+    try {
+      const { connection } = recording();
+      const harness = composed(rows('oldest', 'middle', 'newest'), connection);
+      const list = harness.pile();
+      expect(list.scrollTop, 'a freshly mounted capped pile parks at its foot').toBe(480);
+
+      // The walk sits on the newest row; a new prompt arrives below it while
+      // the face row is unchanged: the stack grew, so the list re-parks.
+      key(list, 'ArrowUp');
+      list.scrollTop = 100;
+      list.dispatchEvent(new Event('scroll'));
+      harness.page.rows = rows('oldest', 'middle', 'newest', 'arrived');
+      flushSync();
+      expect(list.scrollTop, 'an arrival while walking re-parks the list').toBe(480);
+    } finally {
+      if (scrollDesc !== undefined) {
+        Object.defineProperty(HTMLElement.prototype, 'scrollHeight', scrollDesc);
+      }
+      if (clientDesc !== undefined) {
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientDesc);
+      }
+    }
+  });
+
   it('the row revealed behind a cancelled one draws its words', () => {
     // The walked row settles and leaves: the row behind it takes the face,
     // and a face that draws nothing is a cancel that reads as a loss.
