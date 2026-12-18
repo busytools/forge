@@ -1021,13 +1021,14 @@ describe('the walk and the box in one composer', () => {
       expect(scroller.scrollTop, 'a freshly mounted capped pile parks at its foot').toBe(480);
 
       // The walk sits on the newest row; a new prompt arrives below it while
-      // the face row is unchanged: the stack grew, so the body re-parks.
+      // the face row is unchanged: the stack did not grow, so a reader who
+      // scrolled the list up keeps their place instead of being yanked.
       key(list, 'ArrowUp');
       scroller.scrollTop = 100;
       scroller.dispatchEvent(new Event('scroll'));
       harness.page.rows = rows('oldest', 'middle', 'newest', 'arrived');
       flushSync();
-      expect(scroller.scrollTop, 'an arrival while walking re-parks the list').toBe(480);
+      expect(scroller.scrollTop, 'an arrival while walking keeps the list place').toBe(100);
     } finally {
       if (scrollDesc !== undefined) {
         Object.defineProperty(HTMLElement.prototype, 'scrollHeight', scrollDesc);

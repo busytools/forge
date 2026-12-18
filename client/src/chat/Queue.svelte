@@ -197,26 +197,30 @@
 
   /** Where the face sits: the cursor's row, or the newest when the walk is in the box. */
   const face = $derived(faceAt(active, drawn));
+  /** The face row's identity, a primitive derived so the parking effect
+   * re-runs only when the face or the row it draws actually changes. */
+  const faceRow = $derived(drawn[face]?.uuid ?? null);
 
   /**
    * The card list is parked at its foot as the face changes or the walk
    * points at a row, so inside the capped pile box the face card (the newest,
    * or the row the walk is on) stays visible at the bottom of the stack while
-   * the `queued N` header stays put. A list height change while the reader
+   * the `queued N` header stays put. A body height change while the reader
    * sits at the foot (a new ending line below, an IME or window resize
    * shrinking the cap) re-parks it too; a reader who scrolled the list up
-   * keeps their place.
+   * keeps their place, including on a stack-length change that leaves the
+   * face row alone (an arrival while walking an older row).
    */
   $effect(() => {
     const el = pile;
     if (el === null) return;
     // Every input that can change the face or its row: the face index, the
-    // walk's active row (entering the walk on the newest row keeps the index),
-    // the face row's identity and the stack length.
+    // walk's active row (entering the walk on the newest row keeps the index)
+    // and the face row's identity. The stack length is not one: an arrival
+    // that does not move the face does not move the stack either.
     void face;
     void active;
-    void (drawn[face]?.uuid ?? null);
-    void drawn.length;
+    void faceRow;
     let atFoot = true;
     const park = (): void => {
       el.scrollTop = el.scrollHeight;
