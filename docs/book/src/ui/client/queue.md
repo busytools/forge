@@ -66,8 +66,8 @@ under the cap, so neither can shrink the other to a sliver. The keyboard walk
 parks the body so the face card - the walked row, or the newest while the
 walk is in the box - sits at the body's bottom above any ending lines, so it
 stays visible when the body can hold it; a new ending line parks the body at
-its foot to show it when the reader sits at the foot (a reader who scrolled
-the body up keeps their place), and every waiting prompt, ending line and retry control
+its foot to show it (a reader who scrolled the body up keeps their place),
+and every waiting prompt, ending line and retry control
 stays reachable; nothing is hidden by the cap. The ending-only pile has no
 card list or header and holds its `.qends` lines alone in its body. The
 `.qends` group is a keyboard focus stop, so a clipped ending line or retry
