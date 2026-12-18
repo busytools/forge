@@ -17629,6 +17629,116 @@ mod tests {
         );
     }
 
+    /// **Decline and send-back on a single retry card run nothing.** A wrong
+    /// password re-parks the retry card; declining it returns Rejected and
+    /// sending it back returns SentBack with its note, each audits `not run`,
+    /// leaves the session locked, and parks no card.
+    #[tokio::test]
+    async fn a_single_retry_card_decline_and_send_back_run_nothing() {
+        use forge_primitives::AskSource;
+
+        for send_back_decision in [false, true] {
+            let capture = LogCapture::default();
+            let subscriber = tracing_subscriber::fmt()
+                .with_writer(capture.clone())
+                .with_ansi(false)
+                .with_max_level(tracing::Level::DEBUG)
+                .finish();
+            let _guard = tracing::subscriber::set_default(subscriber);
+
+            let unlock = unlockable();
+            let refused = r#"{"error":"invalid_grant","error_description":"Username or password is incorrect"}"#
+                .to_owned();
+            let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+            let address = serve_steps(vec![
+                step("/identity/accounts/prelogin", Reply::Json(unlock.prelogin.clone())),
+                step("/identity/connect/token", Reply::Status { code: 400, body: refused }),
+            ])
+            .await;
+            let dir = tempfile::tempdir().expect("tempdir");
+            let (workspace, facade, caller, session, mut rx) =
+                locked_unlockable_workspace(address, dir.path());
+            let asked = caller.clone();
+            let call = {
+                let facade = Arc::clone(&facade);
+                tokio::spawn(
+                    async move { facade.get(&asked, "item-1", &["password".to_owned()]).await },
+                )
+            };
+            let first = parked_draft(&mut rx).await;
+            assert!(first.needs_unlock);
+            workspace.asks.resolve(
+                first.id,
+                &caller,
+                VaultAskAnswer {
+                    decision: VaultAskDecision::Approve,
+                    master_password: Some("the wrong password".to_owned()),
+                    two_factor: None,
+                    released: None,
+                },
+            );
+            let failure = loop {
+                let frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+                    .await
+                    .expect("the failure card re-parks")
+                    .expect("the seat stream stays open");
+                if let VaultUpdate::AskPending { draft, .. } = frame
+                    && draft.id != first.id
+                {
+                    break draft;
+                }
+            };
+            assert_eq!(failure.summary, "the master password was refused; type it again to retry");
+            assert!(failure.needs_unlock, "the retry card asks for the password again");
+            assert!(failure.item_name.is_none(), "the retry card is the key-free as-parked draft");
+            assert!(!call.is_finished(), "the blocked call waits behind the retry");
+            if send_back_decision {
+                send_back(&workspace, &caller, failure.id, "stop");
+                let error = call.await.expect("the call finishes").expect_err("sent back");
+                assert!(
+                    matches!(&error, VaultToolError::SentBack { note } if note == "stop"),
+                    "{error:?}"
+                );
+            } else {
+                decline(&workspace, &caller, failure.id);
+                let error = call.await.expect("the call finishes").expect_err("declined");
+                assert!(matches!(error, VaultToolError::Rejected), "{error:?}");
+            }
+            assert!(session.is_locked(), "the retry card refusal does not unlock");
+            while let Ok(frame) = rx.try_recv() {
+                assert!(
+                    !matches!(
+                        frame,
+                        VaultUpdate::AskPending { .. } | VaultUpdate::BatchAskPending { .. }
+                    ),
+                    "no further card parks: {frame:?}",
+                );
+            }
+            assert!(workspace.asks.asks(&caller).is_empty(), "nothing stays parked");
+            let decision = if send_back_decision { "send_back" } else { "decline" };
+            let lines = tool_audit_lines(&dir);
+            assert_eq!(lines.len(), 2, "refusal then {decision}: {}", audit_text(&dir));
+            assert_eq!(lines[0]["tool"], "vault__get");
+            assert_eq!(lines[0]["decision"], "approve");
+            assert_eq!(lines[0]["result"], "failed: login_refused");
+            assert_eq!(lines[1]["tool"], "vault__get");
+            assert_eq!(lines[1]["decision"], decision);
+            assert_eq!(lines[1]["result"], "not run");
+            let log = String::from_utf8_lossy(&capture.0.lock().expect("log capture")).into_owned();
+            let failure_id = failure.id.to_string();
+            let ending_label = if send_back_decision { "sent_back" } else { "declined" };
+            let ending = format!("ending=\"{ending_label}\"");
+            assert!(
+                log.lines().any(|line| {
+                    line.contains("vault_ask_resolved")
+                        && line.contains(&failure_id)
+                        && line.contains(&ending)
+                }),
+                "the retry card logs its {ending_label} ending: {log}",
+            );
+        }
+    }
+
     /// **An approval with no unlock material on a card drawn locked returns
     /// `Locked`, audits the existing sentence and parks no retry card.**
     #[tokio::test]
