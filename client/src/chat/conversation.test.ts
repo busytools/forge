@@ -14022,6 +14022,72 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
+  it('keeps a refused below-floor retry on the floor cursor after a rows window dropped inside its beat', () => {
+    vi.useFakeTimers();
+    try {
+      const server = fakeConnection();
+      const chat = new Chat(server.connection, ORCHESTRATOR);
+      const stop = chat.start();
+      server.send(page([turn('p1', 'first queued'), turn('p2', 'second queued')], 'c0'));
+      expect(server.more(), 'precondition: two rows ask nothing on the first landing').toEqual([]);
+
+      expect(chat.older(), 'precondition: the first failed read goes').toBe(true);
+      server.send(page([], null));
+      vi.advanceTimersByTime(2_000);
+      expect(chat.older(), 'precondition: the second failed read goes after the first beat').toBe(
+        true,
+      );
+      server.send(page([], null));
+      const failed = get(chat.value);
+      expect(failed.reaskAt, 'precondition: two empty reads armed the doubled beat').not.toBeNull();
+      expect(failed.cursor, 'precondition: the rows window kept its cursor').toBe('c0');
+
+      // A newest ask is not beat-gated and goes out while the rows stand.
+      expect(chat.refresh(), 'precondition: the newest read is not beat-gated').toBe(true);
+      server.update({
+        prompt_queued: {
+          key: ORCHESTRATOR,
+          uuid: 'u-first queued',
+          source: 'you',
+          text: 'first queued',
+        },
+      });
+      server.update({
+        prompt_queued: {
+          key: ORCHESTRATOR,
+          uuid: 'u-second queued',
+          source: 'you',
+          text: 'second queued',
+        },
+      });
+      // The cancelled prompts drop the last rows while the newest ask is in flight.
+      server.update({
+        prompt_cancel_resolved: { key: ORCHESTRATOR, uuid: 'u-first queued', cancelled: true },
+      });
+      server.update({
+        prompt_cancel_resolved: { key: ORCHESTRATOR, uuid: 'u-second queued', cancelled: true },
+      });
+      const dropped = get(chat.value);
+      expect(dropped.turns, 'precondition: the cancel left no turns').toEqual([]);
+      expect(dropped.cursor, 'precondition: the cursor stays held').toBe('c0');
+
+      server.refuse('more', 'the conversation is not held yet', ORCHESTRATOR);
+      expect(get(chat.value).refused, 'precondition: the refusal stands').not.toBeNull();
+      const asked = server.more().length;
+
+      // The retry fires inside the doubled beat the rows window had armed.
+      vi.advanceTimersByTime(2_000);
+      const more = server.more();
+      expect(more, 'the retry reaches the floor cursor').toHaveLength(asked + 1);
+      expect(more.at(-1), 'and walks below the floor rather than asking newest').toEqual(
+        expect.objectContaining({ kind: 'more', conversation: ORCHESTRATOR, before: 'c0' }),
+      );
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('does not walk an empty snapshot with the fresh fill when a live turn is already held', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
