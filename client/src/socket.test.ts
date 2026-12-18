@@ -1949,10 +1949,10 @@ describe('the connection', () => {
 
   /**
    * **A refused seat ask will get no snapshot**, so its pending mark goes by
-   * its ask id: an orphan mark would judge a later answer. Here the anchor
-   * runs first, a refresh asks after it, and the refusal names the refresh's
-   * ask - so a snapshot carrying that id is untracked and ignored on the
-   * anchored run.
+   * its ask id: an orphan mark would judge a later answer. Here the first
+   * answer anchors the run, a refresh asks after it, and the refusal names
+   * the refresh's ask - so a snapshot carrying that id is untracked and
+   * ignored on the anchored run.
    */
   it('drops a refused seat ask mark by its ask id', async () => {
     const { server, conn } = await connected();
@@ -1960,9 +1960,12 @@ describe('the connection', () => {
     const store = conn.subscribe(seat); // ask 2
     await until(() => server.received.length === 1, 'the seat subscribe');
     server.send({
-      kind: 'seat_anchors',
-      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
+      kind: 'snapshot',
+      subject: seat,
+      ask: 2,
+      data: { header: { session_id: 'occ', seq: 6 } },
     });
+    await until(() => store.state().kind === 'ready', 'the first answer to land');
     const asks: AskEvent[] = [];
     conn.onAsk((event) => asks.push(event));
     conn.refresh(seat); // unsubscribe + subscribe ask 3
@@ -2078,24 +2081,6 @@ describe('the connection', () => {
     const seat: Subject = { session: ORCHESTRATOR };
     const store = conn.subscribe(seat); // ask 2
     await until(() => server.received.length === 1, 'the seat subscribe');
-    // The anchor and one numbered frame move the stream off its baseline while
-    // the seat's first read is still in flight.
-    server.send({
-      kind: 'seat_anchors',
-      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 5 }],
-    });
-    server.send({
-      kind: 'update',
-      seq: 5,
-      span: 1,
-      update: {
-        chat_appended: {
-          key: ORCHESTRATOR,
-          msg: { type: 'user', uuid: 'u5', message: { role: 'user', content: 'm5' } },
-        },
-      },
-    });
-    await until(() => store.updates().length === 1, 'the anchor and its frame to fold');
 
     const asks: AskEvent[] = [];
     conn.onAsk((event) => asks.push(event));
@@ -2128,8 +2113,7 @@ describe('the connection', () => {
     ]);
 
     // The snapshot answering the refresh lands, carrying the refresh's ask id.
-    // The same-epoch lowering with nothing moved since the ask is a server
-    // restart, counting from one rather than refused as pre-reset.
+    // The first answer anchors the run at its count.
     server.send({
       kind: 'snapshot',
       subject: seat,
@@ -2157,7 +2141,7 @@ describe('the connection', () => {
     );
     expect(
       server.received.filter((message) => message.kind === 'seat_range'),
-      'the lowered snapshot was not adopted fresh',
+      'the refresh snapshot was not adopted fresh',
     ).toEqual([{ kind: 'seat_range', slot: ORCHESTRATOR, epoch: 'occ', from: 1, to: 1, ask: 4 }]);
     expect(asks.at(-1), 'the range ask reported its own wire id').toEqual({
       seat: ORCHESTRATOR,

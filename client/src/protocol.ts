@@ -267,25 +267,6 @@ export interface SeatFrame {
 }
 
 /**
- * One seat's resume point: what the shell's copy of the seat record holds
- * after a park - a park is the shell withholding a hidden or stale page's
- * frames, and held seats are the seats the shell keeps a folded record for.
- *
- * `seq` is the record's `header.seq`: the NEXT number the seat's stream owes
- * (one past the newest number the record includes), not the last delivered
- * number.
- *
- * `session_id` is the occupant the record's header names, or `null` when it
- * names no occupant yet; consumers adopt it as the epoch (`null` included)
- * while still adopting `seq`.
- */
-export interface SeatAnchor {
-  slot: SessionSlot;
-  session_id: string | null;
-  seq: number;
-}
-
-/**
  * Why the server pushed a whole record on a live subscription.
  *
  * **A push is not an answer.** A subscribe answer carries `ask`; a pushed
@@ -740,15 +721,6 @@ export type ServerMessage =
       frames: SeatFrame[];
       ask: number;
     }
-  /**
-   * The desktop shell's resume anchors: after a park (the shell withholding a
-   * hidden or stale page's frames), each held seat (a seat the shell keeps a
-   * folded record for) names its `header.seq` - the NEXT number that seat's
-   * stream owes, one past the newest number the shell's copy of the record
-   * includes - so the ordering gate and the seat's held frames resume without
-   * asking for the frames the shell withheld. The web build never sees it.
-   */
-  | { kind: 'seat_anchors'; seats: SeatAnchor[] }
   /**
    * A page of one conversation, in answer to `more`, with the cursor for the
    * next.

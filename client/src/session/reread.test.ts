@@ -26,12 +26,12 @@ import { watchSession, type SessionRead } from './live';
 const ORCHESTRATOR: SessionSlot = { org: 'Busytools', project: 'forge', label: 'handoff-cut' };
 
 /**
- * A whole-record answer's travel, well past the bound: the shape #2561 was
- * filed on, where a 2.4-3.7 MB snapshot took 2-18 s to write down a slow link.
- * The figures are scaled so a test reads in a second, not a minute.
+ * A whole-record answer's travel, well past the read bound that used to
+ * exist: the shape #2561 was filed on, where a 2.4-3.7 MB snapshot took 2-18 s
+ * to write down a slow link. The figures are scaled so a test reads in a
+ * second, not a minute.
  */
 const ANSWER_MS = 400;
-const BOUND_MS = 40;
 
 /** How long a claim that nothing was sent is held open for a frame to arrive. */
 const QUIET_MS = 150;
@@ -233,7 +233,7 @@ async function until(what: () => boolean, why: string, deadlineMs = WAIT_MS): Pr
 }
 
 /**
- * The slow-link seat, open and drawing: the rig both bound cases share.
+ * The slow-link seat, open and drawing.
  *
  * The seat's answer is ten cadences away and the seat keeps streaming, so the
  * frames outrun it by construction - the shape #2561, #2563 and #2564 all
@@ -241,7 +241,7 @@ async function until(what: () => boolean, why: string, deadlineMs = WAIT_MS): Pr
  */
 async function atBound() {
   const server = await slowLink(ANSWER_MS, 15);
-  const connection = connect(server.url, BOUND_MS);
+  const connection = connect(server.url);
   const view = watchSession(connection, ORCHESTRATOR, true);
   // A reader is what makes the store show the seat, and its subscription is
   // what opens the seat's own.
@@ -280,65 +280,6 @@ describe('a first whole record slower than the frames', () => {
       expect(
         tail,
         'the record is not the streamed rows once each in its window: a duplicate, a hole, or a row out of turn',
-      ).toEqual(Array.from({ length: tail.length }, (_, at) => `u${first + at}`));
-      expect(words.length, 'the record kept more rows than the read window').toBeLessThanOrEqual(
-        SUBSCRIBE_TURNS,
-      );
-    } finally {
-      rig.close();
-    }
-  });
-});
-
-/**
- * **A slow whole-record answer must not buy whole re-reads** (#2561).
- *
- * The seat's answer is ten cadences away and the seat keeps streaming: a bound
- * that re-asks on every cadence sends ten fresh subscribes, each one a whole
- * encode and 2.4-3.7 MB on the same socket, queued behind the answer already
- * in flight - the amplifier that held a WireGuard tunnel at 0.13-0.34 MB/s.
- * The read is given its retry (a lost snapshot is real), and past it the
- * answer is presumed slow rather than lost.
- */
-describe('a whole-record answer slower than the bound', () => {
-  it('is re-asked once, not on every cadence', async () => {
-    const rig = await atBound();
-
-    try {
-      // The first answer lands and the seat draws its record.
-      await until(() => get(rig.view).wire !== null, 'the seat to draw its record');
-
-      // And every ask the answer's own arrival could have bought has had its
-      // window.
-      await wait(QUIET_MS);
-
-      // **The bound's one retry went, and nothing else did.** The lower bound
-      // is the retry at five seconds (a bound that never fired would leave the
-      // one subscribe the page made). The old ceiling allowed the read, its
-      // retry, and the outrun path's up to three re-asks; with the outrun
-      // answer dropped rather than re-read (#2563), the retry is the last
-      // ask. The cadence amplifier measured thirteen in this window.
-      const asked = rig.server.seatSubscribes().length;
-      expect(asked, 'the read was either not retried or re-read again past the bound').toBe(2);
-
-      // **The frames that crossed the answer reach the record, whole and in
-      // order.** The count is taken from the forge and the record is waited
-      // on, so a frame emitted while this runs only lengthens the tail and the
-      // check is race-safe. Without the repair the carried rows stop at the
-      // answer's encode point and the record never catches up to the count.
-      const emitted = rig.server.emitted();
-      await until(
-        () => streamed(get(rig.view)).includes(`u${emitted}`),
-        'the emitted frames to reach the record',
-      );
-      const words = streamed(get(rig.view));
-      // The record keeps its newest whole turns (`SUBSCRIBE_TURNS`): the
-      // frames that crossed the answer reach it, and the check is that window.
-      const tail = words.slice(-SUBSCRIBE_TURNS);
-      const first = Number((tail[0] ?? 'u0').slice(1));
-      expect(
-        tail,
-        'the repaired stretch has a duplicate, a hole, or a row out of turn in its window',
       ).toEqual(Array.from({ length: tail.length }, (_, at) => `u${first + at}`));
       expect(words.length, 'the record kept more rows than the read window').toBeLessThanOrEqual(
         SUBSCRIBE_TURNS,

@@ -382,23 +382,6 @@ export interface Connection {
    * a person returning every few seconds must not keep a dead link open.
    */
   probe(): void;
-  /**
-   * Whether this transport keeps each seat's record itself and answers a
-   * replacement with its own whole read.
-   *
-   * **One replacement is one read.** A REPLACES frame (`connected`,
-   * `session_replaced`, `spawning`) carries the occupant's session facts and
-   * no transcript, so the new occupant's state is owed one whole read. The
-   * desktop's shell holds the socket and folds every seat's frames into the
-   * record a parked page is later handed, so it asks that read and forwards
-   * the answer; a page asking too spends a second whole encode of the same
-   * seat on every replacement (measured at 2-6 re-subscribes per swap).
-   *
-   * Absent where the page is the only reader - the web transport's
-   * connection is the socket itself - and there the page's own read is the
-   * one a replacement gets.
-   */
-  answersReplacements?: boolean;
   close(): void;
 }
 
