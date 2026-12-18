@@ -318,7 +318,10 @@ export interface Conversation {
    * **An empty page keeps the cursor, so nothing else about the record moves.**
    * A below-floor read that cannot resolve its anchor answers zero rows and a
    * null cursor; the walk stays where it was and the next ask is paced
-   * against a beat that doubles per consecutive empty. A column filling a
+   * against a beat that doubles per consecutive empty. **The exception is a
+   * zero-turn window above a floor**: an empty or repeated-cursor read ends
+   * that floor there - the cursor clears and no beat is armed - so the empty
+   * copy draws instead of the walk waiting out a beat. A column filling a
    * fitting room has no scroll to retry on, so it reads this stamp and waits
    * the beat out (#2411).
    */
