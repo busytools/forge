@@ -693,12 +693,11 @@ describe('the session page over a socket', () => {
   /**
    * **A refused seat subscribe is drawn, in the server's own words.**
    *
-   * The page held the refusal and never drew it: the conversation copy still
-   * answered the chat's own `more`, so the page read as a seat with nothing
-   * said rather than one forge would not answer for. The line is the seat's,
-   * so it draws whether or not the chat holds a page.
+   * The line is the seat's, so it draws whether or not the chat holds a
+   * page. **The refusal asks no conversation page**: the seat store draws
+   * it, and the server's pushed record answers when it lands.
    */
-  it("draws the server's refusal for the seat, over the conversation it still holds", async () => {
+  it("draws the server's refusal for the seat, and asks no page behind it", async () => {
     server = await stubServer(sessionFixture, {}, homeWire, { refuseSeat: true });
     connection = dial(server.url);
     app = mount(Router, {
@@ -707,13 +706,13 @@ describe('the session page over a socket', () => {
     });
 
     await until(
-      () =>
-        drawn().includes('This forge would not answer for the seat') && drawn().includes('hello'),
-      'the refusal to draw over the conversation',
+      () => drawn().includes('This forge would not answer for the seat'),
+      'the refusal to draw',
     );
     expect(drawn(), "the refusal drew without the server's own words").toContain(
       'has not applied its replay',
     );
+    expect(server?.reads, 'a refused subscribe asked a conversation page').toEqual([]);
   });
 
   /**
