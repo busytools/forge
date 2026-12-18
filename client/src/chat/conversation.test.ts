@@ -10288,6 +10288,142 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
+   * **A forwarded duplicate of a numbered frame Chat already folded is
+   * skipped.** The gate passes below-expecting frames through for the seat
+   * store's missed-range replay; a numbered frame whose number Chat already
+   * folded must not append its non-idempotent client line a second time.
+   */
+  it('skips a forwarded duplicate of a numbered non-idempotent frame', () => {
+    const cases: Array<{ name: string; update: SessionUpdate; marker: string }> = [
+      {
+        name: 'review_activity_notice',
+        update: {
+          review_activity_notice: {
+            key: ORCHESTRATOR,
+            branch: 'feat',
+            waiting: 1,
+            message: 'review tally',
+          },
+        },
+        marker: 'review tally',
+      },
+      {
+        name: 'set_mode_failed',
+        update: {
+          set_mode_failed: { key: ORCHESTRATOR, mode: 'plan', message: 'mode not permitted' },
+        },
+        marker: 'plan was refused',
+      },
+      {
+        name: 'set_model_failed',
+        update: {
+          set_model_failed: {
+            key: ORCHESTRATOR,
+            model: 'sonnet',
+            message: 'model not available',
+          },
+        },
+        marker: 'sonnet was refused',
+      },
+      {
+        name: 'notice without id',
+        update: { notice: { key: ORCHESTRATOR, severity: 'warning', text: 'idless line' } },
+        marker: 'idless line',
+      },
+    ];
+    for (const entry of cases) {
+      const server = fakeConnection();
+      const chat = new Chat(server.connection, ORCHESTRATOR);
+      const stop = chat.start();
+      server.send(recordOf('occ', [turn('t1', 'first')], 'c1'));
+      server.send({ kind: 'update', update: entry.update, seq: 5, span: 1 });
+      // A later distinct row keeps adjacent-line dedupe from masking a copy.
+      server.send({
+        kind: 'update',
+        update: { chat_appended: { key: ORCHESTRATOR, msg: said('between rows') } },
+        seq: 6,
+        span: 1,
+      });
+      expect(
+        words(chat).split(entry.marker).length - 1,
+        `${entry.name} precondition: drawn once live`,
+      ).toBe(1);
+
+      server.send({
+        kind: 'seat_frames',
+        slot: ORCHESTRATOR,
+        epoch: 'occ',
+        ask: 0,
+        frames: [{ seq: 5, update: entry.update }],
+      });
+
+      expect(
+        words(chat).split(entry.marker).length - 1,
+        `${entry.name} drew twice from the forwarded repair`,
+      ).toBe(1);
+      stop();
+    }
+  });
+
+  it('folds a repaired non-idempotent frame Chat never folded live', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'first')], 'c1'));
+
+    server.send({
+      kind: 'seat_frames',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      ask: 0,
+      frames: [
+        {
+          seq: 9,
+          update: {
+            review_activity_notice: {
+              key: ORCHESTRATOR,
+              branch: 'feat',
+              waiting: 1,
+              message: 'missed tally',
+            },
+          },
+        },
+      ],
+    });
+
+    expect(words(chat), 'the repaired notice did not fold').toContain('missed tally');
+    stop();
+  });
+
+  it('does not skip a numbered frame of a restarted run after a numbered seal', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occ', [turn('t1', 'first')], 'c1'));
+    server.send({
+      kind: 'update',
+      update: { notice: { key: ORCHESTRATOR, severity: 'warning', text: 'first run line' } },
+      seq: 1,
+      span: 1,
+    });
+    server.send({
+      kind: 'update',
+      update: { connected: { key: ORCHESTRATOR, session_id: 'occ' } },
+      seq: 2,
+      span: 1,
+    });
+    server.send({
+      kind: 'update',
+      update: { notice: { key: ORCHESTRATOR, severity: 'warning', text: 'second run line' } },
+      seq: 1,
+      span: 1,
+    });
+
+    expect(words(chat), 'the restarted run frame was skipped').toContain('second run line');
+    stop();
+  });
+
+  /**
    * **A live frame repeating a row the page carries draws it once.**
    *
    * A replayed or re-delivered row crosses the live path the same way it

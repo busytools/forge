@@ -1894,6 +1894,19 @@ export class Chat {
   private connectionEpoch = 0;
 
   /**
+   * The seat's numbered frames this conversation has already folded, as
+   * sorted merged ranges for the current run.
+   *
+   * **What keeps a forwarded already-delivered repair from drawing twice.**
+   * The ordering gate passes below-expecting `seat_frames` through for the
+   * seat store's missed-range replay; a numbered frame whose number is already
+   * here is a duplicate to Chat and is skipped, while a frame Chat never saw
+   * still folds once. Cleared when the run's numbering restarts: a numbered
+   * seal, an occupant change, or a record whose next sequence rewound.
+   */
+  private foldedFrames: { from: number; to: number }[] = [];
+
+  /**
    * Turn-end deltas that arrived while the first page was still loading.
    *
    * A subscribe snapshot can be encoded before the turn end whose
@@ -2400,6 +2413,38 @@ export class Chat {
    */
   private adoptOccupant(id: string | null): void {
     if (id !== null) this.leftOccupants.delete(id);
+  }
+
+  /** Whether Chat already folded every number of `from..to` in this run. */
+  private foldedFrame(from: number, to: number): boolean {
+    return this.foldedFrames.some((range) => range.from <= from && range.to >= to);
+  }
+
+  /** Record `from..to` as folded, merging touching ranges. */
+  private noteFoldedFrame(from: number, to: number): void {
+    let low = from;
+    let high = to;
+    const kept: { from: number; to: number }[] = [];
+    for (const range of this.foldedFrames) {
+      if (range.to + 1 < low || range.from - 1 > high) kept.push(range);
+      else {
+        low = Math.min(low, range.from);
+        high = Math.max(high, range.to);
+      }
+    }
+    kept.push({ from: low, to: high });
+    kept.sort((a, b) => a.from - b.from);
+    this.foldedFrames = kept;
+  }
+
+  /**
+   * Clear the folded numbers when a record's next sequence rewound past
+   * them: the same occupant restarted its count at 1.
+   */
+  private rewindFolded(seq: number | null): void {
+    if (seq === null) return;
+    const highest = this.foldedFrames.at(-1)?.to;
+    if (highest !== undefined && seq <= highest) this.foldedFrames = [];
   }
 
   /**
@@ -3549,7 +3594,10 @@ export class Chat {
           // rule `session/live.ts` keeps by epoch.
           const fresh = !this.held.loaded;
           const pushed = message.push !== undefined;
-          const header = (message.data as { header?: { session_id?: unknown } } | null)?.header;
+          const header = (message.data as {
+            header?: { session_id?: unknown; seq?: unknown };
+          } | null)?.header;
+          const headerSeq = typeof header?.seq === 'number' ? header.seq : null;
           const occupant =
             typeof header?.session_id === 'string' && header.session_id !== ''
               ? header.session_id
@@ -3572,6 +3620,7 @@ export class Chat {
           const cursor = typeof conversation.cursor === 'string' ? conversation.cursor : null;
           const named = validPage;
           if (pushed) {
+            this.rewindFolded(headerSeq);
             if (occupant !== null && !sameOccupant) {
               // **A pushed record naming another occupant is the swap the
               // page missed**, the server's current record replacing a
@@ -3648,6 +3697,7 @@ export class Chat {
             // page is empty** - otherwise a hidden seat sits unloaded while
             // every turn end queues a delta behind it. The page is taken FIRST
             // so the ask survives `takePage`'s in-flight clear.
+            this.rewindFolded(headerSeq);
             if (validPage) {
               this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
             } else {
@@ -3667,7 +3717,10 @@ export class Chat {
             if (pageNewest !== null && (heldNewest === null || pageNewest > heldNewest)) {
               if (!validPage) {
                 report('a seat snapshot carried no conversation cursor', message.data);
-              } else this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
+              } else {
+                this.rewindFolded(headerSeq);
+                this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
+              }
             }
           }
           if (sameOccupant) {
@@ -3693,9 +3746,35 @@ export class Chat {
         // return's newest-page read, and the live-only frames a page cannot
         // restore are journaled on the connection (`eviction-journal.ts`) and
         // replayed on the seed.
+        const at = slotOf(message.update);
+        const ours = at === null || sameSlot(at, this.slot);
+        const seq = ours && typeof message.seq === 'number' ? message.seq : null;
+        const span = typeof message.span === 'number' && message.span > 0 ? message.span : 1;
+        if (seq !== null) {
+          const variant = variantOf(message.update);
+          if (variant === 'connected' || variant === 'session_replaced') {
+            // **A numbered seal restarts the seat's count at 1.** Its own
+            // number closes the old run and is not folded into the new one.
+            this.foldedFrames = [];
+            if (this.pendingReplay !== null) {
+              if (ours) {
+                pushCapped(
+                  this.connection,
+                  this.key,
+                  this.pendingReplay.frames,
+                  message.update,
+                  this.pendingReplay,
+                );
+              }
+              return;
+            }
+            this.takeUpdate(message.update);
+            return;
+          }
+          if (this.foldedFrame(seq, seq + span - 1)) return;
+        }
         if (this.pendingReplay !== null) {
-          const at = slotOf(message.update);
-          if (at === null || sameSlot(at, this.slot)) {
+          if (ours) {
             pushCapped(
               this.connection,
               this.key,
@@ -3703,10 +3782,12 @@ export class Chat {
               message.update,
               this.pendingReplay,
             );
+            if (seq !== null) this.noteFoldedFrame(seq, seq + span - 1);
           }
           return;
         }
         this.takeUpdate(message.update);
+        if (seq !== null) this.noteFoldedFrame(seq, seq + span - 1);
         return;
       case 'seat_frames':
         // **A repaired stretch folds through the same path a live frame
@@ -3718,6 +3799,16 @@ export class Chat {
         // bring them to the foot.
         if (subjectKey({ session: message.slot }) !== this.key) return;
         for (const frame of message.frames) {
+          const carried = frame as { seq?: unknown; span?: unknown };
+          const frameSeq = typeof carried.seq === 'number' ? carried.seq : null;
+          const frameSpan =
+            typeof carried.span === 'number' && carried.span > 0 ? carried.span : 1;
+          // **A numbered frame Chat already folded is a forwarded duplicate.**
+          // The gate passes below-expecting frames through for the seat
+          // store's replay; folding one here again would append a
+          // non-idempotent client line twice. A number Chat never folded still
+          // folds once below.
+          if (frameSeq !== null && this.foldedFrame(frameSeq, frameSeq + frameSpan - 1)) continue;
           if (this.pendingReplay !== null) {
             pushCapped(
               this.connection,
@@ -3726,6 +3817,7 @@ export class Chat {
               frame.update,
               this.pendingReplay,
             );
+            if (frameSeq !== null) this.noteFoldedFrame(frameSeq, frameSeq + frameSpan - 1);
             continue;
           }
           // **A repaired row the conversation already carries is not drawn
@@ -3734,8 +3826,12 @@ export class Chat {
           // drawn - and the client asks for a stretch it believes it missed,
           // which a page's own read can have filled first. The row's identity
           // is its id, the same key the fold reconciles a prompt by.
-          if (this.carries(frame.update)) continue;
+          if (this.carries(frame.update)) {
+            if (frameSeq !== null) this.noteFoldedFrame(frameSeq, frameSeq + frameSpan - 1);
+            continue;
+          }
           this.takeUpdate(frame.update, true);
+          if (frameSeq !== null) this.noteFoldedFrame(frameSeq, frameSeq + frameSpan - 1);
         }
         return;
       default:
@@ -5243,6 +5339,7 @@ export class Chat {
     // the oldest genuinely-left id.
     this.adoptOccupant(nextId);
     if (leaving !== null && leaving !== nextId) this.leaveOccupant(leaving);
+    if (leaving !== nextId) this.foldedFrames = [];
     // **A replacement is not proof the conversation changed.** A re-spawn that
     // resumes the same claude session announces one with the SAME id, and the
     // transcript the reader's place belongs to is still its own - so only an
