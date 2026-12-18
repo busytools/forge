@@ -10531,8 +10531,9 @@ struct CallOutputRead {
 const CALL_OUTPUT_WATCH_READ_BOUND: Duration = Duration::from_secs(10);
 
 /// How long a burst of fold notifications is coalesced before one watch wake
-/// reads the conversation and tail.
-const CALL_OUTPUT_WATCH_COALESCE: Duration = Duration::from_millis(25);
+/// reads the conversation and tail. One tail-display cadence, so a streaming
+/// seat's watch does not stat and parse its file forty times a second.
+const CALL_OUTPUT_WATCH_COALESCE: Duration = Duration::from_millis(200);
 
 /// One output file's identity for skipping an unchanged tail read: its path,
 /// byte length and modification time.
@@ -10805,15 +10806,10 @@ fn spawn_call_output_watch(
                     break;
                 }
                 tokio::select! {
-                    _ = consumed.changed() => {
-                        // Coalesce a burst of folded frames into one wake.
-                        let deadline =
-                            tokio::time::Instant::now() + CALL_OUTPUT_WATCH_COALESCE;
-                        loop {
-                            tokio::select! {
-                                _ = consumed.changed() => {}
-                                () = tokio::time::sleep_until(deadline) => break,
-                            }
+                    result = consumed.changed() => {
+                        if result.is_ok() {
+                            // Coalesce a burst of folded frames into one wake.
+                            coalesce_watch_changes(&mut consumed).await;
                         }
                         break;
                     }
@@ -10822,6 +10818,24 @@ fn spawn_call_output_watch(
             }
         }
     }))
+}
+
+/// Wait out one coalesced burst on the consumed-mark watch, absorbing changes
+/// until the window closes. **A closed channel ends it at once**: the sender
+/// is gone with the copy, and an ignored error would spin the loop until the
+/// deadline.
+async fn coalesce_watch_changes(consumed: &mut tokio::sync::watch::Receiver<u64>) {
+    let deadline = tokio::time::Instant::now() + CALL_OUTPUT_WATCH_COALESCE;
+    loop {
+        tokio::select! {
+            result = consumed.changed() => {
+                if result.is_err() {
+                    return;
+                }
+            }
+            () = tokio::time::sleep_until(deadline) => return,
+        }
+    }
 }
 
 /// A call's own output, read from the transport's held copy of its seat.
@@ -12176,6 +12190,21 @@ mod tests {
         assert!(!cache.settled, "and its settled fact");
         assert_eq!(cache.scanned_len, 2);
         assert_eq!(read.output, forge_primitives::CallOutput::NoPath);
+    }
+
+    /// **A closed consumed-mark watch ends the coalesce at once**, rather
+    /// than spinning on the closed receiver until the coalesce window closes.
+    #[tokio::test(start_paused = true)]
+    async fn a_closed_consumed_watch_does_not_spin_out_the_coalesce_window() {
+        let (sender, mut consumed) = tokio::sync::watch::channel(0u64);
+        drop(sender);
+        let before = tokio::time::Instant::now();
+        coalesce_watch_changes(&mut consumed).await;
+        assert_eq!(
+            tokio::time::Instant::now(),
+            before,
+            "a closed channel ended the coalesce immediately, not at the deadline",
+        );
     }
 
     /// **An unchanged output file (same size and mtime) skips the tail
