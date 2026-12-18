@@ -361,6 +361,14 @@ describe('the queue pile', () => {
     expect(held?.querySelector('.ended')?.textContent, 'and the ending line is in it').toContain(
       'not sent',
     );
+    expect(
+      held?.classList.contains('pile'),
+      'the ending-only branch carries the pile class and its in-flow rule',
+    ).toBe(true);
+    expect(
+      `${SHEET}\n${QUEUE_STYLE}`,
+      'no .pile.endings override rule takes the ending pile out of flow',
+    ).not.toMatch(/\.pile\.endings\s*\{/);
   });
 
   it('scrolls a tall stack of ending lines inside the capped pile', () => {

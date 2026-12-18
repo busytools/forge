@@ -853,7 +853,7 @@ describe('the app grid', () => {
     expect(slot, 'the composer leaves the column scrollbar gutter clear').toContain(
       'padding: 0 8px 2px 0',
     );
-    for (const edge of ['left', 'right', 'bottom']) {
+    for (const edge of ['left', 'right', 'top', 'bottom', 'inset']) {
       expect(slot, `the composer is still anchored out of flow with ${edge}`).not.toMatch(
         new RegExp(`(?:^|[;\\s])${edge}\\s*:`),
       );
@@ -910,6 +910,10 @@ describe('the app grid', () => {
     );
     expect(slotRule, 'the card body slot can shrink inside the card').toContain('min-height: 0');
     expect(slotRule, 'the card body slot takes the card remainder').toContain('flex: 0 1 auto');
+    expect(
+      slotRule,
+      'the card body slot must not carry a fixed or max height that scrolls the resting card',
+    ).not.toMatch(/(?<![a-z-])(?:max-)?height\s*:/);
     for (const scroller of ['.slot', '.qlist', '.qends']) {
       expect(sheet, `${scroller} wears the shared scrollbar skin`).toContain(
         `${scroller}::-webkit-scrollbar,`,
@@ -967,6 +971,10 @@ describe('the app grid', () => {
     expect(convBody, 'the conversation box lost its zero floor').not.toMatch(
       /min-height:\s*0(?![.\d])/,
     );
+    // Computed geometry (last-row clearance, rows under the composer, the
+    // 50% cap resolution and the over-tall scroll) is browser layout that
+    // jsdom cannot measure; the Playwright WebKit + Chromium harness output
+    // at /tmp/composer-inset-geom/repro-after.txt is the browser-only proof.
   });
 
   /**
