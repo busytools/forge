@@ -18,8 +18,9 @@ default-run = "forge-client"
 # the root manifest's `[workspace.lints]` does not reach it. Keep the two tables
 # in step; the reasons for each exemption are in the root manifest.
 #
-# `unsafe_code` is `deny` rather than the root's `forbid`: the three FFI modules
-# that call AppKit, CEF and AVAudioFoundation carry their own allow for it.
+# `unsafe_code` is `deny` rather than the root's `forbid`: the FFI modules
+# that call AppKit, CoreGraphics and Security/LocalAuthentication carry their
+# own allow for it.
 [lints.rust]
 unsafe_code = "deny"
 dead_code = "deny"
@@ -62,20 +63,11 @@ print_stderr = "allow"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
-# **The overlay view's ivars are main-thread-only**, so its check is a
-# harness-free target whose `main` runs on the process main thread; this
-# feature carries the entry point there. Production builds never enable it.
-testing = []
 # **A look-only driver for the built bundle.** The agent testing this machine
 # has neither Accessibility nor Screen Recording, so the app drives itself
 # over a socket (full screen, its own page's JavaScript, its windows, a
 # screenshot of itself). Production bundles never enable it.
 look-driver = ["dep:block2", "dep:objc2-web-kit"]
-
-[[test]]
-name = "overlay_ivars"
-harness = false
-required-features = ["testing"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -98,32 +90,15 @@ tauri-plugin-notification = "2"
 # call.
 tauri-plugin-clipboard-manager = "2"
 serde = { version = "1", features = ["derive"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "fs", "net", "sync"] }
-# The client's socket, pinned here rather than by the workspace (this crate is
-# its own workspace root). **TLS is on**, matching the workspace's own feature
-# set: a page may be served on wss://, and the webview's own WebSocket would
-# connect where this half could not, which is a fork nobody would see.
-tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
-# The dial and its TLS are this half's own, so the socket can be wrapped in a
-# byte counter before tungstenite sees it: liveness is a question about bytes,
-# and a message is handed over only once the whole frame has arrived. Same
-# versions tungstenite resolves, and `ring` is the provider its feature set
-# already turns on, so this adds no second crypto backend.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-rustls-native-certs = "0.8"
-futures-util = "0.3"
-# The driver's image parts cross as base64; the wire wants the raw bytes.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+# The picker and the share chunk read hand file bytes to the page as base64.
 base64 = "0.22"
-# A frame the server compressed crosses as binary kind 3; the shell inflates
-# it here, in the same read loop, so order is the socket's and not a task's.
-flate2 = "1"
 # The desktop's own microphone: the server workspace's capture leaf, so a
 # take opens the device natively instead of through the webview's audio
 # pipeline. Deliberately NOT `forge-dictate`: that crate carries the speech
 # models, which this shell has no use for and Android cannot build.
 forge-capture = { path = "../../crates/forge-capture" }
-# The browser's wire shapes: a gesture, a frame, the viewer state. Pure data,
-# shared with the server that produces them.
+# The shared wire types: the browser upload caps and a seat's `SessionSlot`.
 forge-primitives = { path = "../../crates/forge-primitives" }
 
 # Desktop-only: no plugin path exists for Android, where the update line
@@ -131,13 +106,9 @@ forge-primitives = { path = "../../crates/forge-primitives" }
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
 tauri-plugin-updater = "2"
 
-# **The desktop overlay.** The server owns the browser; this half draws its
-# frames in a native view over the takeover's page area (see `browser::cef`),
-# which is AppKit and CoreGraphics work.
+# The macOS half: the biometric gate, the look driver's own AppKit work, and
+# the download refusal's alert.
 [target.'cfg(target_os = "macos")'.dependencies]
-# The takeover's frames arrive WebP-encoded from the server; the overlay
-# decodes each one and paints it.
-webp = { version = "0.3", default-features = false }
 # **The biometric gate.** A Keychain item whose access-control policy the
 # system enforces: `security-framework` builds the policy, and the item and
 # query dictionaries are the sys crate over `core-foundation`, because the
@@ -168,48 +139,16 @@ objc2-app-kit = { version = "0.3", features = [
     "NSAlert",
     "NSApplication",
     "NSBitmapImageRep",
-    "NSEvent",
-    "NSGraphics",
-    "NSGraphicsContext",
-    "NSOpenPanel",
-    "NSPanel",
-    "NSPasteboard",
-    "NSResponder",
-    "NSRunningApplication",
+    "NSImage",
     "NSSavePanel",
-    "NSTrackingArea",
-    "NSView",
     "NSWindow",
 ] }
-objc2-core-foundation = { version = "0.3", features = ["CFData"] }
-objc2-core-graphics = { version = "0.3", features = [
-    "CGColorSpace",
-    "CGDataProvider",
-    "CGImage",
-    "CGWindow",
-] }
-objc2-quartz-core = { version = "0.3", features = ["CALayer"] }
 block2 = { version = "0.6", optional = true }
 objc2-web-kit = { version = "0.3", features = ["WKWebView", "WKSnapshotConfiguration", "block2"], optional = true }
-objc2-avf-audio = { version = "0.3", features = [
-    "AVAudioBuffer",
-    "AVAudioEngine",
-    "AVAudioFormat",
-    "AVAudioNode",
-    "AVAudioPlayerNode",
-    "AVAudioTime",
-    "AVAudioTypes",
-    "block2",
-] }
 
 [dev-dependencies]
-# The socket tests set SO_LINGER to make a dropped stub a reset.
-socket2 = "0.6"
 tempfile = "3"
-# `tauri::test::mock_context`, for the main-thread overlay check's real app.
+# `tauri::test::mock_context`, for the picker tests and the logger test's app.
 tauri = { version = "2", features = ["test"] }
 # `start_paused`, for the microphone's hold under a clock the test drives.
 tokio = { version = "1", features = ["test-util"] }
-# The socket's tests speak to a stub forge over a real websocket.
-tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
-futures-util = "0.3"

@@ -21,9 +21,9 @@ const UPDATE_TIMEOUT: Duration = Duration::from_secs(60);
 const MIC_AWAKE: &str = "client://mic-awake";
 
 /// The stages that finish an update tap, named by the platform that needs
-/// them. The client's line draws its words per stage, so this is a fact rather
-/// than copy: the desktop restarts into the swapped bundle, the phone opens the
-/// release page whose APK the person installs by hand.
+/// them. The client's line draws its words per stage, so this is a fact
+/// rather than copy: the desktop restarts into the swapped bundle, the phone
+/// opens the release page whose APK the person installs by hand.
 #[cfg(desktop)]
 const STAGE_RESTART: &str = "restart";
 #[cfg(target_os = "android")]
@@ -38,10 +38,7 @@ fn updater(app: &tauri::AppHandle) -> Result<tauri_plugin_updater::Updater, Stri
 // every target, the phone included.
 use tauri::Manager as _;
 
-mod asks;
 pub mod biometric;
-pub mod bridge;
-pub mod browser;
 mod launch;
 mod log_bridge;
 #[cfg(test)]
@@ -54,14 +51,11 @@ pub mod micstate;
 mod native;
 pub mod notify;
 pub mod perf;
-pub mod records;
 mod share;
-pub mod socket;
-pub mod terminal;
 
-/// The webview's commands: the page reaches the socket and the records
-/// through these, and hears their moves as `client://*` events. Thin by
-/// design - the logic is `bridge.rs`'s, and its tests are there.
+/// The webview's commands: the OS-native capabilities behind the page's
+/// platform seam. Thin by design - each is a door to the machine, and the
+/// logic lives in the module it names.
 mod commands {
     #![allow(
         clippy::needless_pass_by_value,
@@ -70,97 +64,13 @@ mod commands {
     )]
 
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     use serde_json::Value;
     use tauri::Emitter as _;
     use tauri::Manager as _;
 
-    use crate::bridge::{Bridge, ClientEvent, Emitted, RefreshOutcome};
-
-    /// The `client://framed` payload: the frame facts the page's perf log
-    /// reads, with the kind the frame carried (row 193d9eac).
-    ///
-    /// **Factored so a test can hold the key names**: the page reads `kind`
-    /// through a default, so a rename here would silently revert every
-    /// desktop framed record to `snapshot` and no other test would notice.
-    pub(crate) fn framed_payload(
-        subject: Value,
-        bytes: usize,
-        parse_ms: f64,
-        kind: String,
-    ) -> Value {
-        serde_json::json!({
-            "subject": subject,
-            "bytes": bytes,
-            "parse_ms": parse_ms,
-            "kind": kind,
-        })
-    }
-
-    /// One queued event's fate at the pump: dropped when a newer connection
-    /// has moved the fence since the event was emitted, delivered otherwise.
-    /// **A parked ring hand-over carries no epoch and is always delivered**:
-    /// the ring outlives the connection and its frames cannot all be rebuilt
-    /// from a record - page-only frames and patches among them.
-    pub(crate) fn deliverable(tagged: Emitted, fence: &AtomicU64) -> Option<ClientEvent> {
-        match tagged.epoch {
-            None => Some(tagged.event),
-            Some(epoch) => (epoch == fence.load(Ordering::Acquire)).then_some(tagged.event),
-        }
-    }
-
-    /// Push the bridge's events to the page under their own names.
-    pub fn pump(
-        app: tauri::AppHandle,
-        mut rx: tokio::sync::mpsc::UnboundedReceiver<Emitted>,
-        fence: Arc<AtomicU64>,
-    ) {
-        tauri::async_runtime::spawn(async move {
-            while let Some(tagged) = rx.recv().await {
-                let Some(event) = deliverable(tagged, &fence) else { continue };
-                let _ = match event {
-                    ClientEvent::Connection => app.emit("client://connection", ()),
-                    ClientEvent::Alive => app.emit("client://alive", ()),
-                    ClientEvent::Progress => app.emit("client://progress", ()),
-                    ClientEvent::Inbound(message) => app.emit("client://inbound", message),
-                    ClientEvent::Framed { subject, bytes, parse_ms, kind } => {
-                        app.emit("client://framed", framed_payload(subject, bytes, parse_ms, kind))
-                    }
-                    ClientEvent::Written { key, declared, waited_ms } => app.emit(
-                        "client://written",
-                        serde_json::json!({ "key": key, "declared": declared, "waited_ms": waited_ms }),
-                    ),
-                    ClientEvent::Ask { seat, ask, kind } => app.emit(
-                        "client://ask",
-                        serde_json::json!({ "seat": seat, "ask": ask, "kind": kind }),
-                    ),
-                    ClientEvent::AskLost { seat, ask, kind } => app.emit(
-                        "client://ask_lost",
-                        serde_json::json!({ "seat": seat, "ask": ask, "kind": kind }),
-                    ),
-                    ClientEvent::Refused { key, why, ask } => {
-                        let mut payload = serde_json::json!({ "key": key, "why": why });
-                        if let Some(ask) = ask
-                            && let Some(object) = payload.as_object_mut()
-                        {
-                            object.insert("ask".to_owned(), serde_json::json!(ask));
-                        }
-                        app.emit("client://refused", payload)
-                    }
-                    ClientEvent::Shell { event, payload } => app.emit(event, payload),
-                    ClientEvent::Mic(bytes) => app.emit("client://mic", bytes),
-                };
-            }
-        });
-    }
-
-    /// Build the bridge, manage it, and start its pump. Both arms call this.
+    /// Build the microphone and picker state, and start the screen watcher.
     pub fn init(app: &tauri::AppHandle) {
-        let (events, rx) = tokio::sync::mpsc::unbounded_channel();
-        let bridge = Bridge::new_fenced(Some(app.clone()), events);
-        let fence = bridge.epoch_fence();
-        app.manage(Arc::clone(&bridge));
         let waking = app.clone();
         let sink = Arc::new(move |bytes: Vec<u8>| {
             let _ = waking.emit("client://mic", bytes);
@@ -178,249 +88,6 @@ mod commands {
                 let _ = awake.emit(crate::MIC_AWAKE, ());
             });
         }
-        // **The viewer is the desktop's**, and so is the native layer it
-        // draws into: the phone paints the same frames in its page instead.
-        #[cfg(target_os = "macos")]
-        app.manage(crate::browser::Viewer::new(app.clone()));
-        pump(app.clone(), rx, fence);
-    }
-
-    /// Dial the server. **`async`, though the body is sync**: a sync command
-    /// runs on the main thread, where no tokio reactor is running and the
-    /// tasks the connection spawns would panic at birth. Under `async` the
-    /// body runs on the runtime instead.
-    #[tauri::command(async)]
-    pub fn client_connect(bridge: tauri::State<'_, Arc<Bridge>>, url: String) -> u64 {
-        bridge.connect(url)
-    }
-
-    #[tauri::command]
-    pub fn client_state(bridge: tauri::State<'_, Arc<Bridge>>) -> Value {
-        bridge.state()
-    }
-
-    /// Watch one subject, as one page reader more.
-    ///
-    /// **`instance` is the id `client_connect` answered with**, and an ask
-    /// that names any other connection belongs to a page instance the bridge
-    /// has already replaced - counting it would raise a reader that page
-    /// will never give back. [`Bridge::connect`] spends the departed
-    /// instance's readers, and [`Bridge::subscribe_if`] drops the late ask in
-    /// the same lock that would have counted it.
-    #[tauri::command]
-    pub fn client_subscribe(
-        bridge: tauri::State<'_, Arc<Bridge>>,
-        what: Value,
-        answering: bool,
-        review: bool,
-        instance: u64,
-    ) {
-        if !bridge.subscribe_if(instance, what, answering, review) {
-            tauri_plugin_log::log::debug!(
-                "client_subscribe_stale (event_name client_subscribe_stale, instance {instance})"
-            );
-        }
-    }
-
-    /// Give one reader's subscription back, stamped as on
-    /// [`client_subscribe`]: a replaced page's late unsubscribe must not
-    /// decrement a reader the live page holds for the same subject.
-    #[tauri::command]
-    pub fn client_unsubscribe(bridge: tauri::State<'_, Arc<Bridge>>, what: Value, instance: u64) {
-        if !bridge.unsubscribe_if(instance, &what) {
-            tauri_plugin_log::log::debug!(
-                "client_unsubscribe_stale (event_name client_unsubscribe_stale, instance {instance})"
-            );
-        }
-    }
-
-    /// Run one stamped refresh, log the cause it was dropped for, and answer
-    /// the page's bool: `true` only when the ask went on the wire. The stale
-    /// instance and the absent socket are a session's own connection work
-    /// and log at `debug` on the bridge target, which keeps them readable in
-    /// `forge.log`; an unkeyable subject is a malformed shape to fix and
-    /// logs at `warn` with its bounded description and `instance`.
-    pub(crate) fn refresh_and_log(
-        bridge: &Bridge,
-        what: &Value,
-        review: Option<bool>,
-        instance: Option<u64>,
-    ) -> bool {
-        match bridge.refresh_if(instance, what, review) {
-            RefreshOutcome::Sent => true,
-            RefreshOutcome::StaleInstance => {
-                tauri_plugin_log::log::debug!(
-                    target: crate::bridge::LOG_TARGET,
-                    "client_refresh_stale (event_name client_refresh_stale, instance {instance:?})"
-                );
-                false
-            }
-            RefreshOutcome::EmptyKey => {
-                tauri_plugin_log::log::warn!(
-                    target: crate::bridge::LOG_TARGET,
-                    "a refresh for a subject with no key was dropped (event_name \
-                     bridge_refresh_empty_key, subject {}, instance {instance:?}): no ask can be \
-                     keyed or answered",
-                    crate::bridge::subject_summary(what),
-                );
-                false
-            }
-            RefreshOutcome::NoSocket => {
-                tauri_plugin_log::log::debug!(
-                    target: crate::bridge::LOG_TARGET,
-                    "client_refresh_no_socket (event_name client_refresh_no_socket, instance \
-                     {instance:?})"
-                );
-                false
-            }
-        }
-    }
-
-    /// **Stamped like the other asks** (`instance` is `null` for a page
-    /// that has not dialled yet): a refresh is not only a whole read - it
-    /// re-subscribes on the live socket and leaves a held entry the socket
-    /// re-asks on every retry - so a replaced page's late refresh is
-    /// dropped rather than laid on the live connection.
-    ///
-    /// Answers whether the refresh ask went on the wire: `true` only when it
-    /// was sent, `false` when the instance is stale, the subject has no key,
-    /// or no socket is open. A `false` stops the page re-arming its read
-    /// bound, and each cause is logged under its own event name with
-    /// `instance`.
-    #[tauri::command]
-    pub fn client_refresh(
-        bridge: tauri::State<'_, Arc<Bridge>>,
-        what: Value,
-        review: Option<bool>,
-        instance: Option<u64>,
-    ) -> bool {
-        refresh_and_log(bridge.inner().as_ref(), &what, review, instance)
-    }
-
-    /// Probe the link now: the page's half of a return from the background,
-    /// where its timers slept through a spell the shell's socket lived in.
-    #[tauri::command]
-    pub fn client_probe(bridge: tauri::State<'_, Arc<Bridge>>) {
-        bridge.probe();
-    }
-
-    /// Change a subject's held declaration without asking the server for
-    /// anything: the page's own scope, said before a reconnect re-asks it.
-    ///
-    /// **Stamped like the other asks**: a declaration flips the held scope
-    /// a reconnect reads back, so a replaced review page's late clear must
-    /// not downgrade the live page's review read. `null` is a page before
-    /// its dial answered, taken as stated.
-    #[tauri::command]
-    pub fn client_declare(
-        bridge: tauri::State<'_, Arc<Bridge>>,
-        what: Value,
-        review: bool,
-        instance: Option<u64>,
-    ) {
-        if !bridge.declare_if(instance, what, review) {
-            tauri_plugin_log::log::debug!(
-                "client_declare_stale (event_name client_declare_stale, instance {instance:?})"
-            );
-        }
-    }
-
-    /// Give a subject back entirely: every reader and every server entry,
-    /// stamped as on [`client_subscribe`] - a release removes the watch
-    /// outright, so a replaced page's late release must not take the live
-    /// page's subscription with it.
-    #[tauri::command]
-    pub fn client_release(bridge: tauri::State<'_, Arc<Bridge>>, what: Value, instance: u64) {
-        if !bridge.release_if(instance, &what) {
-            tauri_plugin_log::log::debug!(
-                "client_release_stale (event_name client_release_stale, instance {instance})"
-            );
-        }
-    }
-
-    /// Which seat the page has on screen; null for none.
-    ///
-    /// **Sync on purpose**: two rapid invokes must land in order, and the
-    /// body only enqueues - the plugin work is the notify thread's.
-    #[tauri::command]
-    pub fn client_showing(bridge: tauri::State<'_, Arc<Bridge>>, seat: Option<Value>) {
-        bridge.showing(seat);
-    }
-
-    /// **A connection claims the enrolment it holds**, so a rotated refresh
-    /// token reaches it and no other. **The page re-sends the claim on every
-    /// reconnect** - the shell's socket drops one taken while the link is
-    /// down - and the core checks the row before trusting it.
-    #[tauri::command]
-    pub fn client_vault_enrolment_claim(
-        bridge: tauri::State<'_, Arc<Bridge>>,
-        enrolment: String,
-        purpose: String,
-    ) {
-        bridge.vault_enrolment_claim(enrolment, purpose);
-    }
-
-    /// Ask again for a subject the page still holds, adding no reader: the
-    /// page's half of a resume after a drop.
-    ///
-    /// **`instance` is the page's live connection id**, as on
-    /// [`client_subscribe`]: a relist from a replaced page instance asks for
-    /// a subject nothing on the new page holds, and [`Bridge::relist_if`]
-    /// drops it in the same lock that would have applied it.
-    #[tauri::command]
-    pub fn client_relist(
-        bridge: tauri::State<'_, Arc<Bridge>>,
-        what: Value,
-        answering: bool,
-        review: bool,
-        instance: u64,
-    ) {
-        if !bridge.relist_if(instance, what, answering, review) {
-            tauri_plugin_log::log::debug!(
-                "client_relist_stale (event_name client_relist_stale, instance {instance})"
-            );
-        }
-    }
-
-    /// Older turns of a conversation; false means no socket is open and no
-    /// page is coming. The default width is the page's own `MORE_TURNS`.
-    #[tauri::command]
-    pub fn client_more(
-        bridge: tauri::State<'_, Arc<Bridge>>,
-        conversation: Value,
-        before: Option<String>,
-        turns: Option<u64>,
-    ) -> bool {
-        bridge.more(&conversation, before, turns.unwrap_or(20))
-    }
-
-    /// One repair ask: the frames a seat's stream emitted between two numbers.
-    /// False means no socket is open and no answer is coming, which costs
-    /// nothing - the reconnect's snapshot is the whole record.
-    #[tauri::command]
-    pub fn client_seat_range(
-        bridge: tauri::State<'_, Arc<Bridge>>,
-        slot: Value,
-        epoch: Option<String>,
-        from: u64,
-        to: u64,
-    ) -> bool {
-        bridge.seat_range(&slot, epoch, from, to)
-    }
-
-    #[tauri::command]
-    pub async fn client_dispatch(
-        bridge: tauri::State<'_, Arc<Bridge>>,
-        command: Value,
-        reply: bool,
-    ) -> Result<Option<Value>, String> {
-        let bridge = Arc::clone(bridge.inner());
-        bridge.dispatch(command, reply).await
-    }
-
-    #[tauri::command]
-    pub fn client_frame(bridge: tauri::State<'_, Arc<Bridge>>, bytes: Vec<u8>) -> bool {
-        bridge.frame(bytes)
     }
 
     /// Keep this machine's microphone open for the picked input, so a press
@@ -563,186 +230,7 @@ mod commands {
         .await?
     }
 
-    /// One commit's own diff; false means no socket is open and no answer is
-    /// coming.
-    #[tauri::command]
-    pub fn client_commit_diff(
-        bridge: tauri::State<'_, Arc<Bridge>>,
-        session: Value,
-        sha: String,
-    ) -> bool {
-        bridge.commit_diff(&session, &sha)
-    }
-
-    /// One file's whole content at a revision; false means no socket is open
-    /// and no answer is coming. The answer is a `file_content` frame, read
-    /// from the page's own frame stream.
-    #[tauri::command]
-    pub fn client_file_content(
-        bridge: tauri::State<'_, Arc<Bridge>>,
-        session: Value,
-        path: String,
-        sha: Option<String>,
-    ) -> bool {
-        bridge.file_content(&session, path, sha)
-    }
-
-    /// One document read; false means no socket is open and no answer is
-    /// coming. The answer is a `document_read` frame or an error, read from
-    /// the page's own frame stream.
-    #[tauri::command]
-    pub fn client_read_document(
-        bridge: tauri::State<'_, Arc<Bridge>>,
-        session: Value,
-        path: String,
-        reviewable: bool,
-    ) -> bool {
-        bridge.read_document(&session, path, reviewable)
-    }
-
-    /// Attach this connection to a seat's browser tab as a viewer, answering
-    /// the profile and tab it attached: a raise that named no tab is the
-    /// asking seat's current one, and the page lowers that pair on Done.
-    #[tauri::command]
-    pub async fn client_browser_view(
-        bridge: tauri::State<'_, Arc<Bridge>>,
-        seat: Value,
-        tab: Option<u16>,
-    ) -> Result<Value, String> {
-        bridge.browser_view(seat, tab).await
-    }
-
-    /// Open the page a parked hand-off named, answering the profile and tab
-    /// it attached.
-    #[tauri::command]
-    pub async fn client_browser_view_page(
-        bridge: tauri::State<'_, Arc<Bridge>>,
-        seat: Value,
-        target: String,
-    ) -> Result<Value, String> {
-        bridge.browser_view_page(seat, target).await
-    }
-
-    /// The tabs of this seat's profile, for the strip and the bar. Subscribing
-    /// the connection means every later change is pushed as a `browser_tabs`
-    /// event.
-    #[tauri::command]
-    pub async fn client_browser_tabs(
-        bridge: tauri::State<'_, Arc<Bridge>>,
-        seat: Value,
-    ) -> Result<Value, String> {
-        bridge.browser_tabs(seat).await
-    }
-
-    /// Take the controller role, or give it back.
-    #[tauri::command]
-    pub fn client_browser_control(bridge: tauri::State<'_, Arc<Bridge>>, take: bool) {
-        bridge.browser_control(take);
-    }
-
-    /// Move through the viewed page's history.
-    #[tauri::command]
-    pub fn client_browser_nav(bridge: tauri::State<'_, Arc<Bridge>>, back: bool) {
-        bridge.browser_nav(back);
-    }
-
-    /// The controller's surface changed size: device pixels and the ratio.
-    #[tauri::command]
-    pub fn client_browser_resize(
-        bridge: tauri::State<'_, Arc<Bridge>>,
-        width: u32,
-        height: u32,
-        scale: f64,
-    ) {
-        bridge.browser_resize(width, height, scale);
-    }
-
-    /// One input event from the controlling viewer.
-    #[tauri::command]
-    pub fn client_browser_input(
-        bridge: tauri::State<'_, Arc<Bridge>>,
-        event: forge_primitives::browser::BrowserInputEvent,
-    ) {
-        bridge.browser_input(event);
-    }
-
-    /// Attach this connection to a seat's terminal as a viewer, answering the
-    /// terminal it attached.
-    #[tauri::command]
-    pub async fn client_terminal_view(
-        bridge: tauri::State<'_, Arc<Bridge>>,
-        seat: Value,
-        id: Option<u16>,
-        cols: Option<u16>,
-        rows: Option<u16>,
-    ) -> Result<Value, String> {
-        bridge.terminal_view(seat, id, cols, rows).await
-    }
-
-    /// Stop viewing the attached terminal.
-    #[tauri::command]
-    pub fn client_terminal_detach(bridge: tauri::State<'_, Arc<Bridge>>) {
-        bridge.terminal_detach();
-    }
-
-    /// The attached surface changed size, in columns and rows.
-    #[tauri::command]
-    pub fn client_terminal_resize(
-        bridge: tauri::State<'_, Arc<Bridge>>,
-        seat: Value,
-        id: u16,
-        cols: u16,
-        rows: u16,
-    ) {
-        bridge.terminal_resize(seat, id, cols, rows);
-    }
-
-    /// Stop or resume the byte stream.
-    #[tauri::command]
-    pub fn client_terminal_pause(bridge: tauri::State<'_, Arc<Bridge>>, paused: bool) {
-        bridge.terminal_pause(paused);
-    }
-
-    /// Take the person's control of the attached terminal, or give it back.
-    #[tauri::command]
-    pub fn client_terminal_control(
-        bridge: tauri::State<'_, Arc<Bridge>>,
-        seat: Value,
-        id: u16,
-        take: bool,
-    ) {
-        bridge.terminal_control(seat, id, take);
-    }
-
-    /// One client input frame: the keystrokes, as bytes.
-    #[tauri::command]
-    pub fn client_terminal_input(bridge: tauri::State<'_, Arc<Bridge>>, id: u16, bytes: Vec<u8>) {
-        bridge.terminal_input(id, bytes);
-    }
-
-    /// The page's pulse: whether it is drawing.
-    ///
-    /// **The value is the page's own reading**, and it is `Option` because a
-    /// page older than the flag sends none: absent reads as visible, which
-    /// is the behaviour every build had before it. A return reads nothing
-    /// here - the beat only finds the page visible again, and the reconcile
-    /// hands back what the park held.
-    #[tauri::command]
-    pub fn client_heartbeat(bridge: tauri::State<'_, Arc<Bridge>>, visible: Option<bool>) {
-        bridge.heartbeat(visible);
-    }
-
-    /// End one connection for good; no retry follows.
-    ///
-    /// `id` is the connection `client_connect` answered with, so a page
-    /// connection the bridge has already replaced cannot shut the live one.
-    #[tauri::command]
-    pub fn client_close(bridge: tauri::State<'_, Arc<Bridge>>, id: u64) {
-        bridge.close(id);
-    }
-
     /// Restart into the installed update.
-    #[cfg(desktop)]
     #[tauri::command]
     pub fn restart_app(app: tauri::AppHandle) {
         app.restart()
@@ -758,16 +246,11 @@ const DEBUG_LEVEL: tauri_plugin_log::log::LevelFilter = tauri_plugin_log::log::L
 /// The targets kept at [`DEBUG_LEVEL`]: the mic's press line and the
 /// biometric gate's answers are a session's own work rather than forge's, and
 /// they are what a slow open and a gesture that could not land are answered
-/// from. The bridge's target keeps its debug-level parked-page diagnostics
-/// readable - anchor emission, the released ask, and a refused catch-up read -
-/// so what a parked page was anchored to or told stays answerable from
-/// `forge.log`; the parked ring's overflow warning is a `warn` at the baseline
-/// level and does not need this target. On macOS a refusal the person can
-/// act on is raised to `Info` at the keychain's own status line, so the
-/// demotion here never hides one; the phone's gate logs no status line, so
-/// there it stays `debug`, which this target keeps readable.
-pub(crate) const DEBUG_TARGETS: &[&str] =
-    &[mic::LOG_TARGET, biometric::LOG_TARGET, bridge::LOG_TARGET];
+/// from. On macOS a refusal the person can act on is raised to `Info` at the
+/// keychain's own status line, so the demotion here never hides one; the
+/// phone's gate logs no status line, so there it stays `debug`, which this
+/// target keeps readable.
+pub(crate) const DEBUG_TARGETS: &[&str] = &[mic::LOG_TARGET, biometric::LOG_TARGET];
 
 /// The highest level any target is kept at. The logger's own facade filter
 /// must allow at least this much, or it drops a record [`keeps`] would keep -
@@ -849,9 +332,7 @@ pub fn run() -> u8 {
     // The updater plugin stops at the desktop; the phone's fetch, download,
     // signer check and installer handoff live in its own Kotlin plugin. Both
     // platforms answer the same commands, so the client's update line is one
-    // surface either way. The viewer's commands exist on both: the desktop's
-    // draw a native overlay, the phone's draw nothing and its page paints
-    // the frames on a canvas.
+    // surface either way.
     #[cfg(desktop)]
     let builder = builder
         .plugin(tauri_plugin_dialog::init())
@@ -859,54 +340,10 @@ pub fn run() -> u8 {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        // **A native resize settles the webview's frame after the page has
-        // measured it**, and full screen's exit is the case that leaves the
-        // overlay over the bar. The page is asked for one fresh measure once
-        // the window's own resize has settled.
-        .on_window_event(|window, event| {
-            if matches!(
-                event,
-                tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. }
-            ) {
-                browser::remeasure_soon(window.app_handle());
-            }
-        })
         .invoke_handler(tauri::generate_handler![
-            browser::viewer::browser_surface_rect,
-            browser::viewer::browser_surface_focus,
-            browser::browser_takeover,
-            browser::browser_kept_frame,
-            commands::client_browser_view,
-            commands::client_browser_view_page,
-            commands::client_browser_tabs,
-            commands::client_browser_control,
-            commands::client_browser_nav,
-            commands::client_browser_resize,
-            commands::client_browser_input,
-            commands::client_terminal_view,
-            commands::client_terminal_detach,
-            commands::client_terminal_resize,
-            commands::client_terminal_pause,
-            commands::client_terminal_control,
-            commands::client_terminal_input,
             check_update,
             install_update,
             commands::restart_app,
-            commands::client_connect,
-            commands::client_state,
-            commands::client_subscribe,
-            commands::client_unsubscribe,
-            commands::client_refresh,
-            commands::client_probe,
-            commands::client_showing,
-            commands::client_vault_enrolment_claim,
-            commands::client_relist,
-            commands::client_declare,
-            commands::client_release,
-            commands::client_more,
-            commands::client_seat_range,
-            commands::client_dispatch,
-            commands::client_frame,
             commands::client_mic_hold,
             commands::client_mic_start,
             commands::client_mic_drain,
@@ -915,11 +352,6 @@ pub fn run() -> u8 {
             commands::client_mic_devices,
             client_mic_state,
             client_tap_seat,
-            commands::client_read_document,
-            commands::client_file_content,
-            commands::client_commit_diff,
-            commands::client_heartbeat,
-            commands::client_close,
             biometric::biometric_availability,
             biometric::biometric_release,
             biometric::biometric_remove,
@@ -939,9 +371,7 @@ pub fn run() -> u8 {
     let builder = builder;
 
     // **`invoke_handler` REPLACES the handler, it does not add to it** - so
-    // the Android arm carries every command the desktop arm does, the
-    // viewer's included (its stubs draw nothing: the phone's page paints the
-    // frames itself).
+    // the Android arm carries every command the desktop arm does.
     #[cfg(target_os = "android")]
     let builder = builder
         .plugin(tauri_plugin_dialog::init())
@@ -955,40 +385,9 @@ pub fn run() -> u8 {
         .plugin(biometric::android::init())
         .plugin(launch::init())
         .invoke_handler(tauri::generate_handler![
-            browser::viewer::browser_surface_rect,
-            browser::viewer::browser_surface_focus,
-            browser::browser_takeover,
-            browser::browser_kept_frame,
-            commands::client_browser_view,
-            commands::client_browser_view_page,
-            commands::client_browser_tabs,
-            commands::client_browser_control,
-            commands::client_browser_nav,
-            commands::client_browser_resize,
-            commands::client_browser_input,
-            commands::client_terminal_view,
-            commands::client_terminal_detach,
-            commands::client_terminal_resize,
-            commands::client_terminal_pause,
-            commands::client_terminal_control,
-            commands::client_terminal_input,
             check_update,
             install_update,
-            commands::client_connect,
-            commands::client_state,
-            commands::client_subscribe,
-            commands::client_unsubscribe,
-            commands::client_refresh,
-            commands::client_probe,
-            commands::client_showing,
-            commands::client_vault_enrolment_claim,
-            commands::client_relist,
-            commands::client_declare,
-            commands::client_release,
-            commands::client_more,
-            commands::client_seat_range,
-            commands::client_dispatch,
-            commands::client_frame,
+            commands::restart_app,
             commands::client_mic_hold,
             commands::client_mic_start,
             commands::client_mic_drain,
@@ -997,11 +396,6 @@ pub fn run() -> u8 {
             commands::client_mic_devices,
             client_mic_state,
             client_tap_seat,
-            commands::client_read_document,
-            commands::client_file_content,
-            commands::client_commit_diff,
-            commands::client_heartbeat,
-            commands::client_close,
             biometric::biometric_availability,
             biometric::biometric_release,
             biometric::biometric_remove,
@@ -1023,8 +417,7 @@ pub fn run() -> u8 {
             tauri_plugin_log::log::info!("forge client started");
             #[cfg(not(desktop))]
             let _ = &app;
-            // The bridge, the viewer and the pump: the socket lives here, and
-            // its events are the only way the server reaches the page.
+            // The microphone, the picker and the screen watcher.
             commands::init(app.handle());
             // The asks a person cannot see: the channel and the click that
             // opens the seat a notification was posted for. **The plugin's
@@ -1065,15 +458,17 @@ pub fn run() -> u8 {
             }
             return;
         }
-        // **One window-event seam for both readers of attention.** The ask
-        // rule turns on whether the person is looking; the page's return
-        // probe turns on a mobile resume, which `attention` already reads
-        // the same way - it just needs to hear it too.
+        // **The window-event seam for attention.** A focus or life-cycle
+        // change is the moment a held notification may be shown, and a
+        // mobile resume is the person coming back, which `attention` reads
+        // the same way - the page's return probe needs to hear it too.
         if let tauri::RunEvent::WindowEvent { event, .. } = &event {
             if let Some(foreground) = attention(event) {
                 #[cfg(mobile)]
                 crate::notify::set_foreground(foreground);
-                review_asks(handle, foreground);
+                #[cfg(not(mobile))]
+                let _ = foreground;
+                crate::notify::review(handle);
             }
             // **A mobile resume is the person coming back**, and the page
             // hears it here: tao's Android window never reports focus, so a
@@ -1091,8 +486,9 @@ pub fn run() -> u8 {
 /// Whether this event is a mobile resume: the person coming back, which the
 /// page hears as `client://foreground`.
 ///
-/// **`attention` maps it too** - a resume is looking again - but the ask rule
-/// and the page's return probe are different readers of the same event.
+/// **`attention` maps it too** - a resume is looking again - but the
+/// notification review and the page's return probe are different readers of
+/// the same event.
 #[cfg(mobile)]
 fn returned(event: &tauri::WindowEvent) -> bool {
     matches!(event, tauri::WindowEvent::Resumed)
@@ -1111,14 +507,6 @@ fn attention(event: &tauri::WindowEvent) -> Option<bool> {
         #[cfg(mobile)]
         tauri::WindowEvent::Resumed => Some(true),
         _ => None,
-    }
-}
-
-/// Re-read the asked state for the notification rule, where a focus or a
-/// life-cycle change says the person's gaze moved.
-fn review_asks(handle: &tauri::AppHandle, looking: bool) {
-    if let Some(bridge) = handle.try_state::<std::sync::Arc<crate::bridge::Bridge>>() {
-        bridge.review_asks(looking);
     }
 }
 
@@ -1447,10 +835,7 @@ fn record(log_file: Option<&std::path::Path>, line: &str) {
 mod tests {
     #[cfg(target_os = "macos")]
     use super::MIC_AWAKE;
-    use super::{
-        ANDROID_FILE_NAME_PLUGIN, ANDROID_SHARE_PLUGIN, ANDROID_UPDATE_PLUGIN, attention,
-        commands::framed_payload,
-    };
+    use super::{ANDROID_FILE_NAME_PLUGIN, ANDROID_SHARE_PLUGIN, ANDROID_UPDATE_PLUGIN, attention};
 
     /// **The wake route is one string on two sides**, and only the page test
     /// can see the other one: this pins the shell's own value, and
@@ -1461,78 +846,106 @@ mod tests {
         assert_eq!(MIC_AWAKE, "client://mic-awake");
     }
 
-    /// **An event a replaced connection queued never reaches the page.** A
-    /// tag older than the live epoch is dropped at the pump; the live
-    /// connection's own events still cross; and a parked ring hand-over, which
-    /// carries no epoch, crosses even after the fence has moved.
+    /// **Every shipped handler list registers exactly the thin host's
+    /// commands.** The two lists are read back from this source: each must
+    /// carry every kept command and no transport command, so a deleted
+    /// command dropped from one list, or a page calling one that never
+    /// returned, fails here rather than at runtime.
     #[test]
-    fn a_queued_event_from_a_superseded_connection_is_dropped() {
-        use std::sync::atomic::{AtomicU64, Ordering};
+    fn the_shipped_handler_lists_register_the_thin_command_set() {
+        use std::collections::BTreeSet;
 
-        use super::bridge::{ClientEvent, Emitted};
-        use super::commands::deliverable;
-
-        let fence = AtomicU64::new(7);
-        let stale = Emitted {
-            epoch: Some(6),
-            event: ClientEvent::Inbound(serde_json::json!({ "kind": "snapshot" })),
-        };
-        assert!(
-            deliverable(stale, &fence).is_none(),
-            "an event from a replaced connection was delivered",
-        );
-        let live =
-            Emitted { epoch: Some(fence.load(Ordering::Acquire)), event: ClientEvent::Alive };
-        assert!(
-            matches!(deliverable(live, &fence), Some(ClientEvent::Alive)),
-            "the live connection's event was dropped",
-        );
-        let parked = Emitted {
-            epoch: None,
-            event: ClientEvent::Inbound(serde_json::json!({ "kind": "update" })),
-        };
-        assert!(
-            matches!(deliverable(parked, &fence), Some(ClientEvent::Inbound(_))),
-            "a parked ring hand-over was dropped after the fence moved",
-        );
-    }
-
-    /// **The framed payload names every field the page reads.** The page's
-    /// `FramedPayload` reads `subject`, `bytes`, `parse_ms` and `kind`; the
-    /// last degrades to `snapshot` when absent, so a rename on this side
-    /// would silently restore the row's exact defect (row 193d9eac).
-    #[test]
-    fn the_framed_payload_names_every_field_the_page_reads() {
-        let payload = framed_payload(
-            serde_json::json!({ "session": { "org": "o", "project": "p", "label": "l" } }),
-            1_310_000,
-            7.5,
-            "page".to_owned(),
-        );
-        for key in ["subject", "bytes", "parse_ms", "kind"] {
-            assert!(payload.get(key).is_some(), "the page reads `{key}`");
-        }
-        assert_eq!(payload["kind"], "page", "and the kind crosses as itself");
-    }
-
-    /// **Every shipped handler list registers the page's own commands.** The
-    /// command-door test registers `client_subscribe` itself, so a command
-    /// dropped from the desktop or the Android list left every test green
-    /// while the real app answers "Command client_subscribe not found" on
-    /// every page subscribe. The two lists are read back from this source:
-    /// each must carry the command.
-    #[test]
-    fn the_shipped_handler_lists_register_client_subscribe() {
         let source = include_str!("lib.rs");
         // Composed so this test's own source is not one of the matches.
         let needle = concat!(".invoke_handler(", "tauri::generate_handler![");
+        let expected: BTreeSet<&str> = [
+            "check_update",
+            "install_update",
+            "restart_app",
+            "client_mic_hold",
+            "client_mic_start",
+            "client_mic_drain",
+            "client_mic_stop",
+            "client_mic_hidden",
+            "client_mic_devices",
+            "client_mic_state",
+            "client_tap_seat",
+            "biometric_availability",
+            "biometric_release",
+            "biometric_remove",
+            "client_share_take",
+            "client_share_ready",
+            "client_share_ack",
+            "client_notify",
+            "client_pick_files",
+            "client_save_download",
+            "client_share_read",
+            "client_perf",
+        ]
+        .into_iter()
+        .collect();
+        let gone = [
+            "client_connect",
+            "client_state",
+            "client_subscribe",
+            "client_unsubscribe",
+            "client_refresh",
+            "client_probe",
+            "client_showing",
+            "client_vault_enrolment_claim",
+            "client_relist",
+            "client_declare",
+            "client_release",
+            "client_more",
+            "client_seat_range",
+            "client_dispatch",
+            "client_frame",
+            "client_read_document",
+            "client_file_content",
+            "client_commit_diff",
+            "client_heartbeat",
+            "client_close",
+            "client_browser_view",
+            "client_browser_view_page",
+            "client_browser_tabs",
+            "client_browser_control",
+            "client_browser_nav",
+            "client_browser_resize",
+            "client_browser_input",
+            "client_terminal_view",
+            "client_terminal_detach",
+            "client_terminal_resize",
+            "client_terminal_pause",
+            "client_terminal_control",
+            "client_terminal_input",
+            "browser_surface_rect",
+            "browser_surface_focus",
+            "browser_takeover",
+            "browser_kept_frame",
+            "client_share_upload",
+        ];
         let mut lists = 0;
         for rest in source.split(needle).skip(1) {
             let body = rest.split(']').next().unwrap_or_default();
-            assert!(
-                body.contains("commands::client_subscribe"),
-                "a shipped handler list omits client_subscribe",
+            let mut registered = BTreeSet::new();
+            for entry in body.split(',') {
+                let entry = entry.trim();
+                if entry.is_empty() {
+                    continue;
+                }
+                let name = entry.rsplit("::").next().unwrap_or(entry);
+                registered.insert(name);
+            }
+            assert_eq!(
+                registered, expected,
+                "a shipped handler list does not register exactly the thin command set",
             );
+            for name in gone {
+                assert!(
+                    !registered.contains(name),
+                    "a transport command is still registered: {name}",
+                );
+            }
             lists += 1;
         }
         assert_eq!(lists, 2, "expected the desktop and Android handler lists");
@@ -1578,11 +991,11 @@ mod tests {
             "the keychain's own module keeps `debug` through the named target",
         );
         assert!(
-            !keeps(Level::Debug, "forge_client::socket"),
+            !keeps(Level::Debug, "forge_client::native"),
             "an unnamed target stops at `Info`: debug is dropped",
         );
-        assert!(keeps(Level::Warn, "forge_client::socket"), "a warning always crosses");
-        assert!(keeps(Level::Info, "forge_client::socket"), "so does `Info`");
+        assert!(keeps(Level::Warn, "forge_client::native"), "a warning always crosses");
+        assert!(keeps(Level::Info, "forge_client::native"), "so does `Info`");
     }
 
     /// Two Android classes under one plugin name replace each other's commands:
@@ -1610,7 +1023,7 @@ mod tests {
         use tauri_plugin_log::log::{Level, Log as _, Metadata};
         use tauri_plugin_log::{Target, TargetKind};
 
-        use super::{LOG_MAX, biometric, bridge, client_logger, mic};
+        use super::{LOG_MAX, biometric, client_logger, mic};
 
         fn metadata(level: Level, target: &str) -> Metadata<'_> {
             let mut builder = Metadata::builder();
@@ -1638,10 +1051,6 @@ mod tests {
             "the press line is kept at `debug`",
         );
         assert!(
-            logger.enabled(&metadata(Level::Debug, bridge::LOG_TARGET)),
-            "the bridge's parked-page diagnostics are kept at `debug`",
-        );
-        assert!(
             logger.enabled(&metadata(Level::Debug, biometric::LOG_TARGET)),
             "the gate's answers are kept at `debug`",
         );
@@ -1650,11 +1059,11 @@ mod tests {
             "and the keychain's own module with them",
         );
         assert!(
-            !logger.enabled(&metadata(Level::Debug, "forge_client::socket")),
+            !logger.enabled(&metadata(Level::Debug, "forge_client::native")),
             "an unnamed target's debug line is dropped",
         );
         assert!(
-            logger.enabled(&metadata(Level::Info, "forge_client::socket")),
+            logger.enabled(&metadata(Level::Info, "forge_client::native")),
             "and the baseline is still written",
         );
     }

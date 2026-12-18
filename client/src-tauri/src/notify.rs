@@ -536,17 +536,6 @@ fn enqueue_on(jobs: &mpsc::Sender<Job>, seat: SessionSlot, notice: Notice) {
     let _ = jobs.send(Job::Raise(seat, notice));
 }
 
-/// Raise one ask's notification on the seat it belongs to.
-pub(crate) fn raise(app: &AppHandle, seat: &SessionSlot, kind: AskKind) {
-    enqueue(app, seat.clone(), Notice::Ask(kind));
-}
-
-/// Raise one decision wait's notification on the seat that raised it.
-pub(crate) fn raise_wait(app: &AppHandle, notice: &WaitNotice) {
-    let held = Notice::Wait { words: notice.words.clone(), more: notice.more };
-    enqueue(app, notice.slot.clone(), held);
-}
-
 /// The person's attention moved: a held ask may be shown now.
 pub fn review(app: &AppHandle) {
     let _ = jobs(app).send(Job::Review);
@@ -794,8 +783,8 @@ mod tests {
     }
 
     /// **The command's payload becomes the same job the bridge raised**:
-    /// `client_notify` and `raise`/`raise_wait` share one queueing path, and
-    /// the page's wire words deserialize to the same `Notice`.
+    /// `client_notify` feeds the one queueing path the bridge's raise used,
+    /// and the page's wire words deserialize to the same `Notice`.
     #[test]
     fn a_client_notify_command_enqueues_the_same_job_a_bridge_raise_did() {
         fn raise_of(rx: &mpsc::Receiver<Job>) -> (SessionSlot, Notice) {
