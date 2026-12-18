@@ -21,7 +21,7 @@ import { wireLink } from './wire';
 export interface BrowserLink {
   /** Whether this page can reach a browser at all. */
   readonly attachable: boolean;
-  /** Whether this page draws the takeover: the shell's bar and states. */
+  /** Whether this page draws the takeover: the takeover's bar and states. */
   readonly drawsSurface: boolean;
   /** Whether the page paints the frames itself, on a canvas. */
   readonly paintsCanvas: boolean;
@@ -29,36 +29,35 @@ export interface BrowserLink {
    * Whether this page lays the viewed page out to its own box while it is a
    * watcher.
    *
-   * **A shell does not**: its watcher window must not move the page under the
-   * person driving, and the server refuses it anyway. A page with no shell has
-   * no other client behind it to size the view, so it does.
+   * **The page is the client behind its own view**, so the wire link lays the
+   * page out whenever it watches; the server refuses a watcher's resize under
+   * a held role anyway.
    */
   readonly sizesAsWatcher: boolean;
   /**
    * Whether this page re-attaches its surface itself when the connection
    * comes back.
    *
-   * **A shell has a bridge that does it** on the socket it owns; a page's
-   * attach lived on the socket that dropped, so the page asks again or the
-   * surface keeps a picture no gesture can reach.
+   * The attach lived on the socket that dropped, so the page asks again or
+   * the surface keeps a picture no gesture can reach; the wire link answers
+   * true on every client.
    */
   readonly reattachesOnReconnect: boolean;
   /**
    * Whether a native layer over this page holds the keyboard while the
    * takeover is up.
    *
-   * **A desktop shell's picture is a view of its own**, so AppKit first
-   * responder is not this document and the bar's DOM focus is nothing until
-   * the shell hands the keyboard over. A page that paints its own frames
-   * keeps the keys in this document, where the bar's focus is real.
+   * On today's wire link this is false on every client: the page paints its
+   * own canvas, so the keys stay in this document where the bar's focus is
+   * real. The flag remains for a link that wraps a native layer.
    */
   readonly pageHoldsKeyboard: boolean;
   /**
    * Whether the takeover pushes a page-history entry so the browser's Back
    * lowers it.
    *
-   * **A shell's Back is the shell's** - the window has its own hardware Back
-   * path - while a browser tab's Back would otherwise leave the seat.
+   * A browser tab's Back would otherwise leave the seat, so the wire link
+   * pushes the entry and answers true on every client.
    */
   readonly usesPageHistory: boolean;
   /**
@@ -74,7 +73,8 @@ export interface BrowserLink {
     page?: string | null,
   ): Promise<OpenAnswer>;
   hide(profile: string | null, seat: SessionSlot | null): Promise<HideAnswer>;
-  /** The page area's box, for a shell to place its native layer in. */
+  /** The page area's box, for a link whose shell places a native layer in
+   *  it; the wire link draws in it and reports nothing. */
   reportRect(
     rect: { x: number; y: number; width: number; height: number },
     viewport: { width: number; height: number },
@@ -84,11 +84,13 @@ export interface BrowserLink {
   resize(width: number, height: number, scale: number): Promise<void>;
   navigate(direction: 'back' | 'forward'): Promise<void>;
   takeControl(take: boolean): Promise<void>;
-  /** Hand the keyboard back to the native page that holds it. */
+  /** Hand the keyboard to a native page that takes it, for a link that has
+   *  one. */
   focusPage?: () => Promise<void>;
-  /** Take the keyboard from the native page: focus has landed in the bar. */
+  /** Take the keyboard from a native page, for a link that has one: focus has
+   *  landed in the bar. */
   focusBar?: () => Promise<void>;
-  /** The newest frame the shell kept, for a canvas that mounts after it. */
+  /** The newest frame the link kept, for a canvas that mounts after it. */
   keptFrame(): Promise<BrowserFrame | null>;
   listTabs(seat: SessionSlot | null): Promise<BrowserTabList>;
   /** The pushed tab list, already narrowed; a list this page cannot read is
@@ -101,34 +103,40 @@ export interface BrowserLink {
   onNav(fn: (flags: Record<string, unknown>) => void): Promise<() => void>;
   /** The viewed tab's browser stopped, and why. */
   onFailed(fn: (payload: unknown) => void): Promise<() => void>;
-  /** The shell's keyboard way out; a page has its own doors. */
+  /** An optional platform hook: a shell's own keyboard way out. Today's wire
+   *  link has its own doors, so it leaves this unset. */
   onLower?: (fn: () => void) => Promise<() => void>;
-  /** The shell's re-measure ask; a page's layout is its own box. */
+  /** An optional platform hook: a shell's re-measure ask. Today's wire link's
+   *  layout is its own box, so it leaves this unset. */
   onRemeasure?: (fn: () => void) => Promise<() => void>;
   /**
-   * The overlay's bare modifiers: its raw `keyCode` and whether it is now
-   * down.
+   * An optional platform hook: a native overlay's bare modifiers, its raw
+   * `keyCode` and whether it is now down.
    *
-   * **Only a native overlay hears these.** While it holds the keyboard this
-   * page gets no keydown at all, so the shell forwards what AppKit delivered
-   * and the page decides which side is its key.
+   * While a native overlay holds the keyboard the page gets no keydown at
+   * all, so a shell forwards what AppKit delivered and the page decides which
+   * side is its key. Today's wire link keeps the keyboard in this document
+   * and leaves this unset; the DOM window route hears the modifiers itself.
    */
   onModifier?: (fn: (press: { code: number; down: boolean }) => void) => Promise<() => void>;
   /**
-   * A key that arrived while the overlay's Command or Control was held.
+   * An optional platform hook: a key that arrived while a native overlay's
+   * Command or Control was held.
    *
-   * **The page sees no keydown for it**, so without this a chord would leave
-   * the take its modifier's press began standing and submit it on release.
-   * The shell says only that the key arrived; the page marks its own press.
+   * While an overlay holds the keyboard the page sees no keydown for it, so
+   * without this a chord would leave the take its modifier's press began
+   * standing and submit it on release; a shell says only that the key arrived
+   * and the page marks its own press. Today's wire link leaves this unset.
    */
   onModifierChord?: (fn: () => void) => Promise<() => void>;
   /**
-   * Whose keyboard it is: the native page, or this document's bar.
+   * An optional platform hook: whose keyboard it is, the native page's or
+   * this document's bar, for a link that wraps a native overlay.
    *
-   * **Only a native overlay can hand it over.** While it holds first
-   * responder the bar gets no keydown at all, so the shell says when the
-   * pane chords moved the keyboard into the webview, and when the picture
-   * took it back.
+   * While an overlay holds first responder the bar gets no keydown at all, so
+   * a shell reports when the pane chords moved the keyboard into the webview
+   * and when the picture took it back. Today's wire link leaves this unset:
+   * the keys never leave this document.
    */
   onKeyboard?: (fn: (holder: 'bar' | 'page') => void) => Promise<() => void>;
 }
@@ -213,19 +221,20 @@ export function usesPageHistory(): boolean {
   return browserLink().usesPageHistory;
 }
 
-/** Whether a native layer over this page holds the keyboard while it is up. */
+/** Whether a native layer over this page holds the keyboard while it is up;
+ *  false on today's wire link, whose canvas keeps the keys in this document. */
 export function pageHoldsKeyboard(): boolean {
   return browserLink().pageHoldsKeyboard;
 }
 
-/** Hand the keyboard back to the native page that holds it, or `null` where
- *  no native page takes one. */
+/** Hand the keyboard to a native page that takes it, or `null` where the
+ *  keys stay in this document. */
 export function focusPage(): Promise<void> | null {
   const focus = browserLink().focusPage;
   return focus === undefined ? null : focus();
 }
 
-/** Take the keyboard from the native page, or `null` where the keys never
+/** Take the keyboard from a native page, or `null` where the keys never
  *  left this document. */
 export function focusBar(): Promise<void> | null {
   const focus = browserLink().focusBar;
@@ -296,20 +305,22 @@ export function onFailed(fn: (payload: unknown) => void): Promise<() => void> {
   return browserLink().onFailed(fn);
 }
 
-/** The shell's keyboard way out, or `null` where the link has no such door. */
+/** An optional platform hook: a shell's keyboard way out, or `null` where
+ *  the link has no such door. */
 export function onLower(fn: () => void): Promise<() => void> | null {
   const start = browserLink().onLower;
   return start === undefined ? null : start(fn);
 }
 
-/** The shell's re-measure ask, or `null` where the page's box is its own. */
+/** An optional platform hook: a shell's re-measure ask, or `null` where the
+ *  page's box is its own. */
 export function onRemeasure(fn: () => void): Promise<() => void> | null {
   const start = browserLink().onRemeasure;
   return start === undefined ? null : start(fn);
 }
 
-/** The overlay's bare modifiers, or `null` where nothing native holds the
- *  keyboard to hear them. */
+/** An optional platform hook: a native overlay's bare modifiers, or `null`
+ *  where the link has no such hook (today's wire link answers `null`). */
 export function onModifier(
   fn: (press: { code: number; down: boolean }) => void,
 ): Promise<() => void> | null {
@@ -317,15 +328,15 @@ export function onModifier(
   return start === undefined ? null : start(fn);
 }
 
-/** The overlay's chord signal, or `null` where nothing native holds the
- *  keyboard to hear the other key. */
+/** An optional platform hook: a native overlay's chord signal, or `null`
+ *  where the link has no such hook (today's wire link answers `null`). */
 export function onModifierChord(fn: () => void): Promise<() => void> | null {
   const start = browserLink().onModifierChord;
   return start === undefined ? null : start(fn);
 }
 
-/** The shell's keyboard holder, or `null` where the keys never leave this
- *  document. */
+/** An optional platform hook: a shell's keyboard holder, or `null` where the
+ *  keys never leave this document. */
 export function onKeyboard(fn: (holder: 'bar' | 'page') => void): Promise<() => void> | null {
   const start = browserLink().onKeyboard;
   return start === undefined ? null : start(fn);

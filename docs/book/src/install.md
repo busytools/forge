@@ -94,9 +94,10 @@ builds and tests on Linux - with two jobs on macOS. One runs the
 workspace clippy there, so the `cfg(target_os = "macos")` arms the Linux
 clippy job compiles out are still linted; `just check` runs that same
 clippy on whatever platform you run it on, so a macOS checkout lints them
-locally too. The other compiles the two macOS-only halves no Linux runner
-sees, the server's browser host and the shell's native overlay, and runs
-the host's own tests - but one thing behaves differently:
+locally too. The other compiles the server's browser host and the shell's
+macOS pieces, runs the host's own tests and the shell's clippy and test
+steps, and covers the install and FSEvents checks no Linux runner can run
+- but one thing behaves differently:
 
 - **App-level chords use Cmd on macOS, Ctrl elsewhere.** The pane
   toggles (`Cmd+Left`/`Cmd+Right` vs `Ctrl+Left`/`Ctrl+Right`) and

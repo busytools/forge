@@ -34,12 +34,12 @@
 
   let pageEl: HTMLDivElement;
 
-  /** The page's own picture, on a platform with no native overlay. */
+  /** The page's own picture, painted on this canvas on every client. */
   let canvasEl = $state<HTMLCanvasElement | null>(null);
   const painting = drawsCanvas();
 
   /**
-   * **The phone paints the frames itself.** The server relays each one to
+   * **The page paints the frames itself.** The server relays each one to
    * this page (a WebP still); the canvas takes it whole, and a frame that
    * cannot be decoded is dropped rather than tearing the surface down - the
    * next paint is a fresh picture.
@@ -52,11 +52,11 @@
   // **A surface that mounts late asks for the newest frame.** The attach's
   // key frame lands while this component is still `opening` - the canvas
   // exists only in the live branch - and a still page never repaints; the
-  // shell keeps the newest one, so the ask waits for the canvas.
+  // link keeps the newest one, so the ask waits for the canvas.
   $effect(() => {
     if (!painting || surface.phase !== 'live') return;
     // **A tab switch is a new picture**: the previous tab's last frame stays
-    // in the shell until another arrives, so the kept frame is asked again
+    // in the link until another arrives, so the kept frame is asked again
     // for the tab that is now viewed.
     void surface.tab;
     void askKept();
@@ -64,7 +64,7 @@
 
   /**
    * **The kept-frame ask is retried.** It can land before the canvas is
-   * bound, or before the attach's key frame reaches the shell; a single ask
+   * bound, or before the attach's key frame reaches the link; a single ask
    * that missed left a still page blank for good. Ten tries at 100 ms cover
    * the mount and the attach, and stop at the first frame drawn.
    */
@@ -125,8 +125,7 @@
       const part = new Uint8Array(frame.bytes);
       bitmap = await createImageBitmap(new Blob([part], { type: 'image/webp' }));
     } catch (why) {
-      // **A frame this page cannot decode is said**, not dropped quietly:
-      // the desktop's overlay logs the same event.
+      // **A frame this page cannot decode is said**, not dropped quietly.
       console.debug(
         'a relayed frame did not decode (event_name client_browser_frame_undecodable)',
         frame.width,
@@ -309,8 +308,7 @@
     }
     canvasEl?.setPointerCapture?.(event.pointerId);
     // **A mouse's press keeps the keyboard on the page**: the click moves
-    // focus to the body, and a page with no shell has no native view holding
-    // the keyboard for it.
+    // focus to the body, so the hidden field takes it again.
     if (holdsControl()) takeKeyboard();
     send('press', event);
   }
@@ -419,14 +417,14 @@
   }
 
   /**
-   * **The phone's keyboard types into the page.** The canvas has no fields of
-   * its own, so a hidden field takes the keyboard and the IME; printable text
-   * crosses as text, which the server sends as a key press for a single
-   * printable ASCII character, and the named keys (Enter, Backspace, Tab, the
-   * arrows) cross as key events. **The page's own focus is what raises it on its
-   * own** - an editable node, reported by the host; a tap raises it while
-   * the page's last answer is editable, and a watcher never gets a keyboard
-   * over a page it cannot drive.
+   * **The hidden field's keyboard types into the page.** The canvas has no
+   * fields of its own, so a hidden field takes the keyboard and the IME;
+   * printable text crosses as text, which the server sends as a key press for
+   * a single printable ASCII character, and the named keys (Enter, Backspace,
+   * Tab, the arrows) cross as key events. **The page's own focus is what
+   * raises it on its own** - an editable node, reported by the host; a tap
+   * raises it while the page's last answer is editable, and a watcher never
+   * gets a keyboard over a page it cannot drive.
    */
   function keydown(event: KeyboardEvent): void {
     if (!holdsControl() || event.isComposing) return;
@@ -570,8 +568,7 @@
     // displacement on the picture**, so only the point is fitted: a wheel
     // tick scrolls the page as far whatever size the picture is drawn at.
     // **The wheel's own sign is the wire's**: a browser tab's WheelEvent
-    // already carries the page's sign, unlike AppKit's native delta, which
-    // the desktop's own path inverts.
+    // already carries the page's sign, so it crosses as it arrives.
     const gesture: BrowserInputEvent = {
       kind: 'wheel',
       x,
@@ -601,17 +598,17 @@
    */
   $effect(() => {
     // **The bar's height moves the page area**: a row that grows over the
-    // picture (the control changing hands) must be re-measured, or the
-    // overlay keeps the old top and draws over the bar.
+    // picture (the control changing hands) must be re-measured, or the page
+    // area keeps the old top and the bar draws over the picture.
     void surface.barHeight;
     measure();
   });
 
   /**
-   * **The measurement is taken again once the window has settled.** A native
-   * resize moves the webview's frame, and the page's own re-measure can land
-   * before AppKit has; the shell asks again after it settles, because a
-   * transient that moved the box without resizing it fires no ResizeObserver.
+   * **The measurement is taken again on the surface's own ask.** A transient
+   * layout can move the box without resizing it and fire no ResizeObserver;
+   * a link whose shell asks for a re-measure lands here and waits a frame so
+   * the settled box is read.
    */
   function remeasure(): void {
     if (typeof requestAnimationFrame === 'undefined') {
@@ -657,7 +654,7 @@
     if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
-    // **The shell's takeover is the store's**: the open and the lower both go
+    // **The takeover is the store's**: the open and the lower both go
     // through it, so full screen and the viewer follow one door each. Leaving
     // the page is the only case the store does not see, and this closes it -
     // **unless a newer MOUNT has taken the surface since**, which this
@@ -687,10 +684,10 @@
         onpointercancel={cancel}
         onwheel={wheel}
       ></canvas>
-      <!-- The phone's keyboard and IME: invisible, and focused while the
-           page's own focused node is editable, so its keys and composed text
-           reach the page through the same input vocabulary the desktop
-           overlay uses. -->
+      <!-- The keyboard and IME: invisible, focused while the page's own
+           focused node is editable (or on a fine pointer), so its keys and
+           composed text reach the page through this surface's input
+           vocabulary. -->
       <input
         class="surface-ime"
         bind:this={imeEl}

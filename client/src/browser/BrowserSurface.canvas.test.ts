@@ -3,9 +3,8 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
- * The phone's picture: no native overlay exists there, so the page paints
- * each relayed frame on a canvas and sends the person's gestures back. The
- * desktop's arm (the shell's overlay) is not this test's.
+ * The page's canvas viewer: every client paints each relayed frame on a
+ * canvas and sends the person's gestures back.
  */
 vi.mock('./link', () => ({
   canAttach: vi.fn(() => true),

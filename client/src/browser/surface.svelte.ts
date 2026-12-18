@@ -49,7 +49,7 @@ import {
 
 export type SurfacePhase = 'closed' | 'opening' | 'live' | 'failed';
 
-/** What the open page's own history allows, as the shell reads it. */
+/** What the open page's own history allows, as the server reads it. */
 export interface NavState {
   can_back: boolean;
   can_forward: boolean;
@@ -59,11 +59,11 @@ interface Surface {
   phase: SurfacePhase;
   /** The name the person opened, `null` for the shared browser. */
   profile: string | null;
-  /** The shell's sentence when the surface could not open. */
+  /** The server's sentence when the surface could not open. */
   reason: string | null;
   /**
-   * The viewed profile's wire id, from the shell's `browser_view`: **the
-   * frames a phone paints are filtered by it**, so one relayed for another
+   * The viewed profile's wire id, from the server's `browser_view`: **the
+   * frames this page paints are filtered by it**, so one relayed for another
    * profile never lands on this canvas.
    */
   id: number | null;
@@ -90,10 +90,10 @@ interface Surface {
    * as one browser with a shared role.
    */
   attachedProfile: string | null;
-  /** The bar's two history arrows; both disabled until the shell answers. */
+  /** The bar's two history arrows; both disabled until the server answers. */
   nav: NavState;
   /**
-   * This connection's own viewer number, from the shell's `browser_view`.
+   * This connection's own viewer number, from the server's `browser_view`.
    * The server names it, so the bar can tell whose role it is reading.
    */
   viewer: number | null;
@@ -112,9 +112,9 @@ interface Surface {
   /**
    * The dock's bar height, which the page area starts under.
    *
-   * **The bar is DOM and the page is a native layer above the webview**, so
-   * anything the bar grows by (the feedback row, a take's card) has to move
-   * the page's rect down or the bar is drawn underneath the picture.
+   * **The bar is DOM above the page area**, so anything the bar grows by
+   * (the feedback row, a take's card) has to move the page's rect down or
+   * the bar is drawn over the picture.
    */
   barHeight: number;
   /**
@@ -155,8 +155,8 @@ if (typeof window !== 'undefined') {
   };
   // **Every lower lands here, whichever door asked for it.** The hardware
   // Back's `__forgeLower` dispatches the word, and it goes through the same
-  // close the dock and the strip call - the shell's view is given up and the
-  // window comes back, not just the store's phase.
+  // close the dock and the strip call - the viewer is given up and the chat
+  // comes back, not just the store's phase.
   window.addEventListener('forge-takeover', (event: Event) => {
     if ((event as CustomEvent<string>).detail !== 'lowered') return;
     if (surface.phase === 'closed') return;
@@ -229,7 +229,7 @@ let generation = 0;
  * A failure that named a surface while this page was still opening, held
  * until the pair proves it was the surface this open lands on (#2575). **A
  * failure in that window is otherwise dropped** - the page is `opening` with
- * no pair of its own - and the store then went live over a page the shell
+ * no pair of its own - and the store then went live over a page the server
  * had already lowered.
  */
 let openingFailure: { id: number; tab: number; why: string } | null = null;
@@ -343,7 +343,7 @@ export async function openSurface(
     surface.phase = 'opening';
     surface.profile = profile;
     surface.reason = null;
-    // **A fresh page has nowhere to go until the shell says otherwise.**
+    // **A fresh page has nowhere to go until the server says otherwise.**
     surface.nav = { can_back: false, can_forward: false };
     surface.id = null;
     surface.tab = tab;
@@ -364,12 +364,12 @@ export async function openSurface(
   }
   const answer = await showBrowser(profile, seat, tab, page);
   const why = typeof answer === 'string' ? answer : null;
-  // **The phone's takeover is the native one**: its shell raised it, and the
-  // page's components are the desktop's.
+  // **A page that does not draw the takeover has no store to update**, so the
+  // answer is all it can report.
   if (!here) return why;
   if (mine !== generation) {
-    // A stale open that landed after a close still has a surface up in the
-    // shell; it is taken down rather than left drawing under a closed store.
+    // A stale open that landed after a close still has a surface up; it is
+    // taken down rather than left drawing under a closed store.
     if (typeof answer !== 'string' && surface.phase === 'closed') {
       void hideBrowser(answer.profile);
     }
@@ -381,7 +381,7 @@ export async function openSurface(
     openingFailure = null;
     return answer;
   }
-  // **The shell's answer is the profile and tab it attached**, which a
+  // **The server's answer is the profile and tab it attached**, which a
   // hand-off with no tab resolves to the asking seat's current one.
   surface.profile = answer.profile;
   surface.tab = answer.tab;
@@ -478,8 +478,8 @@ export async function selectTab(tab: number | null): Promise<string | null> {
     return why;
   }
   // **A successful pick is a live surface again.** Attaching from the failed
-  // state used to leave the phase (and the reason) behind, so the phone never
-  // painted and the desktop controlled an overlay its bar called failed.
+  // state used to leave the phase (and the reason) behind, so the surface
+  // never painted and could keep controlling a browser its bar called failed.
   surface.phase = 'live';
   surface.reason = null;
   void readSurfaceTabs(surface.seat);
@@ -516,7 +516,7 @@ async function readSurfaceTabs(seat: SessionSlot | null): Promise<void> {
 /**
  * Take the surface away; the browser keeps running. `profile` names the one
  * to lower - a row knows its own name even when this page's store was reset
- * by a reload while the shell's surface stayed up. **`seat` is the asking
+ * by a reload while the browser stayed up. **`seat` is the asking
  * hand-off's when `profile` is null**: the raise resolved it to that seat's
  * own profile, and Done must lower the same browser. Answers why it could
  * not, or `null` when it is closed.
@@ -537,7 +537,7 @@ export async function closeSurface(
     surface.reason = answer;
     return answer;
   }
-  // **A lower has two answers**: the shell's sentence or a taken-down page.
+  // **A lower has two answers**: the server's sentence or a taken-down page.
   // A string was returned above, so this is the closed state.
   surface.phase = 'closed';
   surface.profile = null;
@@ -566,7 +566,7 @@ interface Step {
  * What the surface follows while it is up: the failure state, the keyboard's
  * way out, the remeasure ask, the roles, and the page's history as it moves.
  *
- * **The order is the shell's**, and the counter below makes an install that
+ * **The order is the link's**, and the counter below makes an install that
  * was refused resumable: a listener that failed is retried from where it
  * stopped, never from the start.
  */
@@ -575,10 +575,10 @@ const STEPS: Step[] = [
     what: "the keyboard's way out",
     start: () =>
       onLower(() => {
-        // **The keyboard's way out.** The overlay holds first responder while
-        // the surface is up; Cmd+W arrives here, and the page lowers the
-        // surface the same way back-to-chat does - the hand-off stays parked
-        // for the next answer.
+        // **The keyboard's way out.** A link that wraps a native overlay
+        // delivers its own lower gesture here (Cmd+W) while the surface is
+        // up; the page lowers the surface the same way back-to-chat does -
+        // the hand-off stays parked for the next answer.
         void closeSurface();
       }),
   },
@@ -601,7 +601,7 @@ const STEPS: Step[] = [
     what: "the keyboard's holder",
     start: () =>
       onKeyboard((holder) => {
-        // **The pane chords are the shell's, and the bar is the listener**:
+        // **A shell's pane chords arrive here, and the bar is the listener**:
         // the window event keeps the store from reaching into the composer,
         // the same way the remeasure ask reaches the surface's own component.
         window.dispatchEvent(new Event(holder === 'bar' ? 'forge-bar-focus' : 'forge-page-focus'));
@@ -713,8 +713,8 @@ function markFailed(why: string): void {
   // **A page that stopped has no focused field**, so the keyboard it held
   // drops with it.
   surface.editable = false;
-  // The shell's surface is gone with the host; the page's keeps the sentence
-  // up until the person answers the hand-off.
+  // The surface is gone with the host; the store keeps the sentence up until
+  // the person answers the hand-off.
   void hideBrowser(surface.profile);
 }
 
@@ -785,8 +785,8 @@ function failed(payload: unknown): void {
   } else if (surface.phase === 'opening' || picking) {
     // **A nameless failure during a surface move belongs to the attach that
     // sent it**, which this move may have superseded: the answer settles
-    // whether this page came up, and applying it here would lower the shell's
-    // page under an open that then lands live.
+    // whether this page came up, and applying it here would lower the surface
+    // under an open that then lands live.
     return;
   }
   markFailed(why);
@@ -899,8 +899,8 @@ function reconnect(): void {
   void readSurfaceTabs(surface.seat);
   // **A page's attach died with the socket.** The server dropped this viewer
   // with the connection it attached on, so the surface would keep a picture
-  // no gesture could reach; a re-attach either restores it or fails it. A
-  // shell's bridge does the same on the socket it owns.
+  // no gesture could reach; a re-attach either restores it or fails it. Every
+  // client's link asks again on reconnect.
   if (reattachesOnReconnect() && surface.seat !== null) void selectTab(surface.tab);
 }
 
@@ -928,9 +928,8 @@ function resizeToRegion(): Promise<void> {
   return resizeBrowser(width, height, region.scale);
 }
 
-/** The takeover's page area, as the shell places the native layer: CSS pixels
- *  from the viewport's top-left, the page's own viewport, the device pixel
- *  ratio drawn at. */
+/** The takeover's page area: CSS pixels from the viewport's top-left, the
+ *  page's own viewport, the device pixel ratio drawn at. */
 export function setRegion(
   rect: { x: number; y: number; width: number; height: number },
   viewport: { width: number; height: number },
@@ -938,8 +937,8 @@ export function setRegion(
 ): void {
   region = { width: rect.width, height: rect.height, scale };
   void reportSurfaceRect(rect, viewport, scale);
-  // **A page with no shell is the only client behind its own view**, so it
-  // lays the page out while it is only watching; a shell's watcher stays
-  // quiet, because the server refuses it under a held role anyway.
+  // **The page is the only client behind its own view**, so it lays the page
+  // out while it is only watching; the server refuses a watcher's resize
+  // under a held role anyway.
   if (holdsControl() || sizesAsWatcher()) void resizeToRegion();
 }

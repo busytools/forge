@@ -163,10 +163,9 @@ export interface Connection {
    *
    * The five commands whose outcome rides a reply promise that reply's body.
    * Every other command promises `null` once the transport has taken it -
-   * the frame handed to the socket on the web, written by the shell's own
-   * writer on the desktop - so a caller that clears state on send clears
-   * only what actually left. A rejection on that path is a command that did
-   * NOT cross: the socket went between the open check and the write.
+   * the frame handed to the socket - so a caller that clears state on send
+   * clears only what actually left. A rejection on that path is a command
+   * that did NOT cross: the socket went between the open check and the write.
    *
    * **A fire-and-forget caller may ignore the promise**, and the transport
    * still reports a loss; one that needs certainty awaits it.
@@ -185,7 +184,7 @@ export interface Connection {
    * nobody sees.
    *
    * **A reply command's rejection is ambiguous on purpose**: the command may
-   * never have crossed (the shell's writer failed) or it may have crossed
+   * never have crossed (the socket write failed) or it may have crossed
    * with no usable answer (its connection closed, or the reply never came -
    * an older server answers a command it does not know with an `error`
    * frame naming no reply). A caller that dispatches one of the five owes
@@ -289,20 +288,20 @@ export interface Connection {
    */
   browserFileAnswer(id: number, files: BrowserFileWire[]): boolean;
   /**
-   * The page's own perf records, carried over the socket for a client with no
-   * shell to write them.
+   * The page's own perf records, carried over the socket. Every connection
+   * `connect()` returns carries it: the web platform sends its records here
+   * to reach the server's `forge-perf-web.log`, while the shell platform
+   * writes the same records through its `client_perf` command.
    *
    * Answers whether the batch went: `false` means the socket is down, and the
-   * caller drops it rather than queueing an unbounded backlog. **Absent on a
-   * connection with no socket of its own** - the desktop bridge, whose page
-   * writes through the shell's invoke instead.
+   * caller drops it rather than queueing an unbounded backlog. Optional only
+   * for a connection double that omits it.
    */
   clientPerf?(records: PerfRecord[]): boolean;
   /**
    * Hear each browser frame the server relays, as its host's own wire: the
    * profile id, the sequence, the view size, the key flag and the encoded
-   * pixels. The phone draws them on a canvas; the desktop hands them to its
-   * shell, which has no page listener.
+   * pixels. The page draws them on its canvas on every client.
    */
   onBrowserFrame(fn: (frame: BrowserFrame) => void): () => void;
   /** Every message the server sent, unparsed by anything here. Answers a function that stops listening. */
@@ -357,8 +356,7 @@ export interface Connection {
   status(): ConnectionStatus;
   /**
    * When the link last delivered, stamped at each open and on every inbound
-   * frame (the shell also stamps its liveness and byte-progress reports),
-   * or `null` before the connection has ever opened.
+   * frame, or `null` before the connection has ever opened.
    *
    * **The page's own silence clock.** `silence.ts`'s line reads it against
    * `status()`, the transport's account of the link; `Shell.svelte` seeds
@@ -372,8 +370,8 @@ export interface Connection {
    * stops watching.
    *
    * **A frame can arrive without any state the page tracks changing** - a
-   * pong carries nothing, and the shell forwards the browser's and
-   * terminal's binary frames on events of their own - so a surface that read
+   * pong carries nothing, and the browser's and terminal's binary frames
+   * arrive on events of their own - so a surface that read
    * `lastHeard()` on a timer would lag a frame by up to a tick, and in a
    * throttled background tab by much more. This is the edge that moves: one
    * call per frame, with the stamp the connection recorded.
@@ -402,10 +400,9 @@ export interface Connection {
  * the page commands with nothing behind them on the wire: a client that omits
  * `reply_to` for one of them has no second way to learn what happened.
  *
- * **One list for every transport.** The desktop half has its own dispatch
- * path (`connect/rust.ts`) and imports this set rather than keeping a copy:
- * the second copy drifted once already and left the vault's three commands
- * reply-less on every native client.
+ * **One list for every client.** Every client dispatches through this set
+ * rather than keeping a copy: the desktop bridge's second copy once drifted
+ * and left the vault's three commands reply-less on every native client.
  */
 export const ANSWERS_THROUGH_A_REPLY: ReadonlySet<string> = new Set([
   'spawn_thread',
@@ -491,8 +488,8 @@ export const LIVENESS_EVERY_MS = 15_000;
  * frame - a 3.5 MB seat, measured at 31.6 s to a slow client - its pong
  * queues behind that frame, however early the probe is read. A 10 s deadline
  * here would close a live socket mid-frame, redial, and re-ask the same
- * record for ever. The shell's transport counts bytes instead and keeps the
- * tight bound; a browser has no byte-level event to count.
+ * record for ever. A page has no byte-level event to count, so it waits out
+ * a whole frame instead of probing mid-write.
  *
  * The expiry closes the socket, which is the existing drop path: the status
  * moves to `connecting` and the retry is scheduled. Worst-case detection is
@@ -517,7 +514,7 @@ export const LIVENESS_PROTOCOL = 20;
  * **The greeting bound is not this one**: `attempt.ts`'s `HANDSHAKE_MS` runs on
  * the connect screen only, and a reconnect's `new WebSocket` had no timer at
  * all - a peer that accepted TCP and stalled the handshake waited on the
- * browser's own timeout. Mirrors the shell transport's dial bound.
+ * browser's own timeout.
  */
 export const DIAL_BOUND_MS = 10_000;
 
@@ -575,10 +572,9 @@ const COMPRESSED_JSON_TAG = 3;
 /**
  * The bound on what a compressed frame may inflate to, in bytes.
  *
- * **The same bound the shell's socket documents**: the socket's own frame
- * bound limits the COMPRESSED bytes, and a gzip body can inflate far past
- * them, so both halves stop one byte past the limit rather than grow without
- * bound.
+ * **Compressed bytes do not bound the inflated size**: a gzip body can
+ * inflate far past what crossed the socket, so the page stops one byte past
+ * this limit rather than grow without bound.
  */
 export const MAX_INFLATED_BYTES = 256 << 20;
 
@@ -661,8 +657,9 @@ export interface BrowserFrame {
  *
  * **These are not core commands.** `browser_view` and `browser_tabs` answer
  * through replies of their own, and the rest are fire-and-forget assertions
- * about what this viewer is doing. A connection without them is the desktop
- * bridge, whose shell drives the browser through its native overlay instead.
+ * about what this viewer is doing. Every client's connection carries them:
+ * the page owns the viewer on every platform, and the desktop bridge whose
+ * shell drove the browser through a native overlay is gone.
  */
 export interface BrowserWire {
   /**
@@ -841,9 +838,8 @@ export function connect(
   const stores = new Stores();
   const settingsOwner: object = {};
   /**
-   * The whole-read and patch rule this transport shares with the shell's:
-   * see `wire/apply.ts`. Only the three things that are this connection's own
-   * are handed over.
+   * The whole-read and patch rule (`wire/apply.ts`): only the three things
+   * that are this connection's own are handed over.
    */
   const streams = new SubjectStreams({
     store: (subject) => stores.get(subject),
@@ -1464,8 +1460,8 @@ export function connect(
       case 'file_content':
       case 'document_read':
         return;
-      // The browser's own frames are the shell's or a phone canvas': this
-      // connection knows them and draws none of them itself.
+      // The browser's own messages are the canvas viewer's: this connection
+      // knows them and draws none of them itself.
       case 'browser_view':
       case 'browser_nav_state':
       case 'browser_surface_failed':
@@ -2121,9 +2117,7 @@ export function connect(
     if (!ANSWERS_THROUGH_A_REPLY.has(variant)) {
       // **The write is synchronous here**, so by the time this line is
       // reached the frame has crossed or `sendNow` has thrown: there is no
-      // window after it in which the answer could turn out wrong. The
-      // promise is the same shape the desktop answers with, so a caller
-      // cannot tell which transport it holds.
+      // window after it in which the answer could turn out wrong.
       sendNow({ kind: 'command', command, reply_to: null });
       return Promise.resolve(null);
     }

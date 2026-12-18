@@ -859,9 +859,9 @@
 
   /**
    * **A connection that leaves `open` unmarks every vault answer.** The
-   * transport answers only its own acceptance - the browser once the socket
-   * took the frame, the shell once its writer did - so a link that dies in
-   * between can leave a card marked answered while the ask is still parked.
+   * transport answers only its own acceptance - once the socket took the
+   * frame - so a link that dies in between can leave a card marked answered
+   * while the ask is still parked.
    * The ask is then re-listed by the next pending read with every verb inert
    * and no way back but a route remount. **Every held box, not only the one
    * on screen**: the reader may have switched seats with the call parked, and
@@ -916,7 +916,7 @@
 
   /**
    * **Opening the takeover gives the keyboard to the page, not the hidden
-   * composer.** The native overlay takes first responder on attach; this
+   * composer.** The page's canvas takes the keyboard on attach; this
    * clears any DOM focus the composer still holds, so a keystroke cannot
    * land in a draft nobody can see. A later phase change (a failure, a
    * retry) leaves the bar's own field alone. **The bar is a sibling of
@@ -970,8 +970,8 @@
       held.ended = handOffEndingLine(payload['answer']);
       // **A takeover another view's answer leaves raised comes down here.**
       // The local Done lowers its own; an answer from another view never
-      // touches this shell. Through the store, so the page's phase follows
-      // the shell's answer instead of staying live over a closed surface.
+      // touches this page. Through the store, so the page's phase follows
+      // the close instead of staying live over a closed surface.
       void closeSurface(null, at);
     });
   });
@@ -1148,7 +1148,7 @@
    * The hand-off this takeover stands in front of: this seat's parked ask.
    *
    * **The bar is where an ask under an open page can be seen at all** - the
-   * card carrying its reason is drawn in the chat behind the native layer, so
+   * card carrying its reason is drawn in the chat behind the takeover, so
    * with the page up the bar is the only place the ask can ride.
    */
   const takeoverAsk = $derived(
@@ -1769,7 +1769,7 @@
         if (at.crossing !== dispatch) return;
         // The frame did not cross, so this send did not happen: its row says
         // so, with the words kept where the retry can find them. **The
-        // shell's own words are the reason** - a write that failed on an
+        // transport's own words are the reason** - a write that failed on an
         // open socket is not the closed connection the page's copy names,
         // and the row should say which one it was.
         at.crossing = null;
@@ -2121,8 +2121,8 @@
   function remember(toolId: string | null, carried: 'dock' | 'feedback' | null = null): void {
     if (toolId !== null && askToolId(ask) !== toolId) return;
     // **A vault answer crossing a link that already left `open` is not
-    // marked.** The shell can answer its dispatch after the status move, and
-    // a mark set then would survive the clear that move already ran.
+    // marked.** The transport can answer its dispatch after the status move,
+    // and a mark set then would survive the clear that move already ran.
     if (ownKeyOf(ask)?.startsWith('vault:') === true && connection.status() !== 'open') return;
     box.answered = toolId;
     box.answeredKey = ownKeyOf(ask);
@@ -2137,7 +2137,7 @@
 
   /**
    * An answer was marked and then its crossing failed (row d182ae95): the
-   * shell's writer took the frame and lost it. The mark comes back off, the
+   * transport took the frame and lost it. The mark comes back off, the
    * spend intent with it, and the card is live to answer again; the reason
    * is the seat's own not-sent notice, so the card does not draw it twice.
    *
@@ -2395,13 +2395,13 @@
     void closeSurface();
   }
 
-  /** The bar's arrows: the shell moves the page through its own history. */
+  /** The bar's arrows: the link moves the page through its own history. */
   function takeoverNav(direction: 'back' | 'forward'): void {
     void navigateBrowser(direction);
   }
 
   /**
-   * The failure state's own door: ask the shell for the surface again.
+   * The failure state's own door: ask the link for the surface again.
    *
    * A stale host record, a dead process or a placement that lost the race is
    * retried here rather than sending the person back to the card; the store

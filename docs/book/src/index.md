@@ -17,7 +17,8 @@ repository:
   speaks the CLI's stream-json protocol over stdio: the codec, the
   transport, control-request dispatch, and an in-process MCP host.
 - **A client that draws it.** The app under `client/` - a Svelte page
-  inside a Rust shell - connects to the socket and renders everything:
+  that holds the socket on every client, with a thin Tauri OS host on
+  desktop and Android - connects to the socket and renders everything:
   the fleet, per-session chat, a projects board, the inspector, tasks
   and reviews. A client subscribes to a subject -
   the home, a session, the
