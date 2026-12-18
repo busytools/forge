@@ -64,8 +64,8 @@ and no default method**, and a source sweep
 outside `client/src/platform/`. The thin Tauri shell under
 `client/src-tauri/` is the OS host: it carries the native picker and save
 dialog, notifications, share intake, microphone capture, clipboard,
-biometrics and updates, and none of the socket, the records or the browser
-overlay.
+biometrics and updates, and none of the socket, the records or the page's
+browser takeover.
 
 ## Where new code goes
 
