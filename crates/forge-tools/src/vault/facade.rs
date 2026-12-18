@@ -15926,6 +15926,14 @@ mod tests {
         use crate::vault::crypto::{encrypt_str, make_symmetric_key, sha256_hex};
         use forge_primitives::AskSource;
 
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
         let user_key = make_symmetric_key();
         let cipher = serde_json::json!({
             "id": "item-1",
@@ -15995,6 +16003,29 @@ mod tests {
         assert_eq!(lines[0]["tool"], "vault__get");
         assert_eq!(lines[0]["decision"], "decline");
         assert_eq!(lines[0]["result"], "not run");
+        let log = String::from_utf8_lossy(&capture.0.lock().expect("log capture")).into_owned();
+        let draft_id = draft.id.to_string();
+        let draft_lines: Vec<&str> = log
+            .lines()
+            .filter(|line| line.contains("vault_ask_resolved") && line.contains(&draft_id))
+            .collect();
+        assert_eq!(draft_lines.len(), 1, "one ending for the original batch card: {log}");
+        assert!(
+            draft_lines[0].contains("ending=\"approved\""),
+            "the batch card's ending is its answer's: {}",
+            draft_lines[0],
+        );
+        let confirm_id = confirm.id.to_string();
+        let confirm_lines: Vec<&str> = log
+            .lines()
+            .filter(|line| line.contains("vault_ask_resolved") && line.contains(&confirm_id))
+            .collect();
+        assert_eq!(confirm_lines.len(), 1, "one ending for the confirmation card: {log}");
+        assert!(
+            confirm_lines[0].contains("ending=\"declined\""),
+            "the confirmation card logs its declined ending: {}",
+            confirm_lines[0],
+        );
     }
 
     /// **A batch card with typed unlock material refreshes its stale reveal
@@ -16006,6 +16037,14 @@ mod tests {
     async fn a_batch_operation_card_with_material_refreshes_the_get_slot() {
         use crate::vault::crypto::{Unlocked, encrypt_str, sha256_hex};
         use crate::vault::session::test_install_unlocked;
+
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
 
         let unlock = unlockable();
         let wrapped = serde_json::from_str::<serde_json::Value>(&unlock.token).expect("token json")
@@ -16110,6 +16149,20 @@ mod tests {
         assert_ne!(fresh, std::path::Path::new(&stale), "the stale slot was replaced");
         assert!(!std::path::Path::new(&stale).exists(), "the stale slot stays gone");
         assert_eq!(std::fs::read(path).expect("the reveal file"), b"hunter2");
+        let log = String::from_utf8_lossy(&capture.0.lock().expect("log capture")).into_owned();
+        for (id, what) in [(first.id, "the original batch card"), (confirm.id, "the confirmation")] {
+            let id = id.to_string();
+            let lines: Vec<&str> = log
+                .lines()
+                .filter(|line| line.contains("vault_ask_resolved") && line.contains(&id))
+                .collect();
+            assert_eq!(lines.len(), 1, "one approved ending for {what}: {log}");
+            assert!(
+                lines[0].contains("ending=\"approved\""),
+                "{what} logs its approved ending: {}",
+                lines[0],
+            );
+        }
     }
 
     /// **The card's typed material opens the session in place, but the seat
@@ -20519,6 +20572,14 @@ mod tests {
         use crate::vault::crypto::{encrypt_str, make_symmetric_key, sha256_hex};
         use forge_primitives::AskSource;
 
+        let capture = LogCapture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
         let user_key = make_symmetric_key();
         let cipher = serde_json::json!({
             "id": "item-1",
@@ -20591,6 +20652,29 @@ mod tests {
         assert_eq!(lines[0]["tool"], "vault__get");
         assert_eq!(lines[0]["decision"], "send_back");
         assert_eq!(lines[0]["result"], "not run");
+        let log = String::from_utf8_lossy(&capture.0.lock().expect("log capture")).into_owned();
+        let draft_id = draft.id.to_string();
+        let draft_lines: Vec<&str> = log
+            .lines()
+            .filter(|line| line.contains("vault_ask_resolved") && line.contains(&draft_id))
+            .collect();
+        assert_eq!(draft_lines.len(), 1, "one ending for the original batch card: {log}");
+        assert!(
+            draft_lines[0].contains("ending=\"approved\""),
+            "the batch card's ending is its answer's: {}",
+            draft_lines[0],
+        );
+        let confirm_id = confirm.id.to_string();
+        let confirm_lines: Vec<&str> = log
+            .lines()
+            .filter(|line| line.contains("vault_ask_resolved") && line.contains(&confirm_id))
+            .collect();
+        assert_eq!(confirm_lines.len(), 1, "one ending for the confirmation card: {log}");
+        assert!(
+            confirm_lines[0].contains("ending=\"sent_back\""),
+            "the confirmation card logs its sent_back ending: {}",
+            confirm_lines[0],
+        );
     }
 
     /// **A `[vault]` reload while the confirmation card waits runs nothing.**
