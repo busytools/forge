@@ -6606,10 +6606,15 @@ where
                     .await?;
                 }
                 // A released SESSION read's captured frames still go out when
-                // a remaining watched subject covers them.
+                // a remaining watched subject covers them; a captured numbered
+                // seal is handled the way any replay does, and a replacement
+                // push the capture queued starts once the replay has crossed.
                 if released_session {
                     for frame in capture.frames {
                         if watching.subjects.iter().any(|held| held.covers(&frame.update)) {
+                            let seal = seal_occupant(&frame.update)
+                                .filter(|_| frame.seq.is_some())
+                                .map(|(slot, occupant)| (slot.clone(), occupant.clone()));
                             pump_update(
                                 socket,
                                 state,
@@ -6620,9 +6625,24 @@ where
                                 frame,
                             )
                             .await?;
+                            if let Some((slot, occupant)) = seal {
+                                Box::pin(handle_seal(
+                                    socket,
+                                    state,
+                                    watching,
+                                    reads,
+                                    held,
+                                    seal_pending,
+                                    settles,
+                                    &slot,
+                                    &occupant,
+                                ))
+                                .await?;
+                            }
                         }
                     }
                 }
+                start_push(watching, state, reads, settles, &what);
                 return Ok(());
             }
             if release_admitted(watching, holds, &what) {
@@ -16633,6 +16653,113 @@ mod tests {
             assert!(seal_at < push_at, "the seal crosses before the push");
             assert!(push_at < held_at, "the captured frame waits behind the push");
         }
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **Releasing an in-flight subscribe read replays a seal it captured and
+    /// starts the replacement push queued behind it.** A completed
+    /// subscription for the same seat stays watched; the release drops only
+    /// the read, so the seal crosses first and the push follows.
+    #[tokio::test]
+    async fn releasing_an_in_flight_subscribe_replays_its_seal_and_starts_the_push() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        let occupant = "6c2d3e4f-5a60-4b71-c829-0d1e2f3a4b5c";
+        fleet.workspace().register_domain_session(seat.clone(), None);
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed(&to_server, &seat);
+        until(|| seat_snapshot_in(&written, &seat), "the first subscribe answered").await;
+
+        // A duplicate subscribe's read parks; a numbered seal is captured
+        // behind it and queues the replacement push.
+        let hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_reads(Arc::clone(&hold));
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Session(seat.clone()),
+                    answering: false,
+                    review: false,
+                    ask: 2,
+                })
+                .expect("the duplicate subscribe encodes")
+                .into(),
+            ))
+            .expect("the duplicate subscribe goes");
+        tokio::time::timeout(Duration::from_secs(10), hold.entered.notified())
+            .await
+            .expect("the duplicate read reached its hold");
+        fleet
+            .workspace()
+            .set_session_id_in_domain(&seat, Some(forge_primitives::SessionId::from(occupant)));
+        fleet.emit(a_session_replaced(&seat, occupant));
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+
+        // Releasing the read keeps the completed subscription watched.
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Unsubscribe {
+                    what: Subject::Session(seat.clone()),
+                })
+                .expect("the unsubscribe encodes")
+                .into(),
+            ))
+            .expect("the unsubscribe goes");
+        until(
+            || {
+                let frames = written.lock().expect("the frame log");
+                let seal = frames.iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Update { update, .. }
+                        if matches!(&**update, SessionUpdate::SessionReplaced { key, .. } if key == &seat)
+                ));
+                let push = frames.iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Snapshot {
+                        subject: Subject::Session(slot),
+                        ask: None,
+                        push: Some(SnapshotPush::Replacement),
+                        ..
+                    } if slot == &seat
+                ));
+                seal && push
+            },
+            "the replayed seal and the queued replacement push crossed",
+        )
+        .await;
+        {
+            let frames = written.lock().expect("the frame log");
+            let seal_at = frames
+                .iter()
+                .position(|frame| matches!(
+                    frame,
+                    ServerMessage::Update { update, .. }
+                        if matches!(&**update, SessionUpdate::SessionReplaced { key, .. } if key == &seat)
+                ))
+                .expect("the replayed seal crossed");
+            let push_at = frames
+                .iter()
+                .position(|frame| matches!(
+                    frame,
+                    ServerMessage::Snapshot {
+                        subject: Subject::Session(slot),
+                        ask: None,
+                        push: Some(SnapshotPush::Replacement),
+                        ..
+                    } if slot == &seat
+                ))
+                .expect("the replacement push crossed");
+            assert!(seal_at < push_at, "the replayed seal crosses before the push");
+        }
+        hold.release.add_permits(1);
         drop(to_server);
         let _ = driven.await;
     }
