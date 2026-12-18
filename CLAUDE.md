@@ -1233,13 +1233,17 @@ inspected.
     whichever half is older. Passive tolerance in decoding is the design, not
     compatibility code. An explicit version-gated behaviour found in the tree
     is reported to the maintainer for approval, never removed unilaterally.
-32. **A subscription is a stream: one whole read, then updates only.** A
-    subscription's first answer is its only whole read. After that a view
-    applies the frames it receives and never answers an update by
-    re-subscribing to the whole subject. A whole re-read is allowed only on
-    an explicit user refresh, a reconnect, or a frame that says the client
-    lost data - and even then it is bounded, so a stream of frames cannot
-    become a poll. A frame that already carries data
+32. **A subscription is a stream: one answer per ask, then updates only.** A
+    client-requested read gets one answer, and a subscription never re-reads
+    itself. Server-initiated pushes are whole records answering no ask and
+    consuming no ask mark (protocol 57's `push: "session"` and
+    `push: "replacement"` snapshots), and they change nothing in this rule:
+    after that a view applies the frames it receives, pushed record or patch
+    or update, and never answers one by re-subscribing to the whole subject.
+    A whole re-read is allowed only on an explicit user refresh, a reconnect,
+    a frame that says the client lost data, or a bounded loss repair - and
+    even then it is bounded, so a stream of frames cannot become a poll. A
+    frame that already carries data
     (a task set, a settings row, a status line) is applied from the frame;
     re-reading to learn what the frame already said is the defect this rule
     names. Measured

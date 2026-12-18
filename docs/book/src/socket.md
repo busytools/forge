@@ -510,9 +510,13 @@ connection - until the copy is current. The server's 240-second fault bound
 answers a wedged read with an `error` carrying the `ask` and the words "the
 record read did not finish inside its bound"; a reconnect or an explicit user
 action is the only re-ask.
-**That is the subscription's only
-whole read**: from there it hears `patch` frames carrying only the fields
-that moved, each the next version. **A patch that lands before the
+**A subscription's client-requested read gets one answer**: from there it
+hears `patch` frames carrying only the fields that moved, each the next
+version. The server also pushes whole records on a live subscription of its
+own accord - a `snapshot` carrying `push` and no `ask` (protocol 57) - and
+those answer no ask and consume no ask mark; a push replaces the record and
+patches continue from the version it seeded. Neither a push nor a patch asks
+the client for a re-read. **A patch that lands before the
 subscription's first answer is not a gap**: it is held with the store and
 the answer already in flight seeds it, because that read is at least as new
 as the patch. Any other number out of sequence is a gap - the client
