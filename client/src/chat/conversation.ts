@@ -3109,10 +3109,7 @@ export class Chat {
       this.deferredAsk = true;
       return;
     }
-    // **A floor-owed seat walks its floor cursor**: a newest page would
-    // answer the same empty tail again.
-    if (floorWaiting(this.held)) this.older();
-    else this.ask(null);
+    this.ask(null);
   }
 
   /** The seat's page has gone: the draw stops, the fold does not. */
