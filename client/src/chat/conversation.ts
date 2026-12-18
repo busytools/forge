@@ -455,6 +455,29 @@ export const NOTHING: Conversation = {
 };
 
 /**
+ * Whether a conversation is a loaded window standing above a floor: no turn
+ * drawn yet, a cursor naming the history below it, and no refusal.
+ *
+ * **A cursor with no rows is a tail window, not an empty seat.** A seat whose
+ * held copy the server dropped over its memory budget is rebuilt from the
+ * frames its server-side frame ring kept; when those carry no chat rows the
+ * page it serves is empty with a floor cursor. Walking that cursor is the
+ * below-floor read against the transcript; the newest page an empty snapshot
+ * used to ask for answers the same empty tail again.
+ *
+ * Shared by the chat fold (which walks the cursor) and the column (which
+ * draws the read wait rather than the empty copy while it is owed).
+ */
+export function floorWaiting(held: Conversation): boolean {
+  return (
+    held.loaded &&
+    held.turns.length === 0 &&
+    held.cursor !== null &&
+    held.refused === null
+  );
+}
+
+/**
  * What names a turn the fold did not.
  *
  * **The turn's FIRST message id**, because a turn can grow: a frame that draws
@@ -2771,7 +2794,7 @@ export class Chat {
         // answers it. **A floor-owed seat walks its floor cursor instead**: a
         // newest page would answer the same empty tail again.
         if (this.missed && this.held.loaded) {
-          if (this.floorOwed()) this.older();
+          if (floorWaiting(this.held)) this.older();
           else this.ask(null);
         }
       }
@@ -3047,7 +3070,7 @@ export class Chat {
     // nothing, row 193d9eac); the return is where the below-floor read goes
     // out, and it serves an owed or missed refresh too - a newest page would
     // answer the same empty tail again.
-    if (this.floorOwed()) {
+    if (floorWaiting(this.held)) {
       this.deferredAsk = false;
       if (this.inFlight === null && !this.older()) this.returnWanted = true;
     } else if (!(owed && !this.held.loaded && this.snapshotExpected)) {
@@ -3078,7 +3101,7 @@ export class Chat {
     }
     // **A floor-owed seat walks its floor cursor**: a newest page would
     // answer the same empty tail again.
-    if (this.floorOwed()) this.older();
+    if (floorWaiting(this.held)) this.older();
     else this.ask(null);
   }
 
@@ -3388,26 +3411,6 @@ export class Chat {
       clearTimeout(this.retry);
       this.retry = null;
     }
-  }
-
-  /**
-   * Whether the held conversation is a loaded window standing above a floor:
-   * no turn drawn yet, and a cursor naming the history below it.
-   *
-   * **A cursor with no rows is a tail window, not an empty seat.** A seat
-   * whose held copy the server dropped over its memory budget is rebuilt
-   * from the frames its ring kept; when those carry no chat rows the page
-   * it serves is empty with a floor cursor. Walking that cursor is the
-   * below-floor read against the transcript; the newest page an empty
-   * snapshot used to ask for answers the same empty tail again.
-   */
-  private floorOwed(): boolean {
-    return (
-      this.held.loaded &&
-      this.held.turns.length === 0 &&
-      this.held.cursor !== null &&
-      this.held.refused === null
-    );
   }
 
   private receive(message: ServerMessage): void {
@@ -3765,7 +3768,7 @@ export class Chat {
             // page carrying a floor cursor is not asked again**: the landing's
             // floor walk reads the history below its floor.
             this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
-            if (fresh && (rows.length === 0 || !named) && !this.floorOwed()) this.askOrSettle();
+            if (fresh && (rows.length === 0 || !named) && !floorWaiting(this.held)) this.askOrSettle();
           } else if (sameOccupant && fresh && !stale) {
             // **An authoritative record loads the conversation even when its
             // page is empty or names no handle** - otherwise a hidden seat
@@ -3775,7 +3778,7 @@ export class Chat {
             // asked for again: the landing's floor walk reads the history
             // below its floor.
             this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
-            if ((rows.length === 0 || !named) && !this.floorOwed()) this.askOrSettle();
+            if ((rows.length === 0 || !named) && !floorWaiting(this.held)) this.askOrSettle();
           } else if (
             sameOccupant &&
             rows.length > 0 &&
@@ -4934,7 +4937,7 @@ export class Chat {
     // used to ask for would answer the same empty tail again. A landing that
     // answered with the cursor it was asked with is the walk's own stop and
     // asks nothing more (`askedFor`).
-    const floor = !crossing && this.floorOwed() && this.held.askedFor !== this.held.cursor;
+    const floor = !crossing && floorWaiting(this.held) && this.held.askedFor !== this.held.cursor;
     if ((walk.fill || floor) && this.shown) {
       this.older();
     }

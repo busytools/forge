@@ -23,6 +23,7 @@
     HISTORY_WINDOW_BYTES,
     NOTHING,
     beingWritten,
+    floorWaiting,
     inFlight,
     headMoved,
     type Conversation,
@@ -2434,22 +2435,6 @@
     if (!held.loaded) return null;
     if (floorWaiting(held)) return null;
     return held.turns.length === 0 ? 'empty' : 'conversation';
-  }
-
-  /**
-   * Whether the held conversation is a window above a floor whose below-floor
-   * walk is still owed: loaded, no rows drawn yet, and a cursor naming the
-   * history below it.
-   *
-   * **An empty page with a cursor is not a landed conversation.** It is what
-   * the server answers when its held copy was rebuilt as an empty tail; the
-   * chat walks the cursor and this column waits on the read rather than
-   * claiming the seat has no history.
-   */
-  function floorWaiting(state: Conversation): boolean {
-    return (
-      state.loaded && state.turns.length === 0 && state.cursor !== null && state.refused === null
-    );
   }
 
   /**
