@@ -10126,11 +10126,12 @@ describe('the seat sequence', () => {
   });
 
   /**
-   * **A FRESH same-epoch replacement snapshot clears held moments.** The run
-   * reset to its epoch and count does not inherit moments tagged with the
-   * epoch it replaced; a stale outrun answer does not clear them.
+   * **A numbered seal, a momentary frame, then the pushed record: the moment
+   * replays once.** A momentary frame that forwards between the seal and the
+   * pushed record is kept for the record the push delivers rather than
+   * dropped when the push's run reset clears the old run's holds.
    */
-  it('clears held moments when a fresh same-epoch restarted snapshot lands', () => {
+  it('replays a moment held between a numbered seal and the pushed record once', () => {
     const connection = drivable();
     const page = watch(connection);
     page.land(
@@ -10141,28 +10142,244 @@ describe('the seat sequence', () => {
       ),
     );
     page.land(frameOf(occupant('B'), 2));
+    const moment: SessionUpdate = {
+      mcp_operation_error: {
+        key: ORCHESTRATOR,
+        error: { server_name: 'github', operation: 'mcp_status', message: 'between seal and push' },
+      },
+    };
+    page.land(frameOf(moment, 1));
+    paint();
+    expect(page.read().wire?.header.session_id, 'precondition: the old record still draws').toBe(
+      'A',
+    );
+    expect(
+      page.read().wire?.mcp_operation_error,
+      'a held moment drew before the push landed',
+    ).toBeNull();
+
+    applyOrder.calls.length = 0;
+    applyOrder.recording = true;
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'B' } },
+        { epoch: 'B', seq: 5 },
+        { push: 'replacement' },
+      ),
+    );
+    applyOrder.recording = false;
+    paint();
+    expect(page.read().wire?.header.session_id, 'the pushed record did not land').toBe('B');
+    expect(
+      page.read().wire?.mcp_operation_error,
+      'the held moment did not replay on the pushed record',
+    ).toEqual({ server_name: 'github', operation: 'mcp_status', message: 'between seal and push' });
+    expect(applyOrder.calls, 'the moment was not replayed exactly once').toEqual([
+      'moment:mcp_operation_error',
+    ]);
+    page.stop();
+  });
+
+  it('replays a moment held between a same-occupant seal and its pushed record', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'same' } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    page.land(frameOf(occupant('occ'), 6));
+    const moment: SessionUpdate = {
+      mcp_operation_error: {
+        key: ORCHESTRATOR,
+        error: { server_name: 'github', operation: 'mcp_status', message: 'same occupant moment' },
+      },
+    };
+    page.land(updateOf(moment));
+    paint();
+    expect(
+      page.read().wire?.mcp_operation_error,
+      'the moment applied live before the push',
+    ).toBeNull();
+
+    applyOrder.calls.length = 0;
+    applyOrder.recording = true;
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        {
+          conversation: { turns: [], compaction_count: 0 },
+          work: { branch: 'same pushed' },
+        },
+        { epoch: 'occ', seq: 5 },
+        { push: 'replacement' },
+      ),
+    );
+    applyOrder.recording = false;
+    paint();
+    expect(page.read().wire?.work.branch).toBe('same pushed');
+    expect(
+      page.read().wire?.mcp_operation_error,
+      'the moment was lost across the pushed record',
+    ).toEqual({ server_name: 'github', operation: 'mcp_status', message: 'same occupant moment' });
+    expect(applyOrder.calls, 'the moment was not replayed exactly once').toEqual([
+      'moment:mcp_operation_error',
+    ]);
+    page.stop();
+  });
+
+  it('replays a moment held after a same-occupant seal on a fresh answer', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'same' } },
+        { epoch: 'occ', seq: 1 },
+      ),
+    );
+    page.land(frameOf(occupant('occ'), 6));
     page.land(
       updateOf({
         mcp_operation_error: {
           key: ORCHESTRATOR,
-          error: { server_name: 'github', operation: 'mcp_status', message: 'pre-restart moment' },
+          error: { server_name: 'github', operation: 'mcp_status', message: 'fresh answer moment' },
         },
       }),
     );
-    // A pushed record is a run reset and clears what was held under the epoch
-    // it replaces.
     page.land(
       snapshotOf(
         ORCHESTRATOR,
-        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'restarted' } },
-        { epoch: 'B', seq: 5 },
-        { push: 'session' },
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'answered' } },
+        { epoch: 'occ', seq: 5 },
       ),
     );
     paint();
-    expect(page.read().wire?.header.session_id, 'the restarted record did not land').toBe('B');
-    expect(page.read().wire?.work.branch).toBe('restarted');
-    expect(page.read().wire?.mcp_operation_error, 'a pre-restart moment replayed').toBeNull();
+    expect(page.read().wire?.work.branch).toBe('answered');
+    expect(page.read().wire?.mcp_operation_error, 'the held moment did not replay').toEqual({
+      server_name: 'github',
+      operation: 'mcp_status',
+      message: 'fresh answer moment',
+    });
+    page.stop();
+  });
+
+  it('replays takes, moments and a patch held while unanchored in arrival order on a push', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'A' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('two', 'u2') } }, 3));
+    page.land(rangeRefusal());
+    page.land(patchOf(ORCHESTRATOR, { work: { branch: 'patched' } }));
+    page.land(updateOf({ dictate_started: { key: ORCHESTRATOR, floor_db: -50, generation: 1 } }));
+    page.land(
+      updateOf({
+        mcp_operation_error: {
+          key: ORCHESTRATOR,
+          error: { server_name: 'github', operation: 'mcp_status', message: 'held order' },
+        },
+      }),
+    );
+    page.land(
+      updateOf({
+        dictate_ended: {
+          key: ORCHESTRATOR,
+          outcome: { landed: { text: 'the words', truncated: false } },
+          generation: 1,
+          surface: 'review',
+        },
+      }),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'precondition: the patch is held').toBe('A');
+    expect(page.read().wire?.mcp_operation_error, 'precondition: the moment is held').toBeNull();
+
+    applyOrder.calls.length = 0;
+    applyOrder.recording = true;
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'pushed' } },
+        { epoch: 'A', seq: 5 },
+        { push: 'session' },
+      ),
+    );
+    applyOrder.recording = false;
+    paint();
+    expect(applyOrder.calls, 'held entries did not replay in arrival order').toEqual([
+      'take:dictate_started',
+      'moment:mcp_operation_error',
+      'take:dictate_ended',
+    ]);
+    expect(page.read().wire?.work.branch, 'the held patch did not replay').toBe('patched');
+    expect(page.read().wire?.composer.notice, 'the held take did not replay').toMatchObject({
+      kind: 'landed',
+      text: 'the words',
+    });
+    expect(page.read().wire?.mcp_operation_error, 'the held moment did not replay').toEqual({
+      server_name: 'github',
+      operation: 'mcp_status',
+      message: 'held order',
+    });
+    page.stop();
+  });
+
+  it('clears unanchored pre-seal holds at a numbered seal before the push replays', () => {
+    const connection = drivable();
+    const page = watch(connection);
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'A' } },
+        { epoch: 'A', seq: 1 },
+      ),
+    );
+    page.land(frameOf({ chat_appended: { key: ORCHESTRATOR, msg: spoke('two', 'u2') } }, 3));
+    page.land(rangeRefusal());
+    page.land(patchOf(ORCHESTRATOR, { work: { branch: 'pre-seal patch' } }));
+    page.land(updateOf({ dictate_started: { key: ORCHESTRATOR, floor_db: -50, generation: 1 } }));
+    page.land(
+      updateOf({
+        mcp_operation_error: {
+          key: ORCHESTRATOR,
+          error: { server_name: 'github', operation: 'mcp_status', message: 'pre-seal moment' },
+        },
+      }),
+    );
+    page.land(frameOf(occupant('B'), 2));
+    page.land(
+      updateOf({
+        mcp_operation_error: {
+          key: ORCHESTRATOR,
+          error: { server_name: 'github', operation: 'mcp_status', message: 'post-seal moment' },
+        },
+      }),
+    );
+    page.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 }, work: { branch: 'B' } },
+        { epoch: 'B', seq: 5 },
+        { push: 'replacement' },
+      ),
+    );
+    paint();
+    expect(page.read().wire?.work.branch, 'a pre-seal patch replayed').toBe('B');
+    expect(page.read().wire?.composer.take, 'a pre-seal take replayed').toBeNull();
+    expect(page.read().wire?.mcp_operation_error, 'the post-seal moment did not replay').toEqual({
+      server_name: 'github',
+      operation: 'mcp_status',
+      message: 'post-seal moment',
+    });
     page.stop();
   });
 

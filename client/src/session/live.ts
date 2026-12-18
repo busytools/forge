@@ -157,12 +157,13 @@ interface Seat {
    * frozen stretch above that encode point, and replays the held takes,
    * moments and patches in arrival order. A pushed record resets the seat
    * anchored at its own epoch and count, owes the frozen stretch above that
-   * count, and clears the held entries without replaying them. A numbered seal
-   * resets the seat anchored and clears the held entries and the seen count
-   * without owing or replaying. An untracked ask-bearing snapshot leaves it
-   * unanchored. The record the seat holds is treated as stale for frames
-   * without being marked `wireStale`, so a same-epoch fresh answer still
-   * adopts and clears it.
+   * count, and replays the held entries tagged with its epoch onto the record
+   * (entries from an earlier epoch are cleared). A numbered seal resets the
+   * seat anchored and clears the held entries and the seen count without
+   * owing; holds arriving before its pushed record wait and replay on it. An
+   * untracked ask-bearing snapshot leaves it unanchored. The record the seat
+   * holds is treated as stale for frames without being marked `wireStale`, so
+   * a same-epoch fresh answer still adopts and clears it.
    */
   unanchored: boolean;
   /**
@@ -178,8 +179,9 @@ interface Seat {
    */
   unanchoredSeen: number;
   /**
-   * Take lifecycles that arrived while `wire` was stale or the seat was
-   * unanchored, oldest first, waiting for the fresh record to land.
+   * Take lifecycles that arrived while `wire` was stale, the seat was
+   * unanchored, or a numbered seal's pushed record was still awaited, oldest
+   * first, waiting for the fresh record to land.
    *
    * **Coalesced by take, not a raw frame FIFO.** A live take streams
    * `dictate_level` at 20Hz, so a frame cap evicted `dictate_started` and
@@ -195,8 +197,9 @@ interface Seat {
    */
   heldTakes: HeldTake[];
   /**
-   * Non-record-backed updates that arrived while `wire` was stale or the
-   * seat was unanchored, waiting for the fresh record to land.
+   * Non-record-backed updates that arrived while `wire` was stale, the seat
+   * was unanchored, or a numbered seal's pushed record was still awaited,
+   * waiting for the fresh record to land.
    *
    * **The record does not rebuild these** - `mcp_operation_error` and
    * variants this client does not know - so they replay in `publish`, merged
@@ -974,6 +977,18 @@ function createSeat(
   let replayHeld = false;
 
   /**
+   * Whether a numbered seal reset the run and the pushed record for it is
+   * still awaited.
+   *
+   * **While set, non-record-backed updates are held the way `wireStale` holds
+   * them instead of applying live**: the pushed record replaces the wire, so
+   * a moment applied onto the old record would be lost. A push landing, a
+   * `snapshot_push` fault, or a fresh answer clears it, and the record that
+   * lands replays the held entries tagged with its epoch.
+   */
+  let awaitingPush = false;
+
+  /**
    * The frame a publish is waiting for, or `null`.
    *
    * **Applying an update is immediate and only the redraw waits.** A frame is
@@ -1199,6 +1214,7 @@ function createSeat(
     seat.rangeAsks.clear();
     seat.generation = 0;
     replayHeld = false;
+    awaitingPush = false;
     pageReturns?.release();
     visited.delete(key);
   }
@@ -1215,6 +1231,69 @@ function createSeat(
     reportedMomentsOverflow = false;
     reportedTakesOverflow = false;
     reportedPatchesOverflow = false;
+  }
+
+  /** Held takes, moments and patches tagged with `epoch`, in arrival order. */
+  function takeHeldEpoch(epoch: string | null): {
+    takes: HeldTake[];
+    moments: HeldMoment[];
+    patches: HeldPatch[];
+  } {
+    const takes: HeldTake[] = [];
+    const moments: HeldMoment[] = [];
+    const patches: HeldPatch[] = [];
+    for (let at = seat.heldTakes.length - 1; at >= 0; at -= 1) {
+      const heldTake = seat.heldTakes[at];
+      if (heldTake !== undefined && heldTake.epoch === epoch) {
+        seat.heldTakes.splice(at, 1);
+        takes.unshift(heldTake);
+      }
+    }
+    for (let at = seat.heldMoments.length - 1; at >= 0; at -= 1) {
+      const heldMoment = seat.heldMoments[at];
+      if (heldMoment !== undefined && heldMoment.epoch === epoch) {
+        seat.heldMoments.splice(at, 1);
+        moments.unshift(heldMoment);
+      }
+    }
+    for (let at = seat.heldPatches.length - 1; at >= 0; at -= 1) {
+      const heldPatch = seat.heldPatches[at];
+      if (heldPatch !== undefined && heldPatch.epoch === epoch) {
+        seat.heldPatches.splice(at, 1);
+        patches.unshift(heldPatch);
+      }
+    }
+    return { takes, moments, patches };
+  }
+
+  /** Put `held` back, in arrival order, after a run reset. */
+  function restoreHeldEpoch(held: {
+    takes: HeldTake[];
+    moments: HeldMoment[];
+    patches: HeldPatch[];
+  }): boolean {
+    const restored =
+      held.takes.length > 0 || held.moments.length > 0 || held.patches.length > 0;
+    for (const take of held.takes) seat.heldTakes.push(take);
+    for (const moment of held.moments) seat.heldMoments.push(moment);
+    for (const patch of held.patches) seat.heldPatches.push(patch);
+    return restored;
+  }
+
+  /** Hold one non-record-backed update for the fresh record that lands. */
+  function holdMoment(update: SessionUpdate): void {
+    seat.heldMoments.push({ epoch: seat.epoch, order: holdOrder, update });
+    holdOrder += 1;
+    if (seat.heldMoments.length > HELD_MOMENTS_CAP) {
+      seat.heldMoments.shift();
+      if (!reportedMomentsOverflow) {
+        reportedMomentsOverflow = true;
+        report('a stale seat dropped held moments past the cap', {
+          slot: held,
+          cap: HELD_MOMENTS_CAP,
+        });
+      }
+    }
   }
 
   /**
@@ -1262,6 +1341,7 @@ function createSeat(
     seat.notedRepoEvents.length = 0;
     clearHeld();
     replayHeld = false;
+    awaitingPush = false;
     seat.epoch = epoch;
     seat.unanchored = !anchored;
     seat.unanchoredSeen = 0;
@@ -1825,7 +1905,7 @@ function createSeat(
    */
   function drawTake(update: SessionUpdate): void {
     if (seat.wire === null) return;
-    if (seat.wireStale || seat.unanchored) {
+    if (seat.wireStale || seat.unanchored || awaitingPush) {
       // **The record in hand is the previous occupant's.** The take is this
       // connection's own live state, so it waits for the fresh record rather
       // than drawing onto a record that is about to be replaced.
@@ -1940,6 +2020,7 @@ function createSeat(
       }
       if ((name === 'connected' || name === 'session_replaced') && typeof frame.seq === 'number') {
         resetRun(occupant, 1);
+        awaitingPush = true;
       }
       // **A replacement frame asks no read.** The server pushes the new
       // occupant's current full record on the same subscription, and that
@@ -1980,19 +2061,25 @@ function createSeat(
       if (name !== null && (name === 'voice_audio' || RECORD_IGNORED.has(name))) {
         return;
       }
-      seat.heldMoments.push({ epoch: seat.epoch, order: holdOrder, update: frame.update });
-      holdOrder += 1;
-      if (seat.heldMoments.length > HELD_MOMENTS_CAP) {
-        seat.heldMoments.shift();
-        if (!reportedMomentsOverflow) {
-          reportedMomentsOverflow = true;
-          report('a stale seat dropped held moments past the cap', {
-            slot: held,
-            cap: HELD_MOMENTS_CAP,
-          });
-        }
-      }
+      holdMoment(frame.update);
       return;
+    }
+
+    // **Between a numbered seal and its pushed record, hold what the push
+    // will not rebuild.** Record-backed frames apply live as usual (the
+    // pushed record either carries them or the sequence carries them past
+    // it); record-ignored frames and `voice_audio` are skipped as in the
+    // stale branch; every other update is a moment the pushed record will not
+    // carry, so it waits for the record to replay onto.
+    if (awaitingPush) {
+      if (name !== null && RECORD_BACKED.has(name)) {
+        // Applies live below.
+      } else if (name !== null && (name === 'voice_audio' || RECORD_IGNORED.has(name))) {
+        return;
+      } else {
+        holdMoment(frame.update);
+        return;
+      }
     }
 
     // **A machine turn's ending and a review's write are the record's to
@@ -2135,6 +2222,14 @@ function createSeat(
         // and a later push or fresh answer clears it.
         if (message.what === 'snapshot_push') {
           if (message.seat == null || subjectKey({ session: message.seat }) !== key) return;
+          awaitingPush = false;
+          if (
+            seat.heldTakes.length > 0 ||
+            seat.heldMoments.length > 0 ||
+            seat.heldPatches.length > 0
+          ) {
+            replayHeld = true;
+          }
           seat.held?.refuse(message.why);
           read();
           return;
@@ -2271,8 +2366,15 @@ function createSeat(
           // replays onto the pushed record.
           const firstRecord = seat.wire === null;
           const preRecordPatches = firstRecord ? seat.heldPatches.splice(0) : [];
+          // **Holds tagged with the pushed epoch survive the reset.** A seal
+          // opens a new run and the pushed record seeds it; takes, moments and
+          // patches buffered for that occupant wait for this record and replay
+          // onto it. Entries from any other epoch (pre-seal holds included)
+          // are cleared by the reset.
+          const kept = takeHeldEpoch(reach.epoch);
           const owed = unanchoredOwed(reach.epoch, false);
           resetRun(reach.epoch, reach.seq);
+          if (restoreHeldEpoch(kept) || preRecordPatches.length > 0) replayHeld = true;
           if (preRecordPatches.length > 0) {
             for (const patch of preRecordPatches) {
               seat.heldPatches.push({ ...patch, epoch: reach.epoch });
@@ -2395,6 +2497,10 @@ function createSeat(
               seat.repairHeld.length = 0;
               seat.owed.length = 0;
               seat.lastSeq = reach.seq - 1;
+              if (awaitingPush) {
+                awaitingPush = false;
+                replayHeld = true;
+              }
               answeredRead();
               owe(reach.seq, above);
               return;
@@ -2415,7 +2521,9 @@ function createSeat(
           // **With no frame since the ask, a lowering answer is a server
           // restart**: the same occupant counts from 1 again, so it resets
           // the whole run rather than rewinding a high-water mark.
+          const kept = takeHeldEpoch(reach.epoch);
           resetRun(reach.epoch, reach.seq);
+          if (restoreHeldEpoch(kept)) replayHeld = true;
           answeredRead();
           return;
         }
@@ -2431,11 +2539,14 @@ function createSeat(
         // **The answer anchors the seat**: a refused seat sequences again
         // from the count this answer names, the numbered frames frozen above
         // that encode point are owed back, and the takes, moments and patches
-        // held while it was unanchored replay onto the fresh record.
+        // held while it was unanchored - or while a seal's push was awaited -
+        // replay onto the fresh record.
         const wasUnanchored = seat.unanchored;
+        const wasAwaitingPush = awaitingPush;
+        awaitingPush = false;
         const highest = unanchoredOwed(reach.epoch, true);
         seat.unanchored = false;
-        if (wasUnanchored) replayHeld = true;
+        if (wasUnanchored || wasAwaitingPush) replayHeld = true;
         answeredRead();
         if (highest !== null && reach.seq !== null && highest >= reach.seq) {
           owe(reach.seq, highest);
@@ -2459,6 +2570,7 @@ function createSeat(
             seat.wire !== null &&
             !seat.wireStale &&
             !seat.unanchored &&
+            !awaitingPush &&
             !overlaps(seat.owed, frame.seq, reach)
           ) {
             // A number at or below the highest drawn one is a missed-range
