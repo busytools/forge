@@ -1361,26 +1361,27 @@ describe('the walk and the box in one composer', () => {
       () => 64,
       () => 56,
     );
-    const rect = (height: number): DOMRect =>
-      ({
-        height,
-        width: 0,
-        top: 0,
-        left: 0,
-        right: 0,
-        bottom: 0,
-        x: 0,
-        y: 0,
-        toJSON: () => ({}),
-      }) as DOMRect;
-    const original = Object.getOwnPropertyDescriptor(Element.prototype, 'getBoundingClientRect');
+    const rect = (height: number): DOMRect => ({
+      height,
+      width: 0,
+      top: 0,
+      left: 0,
+      right: 0,
+      bottom: 0,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'getBoundingClientRect');
+    const original =
+      descriptor === undefined ? undefined : (descriptor.value as (this: Element) => DOMRect);
     Object.defineProperty(HTMLElement.prototype, 'getBoundingClientRect', {
       configurable: true,
       value(this: HTMLElement) {
         if (this.classList?.contains('qbody')) return rect(64.25);
         if (this.classList?.contains('qlist')) return rect(96);
         if (this.classList?.contains('qends')) return rect(56.1);
-        return original?.value?.call(this) ?? rect(0);
+        return original === undefined ? rect(0) : original.call(this);
       },
     });
     try {
