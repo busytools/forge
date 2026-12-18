@@ -138,6 +138,9 @@
   /** The pile body's scroller, whichever branch draws it: the cards and any
    * ending lines scroll together inside the capped box. */
   let pile = $state<HTMLElement | null>(null);
+  /** The card listbox inside the pile body, which owns the walk's focus and
+   * keys; a click on a card lands focus here. */
+  let queueList = $state<HTMLElement | null>(null);
   /** The pile's root element, whichever branch draws it, measured for the follow lift. */
   let pileRoot = $state<HTMLElement | null>(null);
 
@@ -461,6 +464,7 @@
     <div class="qbody" bind:this={pile}>
       <div
         class="qlist"
+        bind:this={queueList}
         tabindex="-1"
         role="listbox"
         aria-label="Queued prompts"
@@ -468,7 +472,7 @@
         {onfocus}
         onblur={() => (focused = false)}
         onkeydown={onkey}
-        onclick={() => pile?.focus()}
+        onclick={() => queueList?.focus()}
       >
         <div class="qstack" style="height: {FACE_HEIGHT + face * STEP}px">
           <!-- Keyed on the position: a uuid is unique only while the core keeps

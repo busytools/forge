@@ -448,6 +448,25 @@ describe('the queue pile', () => {
     expect(document.activeElement, 'a keyboard reader can land on the endings').toBe(ends);
   });
 
+  it('focuses the listbox when a card is clicked so the walk keys work', () => {
+    const { connection } = recording();
+    draw(rows('one', 'two'), connection);
+    const list = pile();
+    const face = host.querySelector<HTMLElement>('.qcard:not(.back)');
+    if (face === null) throw new Error('the pile drew no face card');
+    face.click();
+    flushSync();
+    expect(document.activeElement, 'a click on a card lands focus on the listbox').toBe(list);
+    expect(list.querySelector('.qcard.cur')?.getAttribute('id'), 'entering on the newest').toBe(
+      'u1',
+    );
+    key(list, 'ArrowUp');
+    expect(
+      list.querySelector('.qcard.cur')?.getAttribute('id'),
+      'the walk keys reach the focused listbox',
+    ).toBe('u0');
+  });
+
   it('parks the pile body at its foot when a new ending line arrives, unless the reader scrolled up', () => {
     const { connection } = recording();
     const seat = subjectKey({ session: SLOT });
