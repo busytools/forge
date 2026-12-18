@@ -18976,6 +18976,153 @@ mod tests {
         assert_eq!(lines[1]["result"], "failed: the vault configuration changed");
     }
 
+    /// **A locked batch relocked during its refill retries through the failure
+    /// card and runs after the confirmation names the refreshed destination.**
+    /// The first refill loses the door, the retry card re-parks the as-parked
+    /// rows (the old destination), and the retry unlock refreshes a fresh slot
+    /// under the cleared root: a confirmation card names the new destination
+    /// and its approval runs the reveal write there.
+    #[tokio::test]
+    async fn a_locked_batch_relock_after_refill_retries_and_confirms_the_refreshed_destination() {
+        use crate::vault::crypto::encrypt_str;
+        use forge_primitives::AskSource;
+
+        let unlock = unlockable();
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &unlock.user_key).expect("the name"),
+            "login": {
+                "password": encrypt_str("hunter2", &unlock.user_key).expect("the password"),
+            },
+        })
+        .to_string();
+        let (seen, seen_rx) = tokio::sync::oneshot::channel();
+        let (release, release_rx) = tokio::sync::oneshot::channel();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let address = serve_steps(vec![
+            step("/identity/accounts/prelogin", Reply::Json(unlock.prelogin.clone())),
+            step("/identity/connect/token", Reply::Json(unlock.token.clone())),
+            step("/api/sync", Reply::Json(unlock.sync.clone())),
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher.clone()),
+                pause: Some((seen, release_rx)),
+            },
+            step("/identity/accounts/prelogin", Reply::Json(unlock.prelogin.clone())),
+            step("/identity/connect/token", Reply::Json(unlock.token.clone())),
+            step("/api/sync", Reply::Json(unlock.sync.clone())),
+            // The retry's refill, then the run's read.
+            step("/api/ciphers/item-1", Reply::Json(cipher.clone())),
+            step("/api/ciphers/item-1", Reply::Json(cipher)),
+        ])
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, facade, caller, session, mut rx) =
+            locked_unlockable_workspace(address, dir.path());
+        let asked = caller.clone();
+        let mut call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade
+                    .batch(
+                        &asked,
+                        vec![VaultAction::Get {
+                            id: "item-1".to_owned(),
+                            fields: vec!["password".to_owned()],
+                        }],
+                    )
+                    .await
+            })
+        };
+        let first = parked_batch(&mut rx).await;
+        assert!(first.needs_unlock);
+        let stale = first.actions[0].destination.clone().expect("the locked get names a slot");
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+        seen_rx.await.expect("the refill reached the server");
+        session.lock();
+        release.send(()).expect("the server answers");
+        let retry = loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+                .await
+                .expect("the retry card re-parks")
+                .expect("the seat stream stays open");
+            if let VaultUpdate::BatchAskPending { draft, .. } = frame
+                && draft.id != first.id
+            {
+                break draft;
+            }
+        };
+        assert_eq!(
+            retry.summary,
+            "the vault locked while the card waited; unlock it again to retry"
+        );
+        assert!(retry.needs_unlock);
+        assert_eq!(
+            retry.actions[0].destination.as_deref(),
+            Some(stale.as_str()),
+            "the retry card re-parks the as-parked destination",
+        );
+        workspace.asks.resolve(
+            retry.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+        // The retry unlock refreshed a new slot path the approved cards never
+        // named, so a confirmation card parks naming the refreshed row.
+        let confirm = parked_batch(&mut rx).await;
+        assert_ne!(confirm.id, first.id);
+        assert_ne!(confirm.id, retry.id);
+        assert!(!confirm.needs_unlock, "the retry opened the session");
+        let confirmed =
+            confirm.actions[0].destination.clone().expect("the confirmation names a slot");
+        assert_ne!(confirmed, stale, "the confirmation card names the fresh destination");
+        assert_eq!(confirm.actions[0].item_name.as_deref(), Some("bank"));
+        assert!(std::path::Path::new(&confirmed).exists(), "the fresh slot was prepared");
+        approve(&workspace, &caller, confirm.id);
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                tokio::select! {
+                    finished = &mut call => {
+                        break finished.expect("the call finishes");
+                    }
+                    frame = rx.recv() => {
+                        if let Some(VaultUpdate::BatchAskPending { draft, .. }) = frame {
+                            panic!("another batch card parked: {}", draft.id);
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("the batch completes")
+        .expect("the batch runs");
+        let result = outcome.results[0].result.as_ref().expect("the get reveals");
+        let path = result["values"][0]["path"].as_str().expect("a reveal path");
+        assert_eq!(std::fs::read(path).expect("the reveal file"), b"hunter2");
+        assert_eq!(
+            std::path::Path::new(path).parent().expect("the slot dir").display().to_string(),
+            confirmed,
+            "the run writes into the destination the confirmation card named",
+        );
+        assert!(!std::path::Path::new(&stale).exists(), "the stale slot is gone");
+        assert!(workspace.asks.asks(&caller).is_empty(), "nothing stays parked");
+    }
+
     /// **The unlock is the approval.** Approving a locked card with the master
     /// password unlocks the shared session and runs the call in one step: no
     /// second card parks under a fresh id.
