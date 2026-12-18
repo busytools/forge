@@ -319,11 +319,12 @@ export interface Conversation {
    * A below-floor read that cannot resolve its anchor answers zero rows and a
    * null cursor; the walk stays where it was and the next ask is paced
    * against a beat that doubles per consecutive empty. **The exception is a
-   * zero-turn window above a floor**: an empty or repeated-cursor read ends
-   * that floor there - the cursor clears and no beat is armed - so the empty
-   * copy draws instead of the walk waiting out a beat. A column filling a
-   * fitting room has no scroll to retry on, so it reads this stamp and waits
-   * the beat out (#2411).
+   * zero-turn window above a floor**: an empty below-floor read (no rows) that
+   * answers no cursor or repeats the cursor it was asked with ends that floor
+   * there - the cursor clears and no beat is armed - so the empty copy draws
+   * instead of the walk waiting out a beat. A repeated-cursor page that
+   * carries rows does not end it. A column filling a fitting room has no
+   * scroll to retry on, so it reads this stamp and waits the beat out (#2411).
    */
   reaskAt: number | null;
   /**
@@ -4079,12 +4080,15 @@ export class Chat {
     // loads the seat without spending an empty-page beat or arming the retry.
     // A crossing landing is no `more` answer either, so it stamps no beat.
     const emptied = answer === 'page' && pageRows.length === 0 && cursor === null;
-    // **A zero-turn window above a floor ends when its below-floor read
-    // answers nothing or repeats the cursor it asked with.** The transcript
-    // holds no rows to show for this seat, the landings name no further
-    // cursor to try, and the window holds no rows to keep reachable, so
-    // keeping the floor cursor would leave the column in its read wait, with
-    // the composer blocked, for good. A window with rows keeps the
+    // **A zero-turn window above a floor ends when its below-floor read is
+    // empty (no rows) and answers no cursor or repeats the cursor it asked
+    // with.** A repeated-cursor page that carries rows does not end the floor,
+    // even when every row is held back and the window still draws nothing: the
+    // transcript answered, so the floor cursor stays askable. The empty
+    // transcript holds no rows to show for this seat, the landings name no
+    // further cursor to try, and the window holds no rows to keep reachable,
+    // so keeping the floor cursor would leave the column in its read wait,
+    // with the composer blocked, for good. A window with rows keeps the
     // failed-read and repeated-cursor rules below unchanged.
     const stopped =
       !crossing &&
