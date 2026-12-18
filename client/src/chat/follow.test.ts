@@ -7123,4 +7123,38 @@ describe('the remembered row heights and the resized viewport', () => {
       if (held !== undefined) Object.defineProperty(conv, 'clientHeight', held);
     }
   });
+
+  it('hides the follow circle when the conversation box is too short to hold it', async () => {
+    const server = stub();
+    await draw(server);
+    readerAt(0);
+    await settle();
+    expect(document.querySelector('button.follow'), 'a parked reader draws the circle').not.toBeNull();
+    const conv = document.querySelector<HTMLElement>('.conv');
+    if (conv === null) throw new Error('the conversation drew no scroller');
+    const box = document.createElement('div');
+    box.className = 'conv-body';
+    conv.parentNode?.insertBefore(box, conv);
+    box.appendChild(conv);
+    try {
+      Object.defineProperty(box, 'clientHeight', { configurable: true, get: () => 30 });
+      resized();
+      flushSync();
+      expect(
+        document.querySelector('button.follow'),
+        'a box too short for the 44px circle and its gap hides the circle',
+      ).toBeNull();
+
+      Object.defineProperty(box, 'clientHeight', { configurable: true, get: () => 120 });
+      resized();
+      flushSync();
+      expect(
+        document.querySelector('button.follow'),
+        'the circle returns once the box has room',
+      ).not.toBeNull();
+    } finally {
+      document.body.appendChild(conv);
+      box.remove();
+    }
+  });
 });

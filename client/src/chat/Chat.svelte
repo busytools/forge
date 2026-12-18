@@ -185,6 +185,15 @@
    */
   let viewHeight = $state<number | null>(null);
   /**
+   * The conversation box's (`.conv-body`) height, or `null` when no box
+   * ancestor is mounted (a bare Chat in a test). The box holds the scroller,
+   * the queue pile and any in-flow status banners, so it is the real height
+   * the follow circle is positioned inside; a box under 58px cannot hold the
+   * 44px circle and its 14px foot gap, and the circle is hidden there rather
+   * than spilling over the session header.
+   */
+  let boxHeight = $state<number | null>(null);
+  /**
    * The viewport's own top padding, read once where it is bound.
    *
    * The list's measured size stops at its content, so this is the whole of
@@ -928,6 +937,10 @@
     const box = viewHeight + pileHeight + 8;
     return `bottom: ${Math.max(14, Math.min(needed, box - 44 - 14))}px`;
   });
+  /** Whether the conversation box is too short to hold the 44px follow circle
+   * with its 14px foot gap; the circle is not drawn there rather than
+   * landing over the session header. */
+  const followHidden = $derived(boxHeight !== null && boxHeight < 58);
 
   /** Stop the glide in flight, if any, without touching where it reached. */
   function stopGlide(): void {
@@ -1242,6 +1255,8 @@
   function scrollViewport(node: HTMLElement): () => void {
     viewport = node;
     viewHeight = node.clientHeight;
+    const holder = node.closest<HTMLElement>('.conv-body');
+    boxHeight = holder === null ? null : holder.clientHeight;
     padTop = Number.parseFloat(getComputedStyle(node).paddingTop) || 0;
     // A token armed against a previous viewport must not eat this one's first event.
     pinEcho = null;
@@ -1371,6 +1386,7 @@
     const content = node.firstElementChild;
     const watcher = new ResizeObserver(() => {
       viewHeight = node.clientHeight;
+      boxHeight = node.closest<HTMLElement>('.conv-body')?.clientHeight ?? null;
       // **A returning list has not measured when this first arrives**: the
       // delivery can report an estimate that fits while the drawn rows
       // overflow, and a re-arm here would carry the reader to the foot under
@@ -1410,6 +1426,7 @@
     });
     watcher.observe(node);
     if (content !== null) watcher.observe(content);
+    if (holder !== null) watcher.observe(holder);
     // **Rows enter here, once per key.** The observer is on the scroller
     // rather than on the newest turn's wrapper because the wrapper itself is
     // re-created with the list's window; a key already in `arrived` is a row
@@ -1484,6 +1501,7 @@
       stopGlide();
       viewport = null;
       viewHeight = null;
+      boxHeight = null;
     };
   }
 
@@ -3948,7 +3966,7 @@
        a reader parked with the follow still on has no other door, and the
        click is the whole way back - at the foot and following again, in one
        move. -->
-  {#if parked}
+  {#if parked && !followHidden}
     <button
       class="follow"
       type="button"
