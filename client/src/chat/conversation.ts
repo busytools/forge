@@ -3067,12 +3067,13 @@ export class Chat {
    * subscription outlives the page, so the frames never stopped and what is
    * held is current; the read a return used to make was the old subscription's
    * compensation. **The floor-waiting return is the read-on-return case**: a
-   * loaded zero-turn window above a floor walks its below-floor read on the
-   * return, never while hidden - an unshown seat pulls nothing (row 193d9eac),
-   * so the hidden-seat gate holds the floor read until this return. With an
-   * ask already in flight this branch sends nothing: the landing that settles
-   * that ask runs `takePage`'s post-fold floor walk while the seat is shown,
-   * and that is the read. A seat evicted
+   * loaded zero-turn window above a floor walks its below-floor read here, on
+   * the return. The read is this call's own: a hidden seat starts no ask of
+   * its own (row 193d9eac), and a reconnect's missed read is the existing
+   * reconnect re-read, hidden or shown, which walks the floor cursor when the
+   * seat is floor-waiting. With an ask already in flight this branch sends
+   * nothing: the landing that settles that ask runs `takePage`'s post-fold
+   * floor walk while the seat is shown, and that is the read. A seat evicted
    * from the held set has no Chat until shown again, and its return starts a
    * fresh Chat that seeds from the store and settles its owed read through
    * `evictedReturnRead`.
@@ -3089,12 +3090,12 @@ export class Chat {
     this.shown = true;
     const owed = this.deferredAsk;
     // **A floor-waiting window sends its below-floor read on the return.**
-    // Nothing is asked while the seat is hidden (an unshown seat pulls
-    // nothing, row 193d9eac); the return is where that read goes out, and it
-    // serves an owed or missed refresh too. **With an ask already in flight**
-    // this branch sends nothing and holds nothing: the landing that settles
-    // that ask runs `takePage`'s post-fold floor walk while the seat is shown,
-    // and that is the read.
+    // `showing()` sends nothing while the seat is hidden (row 193d9eac); this
+    // branch is where the return's below-floor read goes out, and it serves
+    // an owed or missed refresh too. **With an ask already in flight** this
+    // branch sends nothing and holds nothing: the landing that settles that
+    // ask runs `takePage`'s post-fold floor walk while the seat is shown, and
+    // that is the read.
     if (floorWaiting(this.held)) {
       this.deferredAsk = false;
       if (this.inFlight === null && !this.older()) this.returnWanted = true;
