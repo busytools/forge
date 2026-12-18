@@ -948,19 +948,19 @@ describe("the bar's ask", () => {
 });
 
 /**
- * **The keyboard follows the picture.** On a desktop shell a native layer over
- * this page holds AppKit first responder while the takeover is up, so the
- * bar's DOM focus is not where keys land: the shell hands the keyboard over
- * on the pane chords, and the bar gives it back to the page rather than
- * keeping a ring on a control it cannot reach (#2571).
+ * **The page canvas and the bar are two panes with one keyboard between
+ * them.** The live surface's hidden field is the page pane; the bar is the
+ * other. The pane chords move the keyboard between them, the bar's hint names
+ * the move while the page holds the keys, and a failed page has no field to
+ * move to, so the bar keeps the keyboard.
  */
-describe("the takeover bar's keyboard over a native page", () => {
+describe("the takeover bar's keyboard over the page canvas", () => {
   const holds = vi.mocked(pageHoldsKeyboard);
   const ask = vi.mocked(focusPage);
   const askBar = vi.mocked(focusBar);
 
-  /** One bar with the native page's claim on, mounted for one test. */
-  async function nativeBar(phase: 'live' | 'failed'): Promise<HTMLElement> {
+  /** One bar over a page in the given phase, mounted for one test. */
+  async function canvasBar(phase: 'live' | 'failed', feedback = false): Promise<HTMLElement> {
     await stop();
     surface.phase = phase;
     surface.viewer = 1;
@@ -969,7 +969,13 @@ describe("the takeover bar's keyboard over a native page", () => {
     document.body.appendChild(target);
     shown = mount(TakeoverBar, {
       target,
-      props: { title: 'browser hand-off', onback: () => {}, ondone: () => {}, onnotnow: () => {} },
+      props: {
+        title: 'browser hand-off',
+        onback: () => {},
+        ondone: () => {},
+        onnotnow: () => {},
+        onfeedback: feedback ? () => {} : null,
+      },
     });
     flushSync();
     return target;
@@ -989,60 +995,68 @@ describe("the takeover bar's keyboard over a native page", () => {
   }
 
   beforeEach(() => {
-    holds.mockReturnValue(true);
+    holds.mockReturnValue(false);
     ask.mockReset();
     ask.mockReturnValue(Promise.resolve());
     askBar.mockReset();
     askBar.mockReturnValue(Promise.resolve());
   });
 
-  afterEach(() => {
-    holds.mockReturnValue(false);
-  });
-
-  it('leaves the keyboard on the page rather than taking it on open', async () => {
-    const target = await nativeBar('live');
+  it('takes the keyboard into the bar when the takeover opens on a live page', async () => {
+    const target = await canvasBar('live');
+    expect(document.activeElement, 'the bar holds focus on open').toBe(
+      target.querySelector('.takeover-bar'),
+    );
+    expect(target.querySelector('.tb-hint'), 'the bar has the keys, so no hint').toBeNull();
     expect(
-      document.activeElement,
-      'the native page holds the keys, so the bar claiming the DOM focus would be a lie',
-    ).not.toBe(target.querySelector('.takeover-bar'));
+      target.querySelector('.takeover-bar')?.getAttribute('aria-keyshortcuts'),
+      'and no chord is announced to the pane that already has them',
+    ).toBeNull();
   });
 
-  /// **The chord is the only door into the bar on desktop**, so the bar names
-  /// it: one in the accessibility tree, one the eye can read, and the hint
-  /// goes once the chord has been used because it names a move already made.
+  /// **The chord is the only door from the page into the bar**, so the bar
+  /// names it while the page field holds the keys: one in the accessibility
+  /// tree, one the eye can read, and both go once the chord has been used.
   it('announces the pane chord and draws its hint while the page holds the keys', async () => {
-    const target = await nativeBar('live');
+    const target = await canvasBar('live');
     const bar = target.querySelector('.takeover-bar');
+    const page = document.createElement('input');
+    document.body.appendChild(page);
+    page.focus();
+    flushSync();
     expect(bar?.getAttribute('aria-keyshortcuts')).toBe('Meta+Alt+ArrowDown Meta+Alt+ArrowUp');
     expect(target.querySelector('.tb-hint')?.textContent, 'the hint is readable').toContain(
       'to focus the bar',
     );
     window.dispatchEvent(new Event('forge-bar-focus'));
     flushSync();
+    expect(document.activeElement, 'the chord put the keyboard in the bar').toBe(bar);
     expect(
       target.querySelector('.tb-hint'),
       'the chord has been used: the hint is done',
     ).toBeNull();
+    expect(
+      bar?.getAttribute('aria-keyshortcuts'),
+      'and the bar that holds the keys announces no move',
+    ).toBeNull();
   });
 
-  it('takes the keyboard when the shell hands it over', async () => {
-    const target = await nativeBar('live');
+  it('takes the keyboard when the page hands it over', async () => {
+    const target = await canvasBar('live');
     window.dispatchEvent(new Event('forge-bar-focus'));
     flushSync();
-    expect(
-      document.activeElement,
-      'the chord put the keyboard in the webview, so the bar takes it',
-    ).toBe(target.querySelector('.takeover-bar'));
+    expect(document.activeElement, 'the bar took the keys').toBe(
+      target.querySelector('.takeover-bar'),
+    );
   });
 
   it('hands the keyboard back to the page on the pane chord, and lets the focus go', async () => {
-    const target = await nativeBar('live');
+    const target = await canvasBar('live');
     const button = target.querySelector<HTMLButtonElement>('.tb-btn');
     if (button === null) throw new Error('the bar drew no control');
     button.focus();
     const chord = paneChord(button, 'ArrowUp');
-    expect(ask, 'the shell is asked for the native page').toHaveBeenCalledTimes(1);
+    expect(ask, 'the page field is asked for the keyboard').toHaveBeenCalledTimes(1);
     expect(
       document.activeElement,
       'the DOM gives the focus up with the keys, rather than ringing a control they cannot reach',
@@ -1050,8 +1064,8 @@ describe("the takeover bar's keyboard over a native page", () => {
     expect(chord.defaultPrevented, 'the chord is the bar panes, not the page').toBe(true);
   });
 
-  it('gives the focus up when the picture takes the keyboard back', async () => {
-    const target = await nativeBar('live');
+  it('gives the focus up when the page takes the keyboard back', async () => {
+    const target = await canvasBar('live');
     const button = target.querySelector<HTMLButtonElement>('.tb-btn');
     if (button === null) throw new Error('the bar drew no control');
     button.focus();
@@ -1061,10 +1075,12 @@ describe("the takeover bar's keyboard over a native page", () => {
   });
 
   /// **A focus inside the bar is the keyboard's too**: a take's landing puts
-  /// the caret in the note field while the picture still holds AppKit's
-  /// first responder, so the shell has to hand the keys over.
+  /// the caret in the note field while a native page still holds AppKit's
+  /// first responder, so a link that wraps one is asked to hand the keys over.
   it('asks the shell for the keyboard when focus lands inside it', async () => {
-    const target = await nativeBar('live');
+    holds.mockReturnValue(true);
+    const target = await canvasBar('live');
+    askBar.mockClear();
     const button = target.querySelector<HTMLButtonElement>('.tb-btn');
     if (button === null) throw new Error('the bar drew no control');
     button.focus();
@@ -1077,7 +1093,7 @@ describe("the takeover bar's keyboard over a native page", () => {
 
   it('asks for nothing where this document already owns the keyboard', async () => {
     holds.mockReturnValue(false);
-    const target = await nativeBar('live');
+    const target = await canvasBar('live');
     const button = target.querySelector<HTMLButtonElement>('.tb-btn');
     if (button === null) throw new Error('the bar drew no control');
     button.focus();
@@ -1085,24 +1101,45 @@ describe("the takeover bar's keyboard over a native page", () => {
     expect(askBar, 'no native page holds a keyboard to take back').not.toHaveBeenCalled();
   });
 
-  /// **A page with no second pane keeps its own keys.** Claiming the chord
-  /// there would preventDefault a shortcut with nothing behind it, and on a
-  /// phone with a hardware keyboard it would blur the focused control.
-  it('claims no pane chord where this document owns the keyboard', async () => {
-    holds.mockReturnValue(false);
-    const target = await nativeBar('live');
+  /// **A watcher has no page keyboard to drive**, so the chord keeps the
+  /// focus in the bar rather than dropping it on the body.
+  it('keeps the bar on the pane chord for a viewer that does not hold control', async () => {
+    const target = await canvasBar('live');
+    surface.controller = null;
+    flushSync();
     const button = target.querySelector<HTMLButtonElement>('.tb-btn');
     if (button === null) throw new Error('the bar drew no control');
     button.focus();
     const chord = paneChord(button, 'ArrowDown');
-    expect(chord.defaultPrevented, 'the keys stay with the page').toBe(false);
-    expect(ask, 'and no pane moves').not.toHaveBeenCalled();
+    expect(chord.defaultPrevented, 'the chord is still the panes').toBe(true);
+    expect(ask, 'a watcher moves nothing to the page').not.toHaveBeenCalled();
+    expect(document.activeElement, 'and the ring stays where the person put it').toBe(button);
   });
 
-  /// **A failed page has no native layer to hold anything**, so the bar is the
-  /// only thing left to act on and takes the keyboard itself.
+  /// **The note field keeps its own editing keys**: the bar claims only the
+  /// pane chords, so Cmd+A in the field is ordinary editing.
+  it('lets the note field keep its own editing chords', async () => {
+    const target = await canvasBar('live', true);
+    const field = target.querySelector('.tb-feedback textarea');
+    if (!(field instanceof HTMLTextAreaElement)) throw new Error('the bar drew no note field');
+    field.focus();
+    const chord = new KeyboardEvent('keydown', {
+      key: 'a',
+      metaKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    field.dispatchEvent(chord);
+    flushSync();
+    expect(chord.defaultPrevented, 'the field edits its own text').toBe(false);
+    expect(ask, 'and no pane moves').not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(field);
+  });
+
+  /// **A failed page has no field to hold anything**, so the bar is the only
+  /// thing left to act on and takes the keyboard itself.
   it('takes the keyboard when the page failed, with no picture to hold it', async () => {
-    const target = await nativeBar('failed');
+    const target = await canvasBar('failed');
     expect(document.activeElement, 'the bar is the surface that remains').toBe(
       target.querySelector('.takeover-bar'),
     );
@@ -1117,11 +1154,15 @@ describe("the takeover bar's keyboard over a native page", () => {
   });
 
   /// **The failure lands under a bar that is already up**, which is the case
-  /// the mount cannot cover: a live page held the keys, its picture is taken
-  /// down with the failure, and the bar is what the keyboard has left.
+  /// the mount cannot cover: the page field held the keys, its picture is
+  /// taken down with the failure, and the bar is what the keyboard has left.
   it('takes the keyboard when the page fails under it', async () => {
-    const target = await nativeBar('live');
-    expect(document.activeElement, 'the page holds the keys while it is live').not.toBe(
+    const target = await canvasBar('live');
+    const page = document.createElement('input');
+    document.body.appendChild(page);
+    page.focus();
+    flushSync();
+    expect(document.activeElement, 'the page field holds the keys while it is live').not.toBe(
       target.querySelector('.takeover-bar'),
     );
     surface.phase = 'failed';
@@ -1132,7 +1173,7 @@ describe("the takeover bar's keyboard over a native page", () => {
   });
 
   it('keeps the keyboard when the chord has no page to hand it to', async () => {
-    const target = await nativeBar('failed');
+    const target = await canvasBar('failed');
     const bar = target.querySelector('.takeover-bar');
     if (bar === null) throw new Error('the bar was not drawn');
     const chord = paneChord(bar, 'ArrowUp');

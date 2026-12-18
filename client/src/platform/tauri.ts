@@ -7,10 +7,11 @@
  */
 
 import { invoke } from '@tauri-apps/api/core';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { emit, listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { writeText as writeClipboard } from '@tauri-apps/plugin-clipboard-manager';
 
 import { reasonOf } from '../biometric/reason';
+import { browserChordEventOf } from '../browser/chords';
 import { routeFrom } from '../notify/format';
 import { report } from '../report';
 import { seqOf, shareOf } from '../share/wire';
@@ -128,6 +129,32 @@ export const tauriPlatform: Platform = {
       lost: download.lost,
     });
     return null;
+  },
+
+  onBrowserChord(cb): () => void {
+    let closed = false;
+    let stop: UnlistenFn | null = null;
+    void listen<unknown>('client://browser-chord', (event) => {
+      const chord = browserChordEventOf(event.payload);
+      if (chord !== null) cb(chord);
+    })
+      .then((off) => {
+        if (closed) off();
+        else stop = off;
+      })
+      .catch((why: unknown) => {
+        report('the browser chord listener could not be installed', why);
+      });
+    return () => {
+      closed = true;
+      stop?.();
+    };
+  },
+
+  setBrowserKeyboard(active: boolean): void {
+    void emit('client://browser-keyboard', { active }).catch((why: unknown) => {
+      console.debug('the shell was not told whether the page holds the keyboard', why);
+    });
   },
 
   micDevices(): Promise<MicDevice[]> {

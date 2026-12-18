@@ -6,7 +6,7 @@
    * feedback line, with the same words row, take card and mic as every other
    * box. This component is the picture and the states before a frame lands.
    */
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
 
   import { platform } from '../platform';
   import { noteBrowserInput, noteBrowserPaint } from '../perf';
@@ -18,7 +18,8 @@
   } from '../protocol';
   import { report } from '../report';
   import type { BrowserFrame, Connection } from '../socket';
-  import { drawsCanvas, keptFrame } from './link';
+  import { browserChordOf, editingKeyOf, isPaneChord, type BrowserChord } from './chords';
+  import { drawsCanvas, focusBar, keptFrame, navigateBrowser } from './link';
   import { pagePoint } from './point';
   import {
     claimSurfaceMount,
@@ -249,6 +250,50 @@
   } | null = null;
   /** The field the phone's keyboard types into. */
   let imeEl = $state<HTMLInputElement | null>(null);
+
+  /**
+   * **The shell's macOS key monitor claims the menu's chords only while the
+   * page field holds the keyboard.** That is the state the person sees: the
+   * takeover is live, this viewer drives it, and the hidden field has focus.
+   */
+  function pageHasKeyboard(): boolean {
+    return (
+      surface.phase === 'live' &&
+      holdsControl() &&
+      imeEl !== null &&
+      typeof document !== 'undefined' &&
+      document.activeElement === imeEl
+    );
+  }
+
+  /** Bumped on every focus change so the effect below re-reads the holder. */
+  let keyboardTick = $state(0);
+  /** The last state sent to the shell, so focus chatter sends no repeats. */
+  let sentKeyboard: boolean | null = null;
+
+  function bumpKeyboard(): void {
+    keyboardTick = untrack(() => keyboardTick) + 1;
+  }
+
+  function tellKeyboard(): void {
+    const active = pageHasKeyboard();
+    if (sentKeyboard === active) return;
+    sentKeyboard = active;
+    platform().setBrowserKeyboard(active);
+  }
+
+  $effect(() => {
+    void keyboardTick;
+    tellKeyboard();
+  });
+
+  /** **The pane chord from the bar asks the page field for the keyboard.** */
+  function focusPagePane(): void {
+    if (surface.phase !== 'live' || !holdsControl()) return;
+    imeEl?.focus({ preventScroll: true });
+    bumpKeyboard();
+  }
+
   /**
    * The text the last composition committed. **Some platforms re-fire it as
    * an `input` after `compositionend`**; matching it once keeps the page from
@@ -272,6 +317,7 @@
    */
   function takeKeyboard(): void {
     imeEl?.focus({ preventScroll: true });
+    bumpKeyboard();
     // **The browser clears the focus its own gesture handling did not set**;
     // the next frame puts it back (measured on the dev stack). **On a coarse
     // pointer a drop that lands in between is the page's answer and outranks
@@ -284,6 +330,7 @@
       const follows = fine || surface.editable !== false;
       if (follows && holdsControl() && document.activeElement !== imeEl) {
         imeEl?.focus({ preventScroll: true });
+        bumpKeyboard();
       }
     };
     if (typeof requestAnimationFrame === 'undefined') refocus();
@@ -417,6 +464,47 @@
   }
 
   /**
+   * **One handler for the chords the page claims**, whether they arrived as a
+   * DOM keydown or from the shell's macOS key monitor. Cmd+V's text rides the
+   * shell event; a DOM Cmd+V never reaches here, because the hidden field's
+   * own paste carries it.
+   */
+  function runChord(chord: BrowserChord, text: string | null = null): void {
+    if (surface.phase !== 'live') return;
+    switch (chord) {
+      case 'w':
+        void closeSurface();
+        return;
+      case '[':
+        void navigateBrowser('back');
+        return;
+      case ']':
+        void navigateBrowser('forward');
+        return;
+      case 'v':
+        if (text !== null && text !== '') input({ kind: 'text', text });
+        return;
+      case 'a':
+      case 'c':
+      case 'x':
+      case 'z': {
+        const edit = editingKeyOf(chord);
+        const gesture: BrowserInputEvent = {
+          kind: 'key',
+          down: true,
+          key: edit.key,
+          code: edit.code,
+          windows_vk: edit.windows_vk,
+          modifiers: { alt: false, control: false, meta: true, shift: false },
+        };
+        input(gesture);
+        input({ ...gesture, down: false });
+        return;
+      }
+    }
+  }
+
+  /**
    * **The hidden field's keyboard types into the page.** The canvas has no
    * fields of its own, so a hidden field takes the keyboard and the IME;
    * printable text crosses as text, which the server sends as a key press for
@@ -427,7 +515,32 @@
    * gets a keyboard over a page it cannot drive.
    */
   function keydown(event: KeyboardEvent): void {
-    if (!holdsControl() || event.isComposing) return;
+    if (event.isComposing) return;
+    // **The pane chords move the keyboard between the two panes and never
+    // reach the remote page**, whichever pane holds it.
+    if (isPaneChord(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (holdsControl()) {
+        const ask = focusBar();
+        if (ask !== null) {
+          void ask.catch((why: unknown) => console.warn('the keyboard did not go to the bar', why));
+        }
+      }
+      return;
+    }
+    if (!holdsControl()) return;
+    const chord = browserChordOf(event);
+    if (chord !== null) {
+      // **Cmd+V stays the hidden field's own paste**: the input event it
+      // raises carries the text on to the remote page, so the keydown must
+      // reach the field rather than being forwarded as a key.
+      if (chord === 'v') return;
+      event.preventDefault();
+      event.stopPropagation();
+      runChord(chord);
+      return;
+    }
     const named = event.key.length > 1 || event.ctrlKey || event.metaKey || event.altKey;
     if (!named) return;
     if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(event.key)) return;
@@ -524,10 +637,14 @@
     }
     if (typeof matchMedia !== 'undefined' && matchMedia('(pointer: fine)').matches) {
       imeEl?.focus({ preventScroll: true });
+      bumpKeyboard();
       return;
     }
     if (surface.editable === true) takeKeyboard();
-    else if (surface.editable === false) imeEl?.blur();
+    else if (surface.editable === false) {
+      imeEl?.blur();
+      bumpKeyboard();
+    }
   });
 
   /** Answer a page's file chooser with the picked files, or none on cancel or error. */
@@ -628,6 +745,27 @@
       window.removeEventListener('resize', measure);
       window.removeEventListener('forge-surface-remeasure', remeasure);
     };
+  });
+
+  onMount(() => {
+    document.addEventListener('focusin', bumpKeyboard);
+    document.addEventListener('focusout', bumpKeyboard);
+    window.addEventListener('forge-page-focus', focusPagePane);
+    bumpKeyboard();
+    return () => {
+      document.removeEventListener('focusin', bumpKeyboard);
+      document.removeEventListener('focusout', bumpKeyboard);
+      window.removeEventListener('forge-page-focus', focusPagePane);
+      if (sentKeyboard === true) platform().setBrowserKeyboard(false);
+      sentKeyboard = null;
+    };
+  });
+
+  onMount(() => {
+    return platform().onBrowserChord((event) => {
+      if (surface.phase !== 'live') return;
+      runChord(event.chord, event.text);
+    });
   });
 
   onMount(() => {

@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const tauri = vi.hoisted(() => ({
   invoke: vi.fn((..._args: unknown[]): Promise<unknown> => Promise.resolve(null)),
+  emit: vi.fn((..._args: unknown[]): Promise<unknown> => Promise.resolve()),
   listens: [] as { name: string; cb: (event: { payload: unknown }) => void }[],
   stops: [] as ReturnType<typeof vi.fn>[],
 }));
@@ -27,6 +28,7 @@ vi.mock('@tauri-apps/api/event', () => ({
     tauri.stops.push(stop);
     return Promise.resolve(stop);
   },
+  emit: (...args: unknown[]) => tauri.emit(...args),
 }));
 
 import { platform, setPlatform, type Platform } from './index';
@@ -46,6 +48,8 @@ const PLATFORM_MEMBERS = [
   'takeLaunchRoute',
   'chooseFiles',
   'saveDownload',
+  'onBrowserChord',
+  'setBrowserKeyboard',
   'micDevices',
   'micSilence',
   'openMic',
@@ -77,6 +81,8 @@ const OTHER = { org: 'Busytools', project: 'forge', label: 'thread' };
 beforeEach(() => {
   tauri.invoke.mockReset();
   tauri.invoke.mockImplementation(() => Promise.resolve(null));
+  tauri.emit.mockReset();
+  tauri.emit.mockImplementation(() => Promise.resolve());
   tauri.listens.length = 0;
   tauri.stops.length = 0;
   Reflect.deleteProperty(window, '__TAURI_INTERNALS__');
@@ -111,7 +117,7 @@ describe('the Platform interface', () => {
   it('is implemented explicitly by both clients, every pinned member present', () => {
     const coversAll: Expect<Equal<(typeof PLATFORM_MEMBERS)[number], keyof Platform>> = true;
     expect(coversAll).toBe(true);
-    expect(PLATFORM_MEMBERS).toHaveLength(29);
+    expect(PLATFORM_MEMBERS).toHaveLength(31);
     for (const member of PLATFORM_MEMBERS) {
       expect(typeof webPlatform[member], `webPlatform.${member}`).toBe('function');
       expect(typeof tauriPlatform[member], `tauriPlatform.${member}`).toBe('function');
@@ -149,6 +155,30 @@ describe('the Tauri platform', () => {
     expect(tauri.stops.at(-1)).toHaveBeenCalled();
   });
 
+  it('delivers a forwarded browser chord and drops a payload naming no chord', async () => {
+    const seen: unknown[] = [];
+    const stop = tauriPlatform.onBrowserChord((event) => seen.push(event));
+    expect(tauri.listens.at(-1)?.name).toBe('client://browser-chord');
+    await Promise.resolve();
+    tauri.listens.at(-1)?.cb({ payload: { chord: 'a' } });
+    tauri.listens.at(-1)?.cb({ payload: { chord: 'v', text: 'pasted' } });
+    tauri.listens.at(-1)?.cb({ payload: { chord: 'q' } });
+    tauri.listens.at(-1)?.cb({ payload: null });
+    expect(seen).toEqual([
+      { chord: 'a', text: null },
+      { chord: 'v', text: 'pasted' },
+    ]);
+    stop();
+    expect(tauri.stops.at(-1)).toHaveBeenCalled();
+  });
+
+  it('tells the shell whether the page canvas holds the keyboard', () => {
+    tauriPlatform.setBrowserKeyboard(true);
+    expect(tauri.emit).toHaveBeenCalledWith('client://browser-keyboard', { active: true });
+    tauriPlatform.setBrowserKeyboard(false);
+    expect(tauri.emit).toHaveBeenCalledWith('client://browser-keyboard', { active: false });
+  });
+
   it('reports platform facts in the shell form', () => {
     expect(tauriPlatform.looking()).toBe(true);
     expect(tauriPlatform.hasNativeUpdater()).toBe(true);
@@ -160,6 +190,14 @@ describe('the web platform', () => {
   it('leaves the foreground arm a no-op without installing a listener', () => {
     const stop = webPlatform.onForeground(() => undefined);
     expect(tauri.listens).toHaveLength(0);
+    stop();
+  });
+
+  it('handles browser chords in the DOM alone, with no shell hook', () => {
+    const stop = webPlatform.onBrowserChord(() => undefined);
+    webPlatform.setBrowserKeyboard(true);
+    expect(tauri.listens, 'no shell listener is installed on the web').toHaveLength(0);
+    expect(tauri.emit, 'and the web has no shell to tell').not.toHaveBeenCalled();
     stop();
   });
 
@@ -184,5 +222,14 @@ describe('the fake platform', () => {
     expect(fake.calls.map((call) => call.method)).toEqual(['checkUpdate']);
     await expect(fake.restartApp()).resolves.toBeUndefined();
     expect(fake.calls.map((call) => call.method)).toEqual(['checkUpdate', 'restartApp']);
+  });
+
+  it('records the browser chord listeners and the keyboard state it is told', () => {
+    const fake = fakePlatform();
+    const stop = fake.onBrowserChord(() => undefined);
+    expect(fake.calls.at(-1)?.method).toBe('onBrowserChord');
+    fake.setBrowserKeyboard(true);
+    expect(fake.calls.at(-1)).toEqual({ method: 'setBrowserKeyboard', args: [true] });
+    stop();
   });
 });

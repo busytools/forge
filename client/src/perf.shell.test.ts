@@ -25,6 +25,7 @@ vi.mock('@tauri-apps/api/event', () => ({
       foreground.length = 0;
     });
   },
+  emit: () => Promise.resolve(),
 }));
 
 import { perfProbe } from './perf';

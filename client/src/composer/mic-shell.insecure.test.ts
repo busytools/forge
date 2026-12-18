@@ -16,6 +16,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 vi.mock('@tauri-apps/api/event', () => ({
   listen: (): Promise<() => void> => Promise.resolve(() => {}),
+  emit: (): Promise<void> => Promise.resolve(),
 }));
 
 describe('the shell capture on a plain-http origin', () => {

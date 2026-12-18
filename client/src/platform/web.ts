@@ -172,6 +172,15 @@ export const webPlatform: Platform = {
     return Promise.resolve(saveDownloadOnWeb(download));
   },
 
+  onBrowserChord(): () => void {
+    // The DOM receives the canvas field's chords itself.
+    return () => {};
+  },
+
+  setBrowserKeyboard(): void {
+    // The browser has no shell key monitor to tell.
+  },
+
   async micDevices(): Promise<MicDevice[]> {
     const devices = await navigator.mediaDevices.enumerateDevices();
     return devices

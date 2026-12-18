@@ -45,6 +45,18 @@ function wireLink(connection: Connection & BrowserWire): BrowserLink {
     /** A tab's Back would leave the seat; it lowers the takeover instead. */
     usesPageHistory: true,
 
+    /** **The page field and the bar share one document**: the pane moves are
+     *  its own events, which each pane's component listens for. */
+    focusPage(): Promise<void> {
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('forge-page-focus'));
+      return Promise.resolve();
+    },
+
+    focusBar(): Promise<void> {
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('forge-bar-focus'));
+      return Promise.resolve();
+    },
+
     async show(profile, seat, tab, page = null): Promise<OpenAnswer> {
       if (seat === null) return 'this page has no seat to attach the browser to';
       void profile;

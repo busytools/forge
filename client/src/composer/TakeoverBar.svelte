@@ -20,6 +20,7 @@
   import DictateControl from './DictateControl.svelte';
   import Field from './Field.svelte';
   import TakeCard from './TakeCard.svelte';
+  import { isPaneChord } from '../browser/chords';
   import { tabRows } from '../browser/host';
   import { focusBar, focusPage, pageHoldsKeyboard } from '../browser/link';
   import { holdsControl, surface, takeControl } from '../browser/surface.svelte';
@@ -174,30 +175,15 @@
     }
   }
 
-  /** The pane chords: Cmd+Option+Down and Cmd+Option+Up move the keyboard to
-   *  the other pane, the two macOS Chrome cycles between its toolbar and its
-   *  page. **With two panes either direction lands on the other one**, so
-   *  each chord is a move rather than a fixed target. */
-  function paneChord(event: KeyboardEvent): boolean {
-    return (
-      event.metaKey &&
-      event.altKey &&
-      !event.shiftKey &&
-      !event.ctrlKey &&
-      (event.key === 'ArrowUp' || event.key === 'ArrowDown')
-    );
-  }
-
   /**
-   * **The bar and a native page are two panes with one keyboard between
-   * them**; today's wire link draws its canvas in this document, where
-   * `pageHoldsKeyboard` is false, so this never runs. Handing it back needs a
-   * page to take it: a failed surface has no picture and a link with no
-   * native page has nowhere to put it, so both keep the keyboard here rather
-   * than dropping the focus on the body.
+   * **The bar and the page canvas are two panes with one keyboard between
+   * them.** Handing it back needs a live page field to take it and a viewer
+   * that holds control: a failed surface has no picture and a watcher drives
+   * nothing, so both keep the keyboard in the bar rather than dropping the
+   * focus on the body.
    */
   function handToPage(): void {
-    if (!pagePaneUp()) return;
+    if (!pagePaneUp() || !holdsControl()) return;
     const ask = focusPage();
     if (ask === null) return;
     void ask.catch((why: unknown) => console.warn('the keyboard did not go back', why));
@@ -206,25 +192,22 @@
   }
 
   function keys(event: KeyboardEvent): void {
-    // **The chords exist only where a second pane does.** A page that keeps
-    // its keys in this document has no other pane to move to, so the keys
-    // stay the page's own rather than being claimed to do nothing.
-    if (pagePaneUp() && paneChord(event)) {
+    // **The chords exist only where the page pane does.** A failed surface has
+    // no field to move the keyboard to, so the keys stay the app's there.
+    if (pagePaneUp() && isPaneChord(event)) {
       event.preventDefault();
+      event.stopPropagation();
       handToPage();
       return;
     }
     trap(event);
   }
 
-  /** Whether a link's native page is a pane right now. **On a link whose
-   *  native page holds the keys**, while it opens or is live it holds them, so
-   *  the DOM bar takes nothing and its focus would only be a ring the keyboard
-   *  cannot reach; a failed page has no picture and no other pane to move to,
-   *  so neither the chords nor their hint exist there. Today's wire link keeps
-   *  the keys in this document and never reports a pane. */
+  /** Whether the page canvas is a pane right now. **The live surface's hidden
+   *  field is the page pane**; opening and failed surfaces have no field, so
+   *  their bar is the only pane and neither the chords nor their hint exist. */
   function pagePaneUp(): boolean {
-    return pageHoldsKeyboard() && (surface.phase === 'opening' || surface.phase === 'live');
+    return surface.phase === 'live';
   }
 
   onMount(() => {
@@ -264,7 +247,11 @@
     };
     window.addEventListener('forge-bar-focus', toBar);
     window.addEventListener('forge-page-focus', toPage);
-    if (!pagePaneUp()) bar?.focus({ preventScroll: true });
+    // **The takeover opens with the keyboard in the bar**, so a key cannot
+    // land in the chat behind the page; a fine pointer's surface takes it to
+    // the page field once it holds control.
+    bar?.focus({ preventScroll: true });
+    barFocused = bar !== null && document.activeElement === bar;
     // **Everything behind the bar is inert, and the bar is inside that page**:
     // the walk marks each sibling on the bar's own path, so the chat, rail
     // and composer stop being tabbable while the picture covers them. **The
@@ -393,7 +380,9 @@
   class="takeover-bar"
   role="region"
   aria-label="the browser takeover"
-  aria-keyshortcuts={pagePaneUp() ? 'Meta+Alt+ArrowDown Meta+Alt+ArrowUp' : undefined}
+  aria-keyshortcuts={pagePaneUp() && !barFocused
+    ? 'Meta+Alt+ArrowDown Meta+Alt+ArrowUp'
+    : undefined}
   tabindex="-1"
   bind:this={barEl}
 >

@@ -84,11 +84,10 @@ export interface BrowserLink {
   resize(width: number, height: number, scale: number): Promise<void>;
   navigate(direction: 'back' | 'forward'): Promise<void>;
   takeControl(take: boolean): Promise<void>;
-  /** Hand the keyboard to a native page that takes it, for a link that has
-   *  one. */
+  /** Hand the keyboard to the takeover's page pane: the hidden field that
+   *  carries the page's keys. */
   focusPage?: () => Promise<void>;
-  /** Take the keyboard from a native page, for a link that has one: focus has
-   *  landed in the bar. */
+  /** Take the keyboard from the page pane: focus has landed in the bar. */
   focusBar?: () => Promise<void>;
   /** The newest frame the link kept, for a canvas that mounts after it. */
   keptFrame(): Promise<BrowserFrame | null>;
@@ -227,15 +226,14 @@ export function pageHoldsKeyboard(): boolean {
   return browserLink().pageHoldsKeyboard;
 }
 
-/** Hand the keyboard to a native page that takes it, or `null` where the
- *  keys stay in this document. */
+/** Hand the keyboard to the page pane, or `null` where the link has no page
+ *  pane to hand it to. */
 export function focusPage(): Promise<void> | null {
   const focus = browserLink().focusPage;
   return focus === undefined ? null : focus();
 }
 
-/** Take the keyboard from a native page, or `null` where the keys never
- *  left this document. */
+/** Take the keyboard from the page pane, or `null` where the link has none. */
 export function focusBar(): Promise<void> | null {
   const focus = browserLink().focusBar;
   return focus === undefined ? null : focus();

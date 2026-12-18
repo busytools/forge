@@ -41,7 +41,10 @@ const shell = vi.hoisted(() => {
 });
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: shell.invoke, isTauri: shell.isTauri }));
-vi.mock('@tauri-apps/api/event', () => ({ listen: shell.listen }));
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: shell.listen,
+  emit: () => Promise.resolve(),
+}));
 
 import { installResizeObserver } from '../chat/testing/viewport';
 import { homeWire } from '../dev/fixture.data';

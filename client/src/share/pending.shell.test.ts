@@ -26,6 +26,7 @@ vi.mock('@tauri-apps/api/event', () => ({
     listeners.set(name, cb);
     return Promise.resolve(() => listeners.delete(name));
   },
+  emit: () => Promise.resolve(),
 }));
 
 import { currentRoute, goTo } from '../routes';

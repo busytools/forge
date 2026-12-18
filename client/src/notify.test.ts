@@ -379,6 +379,7 @@ describe('a cold start from a notification', () => {
         handlers.push(fn);
         return Promise.resolve(() => undefined);
       },
+      emit: () => Promise.resolve(),
     }));
     const fresh = await import('./platform');
     const routes = await import('./routes');

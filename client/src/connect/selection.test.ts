@@ -13,7 +13,7 @@ const invoke = vi.hoisted(() => vi.fn(() => Promise.resolve(undefined)));
 const listen = vi.hoisted(() => vi.fn(() => Promise.resolve(() => undefined)));
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke }));
-vi.mock('@tauri-apps/api/event', () => ({ listen }));
+vi.mock('@tauri-apps/api/event', () => ({ listen, emit: () => Promise.resolve() }));
 
 import { connectTo } from './attempt';
 

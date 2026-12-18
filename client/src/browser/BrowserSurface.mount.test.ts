@@ -7,6 +7,8 @@ vi.mock('./link', () => ({
   clearBrowserLink: vi.fn(),
   drawsSurface: vi.fn(() => true),
   drawsCanvas: vi.fn(() => false),
+  focusBar: vi.fn(() => Promise.resolve()),
+  focusPage: vi.fn(() => Promise.resolve()),
   keptFrame: vi.fn(() => Promise.resolve(null)),
   showBrowser: vi.fn(() => Promise.resolve({ profile: 'hunt', tab: 1 })),
   hideBrowser: vi.fn(() => Promise.resolve(true)),

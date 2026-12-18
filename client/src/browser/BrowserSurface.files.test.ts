@@ -7,6 +7,8 @@ vi.mock('./link', () => ({
   clearBrowserLink: vi.fn(),
   drawsSurface: vi.fn(() => true),
   drawsCanvas: vi.fn(() => false),
+  focusBar: vi.fn(() => Promise.resolve()),
+  focusPage: vi.fn(() => Promise.resolve()),
   keptFrame: vi.fn(() => Promise.resolve(null)),
   showBrowser: vi.fn(() => Promise.resolve({ profile: 'hunt', tab: 1 })),
   hideBrowser: vi.fn(() => Promise.resolve(true)),
@@ -141,7 +143,9 @@ describe('the browser surface file chooser', () => {
     emit({ kind: 'browser_file_dialog', id: 5, tab: 2, multiple: false });
 
     await vi.waitFor(() => expect(answers).toHaveLength(1));
-    expect(fake.calls[0]?.args).toEqual([{ id: 5, multiple: false }]);
+    expect(fake.calls.find((call) => call.method === 'chooseFiles')?.args).toEqual([
+      { id: 5, multiple: false },
+    ]);
     expect(answers[0]).toEqual({ id: 5, files: [] });
   });
 

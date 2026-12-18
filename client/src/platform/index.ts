@@ -8,6 +8,7 @@
  */
 
 import type { Availability, Release } from '../biometric/index';
+import type { BrowserChordEvent } from '../browser/chords';
 import type { MicDevice, MicSilence } from '../composer/mic';
 import type { MicSource } from '../composer/take';
 import type { AskNotice, WaitNotice } from '../notify';
@@ -24,6 +25,18 @@ export interface Platform {
   takeLaunchRoute(): Promise<Route | null>;
   chooseFiles(options: { id: number; multiple: boolean }): Promise<BrowserFileWire[]>;
   saveDownload(download: BrowserDownloadWire): Promise<string | null>;
+  /**
+   * Listen for a chord the shell's macOS key monitor forwarded while the
+   * takeover's page canvas held the keyboard. The web answers a no-op: its
+   * DOM receives the chords itself.
+   */
+  onBrowserChord(cb: (event: BrowserChordEvent) => void): () => void;
+  /**
+   * Tell the shell whether the takeover's page canvas currently holds the
+   * keyboard, so its key monitor claims the menu's chords only there. The
+   * web has no shell to tell.
+   */
+  setBrowserKeyboard(active: boolean): void;
   micDevices(): Promise<MicDevice[]>;
   micSilence(): Promise<MicSilence | null>;
   openMic(device: string | null): Promise<MicSource>;

@@ -8,6 +8,7 @@
  */
 
 import type { Availability, Release } from '../biometric/index';
+import type { BrowserChordEvent } from '../browser/chords';
 import type { MicDevice, MicSilence } from '../composer/mic';
 import type { MicSource } from '../composer/take';
 import type { AskNotice, WaitNotice } from '../notify';
@@ -63,6 +64,16 @@ export function fakePlatform(overrides: Partial<Platform> = {}): FakePlatform {
     async saveDownload(download: BrowserDownloadWire): Promise<string | null> {
       record('saveDownload', download);
       return (await overrides.saveDownload?.(download)) ?? null;
+    },
+
+    onBrowserChord(cb: (event: BrowserChordEvent) => void): () => void {
+      record('onBrowserChord', cb);
+      return overrides.onBrowserChord?.(cb) ?? (() => {});
+    },
+
+    setBrowserKeyboard(active: boolean): void {
+      record('setBrowserKeyboard', active);
+      overrides.setBrowserKeyboard?.(active);
     },
 
     async micDevices(): Promise<MicDevice[]> {

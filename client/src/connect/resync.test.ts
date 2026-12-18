@@ -29,6 +29,7 @@ vi.mock('@tauri-apps/api/event', () => ({
     stops.push(stop);
     return Promise.resolve(stop);
   },
+  emit: () => Promise.resolve(),
 }));
 
 /** Pretend this page runs inside the shell, so `canHost` says yes. */
