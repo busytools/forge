@@ -7143,11 +7143,26 @@ describe('the remembered row heights and the resized viewport', () => {
       Object.defineProperty(box, 'clientHeight', { configurable: true, get: () => 63 });
       resized();
       flushSync();
+      const circle = document.querySelector<HTMLButtonElement>('button.follow');
+      expect(circle, 'the circle returns once the box has room').not.toBeNull();
+
+      // A browser's scrollable conversation takes focus; jsdom needs the tab
+      // stop written on it to model that. When the focused circle hides, the
+      // keyboard goes back to the conversation rather than the body.
+      conv.setAttribute('tabindex', '0');
+      circle?.focus();
+      flushSync();
+      expect(document.activeElement, 'the circle holds focus').toBe(circle);
+      Object.defineProperty(box, 'clientHeight', { configurable: true, get: () => 62 });
+      resized();
+      flushSync();
+      expect(document.querySelector('button.follow'), 'the circle hides').toBeNull();
       expect(
-        document.querySelector('button.follow'),
-        'the circle returns once the box has room',
-      ).not.toBeNull();
+        document.activeElement,
+        'hiding the focused circle hands focus back to the conversation',
+      ).toBe(conv);
     } finally {
+      conv.removeAttribute('tabindex');
       document.body.appendChild(conv);
       box.remove();
     }

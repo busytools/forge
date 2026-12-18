@@ -941,6 +941,16 @@
    * there rather than landing over a status banner or the session header. A
    * zero measurement is jsdom's no-layout reading and does not hide it. */
   const followHidden = $derived(roomHeight !== null && roomHeight > 0 && roomHeight < 63);
+  /** Whether the follow button holds keyboard focus, so hiding it can hand
+   * focus back to the conversation instead of dropping it on the document
+   * body. */
+  let followFocused = $state(false);
+  $effect(() => {
+    if (followHidden && followFocused) {
+      followFocused = false;
+      viewport?.focus();
+    }
+  });
 
   /** Stop the glide in flight, if any, without touching where it reached. */
   function stopGlide(): void {
@@ -3978,6 +3988,8 @@
             badge === 1 ? 'turn' : 'turns'
           }`}
       style={followLift}
+      onfocus={() => (followFocused = true)}
+      onblur={() => (followFocused = false)}
       onclick={() => {
         // The press is a jump, so the finish the column was gliding to is not
         // the reader's: the write below takes the viewport at once.
