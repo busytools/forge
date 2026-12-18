@@ -13888,6 +13888,9 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     expect(held.turns, 'nothing to draw').toEqual([]);
     expect(held.cursor, 'the floor ended with nothing below').toBeNull();
     expect(held.reaskAt, 'no retry beat is armed').toBeNull();
+    const beat = chat as unknown as { emptyAt: number; emptyBeats: number };
+    expect(beat.emptyAt, 'the floor end clears the empty-page beat clock').toBe(0);
+    expect(beat.emptyBeats, 'and its consecutive-empty count').toBe(0);
     expect(chat.older(), 'the ended floor asks nothing more').toBe(false);
     expect(server.more(), 'and no second ask went out').toHaveLength(1);
     stop();
@@ -13911,6 +13914,21 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     chat.showing();
     expect(chat.older(), 'the stopped floor asks nothing more').toBe(false);
     expect(server.more(), 'and no second ask went out').toHaveLength(1);
+    stop();
+  });
+
+  it('does not walk an empty snapshot with the fresh fill when a live turn is already held', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.update({ chat_appended: { key: ORCHESTRATOR, msg: typed('a live row') } });
+    server.send(record([], 'c0'));
+    const held = get(chat.value);
+    expect(held.loaded, 'the snapshot loaded the window').toBe(true);
+    expect(held.turns, 'the live turn stays held').toHaveLength(1);
+    expect(server.more(), 'the empty snapshot is not walked by the fresh fill').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
     stop();
   });
 
