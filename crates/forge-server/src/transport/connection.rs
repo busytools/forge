@@ -2,10 +2,10 @@
 //! that answers what a client asks for.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::extract::ws::{Message, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, State};
@@ -26,7 +26,9 @@ use forge_workspace::browser::BrowserAttachment;
 use serde_json::json;
 
 use super::batch::{self, Batch};
-use super::conversation::{SettledDeltaClaim, SettledDeltaKey, SettledDeltaLookup, SettledFrames};
+use super::conversation::{
+    Conversations, SettledDeltaClaim, SettledDeltaKey, SettledDeltaLookup, SettledFrames,
+};
 use super::envelope::{
     ClientMessage, ClientSettings, SeatFrameWire, ServerMessage, SnapshotPush, Subject, is_dictate,
     is_seal,
@@ -10166,13 +10168,171 @@ struct CallOutputRead {
     settled: bool,
 }
 
+/// How long one watch's blocking read may run before the watch logs and
+/// re-arms rather than parking silently on the join.
+const CALL_OUTPUT_WATCH_READ_BOUND: Duration = Duration::from_secs(10);
+
+/// How long a burst of fold notifications is coalesced before one watch wake
+/// reads the conversation and tail.
+const CALL_OUTPUT_WATCH_COALESCE: Duration = Duration::from_millis(25);
+
+/// One output file's identity for skipping an unchanged tail read: its path,
+/// byte length and modification time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OutputFileStamp {
+    path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+/// The tail last read from one output file, with the file stamp it was read
+/// at, so an unchanged file skips opening and reading the tail again.
+#[derive(Default)]
+struct CallOutputTailCache {
+    stamp: Option<OutputFileStamp>,
+    output: Option<forge_primitives::CallOutput>,
+}
+
+impl CallOutputTailCache {
+    fn read(&mut self, path: &Path) -> forge_primitives::CallOutput {
+        let metadata = std::fs::metadata(path).ok();
+        let stamp = metadata.as_ref().filter(|meta| meta.is_file()).map(|meta| OutputFileStamp {
+            path: path.to_owned(),
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        });
+        if stamp.is_some() && stamp == self.stamp
+            && let Some(output) = &self.output
+        {
+            return output.clone();
+        }
+        let output = match forge_workspace::output_tail::read_output_file_tail(
+            path,
+            forge_workspace::output_tail::CALL_OUTPUT_MAX_LINES,
+        ) {
+            None => forge_primitives::CallOutput::FileGone,
+            Some(lines) => forge_primitives::CallOutput::Lines(lines),
+        };
+        self.stamp = stamp;
+        self.output = Some(output.clone());
+        output
+    }
+}
+
+/// One watch's cached scan of its held copy and cached tail of its output
+/// file: the target and settled fact are kept once found, new frames are
+/// scanned incrementally, and an unchanged file skips the tail read.
+#[derive(Default)]
+struct CallOutputWatchCache {
+    target: Option<forge_workspace::output_tail::CallOutputTarget>,
+    settled: bool,
+    scanned_len: usize,
+    copy_epoch: Option<Option<u64>>,
+    path_for: Option<forge_workspace::output_tail::CallOutputTarget>,
+    path: Option<PathBuf>,
+    tail: CallOutputTailCache,
+}
+
+impl CallOutputWatchCache {
+    fn reset_conversation(&mut self) {
+        self.target = None;
+        self.settled = false;
+        self.scanned_len = 0;
+        self.copy_epoch = None;
+        self.path_for = None;
+        self.path = None;
+    }
+
+    /// Fold the copy's newest frames into the scan, rescanning from the
+    /// start only when the history shrank.
+    fn absorb_history(&mut self, history: &[forge_primitives::Message], call_id: &str) {
+        if history.len() < self.scanned_len {
+            self.reset_conversation();
+        }
+        if history.len() == self.scanned_len {
+            return;
+        }
+        let fresh = forge_workspace::output_tail::CallOutputScan::of(
+            &history[self.scanned_len..],
+            call_id,
+        );
+        if let Some(target) = fresh.target {
+            let replace = match (&self.target, &target) {
+                (_, forge_workspace::output_tail::CallOutputTarget::Named(_)) => true,
+                (None, _) => true,
+                (
+                    Some(forge_workspace::output_tail::CallOutputTarget::Task { .. }),
+                    forge_workspace::output_tail::CallOutputTarget::Task { .. },
+                ) => true,
+                _ => false,
+            };
+            if replace {
+                self.target = Some(target);
+            }
+        }
+        if fresh.settled {
+            self.settled = true;
+        }
+        self.scanned_len = history.len();
+    }
+}
+
+/// One watch wake's blocking step: take the copy lock only to absorb new
+/// frames, then resolve the cached target and stat/read the output file
+/// without the lock. Returns the updated cache and the read outcome.
+fn call_output_watch_step(
+    conversations: &Conversations,
+    surface: &ViewSurface,
+    key: &SessionSlot,
+    call_id: &str,
+    mut cache: CallOutputWatchCache,
+) -> (CallOutputWatchCache, CallOutputRead) {
+    use forge_primitives::CallOutput;
+    use forge_workspace::output_tail::CallOutputTarget;
+    let Some(held) = conversations.get(key) else {
+        cache.reset_conversation();
+        return (cache, CallOutputRead { output: CallOutput::NoPath, settled: false });
+    };
+    let epoch = conversations.copy_stream_epoch(key);
+    if cache.copy_epoch != Some(epoch) {
+        cache.reset_conversation();
+        cache.copy_epoch = Some(epoch);
+    }
+    let (target, settled) = {
+        let conversation = held.lock();
+        cache.absorb_history(conversation.messages(), call_id);
+        (cache.target.clone(), cache.settled)
+    };
+    let Some(target) = target else {
+        cache.path_for = None;
+        cache.path = None;
+        return (cache, CallOutputRead { output: CallOutput::NoPath, settled });
+    };
+    if cache.path_for.as_ref() != Some(&target) || cache.path.is_none() {
+        let cwd = match &target {
+            CallOutputTarget::Task { .. } => surface.cwd_for_session(key),
+            CallOutputTarget::Named(_) => None,
+        };
+        cache.path =
+            forge_workspace::output_tail::resolve_call_output_path(&target, cwd.as_deref());
+        cache.path_for = Some(target);
+    }
+    let Some(path) = cache.path.clone() else {
+        return (cache, CallOutputRead { output: CallOutput::NoPath, settled });
+    };
+    #[cfg(test)]
+    call_output_hold::park_after_target(key, call_id);
+    let output = cache.tail.read(&path);
+    (cache, CallOutputRead { output, settled })
+}
+
 /// Tail one call's output while its row is open: push the current tail, then
 /// each change, then one final tail when the call's ending frame is folded,
 /// and stop.
 ///
 /// **Notifications are enabled before each read**, so a frame the fold
 /// consumes while the read runs is still seen. The read joins the blocking
-/// pool and takes the conversation lock only for the target (Task 8
+/// pool and takes the conversation lock only to absorb new frames (Task 8
 /// reuses [`call_output_read`]'s lock discipline).
 fn spawn_call_output_watch(
     state: Arc<TransportState>,
@@ -10183,6 +10343,7 @@ fn spawn_call_output_watch(
 ) -> AbortOnDrop {
     AbortOnDrop(tokio::spawn(async move {
         let mut last: Option<forge_primitives::CallOutput> = None;
+        let mut cache = CallOutputWatchCache::default();
         loop {
             let seeded = state.conversations.seeded_notice();
             tokio::pin!(seeded);
@@ -10190,24 +10351,74 @@ fn spawn_call_output_watch(
             let mut consumed = state.conversations.consumed_watch(&key);
             let epoch_before = state.conversations.copy_stream_epoch(&key);
             let present_before = state.conversations.get(&key).is_some();
-            let read = call_output_read(&state, &key, &call_id).await;
-            if last.as_ref() != Some(&read.output) || read.settled {
-                last = Some(read.output.clone());
-                if reply
-                    .send(Answer::WatchOutput {
-                        key: key.clone(),
-                        call_id: call_id.clone(),
-                        generation,
-                        output: read.output,
+            let conversations = Arc::clone(&state.conversations);
+            let surface = Arc::clone(&state.surface);
+            let key_for_step = key.clone();
+            let call_for_step = call_id.clone();
+            let cache_for_step = std::mem::take(&mut cache);
+            let joined = tokio::task::spawn_blocking(move || {
+                call_output_watch_step(
+                    &conversations,
+                    &surface,
+                    &key_for_step,
+                    &call_for_step,
+                    cache_for_step,
+                )
+            });
+            let read = match tokio::time::timeout(CALL_OUTPUT_WATCH_READ_BOUND, joined).await {
+                Ok(Ok((next_cache, read))) => {
+                    cache = next_cache;
+                    Some(read)
+                }
+                Ok(Err(error)) => {
+                    cache = CallOutputWatchCache::default();
+                    tracing::warn!(
+                        target: "forge_server::transport",
+                        event_name = "call_output_watch_read_failed",
+                        slot = %key.display(),
+                        call_id = %call_id,
+                        error = %error,
+                        "a call-output watch's blocking read ended without answering; the watch \
+                         re-arms",
+                    );
+                    Some(CallOutputRead {
+                        output: forge_primitives::CallOutput::NoPath,
+                        settled: false,
                     })
-                    .is_err()
-                {
+                }
+                Err(_) => {
+                    cache = CallOutputWatchCache::default();
+                    tracing::warn!(
+                        target: "forge_server::transport",
+                        event_name = "call_output_watch_read_unfinished",
+                        slot = %key.display(),
+                        call_id = %call_id,
+                        bound_seconds = CALL_OUTPUT_WATCH_READ_BOUND.as_secs(),
+                        "a call-output watch's blocking read did not finish inside its bound; \
+                         the watch re-arms",
+                    );
+                    None
+                }
+            };
+            if let Some(read) = read {
+                if last.as_ref() != Some(&read.output) || read.settled {
+                    last = Some(read.output.clone());
+                    if reply
+                        .send(Answer::WatchOutput {
+                            key: key.clone(),
+                            call_id: call_id.clone(),
+                            generation,
+                            output: read.output,
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                if read.settled {
+                    let _ = reply.send(Answer::WatchEnded { key, call_id, generation });
                     return;
                 }
-            }
-            if read.settled {
-                let _ = reply.send(Answer::WatchEnded { key, call_id, generation });
-                return;
             }
             // Wait for this seat's own news: a frame folded into its copy
             // (the consumed mark moves) or its copy being inserted, reseeded
@@ -10222,7 +10433,18 @@ fn spawn_call_output_watch(
                     break;
                 }
                 tokio::select! {
-                    _ = consumed.changed() => break,
+                    _ = consumed.changed() => {
+                        // Coalesce a burst of folded frames into one wake.
+                        let deadline =
+                            tokio::time::Instant::now() + CALL_OUTPUT_WATCH_COALESCE;
+                        loop {
+                            tokio::select! {
+                                _ = consumed.changed() => {}
+                                () = tokio::time::sleep_until(deadline) => break,
+                            }
+                        }
+                        break;
+                    }
                     () = seeded.as_mut() => {}
                 }
             }
@@ -10274,13 +10496,11 @@ async fn call_output_read(
                 return (CallOutput::NoPath, false);
             };
             let conversation = held.lock();
-            let settled = forge_workspace::output_tail::call_output_settled(
+            let scan = forge_workspace::output_tail::CallOutputScan::of(
                 conversation.messages(),
                 &call_id,
             );
-            let target =
-                forge_workspace::output_tail::call_output_target(conversation.messages(), &call_id);
-            (target, settled)
+            (scan.target, scan.settled)
         };
         let Some(target) = target else {
             return (CallOutput::NoPath, settled);
@@ -11360,6 +11580,118 @@ mod tests {
             .await
             .expect("the connection ended with its watch")
             .expect("the connection task finished");
+    }
+
+    /// **A watch cache keeps the target and settled fact once found**,
+    /// scanning only frames appended since the last pass.
+    #[test]
+    fn a_call_output_watch_cache_keeps_its_target_and_settles_once_found() {
+        use forge_workspace::output_tail::CallOutputTarget;
+        let started: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": "t-1",
+            "description": "run",
+            "uuid": "u-1",
+            "session_id": "sess-1",
+            "tool_use_id": "tu-1",
+        }))
+        .expect("a task_started frame");
+        let unrelated: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+            "type": "user",
+            "uuid": "u-x",
+            "session_id": "sess-1",
+            "message": {"role": "user", "content": "unrelated"},
+        }))
+        .expect("an unrelated row");
+        let notification: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_notification",
+            "task_id": "t-1",
+            "tool_use_id": "tu-1",
+            "status": "completed",
+            "output_file": "/tmp/out",
+            "summary": "done",
+            "session_id": "sess-1",
+            "uuid": "u-end",
+        }))
+        .expect("a task_notification frame");
+
+        let mut cache = CallOutputWatchCache::default();
+        cache.absorb_history(&[started.clone()], "tu-1");
+        assert_eq!(
+            cache.target,
+            Some(CallOutputTarget::Task {
+                session_id: "sess-1".to_owned(),
+                task_id: "t-1".to_owned(),
+            }),
+            "the started task is the cached target",
+        );
+        assert!(!cache.settled, "the call has not settled yet");
+        assert_eq!(cache.scanned_len, 1);
+
+        cache.absorb_history(&[started.clone(), unrelated.clone()], "tu-1");
+        assert_eq!(cache.scanned_len, 2, "only the appended frame was scanned");
+        assert_eq!(
+            cache.target,
+            Some(CallOutputTarget::Task {
+                session_id: "sess-1".to_owned(),
+                task_id: "t-1".to_owned(),
+            }),
+            "an unrelated frame keeps the cached target",
+        );
+        assert!(!cache.settled);
+
+        cache.absorb_history(&[started, unrelated, notification], "tu-1");
+        assert!(cache.settled, "the ending frame settles the call");
+        assert_eq!(
+            cache.target,
+            Some(CallOutputTarget::Named(PathBuf::from("/tmp/out"))),
+            "the ending frame's named path wins over the cached task target",
+        );
+        assert_eq!(cache.scanned_len, 3);
+
+        cache.absorb_history(&[], "tu-1");
+        assert_eq!(cache.target, None, "a shrunk history clears the cached target");
+        assert!(!cache.settled, "and its settled fact");
+        assert_eq!(cache.scanned_len, 0);
+    }
+
+    /// **An unchanged output file (same size and mtime) skips the tail
+    /// read**, returning the cached tail; a size change reads again.
+    #[test]
+    fn a_call_output_tail_cache_skips_a_read_when_size_and_mtime_unchanged() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("out.log");
+        std::fs::write(&path, "one\n").expect("write the first tail");
+        let modified = std::fs::metadata(&path)
+            .expect("metadata")
+            .modified()
+            .expect("mtime");
+        let mut tail = CallOutputTailCache::default();
+        assert_eq!(
+            tail.read(&path),
+            forge_primitives::CallOutput::Lines(vec!["one".to_owned()]),
+        );
+
+        // Same length, restored mtime: the metadata is unchanged, so the
+        // cached tail is returned without reading the new bytes.
+        std::fs::write(&path, "two\n").expect("rewrite same length");
+        let file = std::fs::OpenOptions::new().write(true).open(&path).expect("open for times");
+        file.set_times(std::fs::FileTimes::new().set_modified(modified)).expect("restore mtime");
+        drop(file);
+        assert_eq!(
+            tail.read(&path),
+            forge_primitives::CallOutput::Lines(vec!["one".to_owned()]),
+            "an unchanged stamp skips the tail read",
+        );
+
+        std::fs::write(&path, "three\n").expect("grow the file");
+        assert_eq!(
+            tail.read(&path),
+            forge_primitives::CallOutput::Lines(vec!["three".to_owned()]),
+            "a size change reads the new tail",
+        );
     }
 
     /// **Unsubscribing a seat stops its call-output watches.** A last
