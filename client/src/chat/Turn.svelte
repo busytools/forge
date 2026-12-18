@@ -33,6 +33,7 @@
     turns = null,
     carried = null,
     onreadoutput = null,
+    onwatchoutput = null,
     facts = NO_FACTS,
   }: {
     turn: HeldTurn;
@@ -73,6 +74,8 @@
     carried?: string | null;
     /** Passed straight through: a call row's ask for its own output. */
     onreadoutput?: ((callId: string, final?: boolean) => void) | null;
+    /** Passed straight through: a call row's watch on a running call's output. */
+    onwatchoutput?: ((callId: string, watch: boolean) => void) | null;
     /**
      * The page's own facts, resolved across every held turn.
      *
@@ -211,7 +214,7 @@
           {#if unit.kind === 'text'}
             <Prose text={unit.text} />
           {:else if unit.kind === 'leaves'}
-            <Leaves rows={unit.rows} turns={turns ?? [turn]} {onreadoutput} />
+            <Leaves rows={unit.rows} turns={turns ?? [turn]} {onreadoutput} {onwatchoutput} />
           {:else if unit.kind === 'question'}
             <Card asked={unit.asked} />
           {:else if unit.kind === 'notice'}

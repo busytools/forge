@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { readCallOutput } from './call-read';
+import { callOutputWatches, readCallOutput } from './call-read';
 import { Outputs } from './outputs.svelte';
 import { subjectKey } from '../protocol';
-import type { Connection } from '../socket';
+import type { Connection, ConnectionStatus } from '../socket';
 import type { SessionSlot } from '../wire/types';
 
 const slot: SessionSlot = { org: 'org', project: 'proj', label: 'seat' };
@@ -102,5 +102,65 @@ describe('reading a call output through the page wiring', () => {
     expect(calls).toEqual([
       { command: { read_call_output: { key: slot, call_id: 'tu-key' } }, at: slot },
     ]);
+  });
+});
+
+describe('watching a call output through the page wiring', () => {
+  type Watch = { slot: SessionSlot; callId: string; watch: boolean };
+
+  /** A connection that records watches and lets a test announce status changes. */
+  function watching(): {
+    connection: Pick<Connection, 'watchCallOutput' | 'onStatus'>;
+    watches: Watch[];
+    status(next: ConnectionStatus): void;
+  } {
+    const watches: Watch[] = [];
+    const listeners = new Set<(status: ConnectionStatus) => void>();
+    return {
+      watches,
+      connection: {
+        watchCallOutput: (at, callId, watch) => {
+          watches.push({ slot: at, callId, watch });
+        },
+        onStatus: (fn) => {
+          listeners.add(fn);
+          return () => listeners.delete(fn);
+        },
+      },
+      status(next) {
+        for (const fn of [...listeners]) fn(next);
+      },
+    };
+  }
+
+  it('re-arms a watched row when the connection reopens and stops on dispose', () => {
+    const conn = watching();
+    const { connection, watches } = conn;
+    const held = callOutputWatches(connection, slot);
+    held.set('tu-1', true);
+    held.set('tu-2', true);
+    held.set('tu-1', false);
+    expect(watches, 'each set sends its watch').toEqual([
+      { slot, callId: 'tu-1', watch: true },
+      { slot, callId: 'tu-2', watch: true },
+      { slot, callId: 'tu-1', watch: false },
+    ]);
+
+    watches.length = 0;
+    conn.status('closed');
+    expect(watches, 'a drop sends nothing').toEqual([]);
+    conn.status('open');
+    expect(watches, 'a reopen re-arms the row still watched').toEqual([
+      { slot, callId: 'tu-2', watch: true },
+    ]);
+
+    watches.length = 0;
+    held.dispose();
+    expect(watches, 'dispose stops the watch it still held').toEqual([
+      { slot, callId: 'tu-2', watch: false },
+    ]);
+    watches.length = 0;
+    conn.status('open');
+    expect(watches, 'and a later reopen arms nothing: the listener is gone').toEqual([]);
   });
 });

@@ -44,6 +44,7 @@
     k,
     turns = null,
     onreadoutput = null,
+    onwatchoutput = null,
   }: {
     call: ToolLeaf;
     open?: boolean;
@@ -60,8 +61,9 @@
      */
     turns?: readonly { messages: readonly unknown[] }[] | null;
     /**
-     * The way the row asks for a backgrounded call's own output, handed down
-     * by the column - which holds the connection the ask goes over.
+     * The way the row asks for a backgrounded call's own output when it
+     * settles, handed down by the column - which holds the connection the
+     * ask goes over.
      *
      * `null` for a row that is not in a column: the ask is a wire round trip
      * and a row drawn without one (a fixture, another view) draws the ack it
@@ -71,6 +73,13 @@
      * a read the column still has outstanding.
      */
     onreadoutput?: ((callId: string, final?: boolean) => void) | null;
+    /**
+     * The way the row watches a backgrounded call's output while it runs,
+     * handed down by the column, which holds the connection the watch lives
+     * on. `true` starts the watch and `false` stops it; the server pushes the
+     * tail while the watch is held.
+     */
+    onwatchoutput?: ((callId: string, watch: boolean) => void) | null;
     /**
      * The fold's own name for this row, which the row draws in `data-k`.
      *
@@ -403,40 +412,34 @@
   const liveTail = $derived(backgrounded && running);
 
   /**
-   * How often a running call's open row re-reads its output, in
-   * milliseconds: a tick, not a stream - the file is on disk and the row is
-   * the only thing asking for it.
-   */
-  const LIVE_TAIL_MS = 1000;
-
-  /**
-   * Ask for the call's own output while the row is open: on the tick while
-   * the call still runs, and once when it settles.
+   * Watch the call's own output while the row is open on a run in flight, and
+   * ask once when it settles.
    *
    * **A running call's file is there from launch** - the CLI streams the
    * command's output to it and the path composes from the launch frame's
-   * session and task ids and the seat's cwd slug, no prose read - so a row
-   * open on a run in flight follows the command as it writes. The settle ends
-   * the tick and asks once more, for the tail's final state: the tick's last
-   * answer is the file as it stood a moment before the end.
+   * session and task ids and the seat's cwd slug, no prose read. While the
+   * row is open and the call is backgrounded and running, the row holds a
+   * watch: the server pushes the tail as the command writes and its last push
+   * is the ending tail. Closing the row, unmounting it, the call settling,
+   * losing its task, or leaving the background stops the watch.
    *
-   * **The settle ask is final**: it supersedes a fresh non-final read the
-   * column still has outstanding (never a fresh final one), so a delayed tick
-   * cannot swallow the ending tail.
+   * **The settle is one read, once.** A settled row's open asks
+   * `onreadoutput(callId, true)`, a final ask that supersedes a fresh
+   * non-final read the column still has outstanding (never a fresh final
+   * one). The id asked in this open is remembered, so a re-fold asks
+   * nothing; closing the row forgets it, so a re-open asks again, which is
+   * what heals a file that went away between visits.
    *
    * **Not once per re-fold.** The fold hands this row a NEW object on every
-   * frame its turn appends, so an effect that depended on the call would ask
-   * per frame of the row's own streaming turn - a dispatch, a file read and
-   * an answer each. `running` and `backgrounded` are read as values, so the
-   * tick is armed by the transitions and never re-armed by the fold, and the
-   * id asked in this open is remembered for the settled ask. Closing the row
-   * forgets it, so a re-open asks again, which is what heals a file that went
-   * away between visits.
+   * frame its turn appends, so an effect that depended on the call would act
+   * per frame of the row's own streaming turn. `running` and `backgrounded`
+   * are read as values, so the watch and the one-shot ask are armed by the
+   * transitions and never re-armed by the fold.
    *
-   * **The ask runs untracked.** The callback touches the outputs store's
+   * **The calls run untracked.** The callbacks touch the outputs store's
    * bookkeeping and the column's `readOutput` reads props, and an effect that
-   * tracked those reads would be invalidated by every posted answer, re-arming
-   * the tick at once and turning the one-second cadence into a poll per answer.
+   * tracked those reads would be invalidated by every posted answer, turning
+   * the one-shot settle read into a poll per answer.
    */
   let asked: string | null = null;
 
@@ -445,18 +448,20 @@
       asked = null;
       return;
     }
-    if (!backgrounded || onreadoutput === null) return;
+    if (!backgrounded) return;
     const id = untrack(() => call.id);
-    const ask = onreadoutput;
-    if (!running) {
-      if (asked === id) return;
-      asked = id;
-      untrack(() => ask(id, true));
-      return;
+    if (running) {
+      const watch = onwatchoutput;
+      if (watch === null) return;
+      untrack(() => watch(id, true));
+      return () => untrack(() => watch(id, false));
     }
-    untrack(() => ask(id));
-    const tick = setInterval(() => untrack(() => ask(id)), LIVE_TAIL_MS);
-    return () => clearInterval(tick);
+    const ask = onreadoutput;
+    if (ask === null) return;
+    if (asked === id) return;
+    asked = id;
+    untrack(() => ask(id, true));
+    return;
   });
 
   /** The output the read answered with, read only while the row is open. */

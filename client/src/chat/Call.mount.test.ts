@@ -3,17 +3,10 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import Call from './Call.svelte';
-import { readCallOutput } from './call-read';
 import type { ToolLeaf } from './leaves';
 import { leafOf } from './leaves';
 import { outputs } from './outputs.svelte';
 import Refold from './testing/call-refold.svelte';
-import { subjectKey } from '../protocol';
-import type { Connection } from '../socket';
-import type { SessionSlot } from '../wire/types';
-
-/** The live tail's cadence, pinned here as its value so a change to it is a red test. */
-const TICK_MS = 1000;
 
 /** A backgrounded call that has ended, as the fold hands it to the row. */
 const backgrounded: ToolLeaf = {
@@ -124,224 +117,163 @@ describe('the call row, mounted', () => {
   });
 
   /**
-   * **A running row reads on a tick.** The file the CLI streams a backgrounded
+   * **A running row holds a watch.** The file the CLI streams a backgrounded
    * call's output to is there from launch - its path composes from the launch
-   * frame's session and task ids and the seat's cwd slug - so while the row is
-   * open and the call still runs the ask repeats, and the box follows the
-   * command as it writes.
-   *
-   * The settle ends the tick, and asks once more for the tail's final state:
-   * the last tick's answer is the file as it stood a moment before the end.
+   * frame's session and task ids and the seat's cwd slug - so while the row
+   * is open and the call still runs the row asks the server to tail it, and
+   * nothing sets an interval.
    */
-  it('asks on a tick while the row is open and the call still runs', () => {
+  it('an open running row starts a watch and sets no interval', () => {
     vi.useFakeTimers();
+    const interval = vi.spyOn(globalThis, 'setInterval');
     try {
+      const watched: [string, boolean][] = [];
       const asked: string[] = [];
       const app = mount(Refold, {
         target: document.body,
         props: {
           call: { ...backgrounded, status: 'in_progress' as const },
           onreadoutput: (id: string) => asked.push(id),
-        },
-      }) as unknown as { settle: () => void };
-      try {
-        flushSync();
-        expect(asked, 'the open asks at once, with no wait for the first tick').toEqual([
-          'toolu_bgwatch',
-        ]);
-        vi.advanceTimersByTime(TICK_MS * 3);
-        expect(asked.length, 'and the tick keeps asking while the call runs').toBe(4);
-
-        app.settle();
-        flushSync();
-        expect(asked.length, 'the settle asks once more, for the ending tail').toBe(5);
-        vi.advanceTimersByTime(TICK_MS * 5);
-        expect(asked.length, 'and the tick is over - a settled row reads once').toBe(5);
-      } finally {
-        void unmount(app);
-      }
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  /**
-   * The settle ask is the one that supersedes a read still outstanding: the row
-   * marks it final, while the open and the tick carry the id alone.
-   */
-  it('marks the settle ask final and the running asks not', () => {
-    vi.useFakeTimers();
-    try {
-      const asked: [string, boolean | undefined][] = [];
-      const app = mount(Refold, {
-        target: document.body,
-        props: {
-          call: { ...backgrounded, status: 'in_progress' as const },
-          onreadoutput: (id: string, final?: boolean) => {
-            asked.push([id, final]);
-          },
-        },
-      }) as unknown as { settle: () => void };
-      try {
-        flushSync();
-        vi.advanceTimersByTime(TICK_MS);
-        app.settle();
-        flushSync();
-        expect(asked, 'the running asks carry no final flag, the settle ask is final').toEqual([
-          ['toolu_bgwatch', undefined],
-          ['toolu_bgwatch', undefined],
-          ['toolu_bgwatch', true],
-        ]);
-      } finally {
-        void unmount(app);
-      }
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  /**
-   * **A run in flight is the case the fold's re-handing would storm.** The
-   * row receives a NEW object on every frame its streaming turn appends, and
-   * the settle guard does not cover the running path - so a running row that
-   * re-asked per fold would send an ask per frame and re-arm the tick's
-   * phase with it. The tick is armed by the running transition alone.
-   */
-  it('asks nothing extra when the fold re-hands a running call', () => {
-    vi.useFakeTimers();
-    try {
-      const asked: string[] = [];
-      const app = mount(Refold, {
-        target: document.body,
-        props: {
-          call: { ...backgrounded, status: 'in_progress' as const },
-          onreadoutput: (id: string) => asked.push(id),
+          onwatchoutput: (id: string, watch: boolean) => watched.push([id, watch]),
         },
       }) as unknown as { refold: () => void };
       try {
         flushSync();
-        expect(asked.length, 'the open asks at once').toBe(1);
+        expect(watched, 'the open starts the watch at once').toEqual([['toolu_bgwatch', true]]);
+        expect(asked, 'a running row asks for no read of its own').toEqual([]);
+        expect(interval, 'the row sets no interval').not.toHaveBeenCalled();
         app.refold();
         app.refold();
         flushSync();
-        expect(asked.length, 'value-identical re-folds ask nothing').toBe(1);
-        vi.advanceTimersByTime(TICK_MS);
-        expect(asked.length, 'and the tick keeps its own phase').toBe(2);
+        expect(watched, 'value-identical re-folds keep the one watch').toEqual([
+          ['toolu_bgwatch', true],
+        ]);
+        vi.advanceTimersByTime(5_000);
+        expect(watched, 'and time passing sends no further watch').toEqual([
+          ['toolu_bgwatch', true],
+        ]);
+        expect(asked, 'nor any timed read').toEqual([]);
       } finally {
         void unmount(app);
       }
     } finally {
+      interval.mockRestore();
       vi.useRealTimers();
     }
   });
 
-  /** A running call the reader closes reads nothing: no tick outlives the open. */
-  it('stops the tick when the row closes', () => {
-    vi.useFakeTimers();
-    try {
-      const asked: string[] = [];
-      const app = mount(Call, {
-        target: document.body,
-        props: {
-          k: 'f6',
-          call: { ...backgrounded, status: 'in_progress' as const },
-          onreadoutput: (id: string) => asked.push(id),
-        },
-      });
-      try {
-        flushSync();
-        const row = document.querySelector('details');
-        if (!(row instanceof HTMLDetailsElement)) throw new Error('the row drew no details');
-        row.open = true;
-        row.dispatchEvent(new Event('toggle'));
-        flushSync();
-        expect(asked.length, 'the open asks at once').toBe(1);
+  /** A closed or unmounted running row holds no watch, and a lost background stops one too. */
+  it('closing or unmounting sends watch false', async () => {
+    const watched: [string, boolean][] = [];
+    const app = mount(Call, {
+      target: document.body,
+      props: {
+        k: 'f6',
+        call: { ...backgrounded, status: 'in_progress' as const },
+        onwatchoutput: (id: string, watch: boolean) => watched.push([id, watch]),
+      },
+    });
+    flushSync();
+    expect(watched, 'a closed row watches nothing').toEqual([]);
+    const row = document.querySelector('details');
+    if (!(row instanceof HTMLDetailsElement)) throw new Error('the row drew no details');
+    row.open = true;
+    row.dispatchEvent(new Event('toggle'));
+    flushSync();
+    expect(watched, 'opening the row starts the watch').toEqual([['toolu_bgwatch', true]]);
 
-        row.open = false;
-        row.dispatchEvent(new Event('toggle'));
-        flushSync();
-        vi.advanceTimersByTime(TICK_MS * 5);
-        expect(asked.length, 'a closed row ticks nothing').toBe(1);
-      } finally {
-        void unmount(app);
-      }
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+    row.open = false;
+    row.dispatchEvent(new Event('toggle'));
+    flushSync();
+    expect(watched, 'closing the row stops the watch').toEqual([
+      ['toolu_bgwatch', true],
+      ['toolu_bgwatch', false],
+    ]);
 
-  /** And an unmounted row takes its tick with it - no timer outlives the row. */
-  it('stops the tick when the row unmounts', () => {
-    vi.useFakeTimers();
+    row.open = true;
+    row.dispatchEvent(new Event('toggle'));
+    flushSync();
+    expect(watched.at(-1), 're-opening starts it again').toEqual(['toolu_bgwatch', true]);
+    await unmount(app);
+    expect(watched.at(-1), 'unmounting stops the watch').toEqual(['toolu_bgwatch', false]);
+
+    const other: [string, boolean][] = [];
+    const second = mount(Refold, {
+      target: document.body,
+      props: {
+        call: { ...backgrounded, status: 'in_progress' as const },
+        onwatchoutput: (id: string, watch: boolean) => other.push([id, watch]),
+      },
+    }) as unknown as { unbackground: () => void };
     try {
-      const asked: string[] = [];
-      const app = mount(Call, {
-        target: document.body,
-        props: {
-          k: 'f7',
-          call: { ...backgrounded, status: 'in_progress' as const },
-          open: true,
-          onreadoutput: (id: string) => asked.push(id),
-        },
-      });
       flushSync();
-      vi.advanceTimersByTime(TICK_MS);
-      const askedWhileMounted = asked.length;
-      expect(askedWhileMounted, 'the open ask and the first tick both landed').toBe(2);
-      void unmount(app);
-      vi.advanceTimersByTime(TICK_MS * 5);
-      expect(asked.length, 'nothing ticks after the row is gone').toBe(askedWhileMounted);
+      expect(other, 'the second row starts its watch').toEqual([['toolu_bgwatch', true]]);
+      second.unbackground();
+      flushSync();
+      expect(other, 'leaving the background stops it').toEqual([
+        ['toolu_bgwatch', true],
+        ['toolu_bgwatch', false],
+      ]);
     } finally {
-      vi.useRealTimers();
+      void unmount(second);
     }
   });
 
   /**
-   * **A posted answer must not re-arm the tick.** The column's real callback
-   * touches the outputs store's ask bookkeeping, and an effect that tracked
-   * those reads would be invalidated by every answer posted - re-running the
-   * effect, asking again, and turning the one-second tick into a poll per
-   * answer. The ask runs untracked and the bookkeeping is a plain Map, so an
-   * answer leaves the tick's phase alone until its own second passes.
+   * **A settled row reads once, finally.** The open asks for the tail's final
+   * state, and the settle of a run in flight stops the watch before sending
+   * the same one final read.
    */
-  it('a posted answer does not re-dispatch the live tail until the tick', () => {
-    vi.useFakeTimers();
-    const slot: SessionSlot = { org: 'org', project: 'proj', label: 'seat' };
-    const seat = subjectKey({ session: slot });
-    const calls: unknown[] = [];
-    const connection: Pick<Connection, 'dispatch'> = {
-      dispatch: (command) => {
-        calls.push(command);
-        return Promise.resolve(null);
+  it("a settled row's open still sends one final read once", () => {
+    const asked: [string, boolean | undefined][] = [];
+    const watched: [string, boolean][] = [];
+    const app = mount(Refold, {
+      target: document.body,
+      props: {
+        call: backgrounded,
+        onreadoutput: (id: string, final?: boolean) => asked.push([id, final]),
+        onwatchoutput: (id: string, watch: boolean) => watched.push([id, watch]),
       },
-    };
+    }) as unknown as { refold: () => void };
     try {
-      const app = mount(Call, {
-        target: document.body,
-        props: {
-          k: 'f-wire',
-          call: { ...backgrounded, status: 'in_progress' as const },
-          open: true,
-          onreadoutput: (id: string, final?: boolean) => {
-            readCallOutput(outputs, connection, slot, id, final);
-          },
-        },
-      });
-      try {
-        flushSync();
-        expect(calls, 'the open asks once').toHaveLength(1);
-        outputs.post(seat, 'toolu_bgwatch', { kind: 'no_path' });
-        flushSync();
-        expect(calls, 'the posted answer asks nothing more before the tick').toHaveLength(1);
-        vi.advanceTimersByTime(TICK_MS);
-        flushSync();
-        expect(calls, 'the next tick asks again').toHaveLength(2);
-      } finally {
-        void unmount(app);
-      }
+      flushSync();
+      expect(watched, 'a settled row holds no watch').toEqual([]);
+      expect(asked, 'its open sends one final read').toEqual([['toolu_bgwatch', true]]);
+      app.refold();
+      flushSync();
+      expect(asked, 'and a re-fold asks nothing more').toEqual([['toolu_bgwatch', true]]);
     } finally {
-      outputs.clear(seat);
-      vi.useRealTimers();
+      void unmount(app);
+    }
+
+    const runningAsked: [string, boolean | undefined][] = [];
+    const runningWatched: [string, boolean][] = [];
+    const running = mount(Refold, {
+      target: document.body,
+      props: {
+        call: { ...backgrounded, status: 'in_progress' as const },
+        onreadoutput: (id: string, final?: boolean) => runningAsked.push([id, final]),
+        onwatchoutput: (id: string, watch: boolean) => runningWatched.push([id, watch]),
+      },
+    }) as unknown as { settle: () => void; refold: () => void };
+    try {
+      flushSync();
+      expect(runningWatched, 'a running row holds a watch').toEqual([['toolu_bgwatch', true]]);
+      expect(runningAsked, 'and sends no read of its own').toEqual([]);
+      running.settle();
+      flushSync();
+      expect(runningWatched, 'settling stops the watch').toEqual([
+        ['toolu_bgwatch', true],
+        ['toolu_bgwatch', false],
+      ]);
+      expect(runningAsked, 'and asks once, final, for the ending tail').toEqual([
+        ['toolu_bgwatch', true],
+      ]);
+      running.refold();
+      flushSync();
+      expect(runningAsked, 'a settled re-fold asks nothing more').toHaveLength(1);
+    } finally {
+      void unmount(running);
     }
   });
 

@@ -13,7 +13,15 @@
    * `settle` moves the call from a run in flight to one that has come back,
    * which is the transition that turns a held row into a readable one.
    */
-  let { call, onreadoutput }: { call: ToolLeaf; onreadoutput: (id: string) => void } = $props();
+  let {
+    call,
+    onreadoutput = null,
+    onwatchoutput = null,
+  }: {
+    call: ToolLeaf;
+    onreadoutput?: ((id: string, final?: boolean) => void) | null;
+    onwatchoutput?: ((id: string, watch: boolean) => void) | null;
+  } = $props();
 
   let held = $state(untrack(() => call));
 
@@ -26,6 +34,11 @@
   export function settle(): void {
     held = { ...held, status: 'completed' };
   }
+
+  /** The call leaves the background: no task tails it any more. */
+  export function unbackground(): void {
+    held = { ...held, backgrounded: false };
+  }
 </script>
 
-<Call call={held} k="f1" open={true} {onreadoutput} />
+<Call call={held} k="f1" open={true} {onreadoutput} {onwatchoutput} />

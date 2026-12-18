@@ -39,7 +39,7 @@
   } from './conversations';
   import { composerRest } from '../composer/rest.svelte';
   import { pileExtent } from './pile-extent.svelte';
-  import { readCallOutput } from './call-read';
+  import { callOutputWatches, readCallOutput } from './call-read';
   import { glideTo as glideToward, wantsMotion } from './glide';
   import { outputs } from './outputs.svelte';
   import { pinnedRow } from './pinnedRow.svelte';
@@ -351,6 +351,21 @@
    * effect has handed any conversation over).
    */
   const shownSeat = $derived(heldSeat ?? seat);
+
+  /**
+   * Watches the column's open running call rows hold on its connection.
+   *
+   * Re-derived with the seat and the connection: a watch goes out for the
+   * seat whose rows hold it, over the connection that carried that seat, and
+   * the effect below disposes the old watcher when either changes or the
+   * column unmounts.
+   */
+  const outputWatches = $derived(callOutputWatches(connection, slot));
+
+  $effect(() => {
+    const watches = outputWatches;
+    return () => watches.dispose();
+  });
 
   /** The newest turn, which is the one a running row is folded for. */
   const newestTurn = $derived(
@@ -3266,9 +3281,9 @@
     // read again once the entry's own draw has painted.
     if (entering) return;
     if (viewport === null || viewport.scrollHeight === 0) return;
-    // **A refused conversation is its own retry's to recover.** A refusal
-    // publishes; without this the fill re-asks on every refusal at the frame
-    // cadence, where `retryAsk` already owns the recovery (#2411).
+    // **A refused conversation is recovered by the reader's next scroll or
+    // reopen.** A refusal publishes; without this the fill re-asks on every
+    // refusal at the frame cadence (#2411).
     if (!held.loaded || held.refused !== null) return;
     // A page that repeats the cursor it was asked with is the walk's own
     // stop; the fill stops on it too. **The mark is the conversation's**,
@@ -3934,6 +3949,7 @@
             {facts}
             carried={row.turn.key === newest ? carriedKey : null}
             onreadoutput={readOutput}
+            onwatchoutput={outputWatches.set}
           />
         </div>
       {/snippet}
