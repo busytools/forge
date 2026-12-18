@@ -114,9 +114,11 @@ interface Surface {
    * Whether the page's hidden keyboard field actually holds the document's
    * keyboard: the surface is live, this viewer holds control, the field has
    * focus and the window has focus. **The bar's pane hint and
-   * aria-keyshortcuts are drawn only while this is true**, so a watcher or a
-   * controller whose focus fell to the body is not advertised a move that
-   * does nothing.
+   * aria-keyshortcuts are drawn only while this is true**: the hint names the
+   * move from the page field, so it waits for the field to hold the keys. A
+   * watcher is the no-op case; a controller whose focus fell to the body
+   * still has the working window-level pane chord and is simply not
+   * advertised the hint.
    */
   pageKeys: boolean;
   /**
