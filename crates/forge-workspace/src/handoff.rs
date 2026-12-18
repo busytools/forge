@@ -888,7 +888,7 @@ pub fn skill_path(config_dir: &Path, name: &str) -> PathBuf {
 ///
 /// **The shipped set is data, and a bad entry must fail loudly.** Allowing
 /// such a name would let a write or sweep land outside the skill directory.
-fn skill_file_path(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
+pub(crate) fn skill_file_path(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
     let unsafe_path = || {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -961,12 +961,24 @@ fn refuse_symlink_path(dir: &Path, relative: &Path) -> std::io::Result<()> {
 ///
 /// # Errors
 ///
-/// Returns [`std::io::ErrorKind::InvalidInput`] when the skill directory is
-/// itself a symlink, when any path in `skill.files` or `skill.retired` is
-/// unsafe (absolute, empty, or carrying an empty, `.`, `..` or leading-dot
-/// component), or when an existing parent component of a path to write runs
-/// through a symlink. Nothing is written on any of those refusals.
+/// Returns [`std::io::ErrorKind::InvalidInput`] when `skill.name` is not one
+/// safe single path component (empty, carrying `/`, equal to `.` or `..`, or
+/// starting with a dot), when the skill directory is itself a symlink, when
+/// any path in `skill.files` or `skill.retired` is unsafe (absolute, empty,
+/// or carrying an empty, `.`, `..` or leading-dot component), when an
+/// existing parent component of a path to write runs through a symlink, or
+/// when a `<file>.tmp` temp path is itself a symlink: the temp write would
+/// follow it, so such a temp leaf is refused before any write. Nothing is
+/// written on any of those refusals. A symlinked destination file is not
+/// refused: the rename replaces the link itself and leaves its target
+/// untouched.
 pub fn install_skill(config_dir: &Path, skill: &ShippedSkill) -> std::io::Result<InstallOutcome> {
+    if !is_safe_single_component(skill.name) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("unsafe skill name {:?}", skill.name),
+        ));
+    }
     let dir = skill_dir(config_dir, skill.name);
     // **A symlinked skill directory is refused, not followed.** Writing
     // through it would put forge's files wherever the link points, and the
@@ -1197,7 +1209,7 @@ pub enum RetireOutcome {
 
 /// Whether `name` is one safe path component under the skills directory:
 /// non-empty, no `/`, not `.` or `..`, and not starting with a dot.
-fn is_safe_single_component(name: &str) -> bool {
+pub(crate) fn is_safe_single_component(name: &str) -> bool {
     !name.is_empty() && !name.contains('/') && name != "." && name != ".." && !name.starts_with('.')
 }
 
@@ -5099,6 +5111,35 @@ fix the parser, then the client row.";
             !skill_dir(dir.path(), "forge-wizard").exists(),
             "the invalid retired entry stops the install before anything is written",
         );
+    }
+
+    /// **A skill whose `name` is not one safe single path component is
+    /// refused before it is joined into the skills directory.** A name such
+    /// as `../agents` would otherwise resolve to the neighbouring agents
+    /// directory.
+    #[test]
+    fn an_unsafe_skill_name_is_rejected_before_anything_is_written() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let escaping =
+            ShippedSkill { name: "../agents", files: &[("SKILL.md", "the skill")], retired: &[] };
+        let error = install_skill(dir.path(), &escaping).expect_err("refused");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{error}");
+        assert!(
+            error.to_string().contains("unsafe skill name"),
+            "the refusal names the skill name: {error}",
+        );
+        for bad in ["", ".", "..", ".hidden", "a/b", "/abs"] {
+            let skill =
+                ShippedSkill { name: bad, files: &[("SKILL.md", "the skill")], retired: &[] };
+            let error = install_skill(dir.path(), &skill).expect_err("refused");
+            assert_eq!(
+                error.kind(),
+                std::io::ErrorKind::InvalidInput,
+                "{bad:?} is an invalid input: {error}",
+            );
+        }
+        assert!(!dir.path().join("skills").exists(), "nothing is created for a refused name");
+        assert!(!dir.path().join("agents").exists(), "nothing is written beside skills");
     }
 
     /// **The sweep routes nested names through the path guard too:** a

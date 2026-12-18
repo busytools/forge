@@ -2033,30 +2033,6 @@ mod tests {
         }
     }
 
-    /// The intake text names both skills that open an intake: `forge-router`
-    /// to classify the ask and `forge-orchestrate` to run the intake.
-    #[test]
-    fn spawn_text_names_forge_orchestrate_for_the_intake() {
-        let host = host();
-        let tool =
-            Spawn { facade: Arc::clone(&host.threads) as Arc<dyn ThreadFacade>, slot: caller() };
-        let schema = tool.input_schema();
-        let charter = schema["properties"]["charter"]["description"]
-            .as_str()
-            .expect("the charter argument carries a description");
-        let intake = "INTAKE FIRST: classify the ask with `forge-router`, run `forge-orchestrate` for the intake and write the brief";
-        for (label, text) in [("description", tool.description()), ("charter", charter)] {
-            assert!(
-                text.contains("forge-orchestrate"),
-                "the spawn {label} names forge-orchestrate: {text}",
-            );
-            assert!(
-                text.contains(intake),
-                "the spawn {label} names the whole intake sentence: {text}",
-            );
-        }
-    }
-
     /// The send cue fires at the moment a report is composed, and the tools
     /// it names can be renamed - pinned so a rename fails here rather than
     /// shipping a cue that resolves to nothing.

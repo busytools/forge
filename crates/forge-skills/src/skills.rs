@@ -545,10 +545,12 @@ const REVIEW_LOOP_SKILL: &str = include_str!("review_loop/SKILL.md");
 /// `.`, `..` or leading-dot component.
 pub struct ShippedSkill {
     pub name: &'static str,
-    /// The shipped files: each path is a slash-separated relative path under
-    /// `<config_dir>/skills/<name>/` with no empty, `.`, `..` or leading-dot
-    /// component, naming a file that exists on disk; its paired bytes are
-    /// written there. The office assets install under `scripts/office/`.
+    /// The shipped files: each path is a slash-separated relative path from
+    /// the skill directory, naming a file the installer writes under
+    /// `<config_dir>/skills/<name>/` (parent directories are created as
+    /// needed), with no empty, `.`, `..` or leading-dot component; its paired
+    /// bytes are written there. The office assets install under
+    /// `scripts/office/`.
     pub files: &'static [(&'static str, &'static str)],
     /// **Only these names, and a temp file the installer itself left
     /// behind, are ever swept.** Each name is a slash-separated relative path
