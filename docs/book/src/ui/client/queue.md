@@ -77,7 +77,7 @@ scroller plus the pile and its 8px margin; with no box mounted, the scroller
 plus the pile and its 8px margin is the fallback): when the pile's top reaches
 the top 72px of that room the circle sits 14px under its top edge, or 14px
 above the foot for a room under 72px tall. A measured room under 63px (the
-44px circle, two 14px gaps and the 5px badge overhang) hides the circle; a
+44px circle, its 14px foot gap and the 5px badge overhang) hides the circle; a
 zero-layout reading does not. While the lift is unclamped the
 circle keeps its 14px clearance above the pile and the pile never covers
 it; the clamp is a guard for a short conversation box, and in that case the
