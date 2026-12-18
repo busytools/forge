@@ -168,10 +168,10 @@ describe('the wire link', () => {
     expect(fake.wire.browserResize).toHaveBeenCalledWith(1600, 1200, 2);
   });
 
-  /// **A page with no shell is the client that sizes its own view**, without
-  /// taking the controller role, and re-attaches its own surface when the
-  /// socket comes back - a shell's bridge does both for it.
-  it('sizes and re-attaches as a page, unlike the shell', () => {
+  /// **The page is the client that sizes its own view**, without taking the
+  /// controller role, and re-attaches its own surface when the socket comes
+  /// back: the single page socket carries the whole browser on every client.
+  it('sizes and re-attaches on the page socket', () => {
     install();
     expect(sizesAsWatcher(), 'the page lays itself out').toBe(true);
     expect(reattachesOnReconnect(), 'and asks for its attach again').toBe(true);
