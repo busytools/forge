@@ -4563,6 +4563,23 @@ fn log_open(report: &OpenReport, write: &FrameWrite, subject: &str) {
     );
 }
 
+/// A test can park the pushed snapshot's blocking encode so the join's bound
+/// is driven without a stalled blocking pool. Test-only.
+#[cfg(any(test, feature = "testing"))]
+static PUSH_ENCODE_HOLD: std::sync::Mutex<
+    Option<(tokio::sync::mpsc::UnboundedSender<()>, std::sync::mpsc::Receiver<()>)>,
+> = std::sync::Mutex::new(None);
+
+/// Park in the pushed snapshot's blocking encode while a test holds it.
+#[cfg(any(test, feature = "testing"))]
+fn hold_push_encode_if_armed() {
+    let hold = PUSH_ENCODE_HOLD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    if let Some((entered, release)) = hold {
+        let _ = entered.send(());
+        let _ = release.recv();
+    }
+}
+
 /// Write one pushed whole record: the same promotion a subscribe answer
 /// makes (seed the base, advance the stream version), through a frame that
 /// carries `push` and no `ask`, with the push's own log records.
@@ -4571,7 +4588,9 @@ fn log_open(report: &OpenReport, write: &FrameWrite, subject: &str) {
 /// the connection's runtime worker; pending pushes such as a sessionless
 /// watch's record were the last whole-record encode still inline. The frame
 /// still crosses before the replayed capture because the encoding finishes
-/// before this returns to its caller.
+/// before this returns to its caller. **The join is bounded by the push's own
+/// deadline**: a blocking encode that outlives it is abandoned for a visible
+/// `snapshot_push` refusal rather than parking the connection's loop.
 async fn write_push<S>(
     socket: &mut ClientSocket<S>,
     watching: &mut Watching,
@@ -4579,6 +4598,7 @@ async fn write_push<S>(
     data: serde_json::Value,
     cause: SnapshotPush,
     peer: std::net::SocketAddr,
+    deadline: tokio::time::Instant,
 ) -> anyhow::Result<()>
 where
     S: futures_util::Sink<Message, Error = axum::Error> + Unpin + Send,
@@ -4589,13 +4609,34 @@ where
         Arc::new(ServerMessage::Snapshot { subject, version, data, ask: None, push: Some(cause) });
     let body = Arc::clone(&shared);
     let deflate = socket.deflate;
-    let joined = tokio::task::spawn_blocking(move || {
+    let join = tokio::task::spawn_blocking(move || {
+        #[cfg(any(test, feature = "testing"))]
+        hold_push_encode_if_armed();
         let at = Instant::now();
         let text = serde_json::to_string(&*body)?;
         let frame = frame_for_flag(deflate, &text);
         Ok::<_, serde_json::Error>((frame, at.elapsed().as_secs_f64() * 1000.0))
-    })
-    .await;
+    });
+    let joined = match tokio::time::timeout_at(deadline, join).await {
+        Ok(joined) => joined,
+        Err(_elapsed) => {
+            tracing::warn!(
+                target: "forge_server::transport",
+                event_name = "snapshot_push_encode_unfinished",
+                slot = %seat.display(),
+                peer = %peer,
+                push = push_label(cause),
+                "a pushed snapshot's encode did not finish inside its bound, so the join is \
+                 abandoned and the push is answered as a refusal",
+            );
+            send_push_error(
+                socket,
+                seat,
+                "the pushed snapshot did not finish encoding inside its bound",
+            )?;
+            return Ok(());
+        }
+    };
     let (frame, prep_ms) = match joined {
         Ok(Ok((frame, prep_ms))) => (frame, prep_ms),
         Ok(Err(error)) => return Err(error.into()),
@@ -5193,6 +5234,7 @@ where
     if push.inflight != Some(done.generation) {
         return Ok(());
     }
+    let push_deadline = push.deadline;
     let subject = Subject::Session(done.seat.clone());
     // The encode is over however it ended.
     let capture = watching.end_encode(&subject, done.generation).unwrap_or_default();
@@ -5241,7 +5283,8 @@ where
                         && matches!(pending.state, PendingState::Sessionless))
                 });
             }
-            write_push(socket, watching, &done.seat, data, done.cause, done.peer).await?;
+            write_push(socket, watching, &done.seat, data, done.cause, done.peer, push_deadline)
+                .await?;
             deliver_capture(
                 socket,
                 state,
@@ -17545,6 +17588,135 @@ mod tests {
                 "the push carries the newer occupant",
             );
         }
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A push whose blocking encode outlives the push's bound answers a
+    /// visible refusal rather than parking the connection loop.** The loop
+    /// still answers a ping while the encode sits unfinished.
+    #[tokio::test(start_paused = true)]
+    async fn a_parked_push_encode_is_bounded_and_refused_visibly() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        fleet.workspace().register_domain_session(seat.clone(), None);
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed(&to_server, &seat);
+        until(|| seat_snapshot_in(&written, &seat), "the first subscribe answered").await;
+
+        let (captured, _guard) = catch_records();
+        let occupant = "6c2d3e4f-5a60-4b71-c829-0d1e2f3a4b5c";
+        fleet
+            .workspace()
+            .set_session_id_in_domain(&seat, Some(forge_primitives::SessionId::from(occupant)));
+        // Park the push encode before the request's deadline arms, so the loop
+        // stays free for one ping whose pong stamps progress after the push's
+        // bound was taken.
+        let read_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_reads(Arc::clone(&read_hold));
+        fleet.emit(a_session_replaced(&seat, occupant));
+        tokio::time::timeout(Duration::from_secs(10), read_hold.entered.notified())
+            .await
+            .expect("the push encode reached its read hold");
+        advance_and_settle(Duration::from_secs(1)).await;
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the progress ping goes");
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .any(|frame| matches!(frame, ServerMessage::Pong))
+            },
+            "the progress ping was answered",
+        )
+        .await;
+        // Park the push in its blocking encode.
+        let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        *PUSH_ENCODE_HOLD.lock().expect("the push encode hold lock") =
+            Some((entered_tx, release_rx));
+        read_hold.release.add_permits(1);
+        let entered_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if entered_rx.try_recv().is_ok() {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < entered_deadline,
+                "the push encode reached its blocking hold",
+            );
+            tokio::task::yield_now().await;
+        }
+        // Past the push's deadline the join is abandoned for a visible error;
+        // the watchdog is still short of its bound after the ping's stamp.
+        advance_and_settle(READ_BOUND.saturating_sub(Duration::from_millis(500))).await;
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Error { what, seat: Some(seen), .. }
+                            if what == "snapshot_push" && seen == &seat
+                    )
+                })
+            },
+            "the unfinished push encode answered a snapshot_push error",
+        )
+        .await;
+        // The loop is still alive: a fresh ping is answered while the encode
+        // sits unfinished.
+        let pongs_before = written
+            .lock()
+            .expect("the frame log")
+            .iter()
+            .filter(|frame| matches!(frame, ServerMessage::Pong))
+            .count();
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the fence ping goes");
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .filter(|frame| matches!(frame, ServerMessage::Pong))
+                    .count()
+                    > pongs_before
+            },
+            "the connection loop still answers while the encode is unfinished",
+        )
+        .await;
+        assert!(
+            !written.lock().expect("the frame log").iter().any(|frame| matches!(
+                frame,
+                ServerMessage::Snapshot {
+                    subject: Subject::Session(slot),
+                    push: Some(_),
+                    ..
+                } if slot == &seat
+            )),
+            "the unfinished push wrote no snapshot",
+        );
+        let line = record(&captured, "snapshot_push_encode_unfinished");
+        assert_eq!(line["level"], "WARN", "an unfinished encode is a forge warning: {line}");
+        assert_eq!(line["slot"], seat.display(), "the record names the seat: {line}");
+        assert_eq!(line["peer"], attached_from().to_string(), "the record names the peer: {line}");
+        assert_eq!(line["push"], "replacement", "the record names the push kind: {line}");
+        // Release the parked blocking thread so the runtime can shut down.
+        let _ = release_tx.send(());
         drop(to_server);
         let _ = driven.await;
     }
