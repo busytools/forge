@@ -7132,15 +7132,15 @@ describe('the remembered row heights and the resized viewport', () => {
     conv.parentNode?.insertBefore(box, conv);
     box.appendChild(conv);
     try {
-      Object.defineProperty(box, 'clientHeight', { configurable: true, get: () => 30 });
+      Object.defineProperty(box, 'clientHeight', { configurable: true, get: () => 62 });
       resized();
       flushSync();
       expect(
         document.querySelector('button.follow'),
-        'a box too short for the 44px circle and its gap hides the circle',
+        'a box too short for the 44px circle, its gap and the badge overhang hides the circle',
       ).toBeNull();
 
-      Object.defineProperty(box, 'clientHeight', { configurable: true, get: () => 120 });
+      Object.defineProperty(box, 'clientHeight', { configurable: true, get: () => 63 });
       resized();
       flushSync();
       expect(
@@ -7153,7 +7153,7 @@ describe('the remembered row heights and the resized viewport', () => {
     }
   });
 
-  it('clamps the follow circle against the measured conversation box, status lines included', async () => {
+  it('clamps the follow circle against the room below status lines, not the whole box', async () => {
     const server = stub();
     await draw(server);
     readerAt(0);
@@ -7167,17 +7167,19 @@ describe('the remembered row heights and the resized viewport', () => {
     box.className = 'conv-body';
     conv.parentNode?.insertBefore(box, conv);
     box.appendChild(conv);
-    // A status banner above the scroller leaves a 150px box with a 46px
-    // scroller; the old arithmetic (46 + 75 + 8 = 129) would clamp to 71px,
-    // while the measured box allows 150 - 58 = 92px.
+    // A status banner and the box's 2px top inset push the scroller 21px down
+    // a 150px box, leaving 129px of clear room below the banner: the circle's
+    // top stops 14px under the scroller top (129 - 58 = 71px bottom offset),
+    // not 14px under the box top where it would paint over the banner.
     Object.defineProperty(box, 'clientHeight', { configurable: true, get: () => 150 });
     Object.defineProperty(conv, 'clientHeight', { configurable: true, get: () => 46 });
+    Object.defineProperty(conv, 'offsetTop', { configurable: true, get: () => 21 });
     try {
       resized();
       await settle();
       pileExtent.set(key, 75);
       flushSync();
-      expect(button.style.bottom, 'the measured box height drives the clamp').toBe('92px');
+      expect(button.style.bottom, 'the room below the banner drives the clamp').toBe('71px');
     } finally {
       pileExtent.clear(key);
       document.body.appendChild(conv);

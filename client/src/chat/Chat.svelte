@@ -186,14 +186,16 @@
    */
   let viewHeight = $state<number | null>(null);
   /**
-   * The conversation box's (`.conv-body`) height, or `null` when no box
-   * ancestor is mounted (a bare Chat in a test). The box holds the scroller,
-   * the queue pile and any in-flow status banners, so it is the real height
-   * the follow circle is positioned inside; a box under 58px cannot hold the
-   * 44px circle and its 14px foot gap, and the circle is hidden there rather
-   * than spilling over the session header.
+   * The clear room the follow circle may occupy inside the conversation box,
+   * or `null` when no box ancestor is mounted (a bare Chat in a test): the
+   * `.conv-body` height less the band above the scroller (the box's top inset
+   * and any in-flow status banners). A room under 63px cannot hold the 44px
+   * circle, its 14px foot gap and the 5px badge overhang, and the circle is
+   * hidden there rather than spilling over a status line or the session
+   * header. A zero measurement is jsdom's no-layout reading and does not hide
+   * the circle.
    */
-  let boxHeight = $state<number | null>(null);
+  let roomHeight = $state<number | null>(null);
   /**
    * The viewport's own top padding, read once where it is bound.
    *
@@ -921,22 +923,24 @@
    * composer. No pile drawn leaves the stylesheet's own `bottom: 14px` in
    * charge.
    *
-   * **Clamped to the full conversation box**, whose height is the shrunk
-   * scroller viewport (`viewHeight`) plus the pile and its 8px bottom margin:
-   * a pile deeper than the column cannot lift the circle past the box's top
-   * edge and over the session header, keeping the circle 14px under the box
-   * top. The `Math.max(14, ...)` floor engages when the box is under 72px
-   * tall (the 44px circle plus the two 14px gaps), so the bottom offset never
-   * drops below the 14px bottom gap. A measured zero viewport still clamps; an
+   * **Clamped to the clear room below any status banners**, which is the
+   * shrunk scroller viewport (`viewHeight`) plus the pile and its 8px bottom
+   * margin, or the measured `.conv-body` height less the band above the
+   * scroller when the box is mounted: a pile deeper than the column cannot
+   * lift the circle past the conversation's top edge, over a status banner or
+   * over the session header, keeping the circle 14px under that edge. The
+   * `Math.max(14, ...)` floor engages when the room is under 72px tall (the
+   * 44px circle plus the two 14px gaps), so the bottom offset never drops
+   * below the 14px bottom gap. A measured zero viewport still clamps; an
    * unmeasured one (`viewHeight === null`, before the scroller attaches) keeps
    * the plain offset.
    */
-  const followLift = $derived(followBottom(pileHeight, viewHeight, boxHeight));
-  /** Whether the conversation box is too short to hold the 44px follow circle
-   * with its 14px foot gap; the circle is not drawn there rather than
-   * landing over the session header. A zero box height is jsdom's no-layout
-   * reading and does not hide the circle. */
-  const followHidden = $derived(boxHeight !== null && boxHeight > 0 && boxHeight < 58);
+  const followLift = $derived(followBottom(pileHeight, viewHeight, roomHeight));
+  /** Whether the clear room is too short to hold the 44px follow circle with
+   * its 14px foot gap and the badge's 5px overhang; the circle is not drawn
+   * there rather than landing over a status banner or the session header. A
+   * zero measurement is jsdom's no-layout reading and does not hide it. */
+  const followHidden = $derived(roomHeight !== null && roomHeight > 0 && roomHeight < 63);
 
   /** Stop the glide in flight, if any, without touching where it reached. */
   function stopGlide(): void {
@@ -1252,7 +1256,7 @@
     viewport = node;
     viewHeight = node.clientHeight;
     const holder = node.closest<HTMLElement>('.conv-body');
-    boxHeight = holder === null ? null : holder.clientHeight;
+    roomHeight = holder === null ? null : holder.clientHeight - node.offsetTop;
     padTop = Number.parseFloat(getComputedStyle(node).paddingTop) || 0;
     // A token armed against a previous viewport must not eat this one's first event.
     pinEcho = null;
@@ -1382,7 +1386,8 @@
     const content = node.firstElementChild;
     const watcher = new ResizeObserver(() => {
       viewHeight = node.clientHeight;
-      boxHeight = node.closest<HTMLElement>('.conv-body')?.clientHeight ?? null;
+      const holder = node.closest<HTMLElement>('.conv-body');
+      roomHeight = holder === null ? null : holder.clientHeight - node.offsetTop;
       // **A returning list has not measured when this first arrives**: the
       // delivery can report an estimate that fits while the drawn rows
       // overflow, and a re-arm here would carry the reader to the foot under
@@ -1497,7 +1502,7 @@
       stopGlide();
       viewport = null;
       viewHeight = null;
-      boxHeight = null;
+      roomHeight = null;
     };
   }
 
