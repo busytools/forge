@@ -597,12 +597,10 @@ while the queue pile and the conversation's last rows stay alive. Layout owns
 the composer's height: no script-measured composer height is reserved or
 published, and the pile's height is measured only to lift the follow circle;
 a seat opened straight onto a dock ask or a blocked line is right from the
-first frame. The composer is its own stacking context (z-index 7)
-so its own chrome - a dock ask card, a take's card, a notice, pasted images -
-paints in z-order above the queue pile and the follow circle; in flow it sits
-below them and cannot overlap them. Open popovers - the autocomplete menu and
-the dictation panel - float above the composer and do not move the
-conversation.
+first frame. The composer is its own stacking context (z-index 7), so its floating
+popovers - the autocomplete menu (`.ac`) and the dictation panel (`.pop`) -
+paint above the conversation and the queue pile; in flow the composer sits
+below the pile and cannot overlap it. Open popovers move nothing.
 
 **The queue pile sits in flow at the conversation box's foot.** The pile
 (including the ending-only line) is a flex child of the conversation box
