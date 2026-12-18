@@ -5987,6 +5987,47 @@ mod tests {
         }
     }
 
+    /// Await a held call while draining its updates, failing when any card
+    /// frame parks under an id the test has not already answered.
+    async fn finish_without_new_cards<T>(
+        call: &mut tokio::task::JoinHandle<Result<T, VaultToolError>>,
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<VaultUpdate>,
+        answered: &[uuid::Uuid],
+        what: &str,
+    ) -> Result<T, VaultToolError> {
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                tokio::select! {
+                    finished = &mut *call => {
+                        break finished.expect("the call finishes");
+                    }
+                    frame = rx.recv() => {
+                        match frame {
+                            Some(VaultUpdate::AskPending { draft, .. }) => {
+                                assert!(
+                                    answered.contains(&draft.id),
+                                    "a card parked under a new id: {}",
+                                    draft.id,
+                                );
+                            }
+                            Some(VaultUpdate::BatchAskPending { draft, .. }) => {
+                                assert!(
+                                    answered.contains(&draft.id),
+                                    "a batch card parked under a new id: {}",
+                                    draft.id,
+                                );
+                            }
+                            Some(_) => {}
+                            None => panic!("the seat stream stays open"),
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{what}"))
+    }
+
     /// The pieces of a locked session that unlocks with a known master
     /// password, so a locked-batch test can script the unlock and then verify
     /// the writes that follow.
@@ -9128,25 +9169,13 @@ mod tests {
                 released: None,
             },
         );
-        let result = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-            loop {
-                tokio::select! {
-                    finished = &mut call => {
-                        break finished.expect("the call finishes");
-                    }
-                    frame = rx.recv() => {
-                        if let Some(VaultUpdate::AskPending { draft, .. }) = frame
-                            && draft.id != first.id
-                            && draft.id != retry.id
-                        {
-                            panic!("another card parked: {}", draft.id);
-                        }
-                    }
-                }
-            }
-        })
+        let result = finish_without_new_cards(
+            &mut call,
+            &mut rx,
+            &[first.id, retry.id],
+            "the delete completes",
+        )
         .await
-        .expect("the delete completes")
         .expect("the delete runs");
         assert_eq!(result["deleted"], true);
         assert_eq!(
@@ -14362,22 +14391,13 @@ mod tests {
             confirm.actions[0].destination.clone().expect("the confirmation names a destination");
         assert_ne!(confirmed, stale, "the confirmation card names the refreshed destination");
         approve(&workspace, &caller, confirm.id);
-        let outcome = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-            loop {
-                tokio::select! {
-                    finished = &mut call => {
-                        break finished.expect("the call finishes");
-                    }
-                    frame = rx.recv() => {
-                        if let Some(VaultUpdate::BatchAskPending { draft, .. }) = frame {
-                            panic!("another batch card parked: {}", draft.id);
-                        }
-                    }
-                }
-            }
-        })
+        let outcome = finish_without_new_cards(
+            &mut call,
+            &mut rx,
+            &[first.id, confirm.id],
+            "the batch completes",
+        )
         .await
-        .expect("the batch completes")
         .expect("the batch runs");
         let result = outcome.results[0].result.as_ref().expect("the get reveals");
         let path = result["values"][0]["path"].as_str().expect("a reveal path");
@@ -15516,7 +15536,7 @@ mod tests {
         let (workspace, facade, caller, _dir, mut rx, session) =
             unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
         let asked = caller.clone();
-        let call = {
+        let mut call = {
             let facade = Arc::clone(&facade);
             tokio::spawn(async move {
                 facade
@@ -15545,7 +15565,14 @@ mod tests {
             confirm.actions[0].destination.clone().expect("the confirmation names a destination");
         assert_ne!(confirmed, stale, "the confirmation card names the refreshed destination");
         approve(&workspace, &caller, confirm.id);
-        let outcome = call.await.expect("the call finishes").expect("the batch runs");
+        let outcome = finish_without_new_cards(
+            &mut call,
+            &mut rx,
+            &[draft.id, confirm.id],
+            "the batch completes",
+        )
+        .await
+        .expect("the batch runs");
         let result = outcome.results[0].result.as_ref().expect("the get reveals");
         let path = result["values"][0]["path"].as_str().expect("a reveal path");
         assert_ne!(path, stale, "the stale slot was replaced");
@@ -15722,22 +15749,13 @@ mod tests {
             confirm.actions[0].destination.clone().expect("the confirmation names a destination");
         assert_ne!(confirmed, stale, "the confirmation card names the refreshed destination");
         approve(&workspace, &caller, confirm.id);
-        let outcome = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-            loop {
-                tokio::select! {
-                    finished = &mut call => {
-                        break finished.expect("the call finishes");
-                    }
-                    frame = rx.recv() => {
-                        if let Some(VaultUpdate::BatchAskPending { draft, .. }) = frame {
-                            panic!("another batch card parked: {}", draft.id);
-                        }
-                    }
-                }
-            }
-        })
+        let outcome = finish_without_new_cards(
+            &mut call,
+            &mut rx,
+            &[first.id, confirm.id],
+            "the batch completes",
+        )
         .await
-        .expect("the batch completes")
         .expect("the batch runs");
         let result = outcome.results[0].result.as_ref().expect("the get reveals");
         let path = result["values"][0]["path"].as_str().expect("a reveal path");
@@ -18168,33 +18186,13 @@ mod tests {
         seen_rx.await.expect("the refill reached the server");
         session.lock();
         release.send(()).expect("the server answers");
-        let outcome = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-            loop {
-                tokio::select! {
-                    finished = &mut call => {
-                        break finished.expect("the call finishes");
-                    }
-                    frame = rx.recv() => {
-                        match frame {
-                            Some(VaultUpdate::BatchAskPending { draft, .. }) => {
-                                assert!(
-                                    draft.id == first.id || draft.id == failure.id,
-                                    "no further batch card parks: {}",
-                                    draft.id,
-                                );
-                            }
-                            Some(VaultUpdate::AskPending { draft, .. }) => {
-                                panic!("no single card parks: {}", draft.id);
-                            }
-                            Some(_) => {}
-                            None => panic!("the seat stream stays open"),
-                        }
-                    }
-                }
-            }
-        })
-        .await
-        .expect("the second relock returns without a card");
+        let outcome = finish_without_new_cards(
+            &mut call,
+            &mut rx,
+            &[first.id, failure.id],
+            "the second relock returns without a card",
+        )
+        .await;
         assert!(matches!(outcome, Err(VaultToolError::Locked)), "{outcome:?}");
         assert!(session.is_locked(), "the relock stands");
         while let Ok(frame) = rx.try_recv() {
@@ -18304,26 +18302,13 @@ mod tests {
         seen_rx.await.expect("the refill reached the server");
         session.lock();
         release.send(()).expect("the server answers");
-        let result = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-            loop {
-                tokio::select! {
-                    finished = &mut call => {
-                        break finished.expect("the call finishes");
-                    }
-                    frame = rx.recv() => {
-                        if let Some(VaultUpdate::AskPending { draft, .. }) = frame {
-                            assert!(
-                                draft.id == first.id || draft.id == failure.id,
-                                "no further card parks: {}",
-                                draft.id,
-                            );
-                        }
-                    }
-                }
-            }
-        })
-        .await
-        .expect("the second relock returns without a card");
+        let result = finish_without_new_cards(
+            &mut call,
+            &mut rx,
+            &[first.id, failure.id],
+            "the second relock returns without a card",
+        )
+        .await;
         assert!(matches!(result, Err(VaultToolError::Locked)), "{result:?}");
         assert!(session.is_locked(), "the relock stands");
         while let Ok(frame) = rx.try_recv() {
@@ -18456,25 +18441,13 @@ mod tests {
                 released: None,
             },
         );
-        let result = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-            loop {
-                tokio::select! {
-                    finished = &mut call => {
-                        break finished.expect("the call finishes");
-                    }
-                    frame = rx.recv() => {
-                        if let Some(VaultUpdate::AskPending { draft, .. }) = frame
-                            && draft.id != first.id
-                            && draft.id != retry.id
-                        {
-                            panic!("another card parked: {}", draft.id);
-                        }
-                    }
-                }
-            }
-        })
+        let result = finish_without_new_cards(
+            &mut call,
+            &mut rx,
+            &[first.id, retry.id],
+            "the delete completes",
+        )
         .await
-        .expect("the delete completes")
         .expect("the delete runs");
         assert_eq!(result["deleted"], true);
         assert_eq!(result["name"], "bank", "the retry unlock named the folder: {result}");
@@ -18606,25 +18579,13 @@ mod tests {
                 released: None,
             },
         );
-        let outcome = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-            loop {
-                tokio::select! {
-                    finished = &mut call => {
-                        break finished.expect("the call finishes");
-                    }
-                    frame = rx.recv() => {
-                        if let Some(VaultUpdate::BatchAskPending { draft, .. }) = frame
-                            && draft.id != first.id
-                            && draft.id != retry.id
-                        {
-                            panic!("another batch card parked: {}", draft.id);
-                        }
-                    }
-                }
-            }
-        })
+        let outcome = finish_without_new_cards(
+            &mut call,
+            &mut rx,
+            &[first.id, retry.id],
+            "the batch completes",
+        )
         .await
-        .expect("the batch completes")
         .expect("the batch runs");
         assert_eq!(outcome.results.len(), 2);
         assert!(outcome.results.iter().all(|row| row.result.is_ok()));
@@ -19037,30 +18998,13 @@ mod tests {
             test_session(&next, Some(dir.path()), "store").expect("the new session"),
         ));
         release2.send(()).expect("the server answers");
-        let outcome = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-            loop {
-                tokio::select! {
-                    finished = &mut call => {
-                        break finished.expect("the call finishes");
-                    }
-                    frame = rx.recv() => {
-                        match frame {
-                            Some(VaultUpdate::BatchAskPending { draft, .. }) => {
-                                assert!(
-                                    draft.id == first.id || draft.id == retry.id,
-                                    "no further batch card parks: {}",
-                                    draft.id,
-                                );
-                            }
-                            Some(_) => {}
-                            None => panic!("the seat stream stays open"),
-                        }
-                    }
-                }
-            }
-        })
-        .await
-        .expect("the reload stops the batch");
+        let outcome = finish_without_new_cards(
+            &mut call,
+            &mut rx,
+            &[first.id, retry.id],
+            "the reload stops the batch",
+        )
+        .await;
         assert!(
             matches!(&outcome, Err(VaultToolError::Message(message)) if message.contains("configuration changed")),
             "{outcome:?}",
@@ -19204,22 +19148,13 @@ mod tests {
         assert_eq!(confirm.actions[0].item_name.as_deref(), Some("bank"));
         assert!(std::path::Path::new(&confirmed).exists(), "the fresh slot was prepared");
         approve(&workspace, &caller, confirm.id);
-        let outcome = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-            loop {
-                tokio::select! {
-                    finished = &mut call => {
-                        break finished.expect("the call finishes");
-                    }
-                    frame = rx.recv() => {
-                        if let Some(VaultUpdate::BatchAskPending { draft, .. }) = frame {
-                            panic!("another batch card parked: {}", draft.id);
-                        }
-                    }
-                }
-            }
-        })
+        let outcome = finish_without_new_cards(
+            &mut call,
+            &mut rx,
+            &[first.id, retry.id, confirm.id],
+            "the batch completes",
+        )
         .await
-        .expect("the batch completes")
         .expect("the batch runs");
         let result = outcome.results[0].result.as_ref().expect("the get reveals");
         let path = result["values"][0]["path"].as_str().expect("a reveal path");
@@ -19307,25 +19242,14 @@ mod tests {
             },
         );
 
-        let result = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-            loop {
-                tokio::select! {
-                    finished = &mut call => {
-                        break finished.expect("the call finishes");
-                    }
-                    frame = rx.recv() => {
-                        if let Some(VaultUpdate::AskPending { draft, .. }) = frame
-                            && draft.id != first.id
-                        {
-                            panic!("a second card parked under a new id: {}", draft.id);
-                        }
-                    }
-                }
-            }
-        })
+        let result = finish_without_new_cards(
+            &mut call,
+            &mut rx,
+            &[first.id],
+            "the one-step call completes",
+        )
         .await
-        .expect("the one-step call completes");
-        let result = result.expect("the read runs");
+        .expect("the read runs");
         let path = result["values"][0]["path"].as_str().expect("a path");
         assert_eq!(std::fs::read(path).expect("the file"), b"hunter2");
         while let Ok(frame) = rx.try_recv() {
@@ -19415,24 +19339,13 @@ mod tests {
             },
         );
 
-        let outcome = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-            loop {
-                tokio::select! {
-                    finished = &mut call => {
-                        break finished.expect("the call finishes");
-                    }
-                    frame = rx.recv() => {
-                        if let Some(VaultUpdate::BatchAskPending { draft, .. }) = frame
-                            && draft.id != first.id
-                        {
-                            panic!("a second batch card parked under a new id: {}", draft.id);
-                        }
-                    }
-                }
-            }
-        })
+        let outcome = finish_without_new_cards(
+            &mut call,
+            &mut rx,
+            &[first.id],
+            "the one-step batch completes",
+        )
         .await
-        .expect("the one-step batch completes")
         .expect("the batch runs");
         assert_eq!(outcome.results.len(), 1);
         let value = outcome.results[0].result.as_ref().expect("the get runs");
@@ -19493,24 +19406,13 @@ mod tests {
                 released: None,
             },
         );
-        let outcome = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-            loop {
-                tokio::select! {
-                    finished = &mut call => {
-                        break finished.expect("the call finishes");
-                    }
-                    frame = rx.recv() => {
-                        if let Some(VaultUpdate::BatchAskPending { draft, .. }) = frame
-                            && draft.id != first.id
-                        {
-                            panic!("a second batch card parked under a new id: {}", draft.id);
-                        }
-                    }
-                }
-            }
-        })
+        let outcome = finish_without_new_cards(
+            &mut call,
+            &mut rx,
+            &[first.id],
+            "the one-step batch completes",
+        )
         .await
-        .expect("the one-step batch completes")
         .expect("the batch runs");
         assert_eq!(outcome.results.len(), 2);
         assert_eq!(outcome.results[0].result.as_ref().expect("folder created")["id"], "folder-1");
