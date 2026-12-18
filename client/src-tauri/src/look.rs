@@ -129,6 +129,10 @@ fn answer(app: &tauri::AppHandle, request: &Value) -> Value {
             let js = request["js"].as_str().unwrap_or_default();
             eval_js(app, js)
         }
+        "key" => {
+            let address = window.ns_window().ok().map(|pointer| pointer as usize);
+            synthesize_key(app, address, request)
+        }
         "pick" => {
             let id = request["id"].as_u64().unwrap_or(0);
             let paths: Vec<tauri_plugin_fs::FilePath> = request["paths"]
@@ -197,6 +201,148 @@ fn on_main(app: &tauri::AppHandle, work: impl FnOnce() -> Value + Send + 'static
     }
     rx.recv_timeout(std::time::Duration::from_secs(10))
         .unwrap_or_else(|_| json!({ "error": "the main thread did not answer" }))
+}
+
+/// Whether a key request makes a key press or a bare modifier's change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyKind {
+    Key,
+    Flags,
+}
+
+/// One synthesized key event, as the look driver's `key` command names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct KeyRequest {
+    keycode: u16,
+    chars: String,
+    flags: objc2_app_kit::NSEventModifierFlags,
+    down: bool,
+    kind: KeyKind,
+}
+
+/// The modifier flags a request's `flags` array names.
+fn parse_modifiers(value: Option<&Value>) -> Result<objc2_app_kit::NSEventModifierFlags, String> {
+    use objc2_app_kit::NSEventModifierFlags as Flags;
+
+    let Some(value) = value else {
+        return Ok(Flags::empty());
+    };
+    if value.is_null() {
+        return Ok(Flags::empty());
+    }
+    let Some(names) = value.as_array() else {
+        return Err("flags must be an array of modifier names".to_owned());
+    };
+    let mut flags = Flags::empty();
+    for name in names {
+        let Some(name) = name.as_str() else {
+            return Err("a modifier flag must be a string".to_owned());
+        };
+        let flag = match name {
+            "cmd" => Flags::Command,
+            "shift" => Flags::Shift,
+            "alt" => Flags::Option,
+            "ctrl" => Flags::Control,
+            other => return Err(format!("unknown modifier flag: {other}")),
+        };
+        flags |= flag;
+    }
+    Ok(flags)
+}
+
+/// Read one `key` command's fields.
+///
+/// **A `flags` event states its modifier state in `flags`**: `down` selects
+/// key-down or key-up for a key event and is not read for a flags change,
+/// which passes the request's characters and keycode through.
+fn key_request(request: &Value) -> Result<KeyRequest, String> {
+    let Some(keycode) = request.get("keycode").and_then(Value::as_u64) else {
+        return Err("key needs a numeric keycode".to_owned());
+    };
+    let Ok(keycode) = u16::try_from(keycode) else {
+        return Err(format!("keycode {keycode} is outside the 16-bit key code range"));
+    };
+    let chars = match request.get("chars") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(chars)) => chars.clone(),
+        Some(_) => return Err("chars must be a string".to_owned()),
+    };
+    let flags = parse_modifiers(request.get("flags"))?;
+    let down = match request.get("down") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(down)) => *down,
+        Some(_) => return Err("down must be a boolean".to_owned()),
+    };
+    let kind = match request.get("type") {
+        None | Some(Value::Null) => KeyKind::Key,
+        Some(Value::String(kind)) if kind == "key" => KeyKind::Key,
+        Some(Value::String(kind)) if kind == "flags" => KeyKind::Flags,
+        Some(Value::String(other)) => return Err(format!("unknown key type: {other}")),
+        Some(_) => return Err("type must be a string".to_owned()),
+    };
+    Ok(KeyRequest { keycode, chars, flags, down, kind })
+}
+
+/// Build one key event and hand it to AppKit's event dispatch.
+///
+/// **This is the path a physical keypress takes, without Accessibility**: the
+/// event carries the main window's number (or the key window's when it has
+/// none) and goes through `sendEvent:`, so the menu's key equivalents and the
+/// webview's DOM both see it.
+fn synthesize_key(app: &tauri::AppHandle, window_address: Option<usize>, request: &Value) -> Value {
+    let key = match key_request(request) {
+        Ok(key) => key,
+        Err(why) => return json!({ "error": why }),
+    };
+    on_main(app, move || dispatch_key(&key, window_address))
+}
+
+fn dispatch_key(key: &KeyRequest, window_address: Option<usize>) -> Value {
+    use objc2_app_kit::{NSApplication, NSEvent, NSEventType, NSWindow};
+    use objc2_foundation::{NSPoint, NSProcessInfo, NSString};
+
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return json!({ "error": "not the main thread" });
+    };
+    let application = NSApplication::sharedApplication(mtm);
+    let window_number = window_address.map_or_else(
+        || {
+            application
+                .keyWindow()
+                .or_else(|| application.mainWindow())
+                .map_or(0, |window| window.windowNumber())
+        },
+        |address| {
+            // SAFETY: the address is the main window's NSWindow, read on the
+            // main thread while the window lives.
+            unsafe { (*(address as *const NSWindow)).windowNumber() }
+        },
+    );
+    let kind = match key.kind {
+        KeyKind::Flags => NSEventType::FlagsChanged,
+        KeyKind::Key if key.down => NSEventType::KeyDown,
+        KeyKind::Key => NSEventType::KeyUp,
+    };
+    let characters = NSString::from_str(&key.chars);
+    let timestamp = NSProcessInfo::processInfo().systemUptime();
+    let Some(event) =
+        NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            kind,
+            NSPoint::ZERO,
+            key.flags,
+            timestamp,
+            window_number,
+            None,
+            &characters,
+            &characters,
+            false,
+            key.keycode,
+        )
+    else {
+        return json!({ "error": "the key event could not be built" });
+    };
+    application.sendEvent(&event);
+    json!({ "ok": true })
 }
 
 /// Every window this app owns, with the panel a picker raises among them.
@@ -390,8 +536,9 @@ fn compose(webview_image: &objc2_app_kit::NSImage, path: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::js_value;
+    use super::{KeyKind, KeyRequest, js_value, key_request};
     use objc2::runtime::AnyObject;
+    use objc2_app_kit::NSEventModifierFlags;
     use objc2_foundation::{NSNumber, NSString};
 
     /// **A JS number is a number, not a string.** The completion handler
@@ -408,5 +555,51 @@ mod tests {
         let text = NSString::from_str("hi");
         let text: &AnyObject = &text;
         assert_eq!(js_value(text), serde_json::json!("hi"));
+    }
+
+    #[test]
+    fn a_key_request_reads_its_fields_and_modifier_flags() {
+        let request = serde_json::json!({
+            "cmd": "key",
+            "keycode": 55,
+            "chars": "a",
+            "flags": ["cmd", "shift", "alt", "ctrl"],
+            "down": false,
+        });
+        assert_eq!(
+            key_request(&request).ok(),
+            Some(KeyRequest {
+                keycode: 55,
+                chars: "a".to_owned(),
+                flags: NSEventModifierFlags::Command
+                    | NSEventModifierFlags::Shift
+                    | NSEventModifierFlags::Option
+                    | NSEventModifierFlags::Control,
+                down: false,
+                kind: KeyKind::Key,
+            })
+        );
+    }
+
+    #[test]
+    fn a_key_request_defaults_the_optional_fields_and_refuses_bad_ones() {
+        let minimal = key_request(&serde_json::json!({ "keycode": 55 }));
+        assert_eq!(
+            minimal.map(|key| (key.chars, key.down, key.flags, key.kind)).ok(),
+            Some((String::new(), true, NSEventModifierFlags::empty(), KeyKind::Key))
+        );
+        let flags =
+            key_request(&serde_json::json!({ "keycode": 55, "type": "flags", "flags": [] }));
+        assert_eq!(flags.map(|key| key.kind).ok(), Some(KeyKind::Flags));
+        assert!(key_request(&serde_json::json!({})).is_err(), "a keycode is required");
+        assert!(
+            key_request(&serde_json::json!({ "keycode": 55, "flags": ["hyper"] })).is_err(),
+            "an unknown modifier is refused"
+        );
+        assert!(
+            key_request(&serde_json::json!({ "keycode": 55, "type": "mouse" })).is_err(),
+            "an unknown type is refused"
+        );
+        assert!(key_request(&serde_json::json!({ "keycode": 70000 })).is_err());
     }
 }
