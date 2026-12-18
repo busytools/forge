@@ -19,7 +19,7 @@ so the card, the pile and the scrollbar strip share one right edge; with a
 layout scrollbar the conversation's content edge sits another 8px inside
 (the scroller's own 8px right padding). When the composer alone is taller than
 the room below the header - a very tall card or a short viewport - it
-shrinks into the room left below the conversation box's 180px floor
+shrinks into the room left after the conversation box's minimum height
 (`min(180px, 30dvh)`) and its body slot scrolls internally, keeping its
 bottom on screen, with its controls reachable by scrolling the body slot,
 while the queue pile and the conversation's last rows stay alive. Layout owns

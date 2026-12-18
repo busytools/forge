@@ -1587,7 +1587,7 @@ details[open] > summary .arw { transform: rotate(90deg); }
    shrinks; the conversation box ends at the composer top (the scroller ends
    at the pile top when a pile is drawn, otherwise at the composer top), so
    no chat content draws under the composer. When the composer alone is taller than the room below the
-   header it takes that room and its body slot (`.slot`) scrolls internally;
+   header it shrinks into the room left after the conversation box's minimum height and its body slot (`.slot`) scrolls internally;
    the composer itself is NOT a scroll container, because both popovers (`.ac`
    inside `.surf`, `.pop` inside `.comp`) hang above its top edge and would be
    clipped by any overflow on an ancestor. It stays its own stacking context

@@ -182,8 +182,8 @@
      conversation viewport shrinks as the composer grows and restores as it
      shrinks; the conversation box ends at the composer top (the scroller ends
      at the pile top when a pile is drawn, otherwise at the composer top), so
-     no chat content draws under it. An over-tall composer shrinks into the room left below the
-     conversation box's 180px floor (min(180px, 30dvh)) and its body slot
+     no chat content draws under it. An over-tall composer shrinks into the room left after the
+     conversation box's minimum height (min(180px, 30dvh)) and its body slot
      scrolls internally, keeping its bottom on screen, with its controls
      reachable by scrolling the body slot, while the pile and last rows stay
      alive. The
