@@ -1383,12 +1383,12 @@ impl ProdVaultFacade {
                 for item in items.iter_mut() {
                     self.refill_action(session, item).await;
                 }
-                if let Err(error) = Self::refresh_batch_slots(session, items) {
-                    Self::audit_batch(session, caller, items, "approve", &audit_outcome(&error));
-                    return Err(error);
-                }
-                self.run_still_live_batch(session, caller, intent, items)?;
             }
+            if let Err(error) = Self::refresh_batch_slots(session, items) {
+                Self::audit_batch(session, caller, items, "approve", &audit_outcome(&error));
+                return Err(error);
+            }
+            self.run_still_live_batch(session, caller, intent, items)?;
             if session.is_locked() {
                 Self::audit_batch(
                     session,
@@ -1398,6 +1398,142 @@ impl ProdVaultFacade {
                     "failed: the session locked after the operation was approved; the door was lost",
                 );
                 return Err(VaultToolError::Locked);
+            }
+        }
+        // **A destination the approved card never named is never written.**
+        // A lock clears the reveal root, and `refresh_batch_slots` prepares
+        // fresh slots the approved card did not draw. Any changed destination
+        // parks one confirmation card naming the refreshed rows; once that
+        // card is approved the destination is fixed, and a later lock that
+        // clears the root simply makes `write_at` refuse the get row safely.
+        let destination_changed = items
+            .iter()
+            .zip(parked_rows.iter())
+            .any(|(item, parked)| item.draft.destination != parked.destination);
+        if destination_changed {
+            let confirm_rows: Vec<VaultBatchItem> =
+                items.iter().map(|item| VaultBatchItem::from_draft(&item.draft)).collect();
+            let confirm_draft = VaultBatchDraft::new(confirm_rows.clone());
+            let Some((confirm_id, confirm_receiver)) =
+                self.asks.register_batch_intent(intent, caller, confirm_draft, session.is_locked())
+            else {
+                Self::audit_batch(
+                    session,
+                    caller,
+                    items,
+                    "approve",
+                    "failed: the session went away before the card was shown",
+                );
+                return Err(VaultToolError::Abandoned);
+            };
+            let mut confirm_guard = SettleOnDrop {
+                asks: Arc::clone(&self.asks),
+                id: confirm_id,
+                caller: caller.clone(),
+                armed: true,
+            };
+            let Ok(mut confirm_answer) = confirm_receiver.await else {
+                return Err(VaultToolError::Abandoned);
+            };
+            match &confirm_answer.decision {
+                VaultAskDecision::Decline => {
+                    confirm_guard.armed = false;
+                    self.asks.settle(confirm_id, caller, VaultAskEnding::Declined);
+                    Self::audit_batch(session, caller, items, "decline", "not run");
+                    return Err(VaultToolError::Rejected);
+                }
+                VaultAskDecision::SendBack { note } => {
+                    confirm_guard.armed = false;
+                    self.asks.settle(confirm_id, caller, VaultAskEnding::SentBack);
+                    Self::audit_batch(session, caller, items, "send_back", "not run");
+                    return Err(VaultToolError::SentBack { note: note.clone() });
+                }
+                VaultAskDecision::Approve => {}
+            }
+            if self.reloaded(session) {
+                wipe_answer(&mut confirm_answer);
+                Self::audit_batch(
+                    session,
+                    caller,
+                    items,
+                    "approve",
+                    "failed: the vault configuration changed",
+                );
+                confirm_guard.armed = false;
+                self.asks.settle(confirm_id, caller, VaultAskEnding::Approved);
+                return Err(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+            }
+            if session.is_locked() {
+                match open_with_answer(session, &mut confirm_answer).await {
+                    Some(Ok(())) => {
+                        confirm_guard.armed = false;
+                        self.asks.settle(confirm_id, caller, VaultAskEnding::Approved);
+                        self.asks.rebase();
+                        self.run_still_live_batch(session, caller, intent, items)?;
+                    }
+                    None => {
+                        Self::audit_batch(
+                            session,
+                            caller,
+                            items,
+                            "approve",
+                            "failed: the session locked after the operation was approved; the door was lost",
+                        );
+                        wipe_answer(&mut confirm_answer);
+                        confirm_guard.armed = false;
+                        self.asks.settle(confirm_id, caller, VaultAskEnding::Approved);
+                        self.unlock_again_batch(
+                            session,
+                            caller,
+                            intent,
+                            items,
+                            &confirm_rows,
+                            LOCKED_UNDER_CARD,
+                        )
+                        .await?;
+                        self.asks.rebase();
+                        self.run_still_live_batch(session, caller, intent, items)?;
+                    }
+                    Some(Err(error)) => {
+                        Self::audit_batch(
+                            session,
+                            caller,
+                            items,
+                            "approve",
+                            &format!("failed: {}", reason_class(&error)),
+                        );
+                        confirm_guard.armed = false;
+                        self.asks.settle(confirm_id, caller, VaultAskEnding::Approved);
+                        let Some(sentence) = refusal_sentence(&error) else {
+                            return Err(VaultToolError::Vault(error));
+                        };
+                        self.unlock_again_batch(
+                            session,
+                            caller,
+                            intent,
+                            items,
+                            &confirm_rows,
+                            sentence,
+                        )
+                        .await?;
+                        self.asks.rebase();
+                        self.run_still_live_batch(session, caller, intent, items)?;
+                    }
+                }
+                if session.is_locked() {
+                    Self::audit_batch(
+                        session,
+                        caller,
+                        items,
+                        "approve",
+                        "failed: the session locked after the operation was approved; the door was lost",
+                    );
+                    return Err(VaultToolError::Locked);
+                }
+            } else {
+                wipe_answer(&mut confirm_answer);
+                confirm_guard.armed = false;
+                self.asks.settle(confirm_id, caller, VaultAskEnding::Approved);
             }
         }
         Self::batch_approved(session, caller, items)
@@ -14000,9 +14136,11 @@ mod tests {
     }
 
     /// **A locked batch's `get` with `fields` gets a fresh live reveal slot
-    /// before its run.** The reveal root was cleared while the batch waited,
-    /// so without the refresh the run would write into a dead directory and
-    /// fail.
+    /// before its run, and a confirmation card names the new destination.**
+    /// The reveal root was cleared while the batch waited, so the refresh
+    /// prepares a fresh slot the approved card never drew: a confirmation
+    /// card parks under a fresh id naming the refreshed destination, and its
+    /// approval runs the write into that destination.
     #[tokio::test]
     async fn a_locked_batch_get_reveal_slot_is_refreshed_before_the_operation_card() {
         use crate::vault::crypto::encrypt_str;
@@ -14061,6 +14199,15 @@ mod tests {
                 released: None,
             },
         );
+        // The refresh changed the destination the approved card named, so a
+        // confirmation card parks under a fresh id naming the new slot path.
+        let confirm = parked_batch(&mut rx).await;
+        assert_ne!(confirm.id, first.id, "the confirmation card parks under a fresh id");
+        assert!(!confirm.needs_unlock, "the session is open");
+        let confirmed =
+            confirm.actions[0].destination.clone().expect("the confirmation names a destination");
+        assert_ne!(confirmed, stale, "the confirmation card names the refreshed destination");
+        approve(&workspace, &caller, confirm.id);
         let outcome = tokio::time::timeout(std::time::Duration::from_secs(30), async {
             loop {
                 tokio::select! {
@@ -14068,26 +14215,32 @@ mod tests {
                         break finished.expect("the call finishes");
                     }
                     frame = rx.recv() => {
-                        if let Some(VaultUpdate::BatchAskPending { draft, .. }) = frame
-                            && draft.id != first.id
-                        {
-                            panic!("a second batch card parked under a new id: {}", draft.id);
+                        if let Some(VaultUpdate::BatchAskPending { draft, .. }) = frame {
+                            panic!("another batch card parked: {}", draft.id);
                         }
                     }
                 }
             }
         })
         .await
-        .expect("the one-step batch completes")
+        .expect("the batch completes")
         .expect("the batch runs");
         let result = outcome.results[0].result.as_ref().expect("the get reveals");
         let path = result["values"][0]["path"].as_str().expect("a reveal path");
         assert_eq!(std::fs::read(path).expect("the reveal file"), b"hunter2");
         let fresh_path = PathBuf::from(path).parent().expect("the slot dir").to_path_buf();
-        let fresh = fresh_path.display().to_string();
-        assert_ne!(fresh, stale, "the run writes into a freshly prepared slot");
+        assert_eq!(
+            fresh_path.display().to_string(),
+            confirmed,
+            "the run writes into the destination the confirmation card named",
+        );
         let root = session.reveal().prepare().expect("the reveal root");
-        assert!(fresh_path.starts_with(&root.path), "{fresh} under {}", root.path.display());
+        assert!(
+            fresh_path.starts_with(&root.path),
+            "{} under {}",
+            fresh_path.display(),
+            root.path.display(),
+        );
         let live = Prepared { path: fresh_path, generation: root.generation };
         assert!(session.reveal().is_live(&live), "the refreshed slot is live");
         assert!(!std::path::Path::new(&stale).exists(), "the stale slot is gone");
@@ -15181,9 +15334,11 @@ mod tests {
     }
 
     /// **A batch `get` slot cleared while the batch card waited is refreshed
-    /// before the run even when the session did not lock.** The reveal root
-    /// can be lost without a relock; the gate refreshes every stale batch
-    /// slot on the way to `batch_approved`.
+    /// before the run even when the session did not lock, and a confirmation
+    /// card names the new destination.** The reveal root can be lost without
+    /// a relock; the gate refreshes every stale batch slot on the way to
+    /// `batch_approved` and parks a confirmation card because the refreshed
+    /// destination is not the one the approved card named.
     #[tokio::test]
     async fn a_batch_get_slot_cleared_under_an_unlocked_operation_card_is_refreshed() {
         use crate::vault::crypto::{encrypt_str, make_symmetric_key, sha256_hex};
@@ -15229,17 +15384,107 @@ mod tests {
         session.reveal().clear();
         assert!(!std::path::Path::new(&stale).exists(), "the slot is gone");
         approve(&workspace, &caller, draft.id);
+        let confirm = parked_batch(&mut rx).await;
+        assert_ne!(confirm.id, draft.id, "the confirmation card parks under a fresh id");
+        assert!(!confirm.needs_unlock, "the session is still open");
+        let confirmed =
+            confirm.actions[0].destination.clone().expect("the confirmation names a destination");
+        assert_ne!(confirmed, stale, "the confirmation card names the refreshed destination");
+        approve(&workspace, &caller, confirm.id);
         let outcome = call.await.expect("the call finishes").expect("the batch runs");
         let result = outcome.results[0].result.as_ref().expect("the get reveals");
         let path = result["values"][0]["path"].as_str().expect("a reveal path");
         assert_ne!(path, stale, "the stale slot was replaced");
+        assert_eq!(
+            std::path::Path::new(path).parent().expect("the slot dir").display().to_string(),
+            confirmed,
+            "the run writes into the destination the confirmation card named",
+        );
         assert_eq!(std::fs::read(path).expect("the reveal file"), b"hunter2");
     }
 
+    /// **Declining the confirmation card for a refreshed destination runs
+    /// nothing and writes nothing.** The reveal root was cleared while the
+    /// batch card waited; the refreshed destination parks a confirmation
+    /// card, and declining it returns Rejected, leaves the stale slot gone
+    /// and the fresh slot unwritten, and audits `not run`.
+    #[tokio::test]
+    async fn a_batch_confirmation_card_decline_runs_nothing_and_leaves_the_stale_slot_unwritten() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key, sha256_hex};
+        use forge_primitives::AskSource;
+
+        let user_key = make_symmetric_key();
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key).expect("the name"),
+            "login": {
+                "password": encrypt_str("hunter2", &user_key).expect("the password"),
+            },
+        })
+        .to_string();
+        let address = serve_vault(vec![("/api/ciphers/item-1", cipher)]).await;
+        let (workspace, facade, caller, dir, mut rx, session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade
+                    .batch(
+                        &asked,
+                        vec![VaultAction::Get {
+                            id: "item-1".to_owned(),
+                            fields: vec!["password".to_owned()],
+                        }],
+                    )
+                    .await
+            })
+        };
+        let draft = parked_batch(&mut rx).await;
+        assert!(!draft.needs_unlock, "the batch card parks on an unlocked session");
+        let stale = draft.actions[0].destination.clone().expect("the get names a slot");
+        session.reveal().clear();
+        assert!(!std::path::Path::new(&stale).exists(), "the slot is gone");
+        approve(&workspace, &caller, draft.id);
+        let confirm = parked_batch(&mut rx).await;
+        assert_ne!(confirm.id, draft.id, "the confirmation card parks under a fresh id");
+        let fresh = confirm.actions[0].destination.clone().expect("the confirmation names a slot");
+        assert_ne!(fresh, stale, "the confirmation card names the refreshed destination");
+        assert!(std::path::Path::new(&fresh).exists(), "the fresh slot was prepared");
+        decline(&workspace, &caller, confirm.id);
+        let result = call.await.expect("the call finishes");
+        assert!(matches!(result, Err(VaultToolError::Rejected)), "{result:?}");
+        assert!(!std::path::Path::new(&stale).exists(), "the stale slot stays gone");
+        assert!(!std::path::Path::new(&fresh).exists(), "the fresh slot is abandoned unwritten");
+        let root = session.reveal().prepare().expect("the reveal root");
+        let entries: Vec<_> = std::fs::read_dir(&root.path)
+            .expect("the reveal root lists")
+            .map(|entry| entry.expect("an entry").file_name())
+            .collect();
+        assert!(entries.is_empty(), "no slot directory survives the decline: {entries:?}");
+        while let Ok(frame) = rx.try_recv() {
+            assert!(
+                !matches!(
+                    frame,
+                    VaultUpdate::AskPending { .. } | VaultUpdate::BatchAskPending { .. }
+                ),
+                "no card parks after the decline: {frame:?}",
+            );
+        }
+        assert!(workspace.asks.asks(&caller).is_empty(), "nothing stays parked");
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "one line for the declined action: {}", audit_text(&dir));
+        assert_eq!(lines[0]["tool"], "vault__get");
+        assert_eq!(lines[0]["decision"], "decline");
+        assert_eq!(lines[0]["result"], "not run");
+    }
+
     /// **A batch card with typed unlock material refreshes its stale reveal
-    /// slot before running.** The card parked unlocked, the lock while it
-    /// waited cleared the root, and the material opens the session and the
-    /// cleared slot is re-prepared on the way to the run.
+    /// slot before running, and a confirmation card names the new
+    /// destination.** The card parked unlocked, the lock while it waited
+    /// cleared the root, and the material opens the session and the cleared
+    /// slot is re-prepared on the way to the run.
     #[tokio::test]
     async fn a_batch_operation_card_with_material_refreshes_the_get_slot() {
         use crate::vault::crypto::{Unlocked, encrypt_str, sha256_hex};
@@ -15316,6 +15561,13 @@ mod tests {
                 released: None,
             },
         );
+        let confirm = parked_batch(&mut rx).await;
+        assert_ne!(confirm.id, first.id, "the confirmation card parks under a fresh id");
+        assert!(!confirm.needs_unlock, "the material opened the session");
+        let confirmed =
+            confirm.actions[0].destination.clone().expect("the confirmation names a destination");
+        assert_ne!(confirmed, stale, "the confirmation card names the refreshed destination");
+        approve(&workspace, &caller, confirm.id);
         let outcome = tokio::time::timeout(std::time::Duration::from_secs(30), async {
             loop {
                 tokio::select! {
@@ -15323,9 +15575,7 @@ mod tests {
                         break finished.expect("the call finishes");
                     }
                     frame = rx.recv() => {
-                        if let Some(VaultUpdate::BatchAskPending { draft, .. }) = frame
-                            && draft.id != first.id
-                        {
+                        if let Some(VaultUpdate::BatchAskPending { draft, .. }) = frame {
                             panic!("another batch card parked: {}", draft.id);
                         }
                     }
@@ -15338,6 +15588,11 @@ mod tests {
         let result = outcome.results[0].result.as_ref().expect("the get reveals");
         let path = result["values"][0]["path"].as_str().expect("a reveal path");
         let fresh = std::path::Path::new(path).parent().expect("a slot directory");
+        assert_eq!(
+            fresh.display().to_string(),
+            confirmed,
+            "the run writes into the destination the confirmation card named",
+        );
         assert_ne!(fresh, std::path::Path::new(&stale), "the stale slot was replaced");
         assert!(!std::path::Path::new(&stale).exists(), "the stale slot stays gone");
         assert_eq!(std::fs::read(path).expect("the reveal file"), b"hunter2");
