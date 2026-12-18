@@ -1466,9 +1466,18 @@ on an already-settled call. Nothing is parsed out of prose on either side.
   newest-page `more` a turn end used to ask for. `more` remains for history
   paging and the newest-page reads that recover or repair the column: the
   reconnect's missed read, a deferred ask for a hidden seat, a trim or cut
-  re-fetch, and a settled-turn reread cue. A refused subscribe, a drawn-seat
-  occupant swap and a seatless refusal are answered by the server's pushed
-  record, and a refused page is drawn without a timed re-ask.
+  re-fetch, and a settled-turn reread cue. **A refused subscribe is not
+  answered by a page read.** A sessionless seat's refusal is non-terminal and
+  stays live: when its session appears the server pushes its full record on
+  the same subscription (`push: "session"`), with no `more` and no second
+  `subscribe`. A drawn seat whose occupant is swapped receives
+  `push: "replacement"` after the seal frame, with no `more`. Any terminal
+  subscribe refusal - a record read that did not finish inside its
+  240-second bound, or any other refusal that ends the subscription - is
+  answered once by its `error` carrying the ask, releases the subscription
+  and prunes any owed or in-flight push, so no pushed record follows it. A
+  non-seat subject's refusal has no pushed record to expect: pushes exist
+  only for a session subject. A refused page is drawn without a timed re-ask.
 - **`seat_frames {slot, epoch, frames, ask}`** - in answer to `seat_range`: the
   frames numbered in `from..=to`, oldest first, each `{seq, update}` with the
   update in the same shape a live `update` carries - so a repaired frame folds
