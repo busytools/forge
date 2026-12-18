@@ -166,7 +166,7 @@ describe('the system bars', () => {
     // Every tier, not one: the phone's own `main.wrap` rule overrides the padding
     // below 760px, and a tier left short a term is the page under a bar.
     const wraps = rulesFor('main.wrap');
-    expect(wraps.length, 'the sheet spells .wrap at more than one width').toBeGreaterThan(1);
+    expect(wraps.length, 'the sheet spells main.wrap at more than one width').toBeGreaterThan(1);
     for (const rule of wraps) {
       for (const band of ['top', 'right', 'bottom', 'left'] as const) {
         expect(rule, `a main.wrap tier drops the ${band} band`).toContain(`var(--safe-${band})`);
