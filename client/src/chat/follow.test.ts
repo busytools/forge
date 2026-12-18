@@ -7252,10 +7252,10 @@ describe('the remembered row heights and the resized viewport', () => {
     box.className = 'conv-body';
     conv.parentNode?.insertBefore(box, conv);
     box.appendChild(conv);
-    // A status banner and the box's 2px top inset push the scroller 21px down
-    // a 150px box, leaving 129px of clear room below the banner: the circle's
+    // A status line and the box's 2px top inset push the scroller 21px down
+    // a 150px box, leaving 129px of clear room below the line: the circle's
     // top stops 14px under the scroller top (129 - 58 = 71px bottom offset),
-    // not 14px under the box top where it would paint over the banner.
+    // not 14px under the box top where it would paint over the line.
     Object.defineProperty(box, 'clientHeight', { configurable: true, get: () => 150 });
     Object.defineProperty(conv, 'clientHeight', { configurable: true, get: () => 46 });
     Object.defineProperty(conv, 'offsetTop', { configurable: true, get: () => 21 });
@@ -7264,7 +7264,7 @@ describe('the remembered row heights and the resized viewport', () => {
       await settle();
       pileExtent.set(key, 75);
       flushSync();
-      expect(button.style.bottom, 'the room below the banner drives the clamp').toBe('71px');
+      expect(button.style.bottom, 'the room below the status line drives the clamp').toBe('71px');
     } finally {
       pileExtent.clear(key);
       document.body.appendChild(conv);

@@ -6,7 +6,7 @@
  * attaches or its observer first reads; a measured zero is a real height and
  * takes the clamp. `roomHeight` is the measured clear room the circle may
  * occupy: the `.conv-body` height less everything above the scroller (the
- * box's top inset and any in-flow status banners), or `null` when no box is
+ * box's top inset and any in-flow status lines), or `null` when no box is
  * mounted, where the arithmetic falls back to the scroller plus the pile and
  * its 8px bottom margin.
  */

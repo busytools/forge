@@ -2832,7 +2832,8 @@ details.leaf.running > summary { color: var(--text); }
    composer top in the in-flow foot, and below the composer's stacking
    context. Above an in-flow pile the conversation lifts it through an inline
    bottom offset, clamped 14px inside the room's top edge below any status
-   line; a laid-out box leaving a room under 63px hides it (the 72px rule). */
+   line, keeping 14px above the foot when the room is under 72px tall; a
+   laid-out box leaving a room under 63px hides it. */
 .follow { position: absolute; right: 18px; bottom: 14px; z-index: 6;
   width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center;
   background: var(--s2); border: 1px solid var(--ctl); color: var(--muted);
