@@ -8,8 +8,10 @@ queue](./queue.md)'s page. The drawing it is held against is
 
 **The surface is the chat column's in-flow foot.** On the session page the
 composer is the last flex child of the column's `<main class="chat">`
-element, below the conversation box, so the conversation's viewport shrinks
-as the composer grows and restores as it shrinks, and the scroller ends at
+element, below the conversation box (`.conv-body`, the box below the header
+that holds the scrolling conversation and the queue pile), so the
+conversation's viewport shrinks as the composer grows and restores as it
+shrinks, and the scroller ends at
 the composer top: no chat content draws under it. Its 8px right padding
 matches the conversation's own 8px right padding, lining the card up with
 the conversation's content edge. When the composer alone is taller than

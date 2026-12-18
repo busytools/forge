@@ -1,8 +1,11 @@
 # The queue pile
 
-The prompts waiting in the CLI's queue, drawn as a pile above the box on
-[a session page](./session.md). It is the drawing
-[web-queue.html](./web-queue.html) beside this page, every variant of it.
+The prompts waiting in the CLI's queue, drawn as a pile in flow above the
+composer field on [a session page](./session.md); the box it sits in at the
+conversation's foot is the conversation box (`.conv-body`, the box below the
+header that holds the scrolling conversation and the queue pile). It is the
+drawing [web-queue.html](./web-queue.html) beside this page, every variant of
+it.
 
 **The pile is the core's, not the page's.** The seat's read carries it and
 the stream keeps it current, so two clients agree about what is waiting;

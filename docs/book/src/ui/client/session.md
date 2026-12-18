@@ -575,8 +575,10 @@ their place to reopen.
 
 **The composer is the chat column's in-flow foot, and the conversation
 viewport ends at its top.** The composer is the last flex child of the
-column's `<main class="chat">` element, below the conversation box:
-`position: relative; flex: 0 1 auto; min-height: 0; overflow-y: auto`. The
+column's `<main class="chat">` element, below the conversation box
+(`.conv-body`, the box below the header that holds the scrolling
+conversation and the queue pile): `position: relative; flex: 0 1 auto;
+min-height: 0; overflow-y: auto`. The
 conversation viewport shrinks as the composer grows and restores as it
 shrinks, so the scroller box and its scrollbar end at the composer top and
 no chat content draws under the composer. The composer's 8px right padding
