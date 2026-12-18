@@ -3122,27 +3122,39 @@ impl Reads {
             let _counted = Counted(in_flight);
             let mut answer =
                 AnswerOnce { reply, seq, unanswered: Some(Box::new(unanswered)), answered: false };
-            if let Ok(message) = tokio::time::timeout(READ_BOUND, work).await {
-                if let Some(frame) =
-                    encode_seat_frames_frame(&state, deflate, &log_slot, message).await
+            // **The bound covers the work and its encode join together**: a
+            // stalled blocking pool must not leave the ask unanswered while
+            // every later id-less answer waits behind it in ask order.
+            let deadline = tokio::time::Instant::now() + READ_BOUND;
+            if let Ok(message) = tokio::time::timeout_at(deadline, work).await {
+                match tokio::time::timeout_at(
+                    deadline,
+                    encode_seat_frames_frame(&state, deflate, &log_slot, message),
+                )
+                .await
                 {
-                    answer.send_frame(frame);
-                } else {
-                    answer.unfinished();
+                    Ok(Some(frame)) => {
+                        answer.send_frame(frame);
+                        return;
+                    }
+                    Ok(None) => {
+                        answer.unfinished();
+                        return;
+                    }
+                    Err(_) => {}
                 }
-            } else {
-                let slot = seat.as_ref().map_or_else(|| "<none>".to_owned(), SessionSlot::display);
-                tracing::warn!(
-                    target: "forge_server::transport",
-                    event_name = "record_read_unfinished",
-                    slot = %slot,
-                    family,
-                    bound_seconds = READ_BOUND.as_secs(),
-                    "a client's record read did not finish inside its bound, so it is \
-                     answered as unfinished",
-                );
-                answer.unfinished();
             }
+            let slot = seat.as_ref().map_or_else(|| "<none>".to_owned(), SessionSlot::display);
+            tracing::warn!(
+                target: "forge_server::transport",
+                event_name = "record_read_unfinished",
+                slot = %slot,
+                family,
+                bound_seconds = READ_BOUND.as_secs(),
+                "a client's record read did not finish inside its bound, so it is \
+                 answered as unfinished",
+            );
+            answer.unfinished();
         });
         self.tasks.push(task);
     }
@@ -18054,6 +18066,69 @@ mod tests {
         let Some(ServerMessage::Pong) = ordered.take_ready() else {
             panic!("the successor behind the dead read was released");
         };
+    }
+
+    /// **A `seat_frames` read whose off-loop encode stalls is still bounded**:
+    /// the encode join counts against the read's bound, and an expiry answers
+    /// the ask's unfinished shape with `record_read_unfinished` logged.
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_seat_frames_encode_answers_unfinished_at_the_read_bound() {
+        let (captured, _guard) = catch_records();
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        let hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_seat_frames_encode(Arc::clone(&hold));
+        let (reply, mut answers) = mpsc::unbounded_channel();
+        let mut reads = Reads {
+            who: Caller { id: 0, peer: attached_from() },
+            one: None,
+            waiting: std::collections::VecDeque::new(),
+            reply,
+            last_ask: 0,
+            last_read: 0,
+            in_flight: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            tasks: Vec::new(),
+        };
+        reads.serve_frame(
+            7,
+            Some(seat.clone()),
+            "seat_range",
+            false,
+            Arc::clone(&state),
+            seat,
+            |_| ServerMessage::Error {
+                what: "seat_range".to_owned(),
+                why: "the read did not finish".to_owned(),
+                seat: None,
+                dispatch_id: None,
+                ask: None,
+                epoch: None,
+            },
+            async { ServerMessage::Pong },
+        );
+        tokio::time::timeout(Duration::from_secs(10), hold.entered.notified())
+            .await
+            .expect("the encode reached its hold");
+        advance_and_settle(READ_BOUND + Duration::from_secs(1)).await;
+        let answer = tokio::time::timeout(Duration::from_secs(5), answers.recv())
+            .await
+            .expect("the stalled encode answered at the bound")
+            .expect("an answer");
+        let Answer::Ordered { seq, message } = answer else {
+            panic!("a stalled encode answers its unfinished message, not a frame");
+        };
+        assert_eq!(seq, 7);
+        let ServerMessage::Error { what, why, .. } = *message else {
+            panic!("the family's unfinished answer");
+        };
+        assert_eq!(what, "seat_range");
+        assert_eq!(why, "the read did not finish");
+        let unfinished = records(&captured, "record_read_unfinished");
+        assert_eq!(unfinished.len(), 1, "the expiry logged once: {unfinished:?}");
+        assert_eq!(unfinished[0]["family"], "seat_range");
+        hold.release.add_permits(1);
     }
 
     /// **A completed read gives its in-flight slot back**, so a long-lived
