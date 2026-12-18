@@ -3099,14 +3099,14 @@ export class Chat {
    * its own (row 193d9eac), and a reconnect's missed read is the existing
    * reconnect re-read, hidden or shown, which walks the floor cursor when the
    * seat is floor-waiting. With an ask already in flight this branch sends
-   * nothing: the landing that settles that ask runs `takePage`'s post-fold
-   * floor walk while the seat is shown, and that is the read. A seat evicted
-   * from the held set has no Chat until shown again, and its return starts a
-   * fresh Chat that seeds from the store: a seed that holds rows settles its
-   * owed newest-page read through `evictedReturnRead`, while a floor-waiting
-   * seed's owed read is the floor walk - the below-floor landing clears the
-   * debt when the seed is taken shown, and `showing()` walks the floor cursor
-   * when the seed landed hidden.
+   * nothing: the settling landing settles the window - rows land, the floor
+   * ends, or `takePage`'s post-fold floor walk sends the below-floor read.
+   * A seat evicted from the held set has no Chat until shown again, and its
+   * return starts a fresh Chat that seeds from the store: a seed that holds
+   * rows settles its owed newest-page read through `evictedReturnRead`, while
+   * a floor-waiting seed's owed read is the floor walk - the below-floor
+   * landing clears the debt when the seed is taken shown, and `showing()`
+   * walks the floor cursor when the seed landed hidden.
    * A DROP is the one case that lost frames, and `missed` is what records
    * it - the status handler asks on the reconnect, and a return meeting
    * the same in-flight ask holds its want. An ask deferred while the seat
@@ -3123,9 +3123,9 @@ export class Chat {
     // `showing()` sends nothing while the seat is hidden (row 193d9eac); this
     // branch is where the return's below-floor read goes out, and it serves
     // an owed or missed refresh too. **With an ask already in flight** this
-    // branch sends nothing and holds nothing: the landing that settles that
-    // ask runs `takePage`'s post-fold floor walk while the seat is shown, and
-    // that is the read.
+    // branch sends nothing and holds nothing: the settling landing settles the
+    // window - rows land, the floor ends, or `takePage`'s post-fold floor walk
+    // sends the below-floor read.
     if (floorWaiting(this.held)) {
       this.deferredAsk = false;
       if (this.inFlight === null && !this.older()) this.returnWanted = true;
