@@ -188,8 +188,12 @@ stands, says the platform's own reason under the button, and the password it off
 one click away. **A lock frame turns a waiting card into the unlock card**: where the device
 holds an enrolment it offers the gesture again with the Vaultwarden password one link beneath,
 and otherwise it asks for the password. The frame is the only announcement the idle lock
-makes: a quiet session with no read in between has no frame yet, so its first approve can
-still answer Locked, and an agent retry parks the call as the unlock card. A card the frame
+makes: a quiet session with no read in between has no frame yet, so a quiet session's first
+approve on a card parked on an open session can still arrive with the session already locked;
+an approval carrying no material then re-parks the failure card naming the lock (`the vault
+locked while the card waited; unlock it again to retry`), whose retry unlock runs the
+operation. A card parked locked answered with no material still answers Locked and parks
+nothing. A card the frame
 reaches draws the unlock fields too; an approval carrying unlock material opens the session
 in place and runs the operation, while an approval carrying none on a card parked unlocked
 re-parks the failure card below, because the card's approval of the operation already landed;
@@ -214,9 +218,11 @@ device unlock was refused; enter the master password to retry`, or `the vault lo
 the card waited; unlock it again to retry`) and asks for the unlock again - the password
 field, or the device gesture where the card leads with it - so the retry happens where the
 person is. Any other unlock failure (prelogin, sync, key or transport) ends the call with
-the tool row's error and parks no retry card. The retry card re-parks from the draft as it was parked, never from a refilled
-one, so it shows only the key-free facts; its unlock runs the already-approved operation with
-no further approval card. A second relock after that retry fails the call as locked (`Locked`)
+the tool row's error and parks no retry card. The retry card re-parks from the draft as it was
+parked, never from the refilled draft, so it carries no name or summary the unlock refilled;
+a card parked on an open session keeps the item name and summary it already showed, and only
+a card parked while locked stays key-free. Its unlock runs the already-approved operation
+with no further approval card. A second relock after that retry fails the call as locked (`Locked`)
 rather than looping. A `[vault]` reload during or after the unlock answers session changed and runs
 nothing; a card id is spent as its answer lands, so a late or duplicate answer is refused. A
 decline or a send-back runs nothing. A failed write draws no failure card: the card is spent,
@@ -257,17 +263,22 @@ still run. A refused unlock that a retype fixes re-parks the batch card as a fai
 whose headline is the refusal sentence (`the master password was refused; type it again to
 retry`, `the vault locked while the card waited; unlock it again to retry`, or `the device
 unlock was refused; enter the master password to retry`), with the unlock asked again where
-the person is; the retry card re-parks from the as-parked key-free rows, and its retry
+the person is; the retry card re-parks from the rows as they were parked, never from the
+refilled rows, so it carries no name or summary the unlock refilled; a card parked on an open
+session keeps the item names and summaries it already showed, and only a card parked while
+locked is key-free. Its retry
 unlock runs the batch with no further approval card. Any other unlock failure (prelogin,
 sync, key or transport) ends the batch with the tool row's error and parks no retry card.
 If the session locks while the card waits, the card draws the
 unlock fields: an approval carrying unlock material offered on the card itself (a typed
 master password or the device gesture) opens the session in place and the already-approved
-batch runs; an approval carrying no unlock material on a card parked locked answers locked
-and runs nothing, while a card drawn unlocked that locked while it waited re-parks the
-failure card naming the lock (`the vault locked while the card waited; unlock it again to
-retry`), whose retry unlock runs the batch. A second relock after that retry fails the batch
-as locked (`Locked`). A `[vault]` reload during or after the unlock answers session changed and runs
+batch runs; a quiet session's first approve on a card parked on an open session can still
+arrive with the session already locked; an approval carrying no unlock material then
+re-parks the failure card naming the lock (`the vault locked while the card waited; unlock it
+again to retry`), whose retry unlock runs the batch, and the same holds for a card drawn
+unlocked that locked while it waited. A card parked locked answered with no unlock material
+answers locked and runs nothing and parks no failure card. A second relock after that retry
+fails the batch as locked (`Locked`). A `[vault]` reload during or after the unlock answers session changed and runs
 nothing; a decline or a send-back runs nothing, and a card id is spent as its answer lands,
 so a late or duplicate answer is refused.
 A batch whose action list cannot be read draws the alert `this batch carries no readable
