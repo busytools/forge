@@ -186,8 +186,9 @@
   /* The chat fills its grid cell and is a `position: relative` flex column;
      the composer is its last in-flow flex child, below `.conv-body`, so the
      conversation viewport shrinks as the composer grows and restores as it
-     shrinks, and the scroller box ends at the composer top so no chat content
-     draws under it. An over-tall composer shrinks into the room left below the
+     shrinks; the conversation box ends at the composer top (the scroller ends
+     at the pile top when a pile is drawn, otherwise at the composer top), so
+     no chat content draws under it. An over-tall composer shrinks into the room left below the
      conversation box's 128px floor (min(128px, 25dvh)) and its body slot
      scrolls internally, keeping its bottom on screen, with its controls
      reachable by scrolling the body slot, while the pile and last rows stay
@@ -578,8 +579,9 @@
     /* The conversation's own container: the width guard on a stacked table
        asks the column, and this element holds the chat and nothing else. */
     container-type: inline-size; }
-  /* The scroller ends at the composer top and shrinks with the in-flow foot;
-     its 8px right padding and stable scrollbar gutter are its own. */
+  /* The scroller ends at the pile top when a pile is drawn, otherwise at the
+     composer top, and shrinks with the in-flow foot; its 8px right padding
+     and stable scrollbar gutter are its own. */
   .conv { overflow-y: auto; flex: 1; min-height: 0;
     padding: 0 8px 0 0; scrollbar-gutter: stable;
     line-height: 1.35; }

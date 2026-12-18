@@ -11,8 +11,9 @@ composer is the last flex child of the column's `<main class="chat">`
 element, below the conversation box (`.conv-body`, the box below the header
 that holds the scrolling conversation and the queue pile), so the
 conversation's viewport shrinks as the composer grows and restores as it
-shrinks, and the scroller ends at
-the composer top: no chat content draws under it. Its 8px right padding
+shrinks, so the conversation box ends at the composer top; with a pile drawn
+the scroller ends at the pile top, otherwise at the composer top, and no chat
+content draws under the composer. Its 8px right padding
 matches the conversation's own 8px right padding, lining the card up with
 the conversation's content edge. When the composer alone is taller than
 the room below the header - a very tall card or a short viewport - it

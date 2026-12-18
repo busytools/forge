@@ -580,8 +580,9 @@ column's `<main class="chat">` element, below the conversation box
 conversation and the queue pile): `position: relative; flex: 0 1 auto;
 min-height: 0; overflow-y: auto`. The
 conversation viewport shrinks as the composer grows and restores as it
-shrinks, so the scroller box and its scrollbar end at the composer top and
-no chat content draws under the composer. The composer's 8px right padding
+shrinks, so the conversation box ends at the composer top; with a pile drawn
+the scroller and its scrollbar end at the pile top, otherwise at the composer
+top, and no chat content draws under the composer. The composer's 8px right padding
 matches the conversation's own 8px right padding, so the card lines up with
 the conversation's content edge; nothing sits under it in flow. When the
 composer alone is taller than
