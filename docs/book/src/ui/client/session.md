@@ -573,18 +573,18 @@ where they are and joins the count, and a nudge from a page that does not
 draw the column, such as filing a review or answering a document, leaves
 their place to reopen.
 
-**The composer is the chat column's in-flow foot, and the conversation
-viewport ends at its top.** The composer is the last flex child of the
+**The composer is the chat column's in-flow foot, and the conversation box
+ends at its top.** The composer is the last flex child of the
 column's `<main class="chat">` element, below the conversation box
 (`.conv-body`, the box below the header that holds the scrolling
 conversation and the queue pile): `position: relative; display: flex; flex-direction: column;
 flex: 0 1 auto; min-height: 0; z-index: 7; padding: 0 8px 2px 0`; its body slot
 (`.slot`, the card body below the live row) scrolls, and the composer itself
 is not a scroll container. The
-conversation viewport shrinks as the composer grows and restores as it
-shrinks, so the conversation box ends at the composer top; with a pile drawn
-the scroller and its scrollbar end at the pile top, otherwise at the composer
-top, and no chat content draws under the composer. The composer's 8px right padding
+conversation box shrinks as the composer grows and restores as it shrinks:
+it ends at the composer top, while with a pile drawn the scroller (`.conv`)
+and its scrollbar end at the pile top, otherwise at the composer top, and no
+chat content draws under the composer. The composer's 8px right padding
 matches the pile's 8px right margin and the scroller's 8px scrollbar gutter,
 so the card, the pile and the scrollbar strip share one right edge (the
 conversation's content edge sits another 8px inside with a layout scrollbar);

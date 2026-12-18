@@ -64,8 +64,9 @@
   /* One bar: a live row of what this seat is doing, and one body slot holding
      exactly one of the field, an ask, a take's card or a blocked line. On the
      session page the composer is the column's in-flow foot, the last flex
-     child of `main.chat` below the conversation box, so the conversation
-     viewport ends at its top and its body slot scrolls an over-tall card. */
+     child of `main.chat` below the conversation box, so the conversation box
+     ends at its top (with a pile drawn the scroller ends at the pile top) and
+     its body slot scrolls an over-tall card. */
   .comp { position: relative; display: flex; flex-direction: column; gap: 2px; }
   .surf { position: relative; container-type: inline-size;
     border: 1.5px solid var(--ctl); border-radius: 16px;
