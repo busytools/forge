@@ -2804,12 +2804,12 @@ describe('the conversation the chat draws', () => {
     stop();
   });
 
-  it('walks the floor cursor when a fresh catch-up record is an empty tail', () => {
+  it('walks the floor cursor when a fresh catch-up record is an empty tail window', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
     const stop = chat.start();
     server.send(catchUp([], 'c1'));
-    expect(server.more(), 'the empty tail walks its floor cursor').toEqual([
+    expect(server.more(), 'the empty tail window sends the below-floor read').toEqual([
       { kind: 'more', conversation: ORCHESTRATOR, before: 'c1', turns: MORE_TURNS },
     ]);
     stop();
@@ -5463,7 +5463,7 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **A failed read is not the history's end.** The below-floor walk answers
+   * **A failed read is not the history's end.** The below-floor read answers
    * an unresolvable anchor with zero rows and no cursor, and the fold keeps
    * the walk's cursor for it - so the closing line has to say the read was
    * lost, not that the history ran out.
@@ -11180,7 +11180,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     expect(held.loaded, 'the window stays loaded').toBe(true);
     expect(held.turns, 'the cancelled rows left no turns').toEqual([]);
     expect(held.cursor, 'the cursor stays held').toBe('c0');
-    expect(server.more(), 'the floor-waiting window walks its cursor').toEqual([
+    expect(server.more(), 'the floor-waiting window sends its below-floor read').toEqual([
       { kind: 'more', conversation: ORCHESTRATOR, before: 'c0', turns: MORE_TURNS },
     ]);
     server.send(page([turn('t1', 'the history below the floor')], null));
@@ -13805,7 +13805,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     server.send(recordOf('occupant-A', [turn('a1', 'old words'), turn('a2', 'and more')], 'c0'));
     server.failNextAsk();
     server.send(catchUpOf('occupant-B', [], 'c0'));
-    expect(server.more(), 'the empty tail page walks its floor cursor').toEqual([
+    expect(server.more(), 'the empty tail window sends the below-floor read').toEqual([
       { kind: 'more', conversation: ORCHESTRATOR, before: 'c0', turns: MORE_TURNS },
     ]);
     expect(server.failed(), 'the swap newest-page ask failed at the socket').toEqual([
@@ -13846,20 +13846,16 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
   });
 
   /**
-   * **An empty page with a cursor is a window above a floor, not an empty
-   * seat.** A seat whose held copy the server dropped over its memory budget
-   * is rebuilt from the frames its ring still holds; when those carry no chat
-   * rows the subscribe answer is an empty page whose cursor names the history
-   * below its floor. The column walks that cursor - the below-floor read the
-   * transcript answers - rather than asking for the newest page again, which
-   * would hand back the same empty tail.
+   * **An empty page with a cursor is a tail window, not an empty seat.** The
+   * column sends the below-floor read the transcript answers rather than
+   * asking for the newest page again.
    */
   it('walks the floor cursor of an empty snapshot instead of asking for the newest page again', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
     const stop = chat.start();
     server.send(record([], '1'));
-    expect(server.more(), 'the floor cursor is walked below the floor').toEqual([
+    expect(server.more(), 'the empty tail window sends the below-floor read').toEqual([
       { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
     ]);
     const waiting = get(chat.value);
@@ -14002,12 +13998,12 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     }
   });
 
-  it('keeps the held cursor when a newest empty tail page lands after the floor walk', () => {
+  it('keeps the held cursor when a newest page answers an empty tail window after the floor walk', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
     const stop = chat.start();
     server.send(record([], '1'));
-    expect(server.more(), 'precondition: the empty snapshot walks the floor cursor').toEqual([
+    expect(server.more(), 'precondition: the empty snapshot sends the below-floor read').toEqual([
       { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
     ]);
     server.send(page([turn('t1', 'the kept conversation')], 'r:100:u-9'));
@@ -14028,7 +14024,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
       held.turns.map((row) => row.key),
       'the rows the floor walk landed stay held',
     ).toEqual(['t1']);
-    expect(held.cursor, 'the newest empty tail keeps the cursor the floor walk set').toBe(
+    expect(held.cursor, 'the newest empty tail window keeps the cursor the floor walk set').toBe(
       'r:100:u-9',
     );
     expect(held.reaskAt, 'no empty-page beat is armed').toBeNull();
@@ -15375,7 +15371,7 @@ describe('a conversation returned after eviction', () => {
     stop();
   });
 
-  it('keeps the floor cursor and asks nothing newest on an evicted return with an empty tail seed', () => {
+  it('keeps the floor cursor and asks nothing newest on an evicted return with an empty tail window seed', () => {
     const server = fakeConnection(
       seededStore({
         header: { session_id: 's' },
@@ -15384,7 +15380,7 @@ describe('a conversation returned after eviction', () => {
     );
     const chat = new Chat(server.connection, ORCHESTRATOR, true);
     const stop = chat.start();
-    expect(server.more(), 'the empty tail seed walks its floor cursor once').toEqual([
+    expect(server.more(), 'the empty tail window seed sends its below-floor read once').toEqual([
       { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
     ]);
     server.send(page([turn('t1', 'the history below the floor')], 'r:100:u-9'));
@@ -15401,7 +15397,7 @@ describe('a conversation returned after eviction', () => {
     stop();
   });
 
-  it('keeps an ended floor ended when a newest empty tail page lands', () => {
+  it('keeps an ended floor ended when a newest page answers an empty tail window', () => {
     const server = fakeConnection(
       seededStore({
         header: { session_id: 's' },
@@ -15410,7 +15406,7 @@ describe('a conversation returned after eviction', () => {
     );
     const chat = new Chat(server.connection, ORCHESTRATOR, true);
     const stop = chat.start();
-    expect(server.more(), 'precondition: the seed walks the floor cursor').toEqual([
+    expect(server.more(), 'precondition: the seed sends the below-floor read').toEqual([
       { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
     ]);
     server.send(page([], null));
@@ -15418,7 +15414,7 @@ describe('a conversation returned after eviction', () => {
     expect(server.more(), 'the ended floor asks nothing newest').toHaveLength(1);
 
     // A reconnect after the floor ended asks a newest page; the server's
-    // rebuilt tail answers the same empty tail again.
+    // rebuilt tail window answers with an empty tail window again.
     server.reach('closed');
     server.reach('open');
     expect(server.more(), 'the reconnect asks the newest page once, not the floor again').toEqual([

@@ -455,18 +455,21 @@ export const NOTHING: Conversation = {
 };
 
 /**
- * Whether a conversation is a loaded window standing above a floor: no turn
- * drawn yet, a cursor naming the history below it, and no refusal.
+ * Whether a conversation is floor-waiting: a loaded zero-turn window above a
+ * floor, with a cursor naming the history below it and no refusal.
  *
- * **A cursor with no rows is a tail window, not an empty seat.** A seat whose
- * held copy the server dropped over its memory budget is rebuilt from the
- * frames its server-side frame ring kept; when those carry no chat rows the
- * page it serves is empty with a floor cursor. Walking that cursor is the
- * below-floor read against the transcript; the newest page an empty snapshot
- * used to ask for answers the same empty tail again.
+ * **A zero-row page carrying a cursor is a tail window, not an empty seat.**
+ * A tail window is the server's held copy of a seat rebuilt from a window
+ * whose front is a cut; when it holds no chat rows the page it serves is
+ * empty and its cursor names the floor - the tail window's oldest edge.
+ * Older history lives only in the transcript and draws above the tail in the
+ * column, so the client sends a below-floor read: `more` with
+ * `before=<floor cursor>`. A newest page ask on a rebuilt tail answers the
+ * same empty tail window again.
  *
- * Shared by the chat fold (which walks the cursor) and the column (which
- * draws the read wait rather than the empty copy while it is owed).
+ * `floorWaiting` is the condition shared by the chat fold (which sends the
+ * below-floor read) and the column (which draws the read wait rather than the
+ * empty copy while it is owed).
  */
 export function floorWaiting(held: Conversation): boolean {
   return held.loaded && held.turns.length === 0 && held.cursor !== null && held.refused === null;
@@ -2535,9 +2538,8 @@ export class Chat {
     // the way the subscribe's own is.** Seeding nothing here left a return to
     // an empty seat on the band's read wait for good: a visited seat keeps its
     // subscription, so no later snapshot would say anything else. **An empty
-    // page carrying a floor cursor is taken like any other tail window**: the
-    // landing's floor walk reads the history below its floor, where asking
-    // the newest page would answer the same empty tail again.
+    // page carrying a floor cursor is taken like any other tail window**: its
+    // landing sends the below-floor read.
     if (rows.length === 0 && cursor === null) {
       this.evictedReturn = false;
       this.askedBySeed();
@@ -2641,13 +2643,12 @@ export class Chat {
    * Spend the evicted return's one newest-page read so rows that arrived while
    * its conversation was released are not left to the stale seed.
    *
-   * **An empty tail seed is served by its below-floor read instead.** A
-   * rebuilt tail window carries no rows and a floor cursor, so the seed walks
-   * that cursor with `more before=<cursor>` against the transcript; that
-   * answer is the evicted return's catch-up read, and `takePage` clears this
-   * debt when it lands (rows, a moved floor cursor, or an ended floor). A
-   * window already ended empty therefore asks no newest page, which would
-   * only answer the same rebuilt empty tail again.
+   * **A tail-window seed is served by its below-floor read instead.** A
+   * rebuilt tail window carries no rows and a floor cursor, so the seed's
+   * below-floor read against the transcript is the evicted return's catch-up
+   * read, and `takePage` clears this debt when it lands (rows, a moved floor
+   * cursor, or an ended floor). A window already ended empty therefore asks no
+   * newest page.
    *
    * The read waits for any ask already in flight; an unshown seat or a closed
    * socket hands it to `showing()` or `missed`, so it still goes out once.
@@ -2662,8 +2663,7 @@ export class Chat {
     }
     if (this.inFlight !== null) return;
     // **A floor that ended has already read the transcript for this return**:
-    // its below-floor read answered nothing below the floor, and a newest
-    // page would only answer the same empty tail again.
+    // its below-floor read answered nothing below the floor.
     if (this.held.turns.length === 0 && this.held.cursor === null) {
       this.evictedReturn = false;
       return;
@@ -2801,8 +2801,8 @@ export class Chat {
         // when it lands, so the newest page is asked for as it was before this
         // PR - reserving the slot and taking its answer's own cursor - and the
         // wait is one ask at a time. A FIRST open asks nothing: the subscribe
-        // answers it. **A floor-owed seat walks its floor cursor instead**: a
-        // newest page would answer the same empty tail again.
+        // answers it. **A floor-waiting seat walks its below-floor read
+        // instead**: the reconnect's missed read is that below-floor read.
         if (this.missed && this.held.loaded) {
           if (floorWaiting(this.held)) this.older();
           else this.ask(null);
@@ -3079,14 +3079,13 @@ export class Chat {
     if (this.shown) return;
     this.shown = true;
     const owed = this.deferredAsk;
-    // **A floor-waiting window walks its floor cursor on the return.** Nothing
-    // is asked while the seat is hidden (an unshown seat pulls nothing, row
-    // 193d9eac); the return is where the below-floor read goes out, and it
-    // serves an owed or missed refresh too - a newest page would answer the
-    // same empty tail again. **With an ask already in flight** this branch
-    // sends nothing and holds nothing: the landing that settles that ask runs
-    // `takePage`'s post-fold floor walk while the seat is shown, and that is
-    // the read.
+    // **A floor-waiting window sends its below-floor read on the return.**
+    // Nothing is asked while the seat is hidden (an unshown seat pulls
+    // nothing, row 193d9eac); the return is where that read goes out, and it
+    // serves an owed or missed refresh too. **With an ask already in flight**
+    // this branch sends nothing and holds nothing: the landing that settles
+    // that ask runs `takePage`'s post-fold floor walk while the seat is shown,
+    // and that is the read.
     if (floorWaiting(this.held)) {
       this.deferredAsk = false;
       if (this.inFlight === null && !this.older()) this.returnWanted = true;
@@ -3413,8 +3412,8 @@ export class Chat {
       if (this.running === null || !this.shown) return;
       const held = this.read();
       if (held.refused === null) return;
-      // A refused below-floor read retries its own floor cursor: a newest
-      // page would answer the same empty tail and re-enter the floor wait.
+      // A refused below-floor read retries the floor cursor itself, not a
+      // newest page that would leave the window floor-waiting again.
       // The read is sent after the cue, so it answers a pending reread only
       // once it commits: a busy ask or a closed socket leaves the cue for a
       // landing's `fireReread`.
@@ -3782,9 +3781,8 @@ export class Chat {
             // **A fresh record with no page asks for it**, as the plain
             // snapshot path does: an empty record or one naming no handle is
             // not the whole newest window. The page is taken FIRST so the ask
-            // is not forgotten by `takePage`'s in-flight clear. **An empty
-            // page carrying a floor cursor is not asked again**: the landing's
-            // floor walk reads the history below its floor.
+            // is not forgotten by `takePage`'s in-flight clear. A floor-waiting
+            // window is the exception: its landing sends the below-floor read.
             this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
             if (fresh && (rows.length === 0 || !named) && !floorWaiting(this.held))
               this.askOrSettle();
@@ -3793,9 +3791,8 @@ export class Chat {
             // page is empty or names no handle** - otherwise a hidden seat
             // sits unloaded while every turn end queues a delta behind it.
             // The page is taken FIRST so the ask survives `takePage`'s
-            // in-flight clear. An empty page carrying a floor cursor is not
-            // asked for again: the landing's floor walk reads the history
-            // below its floor.
+            // in-flight clear. A floor-waiting window is not asked newest: its
+            // landing sends the below-floor read.
             this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
             if ((rows.length === 0 || !named) && !floorWaiting(this.held)) this.askOrSettle();
           } else if (
@@ -4055,7 +4052,7 @@ export class Chat {
       this.deferredAsk = false;
     }
     // **No rows and no cursor is a read that failed, not an end.** The seat's
-    // below-floor walk answers exactly this way when it cannot resolve an
+    // below-floor read answers exactly this way when it cannot resolve an
     // anchor the window names; the merge below keeps the walk's cursor for it,
     // and this is the beat the retry is paced and widened by. A page of rows
     // that carry nothing to draw is the OTHER shape - the transcript answered
@@ -4602,9 +4599,9 @@ export class Chat {
       // **`drawn` counts rows, so a page whose split rows joined reads as
       // one** and may ask for a page it did not strictly need - a read rather
       // than a wrong row, and the guard is what keeps the history reachable.
-      // **An empty snapshot is not walked by this fill**: its own branch
-      // asks the newest page when it carries no floor cursor, and the floor
-      // walk below reads a floor cursor when it does.
+      // **An empty snapshot is not walked by this fill**: the snapshot branch
+      // asks the newest page when it carries no floor cursor, and a
+      // floor-waiting landing sends the below-floor read.
       walk.fill =
         !crossing &&
         direction === 'newest' &&
@@ -4820,7 +4817,7 @@ export class Chat {
         // walk, and the first page establishes it.
         //
         // **And an EMPTY page is a failed read, not the history's end.** The
-        // seat's below-floor walk answers zero rows with a null cursor when it
+        // seat's below-floor read answers zero rows with a null cursor when it
         // cannot resolve an anchor the window names - measured on the
         // playground orchestrator seat as `transcript_page_unavailable` plus
         // `page_boundary_unresolved` - and a null cursor taken from it ends the
@@ -4961,13 +4958,12 @@ export class Chat {
     // **An unshown seat pulls nothing** (row 193d9eac): the fill's purpose is
     // the reader's fresh open, and its page is the domino that arms the walk
     // and pays a cut nobody sees. The column fills when the seat is shown.
-    // **And a landing that leaves a floor-waiting window walks its floor
-    // cursor.** Every landing kind and an already loaded conversation are
-    // covered, not only a fresh page: a newest page would answer the same
-    // empty tail again. `askedFor` is the guard - a page answer repeating the
-    // cursor it was asked with ended the floor in `floorEnd`, while a
-    // non-page answer can leave the window floor-waiting with `askedFor` still
-    // naming that cursor, and re-asking it here would fetch the same answer.
+    // **And a landing that leaves a floor-waiting window sends the
+    // below-floor read.** Every landing kind and an already loaded window are
+    // covered, not only a fresh page. `askedFor` is the guard: a page answer
+    // repeating the cursor it was asked with ended the floor in `floorEnd`,
+    // while a non-page answer can leave `askedFor` on that cursor, and
+    // re-asking it here would fetch the same answer.
     const floorWalk =
       !crossing && floorWaiting(this.held) && this.held.askedFor !== this.held.cursor;
     if ((walk.fill || floorWalk) && this.shown) {

@@ -599,11 +599,8 @@ describe('the chat column as it draws', () => {
 
   /**
    * **A seat whose subscribe answer is an empty tail window still draws its
-   * conversation, and a switch back keeps drawing it.** The server rebuilds
-   * an evicted seat's held copy from the frames its ring kept; when those
-   * carry no chat rows the answer is `turns: [], cursor: "1"` - a window above
-   * a floor, with the history below it in the transcript. The column walks
-   * that floor cursor, draws the transcript's newest page, and holds it across
+   * conversation, and a switch back keeps drawing it.** The column sends the
+   * below-floor read, draws the transcript's newest page, and holds it across
    * a switch away and back with no further ask.
    */
   it('walks the floor cursor of an empty subscribe answer and keeps the rows on a switch back', () => {
@@ -615,7 +612,7 @@ describe('the chat column as it draws', () => {
     app = column;
     flushSync();
 
-    // The subscribe's snapshot for a seat the server rebuilt from an empty tail.
+    // The subscribe's snapshot for a seat whose answer is an empty tail window.
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
@@ -625,7 +622,7 @@ describe('the chat column as it draws', () => {
     const floorAsk = server.asks.filter(
       (ask): ask is Extract<ClientMessage, { kind: 'more' }> => ask.kind === 'more',
     );
-    expect(floorAsk, 'the empty tail page walks its floor cursor').toHaveLength(1);
+    expect(floorAsk, 'the empty tail window sends the below-floor read').toHaveLength(1);
     expect(floorAsk[0]).toEqual(
       expect.objectContaining({ kind: 'more', conversation: ORCHESTRATOR, before: '1' }),
     );
@@ -741,9 +738,8 @@ describe('the chat column as it draws', () => {
   });
 
   it('keeps reporting the read wait for an empty tail window above a floor until the below-floor page lands', async () => {
-    // **An empty page with a cursor is not a landed conversation.** The
-    // server answered a tail window whose history is below its floor; the
-    // column walks that cursor, so the band's wait stays up and the empty
+    // **A floor-waiting window is not a landed conversation.** The column
+    // sends the below-floor read while the band's wait stays up and the empty
     // copy makes no claim about a seat that has a history.
     const server = stub();
     const reports: boolean[] = [];
@@ -757,7 +753,7 @@ describe('the chat column as it draws', () => {
     });
     flushSync();
     expect(reports.at(-1), 'the empty tail window above a floor is still a read wait').toBe(false);
-    expect(drawn(), 'the empty copy is not drawn for a window above a floor').not.toContain(
+    expect(drawn(), 'the empty copy is not drawn for a floor-waiting window').not.toContain(
       'Nothing said yet',
     );
     expect(document.querySelector('.conv'), 'the loading column is mounted').not.toBeNull();

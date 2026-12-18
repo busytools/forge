@@ -3864,7 +3864,7 @@
        box, which is the one home it has until the core answers. -->
   <div class="conv"></div>
 {:else if floorWaiting(held)}
-  <!-- A window above a floor, not an empty seat: the below-floor walk is on
+  <!-- A window above a floor, not an empty seat: the below-floor read is on
        its way and the band draws the read wait. The empty copy below is only
        for a page that ended with no history at all. -->
   <div class="conv"></div>
