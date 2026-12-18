@@ -934,7 +934,10 @@
     if (pileHeight <= 0) return undefined;
     const needed = pileHeight + 8 + 14;
     if (viewHeight === null) return `bottom: ${needed}px`;
-    const box = viewHeight + pileHeight + 8;
+    // The real conversation box when it is mounted (it also holds any
+    // in-flow status banners above the scroller); the arithmetic fallback
+    // holds for a bare Chat with no box ancestor.
+    const box = boxHeight ?? viewHeight + pileHeight + 8;
     return `bottom: ${Math.max(14, Math.min(needed, box - 44 - 14))}px`;
   });
   /** Whether the conversation box is too short to hold the 44px follow circle

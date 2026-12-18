@@ -32,8 +32,8 @@ scrolling internally (the queue page draws that). While
 a pile or ending line is drawn the 44px follow circle lifts above the
 pile's extent - the pile's height plus the 8px bottom margin plus the 14px
 clearance - clamped 14px inside the conversation box top (the 72px rule);
-the pile stays stacked above the circle, so a deep clamped pile can cover
-it. So composer chrome moves the conversation's viewport: at the bottom the
+the pile stays stacked above the circle, so a short clamped box lets the
+pile cover it. So composer chrome moves the conversation's viewport: at the bottom the
 column follows the foot, and scrolled up it stays on its row.
 
 The draft is the reader's own state and this client holds it, per seat: a draft follows the

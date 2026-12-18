@@ -7157,4 +7157,36 @@ describe('the remembered row heights and the resized viewport', () => {
       box.remove();
     }
   });
+
+  it('clamps the follow circle against the measured conversation box, status lines included', async () => {
+    const server = stub();
+    await draw(server);
+    readerAt(0);
+    await settle();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const conv = document.querySelector<HTMLElement>('.conv');
+    if (conv === null) throw new Error('the conversation drew no scroller');
+    const button = document.querySelector<HTMLButtonElement>('button.follow');
+    if (button === null) throw new Error('the parked reader drew no follow circle');
+    const box = document.createElement('div');
+    box.className = 'conv-body';
+    conv.parentNode?.insertBefore(box, conv);
+    box.appendChild(conv);
+    // A status banner above the scroller leaves a 150px box with a 46px
+    // scroller; the old arithmetic (46 + 75 + 8 = 129) would clamp to 71px,
+    // while the measured box allows 150 - 58 = 92px.
+    Object.defineProperty(box, 'clientHeight', { configurable: true, get: () => 150 });
+    Object.defineProperty(conv, 'clientHeight', { configurable: true, get: () => 46 });
+    try {
+      resized();
+      await settle();
+      pileExtent.set(key, 75);
+      flushSync();
+      expect(button.style.bottom, 'the measured box height drives the clamp').toBe('92px');
+    } finally {
+      pileExtent.clear(key);
+      document.body.appendChild(conv);
+      box.remove();
+    }
+  });
 });

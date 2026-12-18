@@ -56,13 +56,15 @@ reachable in the list; nothing is hidden by the cap. Its head and its ending
 line each sit on their own content-hugging opaque pill ground, and the
 follow circle lifts above the pile's extent while a pile or ending line is
 drawn - the pile's own height plus the 8px bottom margin plus the 14px
-clearance - and is clamped inside the conversation box, whose height is the
-scroller height plus the pile height plus the 8px margin: when the pile's
-top reaches the top 72px of the box the circle sits 14px under the box top,
-or 14px above the foot for a box under 72px tall. While the lift is
-unclamped the circle keeps its 14px clearance above the pile and the pile
-never covers it; once clamped, a deep pile can cover the circle, since the
-pile stays stacked above it (z-index 7 over 6).
+clearance - and is clamped inside the conversation box, using that box's
+measured height (the scroller plus the pile and its 8px margin, plus any
+status line standing above the conversation): when the pile's top reaches
+the top 72px of the box the circle sits 14px under the box top, or 14px
+above the foot for a box under 72px tall. While the lift is unclamped the
+circle keeps its 14px clearance above the pile and the pile never covers
+it; the clamp is a guard for a short conversation box, and in that case the
+pile can cover the circle, since the pile stays stacked above it (z-index 7
+over 6).
 
 **The source chip names where a prompt came from**, in its own colour:
 you, `cron`, `gotify`, `slack`, `board` for the task board's chase, and

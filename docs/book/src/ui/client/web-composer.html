@@ -505,8 +505,8 @@
      context; while a pile or ending line is drawn the 44px follow circle
      lifts above the pile's extent - the pile's own height plus its 8px
      bottom margin plus the circle's 14px clearance - clamped 14px inside
-     the conversation box top (the 72px rule). Once clamped, a deep pile can
-     cover the circle since the pile stays stacked above it. */
+     the conversation box top (the 72px rule). Once a short box clamps it,
+     the pile can cover the circle since the pile stays stacked above it. */
   .queue-pile { position: relative; flex: 0 1 auto; min-height: 0;
     max-height: 50%; overflow: hidden; display: flex; flex-direction: column;
     gap: 4px; z-index: 7; margin: 0 8px 8px 0; }
@@ -2478,12 +2478,13 @@ stands above it; the order the states are read in is the one a reader has to be 
       header stays visible and the walk keeps the face card in view. While a
       pile or ending line is drawn the 44px follow circle lifts above its
       extent - the pile's own height plus the 8px bottom margin plus the 14px
-      clearance - clamped inside the conversation box (its height is the
-      scroller height plus the pile height plus the 8px margin): when the
-      pile's top reaches the top 72px of the box the circle sits 14px under
-      the box top, or 14px above the foot for a box under 72px tall. Once
-      clamped, a deep pile can cover the circle since the pile stays stacked
-      above it; the composer stays above both.</p>
+      clearance - clamped inside the conversation box, using that box's
+      measured height (the scroller plus the pile and its 8px margin, plus
+      any status line above the conversation): when the pile's top reaches
+      the top 72px of the box the circle sits 14px under the box top, or
+      14px above the foot for a box under 72px tall. Once a short box clamps
+      it, the pile can cover the circle since the pile stays stacked above
+      it; the composer stays above both.</p>
     </div>
     <div class="col">
       <div class="lab">a send that never left <span class="h">120px</span></div>

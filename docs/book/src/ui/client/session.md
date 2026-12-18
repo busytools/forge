@@ -608,15 +608,16 @@ stays visible, the keyboard walk parks the card list at its foot so the
 face card stays visible, and every waiting prompt stays reachable. While a
 pile or ending line is drawn the 44px follow circle lifts above the pile's
 extent - the pile's own height plus its 8px bottom margin plus the 14px
-clearance - and is clamped inside the conversation box, whose height is
-the scroller height plus the pile height plus the 8px margin: when the
-pile's top reaches the top 72px of the box the circle sits 14px under the
-box top, or 14px above the foot for a box under 72px tall. While the lift
-is unclamped the circle keeps its 14px clearance above the pile and the
-pile never covers it; once clamped, a deep pile can cover the circle,
-since the pile stays stacked above it (z-index 7 over 6), and the composer
-stays above both. With no pile the circle rests 14px above the box's
-bottom edge, the composer top.
+clearance - and is clamped inside the conversation box, using that box's
+measured height (the scroller plus the pile and its 8px margin, plus any
+status line standing above the conversation): when the pile's top reaches
+the top 72px of the box the circle sits 14px under the box top, or 14px
+above the foot for a box under 72px tall. While the lift is unclamped the
+circle keeps its 14px clearance above the pile and the pile never covers
+it; the clamp is a guard for a short conversation box, and in that case the
+pile can cover the circle, since the pile stays stacked above it (z-index 7
+over 6), and the composer stays above both. With no pile the circle rests
+14px above the box's bottom edge, the composer top.
 A change to the composer's or the queue's height while following lands the
 foot at the new one; while parked the column restores the reader's row and
 anchor, so neither size change moves the row they are reading.
