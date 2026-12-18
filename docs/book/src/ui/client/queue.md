@@ -61,9 +61,11 @@ reachable in the list; nothing is hidden by the cap. Its head and its ending
 line each sit on their own content-hugging opaque pill ground, and the
 follow circle lifts above the pile's extent while a pile or ending line is
 drawn - the pile's own height plus the 8px bottom margin plus the 14px
-clearance - and is clamped inside the conversation box, using that box's
-measured height (the scroller plus the pile and its 8px margin, plus any
-status line standing above the conversation): when the pile's top reaches
+clearance - and is clamped inside the room below any status line standing
+above the conversation, using that room's measured height (the conversation
+box less its 2px top inset and any status line above the scroller: the
+scroller plus the pile and its 8px margin; with no box mounted, the scroller
+plus the pile and its 8px margin is the fallback): when the pile's top reaches
 the top 72px of that room the circle sits 14px under its top edge, or 14px
 above the foot for a room under 72px tall. A measured room under 63px (the
 44px circle, two 14px gaps and the 5px badge overhang) hides the circle; a

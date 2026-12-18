@@ -1,6 +1,6 @@
 src/ui/client/board.md 4754
 src/ui/client/browser.md 6378
-src/ui/client/composer.md 6318
+src/ui/client/composer.md 6322
 src/ui/client/connect.md 1774
 src/ui/client/document.md 3472
 src/ui/client/extensions.md 1818
@@ -8,8 +8,8 @@ src/ui/client/files.md 2166
 src/ui/client/home.md 3336
 src/ui/client/index.md 726
 src/ui/client/models.md 4498
-src/ui/client/queue.md 1959
+src/ui/client/queue.md 1989
 src/ui/client/review.md 5718
-src/ui/client/session.md 10951
+src/ui/client/session.md 10981
 src/ui/client/share.md 1557
 src/ui/client/terminal.md 1632
