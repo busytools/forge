@@ -47,9 +47,10 @@ impl VaultTools {
                  metadata only: {items: [{id, name, username, uris, folder, collection, \
                  updated_at}]}. The `collection` field is always null: this family does not \
                  read collections. Passwords, notes, TOTP seeds, card numbers and CVVs are \
-                 never decrypted by a search. The call is held for the reader's approval, and \
-                 the card shows the query and the hit count. The card is the approval for this \
-                 call, so never pre-ask the same decision in chat first."
+                 never decrypted by a search. The call is held for the reader's approval; the \
+                 card shows the query, and the hit count when the session is open, since a \
+                 search needs no decrypted metadata to name itself. The card is the approval \
+                 for this call, so never pre-ask the same decision in chat first."
             }
             VaultTool::Get => {
                 "Read one vault item. By default returns metadata only: id, name, type, \
@@ -68,8 +69,9 @@ impl VaultTools {
                  per-process temp directory; the next read replaces them and the vault's lock \
                  removes them. When a page needs the value typed, use vault__fill instead of \
                  revealing and retyping. The call is held; the card names the item, the \
-                 fields and the destination (a locked card draws only the item id until \
-                 unlock names it). The card is the approval for this call, so never \
+                 fields and the destination (for the item's name, a locked card draws only \
+                 the item id until unlock names it, while the field list and destination \
+                 still draw). The card is the approval for this call, so never \
                  pre-ask the same decision in chat first."
             }
             VaultTool::Create => {
@@ -85,7 +87,8 @@ impl VaultTools {
                  to create a login. **Never place a secret in an argument, a command line or \
                  your own prose, and never write a secret into a shell command to create the \
                  file - shell arguments are recorded.** The call is held; the card says what \
-                 is being created and masks every secret value. The card is the approval for this \
+                 is being created, drawing the caller-supplied name and masking every secret \
+                 value even while the vault is locked. The card is the approval for this \
                  call, so never pre-ask the same decision in chat first."
             }
             VaultTool::Update => {
@@ -99,19 +102,22 @@ impl VaultTools {
                  in process and never answers it. **Never place a secret in an argument, a \
                  command line or your own prose, and never write a secret into a shell command \
                  to create the file - shell arguments are recorded.** The call is held; the \
-                 card names the item (a locked card draws only the item id until unlock) \
+                 card names the item (for the item's name, a locked card draws only the \
+                 item id until unlock names it, while the masked diff still draws) \
                  and a masked diff, never the values. The card is the \
                  approval for this call, so never pre-ask the same decision in chat first."
             }
             VaultTool::Trash => {
                 "Move one item to the trash (a soft delete). The call is held; the card names \
-                 the item (a locked card draws only the item id until unlock). Use \
+                 the item (for the item's name, a locked card draws only the item id until \
+                 unlock names it). Use \
                  vault__restore to bring it back. The card is the approval for this \
                  call, so never pre-ask the same decision in chat first."
             }
             VaultTool::Restore => {
                 "Restore one item from the trash. The call is held; the card names the item \
-                 (a locked card draws only the item id until unlock). \
+                 (for the item's name, a locked card draws only the item id until unlock \
+                 names it). \
                  The card is the approval for this call, so never pre-ask the same decision \
                  in chat first."
             }
@@ -121,47 +127,62 @@ impl VaultTools {
                  no tool result and no model context**, so a login is one card instead of a \
                  reveal and a retype. `field` takes password, notes, totp (the computed code), \
                  custom:<name>, card.cardholder, card.number or card.code; a card's expiry is \
-                 two values and is not a fill field. Refused when the tab's origin differs \
-                 from the item's URI (or URIs, for an item with several), naming the tab \
-                 origin and the item's URI or URIs. The call is held; the card names the item, \
-                 the field and the origin (a locked card draws only the item id until \
-                 unlock). The card is the approval for this call, so never \
+                 two values and is not a fill field. Refused when the item has no URI (`the \
+                 item has no URI, so there is nothing to check the tab against`) or when the \
+                 tab's origin differs from the item's distinct URI origins (one distinct \
+                 origin reads `the item's URI is X`; several distinct origins read `the \
+                 item's URIs are X, Y`), naming the tab origin; an unlocked session refuses before any card \
+                 exists, while a locked session defers the check until unlock and checks \
+                 before typing. Returns {filled, field}. The call is held; the card names \
+                 the item, the field and the origin (for the item's name, a locked card \
+                 draws only the item id until unlock names it, while the field and the tab \
+                 origin still draw). The card is the approval for this call, so never \
                  pre-ask the same decision in chat first."
             }
             VaultTool::AttachmentGet => {
                 "Download and decrypt one attachment to `destination`, which must resolve \
                  inside this session's working directory. Returns {path, size, sha256}; the \
-                 file is written mode 0600. The call is held; the card names the item, the \
-                 attachment and its size (a locked card draws only the item id and \
-                 attachment id until unlock). The card is the approval for this call, so never \
+                 file is written mode 0600, and the result carries no item name. The call is \
+                 held; the card names the item, the attachment and its size (for the item's \
+                 name and the attachment's name, a locked card draws only the item id and \
+                 attachment id until unlock names them, while the destination still draws). \
+                 The card is the approval for this call, so never \
                  pre-ask the same decision in chat first."
             }
             VaultTool::AttachmentPut => {
                 "Upload one file from `path`, which must resolve inside this session's working \
                  directory. Pass `replace_attachment_id` to replace an existing attachment as \
                  one held intent naming both files; the delete is never a separate tool. \
-                 Returns {id, name, size, sha256, replaced}; `replaced` is the removed \
+                 Returns {id, name, size, sha256, replaced}; `name` is the attachment file's \
+                 own name, never the item's name, and `replaced` is the removed \
                  attachment's id, null when none was replaced. The card names the file, its \
-                 size and whether it replaces an attachment. The card is the approval for this \
-                 call, so never pre-ask the same decision in chat first."
+                 size and whether it replaces an attachment (an existing item's name is \
+                 drawn only once the session is open; the attachment file's own name and \
+                 size still draw while the vault is locked). The card is the approval for \
+                 this call, so never pre-ask the same decision in chat first."
             }
             VaultTool::FolderList => {
-                "List the vault's folders as {folders: [{id, name}]}. The call is held. The \
-                 card is the approval for this call, so never pre-ask the same decision in \
-                 chat first."
+                "List the vault's folders as {folders: [{id, name}]}. The call is held; it \
+                 needs no decrypted metadata, so the card lists folders without naming any \
+                 item. The card is the approval for this call, so never pre-ask the same \
+                 decision in chat first."
             }
             VaultTool::FolderCreate => {
-                "Create a folder. The call is held; the card names the folder. The card is \
+                "Create a folder. The call is held; the card names the folder by the \
+                 caller-supplied name even while the vault is locked. The card is \
                  the approval for this call, so never pre-ask the same decision in chat first."
             }
             VaultTool::FolderUpdate => {
                 "Rename a folder. The call is held; the card names the folder by its id and \
-                 the new name. The card is the approval for this call, so never pre-ask the \
+                 the caller-supplied new name even while the vault is locked. The card is \
+                 the approval for this call, so never pre-ask the \
                  same decision in chat first."
             }
             VaultTool::FolderDelete => {
                 "Delete a folder permanently. Its items are not deleted; they move to No \
-                 Folder. The call is held; the card says so plainly. The card is the \
+                 Folder. The call is held; the card says so plainly (it names the folder on \
+                 an open session, and on a locked card draws the folder id in place of the \
+                 decrypted name until unlock names it). The card is the \
                  approval for this call, so never pre-ask the same decision in chat first."
             }
         };
@@ -208,26 +229,48 @@ impl VaultTools {
          command line or your own prose - shell arguments are recorded. The card \
          masks every secret value and carries none; it lists each action's tool, \
          summary, item and id (an open-session card draws the item name and id; a \
-         card parked while the vault is locked draws the id only, its summary naming \
-         the id, and gains the decrypted name only after unlock in the result rows' \
-         summary and the audit lines' item_name), field, destination, masked diff \
+         card parked while the vault is locked draws the id in place of the \
+         decrypted name for an existing item or folder, its summary naming the id; \
+         a create or folder-create row draws the caller-supplied name, a \
+         folder-update row the folder id and the new name, and a search row its \
+         query, since those need no decrypted metadata; the field, destination, \
+         masked diff and fill origin still draw), field, destination, masked diff \
          and attachment. A `get` \
          with `fields` in a batch writes into its own private subdirectory under the \
          vault temp directory, so two gets in one batch keep both sets of files; the \
          next reveal (single or batch) replaces the previous plaintext. When the \
          vault is locked, checks that need the keys (item lookups, a fill's origin) \
          are deferred while the vault is locked and checked when the action runs; a \
-         deferred check that fails fails only that item while the rest still run. \
+         deferred check that fails (a fill origin mismatch or an item with no URI \
+         among them) fails only that item while the rest still run. \
          Approving a locked card unlocks the shared session and runs the actions in \
-         one step, with no second card - except a destination confirmation when the \
-         reveal directory moved: when a lock during the batch card's wait cleared a \
-         batch get's reveal directory and the refresh re-prepares a new destination, \
-         a fresh confirmation card parks before running, naming the new destination \
-         with the rows refreshed (their names, summaries and new destination), and \
-         the get runs only after that card is approved; when destinations did not \
-         change there is no second card. The locked card's rows carry only what needs \
-         no keys (each fill action still reads the tab's origin), and after the \
-         unlock the result rows' summary carries the refilled summary while the \
+         one step, with no second card - except a destination confirmation when a \
+         reveal destination moved. The trigger is any lock or cleared reveal root \
+         that makes the refresh re-prepare a batch get's reveal directory (including \
+         a lock during or after the post-unlock refill), not only a lock during the \
+         batch card's wait. When that happens, the gate parks a second \
+         vault_batch_ask_pending card under a fresh id whose headline is \
+         `the reveal destination moved; approving runs the batch at the new destination`; \
+         the blocked call waits for respond_vault_ask { key, id, answer } addressed to \
+         that new id (not the original batch id). Its rows carry the refreshed \
+         destinations, and their names and summaries are refreshed too when the \
+         batch was parked on an unlocked session; when the batch was parked locked \
+         the rows stay key-free. Nothing has run before this card: the get runs only \
+         after the confirmation card is approved, and when no destination changed \
+         there is no second card. A decline or send-back at the confirmation card \
+         runs nothing (the whole batch is audited not run). A retry card from it \
+         re-parks from the as-parked rows with the confirmed destinations, never \
+         the names or summaries the unlock refilled. A lock during the confirmation \
+         card's wait that clears the root fails the batch with the Locked error \
+         (the vault session is locked; the next call asks for the master password) \
+         before any action runs. The locked \
+         card's rows carry only what needs no keys (each fill action still reads the \
+         tab's origin), and after the \
+         unlock the result rows' summary carries the refilled summary while each \
+         action's result is that tool's own payload (carrying the item name only \
+         where that tool returns one; fill returns {filled, field}, attachment_get \
+         {path, size, sha256} and attachment_put the attachment file's own name, \
+         so none of those three carries the item name) and the \
          audit lines record the decrypted item name in item_name, never a summary. \
          If the session locks while the card waits, the card draws the unlock \
          fields: an approval carrying unlock material offered on the card itself (a \
@@ -238,8 +281,14 @@ impl VaultTools {
          while it waited re-parks a card naming the lock and asking for the unlock \
          again, and its retry runs the already-approved actions without another \
          approval card. A refused unlock that a retype fixes (LoginRefused, \
-         ReleaseRefused or Locked) settles the spent card as approved, records the \
-         failure class in the audit, and re-parks a card naming the refusal, and its \
+         ReleaseRefused or Locked; the Locked refusal class is the lock overtaking \
+         the unlock's own network work, distinct from the terminal Locked error) \
+         settles the spent card as approved, records the \
+         failure class in the audit, and re-parks a card naming the refusal whose \
+         headline summary is the refusal sentence; the retry card re-parks from the \
+         rows as they were parked (a card parked on an open session keeps its rows' \
+         item names and summaries while its headline summary becomes the refusal \
+         sentence; a card parked while locked stays key-free), and its \
          retry unlock runs the already-approved actions without another approval card; \
          any other unlock failure (prelogin, sync, key or transport) ends the batch \
          with the tool row's error and parks no retry card. A vault reload during or \
@@ -1794,17 +1843,56 @@ mod tests {
             "{description}"
         );
         assert!(
-            description.contains("a fresh confirmation card parks before running"),
+            description.contains("a second vault_batch_ask_pending card under a fresh id"),
             "{description}"
         );
         assert!(
-            description.contains("the get runs only after that card is approved"),
+            description.contains(
+                "the reveal destination moved; approving runs the batch at the new destination"
+            ),
             "{description}"
         );
         assert!(
-            description.contains("when destinations did not change there is no second card"),
+            description.contains(
+                "respond_vault_ask { key, id, answer } addressed to that new id (not the original batch id)"
+            ),
             "{description}"
         );
+        assert!(
+            description.contains("including a lock during or after the post-unlock refill"),
+            "{description}"
+        );
+        assert!(
+            description.contains("the get runs only after the confirmation card is approved"),
+            "{description}"
+        );
+        assert!(
+            description.contains("when no destination changed there is no second card"),
+            "{description}"
+        );
+        assert!(description.contains("Its rows carry the refreshed destinations"), "{description}");
+        assert!(
+            description.contains("the batch was parked on an unlocked session"),
+            "{description}"
+        );
+        assert!(
+            description.contains("when the batch was parked locked the rows stay key-free"),
+            "{description}"
+        );
+        assert!(
+            description.contains(
+                "A decline or send-back at the confirmation card runs nothing (the whole batch is audited not run)"
+            ),
+            "{description}"
+        );
+        assert!(
+            description.contains(
+                "re-parks from the as-parked rows with the confirmed destinations, never the names or summaries the unlock refilled"
+            ),
+            "{description}"
+        );
+        assert!(description.contains("fails the batch with the Locked error"), "{description}");
+        assert!(description.contains("before any action runs"), "{description}");
         assert!(description.contains("settles the spent card as approved"), "{description}");
         assert!(description.contains("SESSION_CHANGED"), "{description}");
         assert!(
@@ -1816,11 +1904,17 @@ mod tests {
             "{description}"
         );
         assert!(
-            description.contains("card parked while the vault is locked draws the id only"),
+            description.contains("draws the id in place of the decrypted name"),
             "{description}"
         );
+        assert!(
+            description.contains("a create or folder-create row draws the caller-supplied name"),
+            "{description}"
+        );
+        assert!(description.contains("a search row its query"), "{description}");
+        assert!(description.contains("fill returns {filled, field}"), "{description}");
         assert!(!description.contains("unlocks only"), "{description}");
-        assert!(!description.contains("fresh id"), "{description}");
+        assert!(!description.contains("draws the id only"), "{description}");
     }
 
     /// Every single tool's description points at `vault__batch`.
