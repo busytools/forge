@@ -79,19 +79,6 @@ impl AskKind {
     }
 }
 
-/// One decision wait that is news, as the shell raises it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WaitNotice {
-    /// The seat that raised it.
-    pub slot: SessionSlot,
-    /// The task's id, which with `at` is the wait's identity.
-    pub task: String,
-    /// The ask's own words, verbatim.
-    pub words: String,
-    /// The other raises the same read carries for this seat.
-    pub more: usize,
-}
-
 /// One notification the page asks the shell to deliver.
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
