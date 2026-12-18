@@ -58,8 +58,8 @@ const CHASE_CADENCE_SECS: u64 = 30 * 60;
 pub(crate) const BOARD_SKILL_SUFFIX: &str = " Run forge-board-sweep to settle it.";
 
 /// Appends [`BOARD_SKILL_SUFFIX`] to a board prompt's text.
-pub(crate) fn with_board_skill(text: String) -> String {
-    format!("{text}{BOARD_SKILL_SUFFIX}")
+pub(crate) fn with_board_skill(text: impl AsRef<str>) -> String {
+    format!("{}{BOARD_SKILL_SUFFIX}", text.as_ref())
 }
 
 /// What a delivery attempt found.
@@ -2175,7 +2175,7 @@ mod tests {
             text.contains("forge-board-sweep"),
             "the task-board prompt names the board-sweep skill: {text}",
         );
-        assert!(text.ends_with(BOARD_SKILL_SUFFIX), "and carries the shared suffix: {text}",);
+        assert!(text.ends_with(BOARD_SKILL_SUFFIX), "and carries the shared suffix: {text}");
     }
 
     /// **An orchestrator wait inside its window is not chased.** The chase owns the

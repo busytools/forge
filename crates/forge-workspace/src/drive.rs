@@ -1497,6 +1497,139 @@ mod tests {
         );
     }
 
+    /// Every thread reach-out nudge names the board-sweep skill: each
+    /// reach-out kind and the plural form for a thread holding several
+    /// waiting rows.
+    #[test]
+    fn thread_reach_out_prompts_name_the_board_sweep_skill() {
+        let thread = SessionSlot::thread("TestOrg", PROJECT, "w-1");
+        let user_wait = |verification: bool| Waiting {
+            kind: Some(WaitingKind::User),
+            detail: None,
+            on: None,
+            verification,
+            parked: false,
+            replan: false,
+            question: None,
+            due: None,
+            acknowledged_at: None,
+            snoozed: None,
+            expired_at: None,
+            since: None,
+        };
+        let user_ask = |id: &str| {
+            let mut row = task(id, TaskStatus::Waiting, Some(thread.clone()));
+            row.waiting_on = Some(user_wait(false));
+            row
+        };
+        let user_look = |id: &str| {
+            let mut row = task(id, TaskStatus::Waiting, Some(thread.clone()));
+            row.verify = Some(forge_primitives::tasks::Verify::User);
+            row.waiting_on = Some(user_wait(true));
+            row
+        };
+        let stale_park = |id: &str| {
+            let mut row = task(id, TaskStatus::Waiting, Some(thread.clone()));
+            row.waiting_on = Some(user_wait(true));
+            row
+        };
+        let cases: Vec<(&str, &str, Vec<Task>)> = vec![
+            (
+                "orchestrator answer",
+                "waits on your orchestrator's answer",
+                vec![answer_wait("t-1", thread.clone())],
+            ),
+            ("user ask", "waits on the user.", vec![user_ask("t-1")]),
+            ("user look", "waits on the user's look", vec![user_look("t-1")]),
+            ("stale park", "waits on a stale park", vec![stale_park("t-1")]),
+            (
+                "several waits",
+                "2 rows of yours are waiting",
+                vec![answer_wait("t-1", thread.clone()), answer_wait("t-2", thread.clone())],
+            ),
+        ];
+
+        for (name, marker, rows) in cases {
+            let dir = tempdir().expect("tempdir");
+            let ws = fixture(dir.path());
+            let _rx = live_orchestrator(&ws);
+            orchestrator_in_turn(&ws);
+            live_thread(&ws, "w-1");
+            let _trx = ws.install_testing_stub(&thread);
+            for row in rows {
+                ws.seed_test_task(row);
+            }
+            let deliver = Recording::default();
+
+            assert_eq!(pass(&ws, &deliver, 1_000), 1, "{name}: {:?}", deliver.seen.lock());
+            let seen = deliver.seen.lock();
+            assert_eq!(seen[0].0, thread, "{name}: the nudge reaches the thread");
+            assert!(seen[0].1.contains(marker), "{name}: {marker:?} missing: {}", seen[0].1);
+            assert!(
+                seen[0].1.contains("Run forge-board-sweep to work the board."),
+                "{name}: the prompt names the board-sweep skill: {}",
+                seen[0].1,
+            );
+        }
+    }
+
+    /// Every ask-lifecycle nudge names the board-sweep skill: the escalate
+    /// and reask deadline defaults and the forgotten-acknowledgement nudge.
+    #[test]
+    fn ask_lifecycle_prompts_name_the_board_sweep_skill() {
+        let cases: Vec<(&str, &str, Task, u64)> = vec![
+            (
+                "escalate",
+                "default is escalate",
+                ask(
+                    "t-1",
+                    forge_primitives::tasks::AskKind::Decision,
+                    Some(deadline(500, DefaultIfIgnored::Escalate)),
+                    None,
+                    None,
+                ),
+                1_000,
+            ),
+            (
+                "reask",
+                "default is reask",
+                ask(
+                    "t-1",
+                    forge_primitives::tasks::AskKind::Clarification,
+                    Some(deadline(500, DefaultIfIgnored::Reask)),
+                    None,
+                    None,
+                ),
+                1_000,
+            ),
+            (
+                "forgotten acknowledgement",
+                "was acknowledged",
+                ask("t-1", forge_primitives::tasks::AskKind::Decision, None, Some(epoch(0)), None),
+                4 * 3_600 + 1,
+            ),
+        ];
+
+        for (name, marker, row, now) in cases {
+            let dir = tempdir().expect("tempdir");
+            let ws = fixture(dir.path());
+            let _rx = live_orchestrator(&ws);
+            orchestrator_in_turn(&ws);
+            ws.seed_test_task(row);
+            let deliver = Recording::default();
+
+            assert_eq!(pass(&ws, &deliver, now), 1, "{name}: {:?}", deliver.seen.lock());
+            let seen = deliver.seen.lock();
+            assert_eq!(seen[0].0, orchestrator(), "{name}: the nudge reaches the orchestrator");
+            assert!(seen[0].1.contains(marker), "{name}: {marker:?} missing: {}", seen[0].1);
+            assert!(
+                seen[0].1.contains("Run forge-board-sweep to work the board."),
+                "{name}: the prompt names the board-sweep skill: {}",
+                seen[0].1,
+            );
+        }
+    }
+
     /// A stopped orchestrator holding a row in progress is the first cause: the
     /// nudge names the row and asks it to continue, hand off, or say why.
     #[test]
