@@ -14888,7 +14888,9 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
 
       // The in-flight newest ask settles with an empty failed page: the beat
       // is re-armed, the adopted floor cursor stays held, and the held want
-      // stays on the floor cursor behind the beat rather than asking newest.
+      // is routed to the floor cursor and cleared there. The beat blocks that
+      // ask, so no newest-page read goes out, and the reader pulls the page
+      // below the floor once the beat has passed.
       server.send(page([], null));
       const failed = get(chat.value);
       expect(failed.cursor, 'precondition: the failed empty answer keeps the adopted cursor').toBe(
