@@ -51,6 +51,21 @@ const KEYBOARD_EVENT: &str = "client://browser-keyboard";
 /// on Tauri's event thread, so the flag is the only shared state.
 static PAGE_KEYBOARD: AtomicBool = AtomicBool::new(false);
 
+/// Whether the local key monitor is installed, as the shell's setup found it.
+/// `false` until AppKit accepts the monitor, and `false` on a refused monitor,
+/// so the page never advertises host chords the shell's DOM still expects.
+static CHORDS_INSTALLED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the shell's chord monitor is installed.
+pub(crate) fn installed() -> bool {
+    CHORDS_INSTALLED.load(Ordering::Relaxed)
+}
+
+/// Record whether the local key monitor was installed.
+fn record_installed(installed: bool) {
+    CHORDS_INSTALLED.store(installed, Ordering::Relaxed);
+}
+
 /// Clear the page-keyboard flag when its window, its web content process or
 /// the app goes away.
 ///
@@ -183,6 +198,7 @@ struct ChordEvent {
 /// Install the page's keyboard-state listener and the local key monitor.
 pub(crate) fn install(app: &tauri::AppHandle) {
     let Some(main_window) = main_window_number(app) else {
+        record_installed(false);
         tauri_plugin_log::log::warn!(
             "the browser chord monitor was not installed because the main webview window is \
              unknown (event_name client_browser_chord_monitor_no_main_window)"
@@ -248,7 +264,9 @@ pub(crate) fn install(app: &tauri::AppHandle) {
         // **The monitor lives as long as the app**, so its token is kept
         // rather than dropped: releasing the token removes the monitor.
         std::mem::forget(monitor);
+        record_installed(true);
     } else {
+        record_installed(false);
         tauri_plugin_log::log::warn!(
             "the browser chord monitor was refused (event_name client_browser_chord_monitor_refused)"
         );
@@ -290,8 +308,8 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use super::{
-        CHORD_EVENT, Chord, ChordEvent, KEYBOARD_EVENT, PAGE_KEYBOARD, claims, lossy_text,
-        parse_keyboard, reset_keyboard, route,
+        CHORD_EVENT, Chord, ChordEvent, KEYBOARD_EVENT, PAGE_KEYBOARD, claims, installed,
+        lossy_text, parse_keyboard, record_installed, reset_keyboard, route,
     };
 
     /// **Only EXACTLY Command is the takeover's**, and only the eight chords
@@ -377,6 +395,18 @@ mod tests {
         reset_keyboard();
         assert!(!PAGE_KEYBOARD.load(Ordering::Relaxed), "the reset clears the page keyboard");
         assert!(!claims(true, false, PAGE_KEYBOARD.load(Ordering::Relaxed)));
+    }
+
+    /// **The installed flag reports the monitor's installation, not an
+    /// intention**: a monitor that was refused or never installed reads
+    /// `false`, and only an accepted monitor reads `true`.
+    #[test]
+    fn the_installed_flag_reports_the_monitors_outcome() {
+        record_installed(false);
+        assert!(!installed(), "a refused or absent monitor is not installed");
+        record_installed(true);
+        assert!(installed(), "an accepted monitor is installed");
+        record_installed(false);
     }
 
     /// **An invalid UTF-8 string never panics the monitor**: the pasteboard

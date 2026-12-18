@@ -47,6 +47,14 @@ const READY_CAP_MS = 2000;
  */
 let shareListening: Promise<boolean> | null = null;
 
+/**
+ * The shell's answer on whether its macOS key monitor is installed, read
+ * once: the first call asks the shell and every later call shares the same
+ * promise. A command that cannot answer resolves `false`, so the page keeps
+ * the chords its DOM owns rather than advertising host chords nothing claims.
+ */
+let browserChordsInstalled: Promise<boolean> | null = null;
+
 /** One notification as the shell's command carries it. */
 function noticePayloadOf(
   notice: AskNotice | WaitNotice,
@@ -156,13 +164,20 @@ export const tauriPlatform: Platform = {
   },
 
   /**
-   * Whether the shell's macOS key monitor claims the three host chords
-   * (Cmd+W, Cmd+[, Cmd+]) before the page's DOM sees them. The shell's macOS
-   * monitor is the only one that claims them; every other client receives
-   * them through the DOM.
+   * Whether the shell's key monitor is installed and claims the three host
+   * chords (Cmd+W, Cmd+[, Cmd+]) before the page's DOM sees them. The macOS
+   * shell's key monitor is the only client that claims the three host chords;
+   * elsewhere they stay the host's - the web tab keeps them for its browser,
+   * and the DOM claims only the editing chords.
    */
-  shellBrowserChords(): boolean {
-    return /Macintosh/i.test(navigator.userAgent);
+  shellBrowserChords(): Promise<boolean> {
+    if (browserChordsInstalled === null) {
+      browserChordsInstalled = invoke<boolean>('client_browser_chords').catch((why: unknown) => {
+        console.warn('whether the shell claims the browser chords could not be read', why);
+        return false;
+      });
+    }
+    return browserChordsInstalled;
   },
 
   micDevices(): Promise<MicDevice[]> {

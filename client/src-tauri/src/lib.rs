@@ -363,6 +363,7 @@ pub fn run() -> u8 {
             commands::client_mic_devices,
             client_mic_state,
             client_tap_seat,
+            client_browser_chords,
             biometric::biometric_availability,
             biometric::biometric_release,
             biometric::biometric_remove,
@@ -407,6 +408,7 @@ pub fn run() -> u8 {
             commands::client_mic_devices,
             client_mic_state,
             client_tap_seat,
+            client_browser_chords,
             biometric::biometric_availability,
             biometric::biometric_release,
             biometric::biometric_remove,
@@ -589,6 +591,21 @@ async fn client_mic_state(app: tauri::AppHandle) -> Result<Option<crate::mic::Mi
 #[tauri::command]
 async fn client_tap_seat(app: tauri::AppHandle) -> Option<crate::launch::TapTarget> {
     crate::launch::take(&app).await
+}
+
+/// Whether the shell's key monitor is installed and claims the three host
+/// chords before the page's DOM sees them. Only the macOS shell carries a
+/// monitor; every other build answers `false`.
+#[tauri::command]
+fn client_browser_chords() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        crate::chords::installed()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
 }
 
 /// The version an update check found, or `None` when this build is current.
