@@ -210,6 +210,11 @@
     return surface.phase === 'live';
   }
 
+  /** Whether a modal dialog owns the keyboard right now. */
+  function modalOpen(): boolean {
+    return document.querySelector('[aria-modal="true"]') !== null;
+  }
+
   onMount(() => {
     const bar = barEl;
     const had = document.activeElement;
@@ -246,6 +251,9 @@
     // is not already there. Watchers get no hint and no focus move.
     const onWindowKey = (event: KeyboardEvent): void => {
       if (surface.phase !== 'live' || !holdsControl() || !isPaneChord(event)) return;
+      // **An open modal owns the keyboard**: a pane chord while the file
+      // prompt is up must not move focus to the bar behind the dialog.
+      if (modalOpen()) return;
       event.preventDefault();
       event.stopPropagation();
       const active = document.activeElement;
