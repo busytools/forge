@@ -13953,6 +13953,211 @@ mod tests {
         let _ = driven.await;
     }
 
+    /// **A lone `spawning` for a watched seat pushes nothing.** Only a
+    /// numbered seal owes a replacement push; the spawning frame itself still
+    /// crosses.
+    #[tokio::test]
+    async fn a_lone_spawning_for_a_watched_seat_pushes_nothing() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed(&to_server, &seat);
+        until(|| seat_snapshot_in(&written, &seat), "the subscribe answered").await;
+
+        fleet.emit(SessionUpdate::Spawning { key: seat.clone() });
+        fleet.emit(a_chat_update(&seat, a_said_row("after-spawn", "after spawn")));
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Update { update, .. }
+                        if matches!(&**update, SessionUpdate::ChatAppended { msg, .. }
+                            if serde_json::to_value(msg).is_ok_and(|value| value["uuid"] == "after-spawn"))
+                ))
+            },
+            "the spawning and its fence crossed",
+        )
+        .await;
+        assert_eq!(
+            written
+                .lock()
+                .expect("the frame log")
+                .iter()
+                .filter(|frame| matches!(
+                    frame,
+                    ServerMessage::Snapshot {
+                        subject: Subject::Session(slot),
+                        push: Some(_),
+                        ..
+                    } if slot == &seat
+                ))
+                .count(),
+            0,
+            "spawning never owes a pushed record",
+        );
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A replacement push reaches every watching connection on its own
+    /// stream**, one push each, with no connection stealing the other's.
+    #[tokio::test]
+    async fn a_replacement_push_reaches_every_watching_connection() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+        let first = connection(&state);
+        let second = connection(&state);
+        subscribed(&first.to_server, &seat);
+        subscribed(&second.to_server, &seat);
+        until(
+            || {
+                seat_snapshot_in(&first.written, &seat)
+                    && seat_snapshot_in(&second.written, &seat)
+            },
+            "both subscriptions answered",
+        )
+        .await;
+
+        fleet.emit(a_session_replaced(&seat, "6c2d3e4f-5a60-4b71-c829-0d1e2f3a4b5c"));
+        for written in [&first.written, &second.written] {
+            until(
+                || {
+                    written
+                        .lock()
+                        .expect("the frame log")
+                        .iter()
+                        .filter(|frame| matches!(
+                            frame,
+                            ServerMessage::Snapshot {
+                                subject: Subject::Session(slot),
+                                push: Some(SnapshotPush::Replacement),
+                                ..
+                            } if slot == &seat
+                        ))
+                        .count()
+                        == 1
+                },
+                "the watching connection received its one replacement push",
+            )
+            .await;
+        }
+        drop(first.to_server);
+        drop(second.to_server);
+        let _ = first.driven.await;
+        let _ = second.driven.await;
+    }
+
+    /// **Duplicate sessionless watches share one push, and one unsubscribe
+    /// leaves the other watch waiting for it.**
+    #[tokio::test]
+    async fn duplicate_sessionless_watches_push_once_after_one_unsubscribe() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-dup");
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        for ask in [1_u64, 2] {
+            to_server
+                .send(Message::Text(
+                    serde_json::to_string(&ClientMessage::Subscribe {
+                        what: Subject::Session(seat.clone()),
+                        answering: false,
+                        review: false,
+                        ask,
+                    })
+                    .expect("the subscribe encodes")
+                    .into(),
+                ))
+                .expect("the subscribe goes");
+        }
+        until(
+            || {
+                let frames = written.lock().expect("the frame log");
+                [1_u64, 2].into_iter().all(|ask| {
+                    frames.iter().any(|frame| matches!(
+                        frame,
+                        ServerMessage::Error { what, ask: Some(seen), .. }
+                            if what == "subscribe" && *seen == ask
+                    ))
+                })
+            },
+            "both sessionless watches refused",
+        )
+        .await;
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Unsubscribe {
+                    what: Subject::Session(seat.clone()),
+                })
+                .expect("the unsubscribe encodes")
+                .into(),
+            ))
+            .expect("the unsubscribe goes");
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the fence ping goes");
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .any(|frame| matches!(frame, ServerMessage::Pong))
+            },
+            "the connection drained the one unsubscribe",
+        )
+        .await;
+        fleet.add_worker("TestOrg", "proj", "w-dup").expect("the worker registers");
+        fleet.workspace().set_session_id_in_domain(
+            &seat,
+            Some(forge_primitives::SessionId::from("7d3e4f5a-6b70-4c82-9d39-1e2f3a4b5c6d")),
+        );
+        fleet.emit(connected_seal(&seat, "7d3e4f5a-6b70-4c82-9d39-1e2f3a4b5c6d", Vec::new()));
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Snapshot {
+                        subject: Subject::Session(slot),
+                        ask: None,
+                        push: Some(SnapshotPush::Session),
+                        ..
+                    } if slot == &seat
+                ))
+            },
+            "the remaining watch pushed the session record",
+        )
+        .await;
+        assert_eq!(
+            written
+                .lock()
+                .expect("the frame log")
+                .iter()
+                .filter(|frame| matches!(
+                    frame,
+                    ServerMessage::Snapshot { subject: Subject::Session(slot), .. }
+                        if slot == &seat
+                ))
+                .count(),
+            1,
+            "duplicate watches share one session push",
+        );
+        drop(to_server);
+        let _ = driven.await;
+    }
+
     /// **A session that starts after the read's roster check is not lost.**
     /// The failed read is parked at the sessionless hold; the worker
     /// registers and its seal crosses while `reading` still holds the seat,
