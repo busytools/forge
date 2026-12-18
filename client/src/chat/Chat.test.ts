@@ -773,6 +773,48 @@ describe('the chat column as it draws', () => {
     );
   });
 
+  it('draws the empty copy when the below-floor read answers nothing', async () => {
+    const server = stub();
+    const reports: boolean[] = [];
+    drawnMark.mockClear();
+    draw({ onloaded: (loaded: boolean) => reports.push(loaded) }, server);
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 0,
+      data: { header: {}, conversation: { turns: [], cursor: '1', compaction_count: 0 } },
+    });
+    flushSync();
+    expect(reports.at(-1), 'precondition: the floor read is a wait').toBe(false);
+
+    server.answer([], null);
+    await painted();
+    expect(drawn(), 'the ended floor draws the empty copy').toContain('Nothing said yet');
+    expect(reports.at(-1), 'the ended floor ends the read wait').toBe(true);
+    expect(drawnMark, 'the empty state is the mark').toHaveBeenCalledWith('empty', undefined);
+  });
+
+  it('draws the empty copy when the below-floor read repeats its cursor', async () => {
+    const server = stub();
+    const reports: boolean[] = [];
+    drawnMark.mockClear();
+    draw({ onloaded: (loaded: boolean) => reports.push(loaded) }, server);
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 0,
+      data: { header: {}, conversation: { turns: [], cursor: '1', compaction_count: 0 } },
+    });
+    flushSync();
+    expect(reports.at(-1), 'precondition: the floor read is a wait').toBe(false);
+
+    server.answer([], '1');
+    await painted();
+    expect(drawn(), 'the repeated cursor draws the empty copy').toContain('Nothing said yet');
+    expect(reports.at(-1), 'the stopped floor ends the read wait').toBe(true);
+    expect(drawnMark, 'the empty state is the mark').toHaveBeenCalledWith('empty', undefined);
+  });
+
   it('draws the refusal when the below-floor read is refused', () => {
     const server = stub();
     const reports: boolean[] = [];
