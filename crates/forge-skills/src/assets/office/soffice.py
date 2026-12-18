@@ -55,6 +55,7 @@ def run_soffice(args: Iterable[str], **kwargs) -> subprocess.CompletedProcess:
                 tempfile.TemporaryDirectory(prefix="lo_input_", ignore_cleanup_errors=True)
             ))
             args = [_without_outside_links(str(a), copies / str(i)) for i, a in enumerate(args)]
+        kwargs.setdefault("timeout", 120)
         return subprocess.run(["soffice"] + args, env=get_soffice_env(), **kwargs)
 
 

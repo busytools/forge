@@ -197,18 +197,28 @@ def convert_to_images(pptx_path: Path, temp_dir: Path) -> list[Path]:
         detail = (result.stderr or result.stdout or "").strip()
         raise RuntimeError(f"PDF conversion failed: {detail}" if detail else "PDF conversion failed")
 
-    result = subprocess.run(
-        [
-            "pdftoppm",
-            "-jpeg",
-            "-r",
-            str(CONVERSION_DPI),
-            str(pdf_path),
-            str(temp_dir / "slide"),
-        ],
-        capture_output=True,
-        text=True,
-    )
+    try:
+        result = subprocess.run(
+            [
+                "pdftoppm",
+                "-jpeg",
+                "-r",
+                str(CONVERSION_DPI),
+                str(pdf_path),
+                str(temp_dir / "slide"),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except FileNotFoundError as e:
+        raise RuntimeError(
+            "Image conversion failed: 'pdftoppm' (part of Poppler) is not installed or not on PATH"
+        ) from e
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError(
+            "Image conversion failed: 'pdftoppm' (part of Poppler) timed out after 120 seconds"
+        ) from e
     if result.returncode != 0:
         raise RuntimeError("Image conversion failed")
 

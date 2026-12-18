@@ -53,8 +53,9 @@ def accept_changes(
     with tempfile.TemporaryDirectory(
         prefix="lo_profile_", ignore_cleanup_errors=True
     ) as profile:
-        if not _setup_libreoffice_macro(profile):
-            return None, "Error: Failed to setup LibreOffice macro"
+        setup_ok, setup_error = _setup_libreoffice_macro(profile)
+        if not setup_ok:
+            return None, setup_error
 
         cmd = [
             "soffice",
@@ -79,6 +80,11 @@ def accept_changes(
                 None,
                 f"Error: LibreOffice timed out accepting tracked changes: {input_file}",
             )
+        except OSError as e:
+            return (
+                None,
+                f"Error: LibreOffice unavailable while accepting tracked changes: {e}",
+            )
 
         if result.returncode != 0:
             return None, f"Error: LibreOffice failed: {result.stderr}"
@@ -89,33 +95,39 @@ def accept_changes(
         )
 
 
-def _setup_libreoffice_macro(profile: str) -> bool:
+def _setup_libreoffice_macro(profile: str) -> tuple[bool, str]:
     macro_dir = Path(profile) / "user" / "basic" / "Standard"
     macro_file = macro_dir / "Module1.xba"
 
     if not macro_dir.exists():
-        subprocess.run(
-            [
-                "soffice",
-                "--headless",
-                f"-env:UserInstallation={Path(profile).as_uri()}",
-                "--terminate_after_init",
-            ],
-            capture_output=True,
-            timeout=10,
-            check=False,
-            env=get_soffice_env(),
-        )
+        try:
+            subprocess.run(
+                [
+                    "soffice",
+                    "--headless",
+                    f"-env:UserInstallation={Path(profile).as_uri()}",
+                    "--terminate_after_init",
+                ],
+                capture_output=True,
+                timeout=10,
+                check=False,
+                env=get_soffice_env(),
+            )
+        except (subprocess.TimeoutExpired, OSError) as e:
+            return (
+                False,
+                f"Error: LibreOffice unavailable or timed out initialising its profile: {e}",
+            )
         macro_dir.mkdir(parents=True, exist_ok=True)
 
     try:
         # Always write the module file instead of trusting any pre-existing
         # content in the profile.
         macro_file.write_text(ACCEPT_CHANGES_MACRO, encoding="utf-8")
-        return True
+        return True, ""
     except Exception as e:
         logger.warning(f"Failed to setup LibreOffice macro: {e}")
-        return False
+        return False, f"Error: Failed to setup LibreOffice macro: {e}"
 
 
 if __name__ == "__main__":
