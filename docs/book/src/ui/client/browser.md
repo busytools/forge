@@ -51,16 +51,19 @@ at 393 and 430 points.
 web page all hold the socket in the page and drive the server's browser over
 it: attach, list, detach, control, navigate, resize, input, audio and the tab
 list are the socket's own messages and binary frames, and the canvas is the
-picture. The thin Tauri host adds only the OS-native surfaces the browser
-needs - the native file picker and save dialog - through its own commands. No
-client has a WebView engine or an in-process node any more.
+picture. The thin Tauri host adds the OS-native surfaces the browser needs
+through its own commands and events: the native file picker and save dialog,
+and on macOS the local key monitor (`client/src-tauri/src/chords.rs`) that
+forwards the takeover's chords as a `client://browser-chord` event while the
+page field holds the keyboard. No client has a WebView engine or an in-process
+node any more.
 
 ## What it draws
 
 | Region | Shows | Read from |
 |---|---|---|
 | The hand-off's card | `browser hand-off · tab N`; **Open browser**, **Done** and **Not now** before the takeover; while it is up, the card says the browser is open over the window and leaves the actions to the bar. **Words a lowered takeover handed to the chat are named here**, since the composer is behind this card until the ask is answered | the `browser_hand_off` ask, and the page's own surface state |
-| The takeover's bar | **back to chat**, the page's **back** and **forward** arrows, the title - `the browser · <org>/<name>` while no ask rides, `browser hand-off · tab N` with a parked hand-off (the bare `browser hand-off` appears only when a delivered frame's tab is one this page cannot read, and the bar's page label then names no page until a tab is known) - the **page it shows** as a static label: `tab N · title`, or `window N · title` when a popup followed the surface in, and `· title` alone while the bar's title already names that tab (a row with no title keeps `tab N · owner`); while the surface is opening - and whenever the surface has no list that carries the row, a failed or unread one included - the label is the bare `tab N` until the pushed list supplies its title - **take control** / **release control**, **Done**, **send feedback** once the note has words, and **Not now**; **try again** while the surface is in its failed state. **No picker**: it never lists the profile's other pages | the page's surface state, and the parked hand-off |
+| The takeover's bar | **back to chat**, the page's **back** and **forward** arrows, the title - `the browser · <org>/<name>` while no ask rides, `browser hand-off · tab N` with a parked hand-off (the bare `browser hand-off` appears only when a delivered frame's tab is one this page cannot read, and the bar's page label then names no page until a tab is known) - the **page it shows** as a static label: `tab N · title`, or `window N · title` when a popup followed the surface in, and `· title` alone while the bar's title already names that tab (a row with no title keeps `tab N · owner`); while the surface is opening - and whenever the surface has no list that carries the row, a failed or unread one included - the label is the bare `tab N` until the pushed list supplies its title - **take control** / **release control**, **Done**, **send feedback** once the note has words, and **Not now**; **try again** while the surface is in its failed state; the `Cmd Opt Down` hint and `aria-keyshortcuts` while the page field holds the keyboard (a watcher sees neither), and the arrows' chord titles `(Cmd+[)`/`(Cmd+])` only where the shell has the key monitor. **No picker**: it never lists the profile's other pages | the page's surface state, and the parked hand-off |
 | The ask on the bar | this seat's parked hand-off: its own words under the bar row; the bar's title names the tab the ask parked on, while its page label names whatever page is in front, a followed window included. Shown whenever the page is this seat's; **Done and Not now are offered only while that page is up on the tab the hand-off named, or on a person window that page opened** (live, or failed with its host gone), **send feedback joins them once the note has words**, and the note line is drawn in every phase; **a page raised for another seat is lowered when that seat is left** | the `browser_hand_off` ask, and the page's own surface state |
 | The note line | a text field and the dock's own **mic**, open whenever the ask is parked: the note is optional for **Done** and **Not now**, and **send feedback** is offered once it has words, the words going to the agent as a prompt and the hand-off ending as *feedback* - they spoke, so nothing is recorded as a decline. A take begun at the bar's mic, or by the push-to-talk key wherever the caret is, lands in this line, and a take already running ends on that same key. **The line holds those words in every phase the takeover stands** - opening, failed, or showing a window the surface followed in - and showing them is not answering, so only the answers wait for the page. **Lowering the takeover hands them to the chat's draft**, and the hand-off's card says so; **an answer does not** - the words left for the agent, so the line clears and the draft gets nothing. **A take replaces the field with the dock's own card**, and the card takes the line: it grows to everything the mic leaves, so its graph is the row's meter rather than a pill in an empty row. **A slow open says so in a line above the row**: one brief enough to be the press itself draws no line, and a longer one says the microphone is opening. **An answer whose note the connection never took says so in that same line**, in the refusal tone - `Not sent - the connection is down.` - and the words stay in the field: the bar does not clear what did not leave, and the hand-off stays parked for the retry. The card draws from this page's own take, which exists only once the capture has opened, and the composer's own band is behind the picture | the page's own state, and the take it is opening; the prompt rides the socket |
 | The surface | the viewed tab's page, filling the window under the bar: no window, no browser tab strip and no browser chrome | the server's relayed frames for that tab, drawn on the page's canvas on every client |
@@ -223,10 +226,11 @@ encodes a WebP still; the server relays the newest frame for the viewed tab
 to each viewer, and the client decodes it onto the page's canvas on every
 client. **Every client keeps the picture's shape**: a frame laid out for
 another viewer's surface is fitted with bars rather than stretched, and
-taking control (or, on the web, being the tab's longest-watching watcher while
-nobody drives it) lays the page out at this surface's shape so the bars fall
-away. There is no screen capture anywhere, so the Screen Recording grant, the
-picker and its monthly re-approval are not part of this surface.
+taking control - or, when nobody holds it, being the tab's longest-watching
+watcher, since every client lays the page out as a watcher - lays the page
+out at this surface's shape so the bars fall away. There is no screen
+capture anywhere, so the Screen Recording grant, the picker and its monthly
+re-approval are not part of this surface.
 
 **The page owns the takeover on every client.** It is a fixed overlay over
 the page's own viewport - the bar at the top, the canvas under it - and every
@@ -291,8 +295,8 @@ to CDP `Input.*` events: a click is a full pointer sequence, a wheel is a
 pixel delta, a printable ASCII character is a key press that carries its
 text, so a page's own key listener hears it, anything else (a longer paste
 or composition, or a character with no standard key) is inserted as text,
-the specials (Enter, Tab, the arrows, Escape) are key events, and Cmd+V
-reads the pasteboard as text.
+the specials (Enter, Tab, the arrows, Escape) are key events, and the
+editing chords' A, X, C and Z become Chromium's editing commands.
 Every client's canvas sends the same gestures from its own pointer events. A
 gesture's point is scaled from the surface's layout into the page's
 viewport, which need not be the same size.
@@ -300,40 +304,61 @@ Widgets that gate on trusted input commit, which is the whole reason the
 events are replayed rather than synthesised in the page. **The page canvas's
 keyboard and editing chords are the remote page's once this surface holds
 control.** The canvas is not focusable: a hidden text field carries the
-keyboard and IME while the surface holds the controller role, and a mouse
-press on the picture refocuses it. From there, named keys, any key with
-Control, Meta or Alt held, and printable ASCII or IME text cross as remote
-key and text events **only while this surface holds control**. **An exact
-Command chord on that field is the takeover's**: Cmd+A, Cmd+X, Cmd+C and
-Cmd+Z reach the remote page as key pairs with the Command modifier (the
-server turns A, X, C and Z into Chromium's editing commands), Cmd+V leaves
-the hidden field's own paste to carry the text, Cmd+W lowers the takeover,
-and Cmd+[ and Cmd+] move the page's own history. A chord with another
-modifier, and every other key, is not claimed. **On the macOS shell the app
-menu claims Cmd+W and the Edit menu's Cmd+A/X/C/V/Z as key equivalents
-before the DOM sees them**: while the page field holds the keyboard the page
-tells the shell, a local key monitor forwards only the eight exact-Command
-takeover chords as a `client://browser-chord` event (with the pasteboard
-text for Cmd+V), and everything else passes through to the menu - while the
-bar or the composer has focus, or the takeover is closed, Cmd+W still
-closes the window and the Edit chords still edit a field. The web client
-has no shell hook and handles the chords in the DOM.
+keyboard and IME while the surface holds the controller role, and a fine
+pointer's click on the picture refocuses it. From there, named keys, any key
+with Control, Meta or Alt held, and printable ASCII or IME text cross as
+remote key and text events **only while this surface holds control**. **The
+DOM claims only the cancelable exact-Command chords**: Cmd+A, Cmd+X, Cmd+C
+and Cmd+Z reach the remote page as key pairs with the Command modifier (the
+server turns A, X, C and Z into Chromium's editing commands), and Cmd+V
+stays the hidden field's own paste, whose text crosses on the input event.
+Cmd+W, Cmd+[ and Cmd+] are not claimed in the DOM: on the web, a browser tab
+keeps them for itself - Cmd+W closes the tab, and Cmd+[ and Cmd+] are the
+browser's Back and Forward - so the bar's **back to chat** and history
+arrows and the browser's Back are the doors there. A chord with another
+modifier, and every other key, is not claimed. **On the macOS desktop shell
+the app menu claims Cmd+W and the Edit menu's Cmd+A/X/C/V/Z as key
+equivalents before the DOM sees them**: while the page field holds the
+keyboard the page tells the shell, and a local key monitor
+(`client/src-tauri/src/chords.rs`) claims exactly the eight exact-Command
+chords - Cmd+W lowering the takeover, Cmd+[ and Cmd+] moving the page's
+history, Cmd+A/X/C/Z as editing key pairs, and Cmd+V as the pasteboard's
+text - and forwards them as a `client://browser-chord` event; everything
+else passes through to the menu. **The monitor claims only while the page
+field holds the keyboard and the main webview window is the key window with
+no native panel or alert up**: native picker and save dialogs and alerts
+keep their own Command chords, and while the bar or the composer has focus,
+or the takeover is closed, Cmd+W still closes the window and the Edit chords
+still edit a field. The page clears the shell's claim when the window loses
+focus, on pagehide, before it opens a native picker or save dialog, and at
+boot; the shell resets it when the window is destroyed. **Android is a Tauri
+shell without the monitor**: its DOM path claims only the editing chords
+too, and the bar's buttons and the hardware Back are the doors. The bar
+advertises the chord titles `(Cmd+[)` and `(Cmd+])` only on a client whose
+shell has the monitor (`Platform.shellBrowserChords()`).
 
 **Two panes share one keyboard: the page canvas's hidden field and the
 bar.** Exact Cmd+Option+Up and Cmd+Option+Down move it between them, either
 key landing on the other pane, and the remote page never sees those keys.
 Moving into the page needs a viewer that holds control; a failed surface
 has no field to move to and keeps the keyboard in the bar. **The bar takes
-the DOM focus when the takeover opens and again when the surface fails**,
-and clicking the canvas or page puts it back on the hidden field; a fine
-pointer's surface effect focuses that field as soon as this surface holds
-the role. A focus that lands in the bar from the page - the push-to-talk
+the DOM focus when the takeover opens and again when the surface fails**;
+a fine pointer's click on the canvas or page puts the keyboard back on the
+hidden field, and a fine pointer's surface effect focuses that field as
+soon as this surface holds the role. A coarse pointer's tap raises the
+hidden field only while the page's focused node is editable or unknown;
+a watcher's press, or a tap on a non-editable page, leaves the keyboard
+where it is. A focus that lands in the bar from the page - the push-to-talk
 key's line, a take's landing - takes the keyboard there. With the bar's
 keyboard Tab stays inside it (it wraps at both ends), its buttons take
 Enter and Space, and the note field keeps its own editing keys. **While the
-page holds the keyboard the bar draws the `Cmd Opt Down` hint and sets
-`aria-keyshortcuts` to `Meta+Alt+ArrowDown Meta+Alt+ArrowUp`**; both go
-while the bar has the keyboard, naming only a move not already made.
+page field actually holds the keyboard - the surface live, this viewer
+holding control, the hidden field focused and the window focused - the bar
+draws the `Cmd Opt Down` hint and sets `aria-keyshortcuts` to
+`Meta+Alt+ArrowDown Meta+Alt+ArrowUp`**; the pane chords also work from body
+focus while the surface is live and controlled, and a watcher sees no hint.
+Both go while the bar has the keyboard, naming only a move not already
+made.
 
 **The arrows are the page's own history.** The server reads
 `Page.getNavigationHistory` over the same CDP connection that carries the

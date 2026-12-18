@@ -155,7 +155,8 @@
   /* The bar's page label: the one page this surface shows, never a picker. */
   .bpage { font-family: var(--mono); font-size: var(--fs-label); color: var(--muted);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-  /* The pane chord hint: drawn while the page canvas holds the keyboard. */
+  /* The pane chord hint: drawn while the page field actually holds the keyboard
+     (live surface, this viewer holding control, field and window focused). */
   .bhint { display: inline-flex; align-items: center; gap: 4px; flex: none;
     font-family: var(--mono); font-size: var(--fs-label); color: var(--dim);
     white-space: nowrap; }
@@ -192,7 +193,7 @@
         <span class="bhint"><kbd>Cmd</kbd> <kbd>Opt</kbd> <kbd>Down</kbd> to focus the bar</span>
         <span class="bpage" title="the page this surface shows">&middot; Senior Rust engineer</span>
         <span class="bacts">
-          <span class="bt">take control</span>
+          <span class="bt">release control</span>
           <span class="bt">Done</span>
           <span class="bt d">Not now</span>
         </span>
@@ -225,20 +226,31 @@
     followed the surface in - and on the ask's own tab it drops the number the title already
     gives, reading <b>&middot; Senior Rust engineer</b>. There is no picker: the surface never lists the
     profile's other tabs or the person's windows.
-    take control makes this surface the one viewer whose clicks, keys, wheel
-    and history arrows reach the page; a watcher's arrows are drawn disabled, and the server
+    this surface holds control: its clicks, keys, wheel and history arrows reach the page; a
+    watcher draws <b>take control</b>, sees no hint, its arrows are drawn disabled, and the server
     refuses a move from anyone but the holder. The server pushes who holds the role, so another
     surface says take control rather than guessing. The gestures land as trusted input, and the person's own cursor is
     drawn by the page, not by the client. The two arrows are the page's own history: back was
-    enabled by the link that reached this page and forward has nowhere to go yet. On the hidden
-    page field an exact Command chord claims the takeover's keys: Cmd+A, Cmd+X, Cmd+C and Cmd+Z
-    reach the remote page, Cmd+V pastes, Cmd+W lowers the takeover and Cmd+[ and Cmd+] move the
-    page's history; other chords, the bar's note field and everything outside the takeover keep
-    their normal editing and the app menu. Cmd+Option+Up and Cmd+Option+Down hand the keyboard
-    between the page field and the bar, and while the page field holds it the bar draws the
-    Cmd Opt Down hint above and carries <code>aria-keyshortcuts</code>. On the macOS shell a thin
-    key monitor forwards only those exact-Command chords while the page holds the keyboard; the
-    web handles them in the DOM. The ask's own words sit under the bar
+    enabled by the link that reached this page and forward has nowhere to go yet. The DOM claims
+    only the cancelable exact-Command chords on the hidden field: Cmd+A, Cmd+X, Cmd+C and Cmd+Z
+    reach the remote page as editing commands, and Cmd+V pastes through the field's own paste.
+    Cmd+W, Cmd+[ and Cmd+] are not claimed in the DOM: on a browser tab they stay the browser's -
+    Cmd+W closes the tab, and Cmd+[ and Cmd+] are browser Back and Forward - so the bar's back to
+    chat and arrows and the browser's Back are the doors there. On the macOS shell a thin local
+    key monitor (<code>chords.rs</code>) claims the eight exact-Command chords only while the page
+    field holds the keyboard and the main window is key with no native panel or alert up - the
+    native picker, save dialog and alerts keep their own Command chords - and forwards them as
+    <code>client://browser-chord</code>, reading the pasteboard for Cmd+V; the bar's back and
+    forward titles carry <code>(Cmd+[)</code> / <code>(Cmd+])</code> only on a client whose shell
+    has the monitor. Android is a Tauri shell without that monitor: its DOM path claims only the
+    editing chords too, and its bar buttons and hardware Back are the doors. The page clears the
+    shell's claim when the window loses focus, on pagehide, before a native picker or save dialog,
+    and at boot; the shell resets it when the window is destroyed. Cmd+Option+Up and
+    Cmd+Option+Down hand the keyboard between the page field and the bar, also from body focus
+    while the surface is live and controlled, and while the page field actually holds the
+    keyboard - live surface, this viewer holding control, field and window focused - the bar
+    draws the Cmd Opt Down hint above and carries <code>aria-keyshortcuts</code>; a watcher sees
+    no hint. The ask's own words sit under the bar
     because the hand-off's card is
     drawn in the chat behind this page. A window that follows the surface in is the ask's too
     while its opener chain reaches the ask's tab, so the answers stay on the bar; a page raised
