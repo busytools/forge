@@ -39,8 +39,12 @@ handing pages that connection; a drawn session page takes the line into its
 rail footer. **The Tauri shell** (`src-tauri/`) is the thin Tauri 2 OS host
 around the page: the page holds the socket on every client and shares one
 TypeScript core, with the capabilities that differ by client behind the
-`Platform` seam (`src/platform/web.ts` in a browser, `src/platform/tauri.ts`
-in the shell). The Tauri shell carries the native picker and save dialog,
+no-defaults `Platform` seam (`src/platform/index.ts`, `src/platform/web.ts`
+in a browser, `src/platform/tauri.ts` in the Tauri shell): every member is
+required and both clients implement each explicitly, with no base
+implementation and no default method; a source sweep forbids `@tauri-apps`,
+`__TAURI_INTERNALS__`, `isTauri` and `canHost(` outside `src/platform/`.
+The Tauri shell carries the native picker and save dialog,
 notifications, share intake, microphone capture, clipboard, biometrics,
 updates and the perf sink, and none of the socket, the records or the
 browser. The crate is its own cargo workspace

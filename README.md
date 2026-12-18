@@ -78,9 +78,13 @@ forge-dictate-bench -> dictate + workspace   (dev-only; nothing runtime depends 
 
 The client lives in `client/`, its own workspace root: a Svelte page that
 holds the socket on every client, inside a thin Tauri shell (`client/src-tauri/`)
-as the OS host, with a `Platform` seam between its web and shell
-implementations. The client part of [the book](https://busytools.github.io/forge/)
-is the visual map of every surface it can draw.
+as the OS host, with a no-defaults `Platform` seam (`client/src/platform/index.ts`)
+between its web and Tauri implementations: every member is required and
+implemented explicitly in both, with no base implementation and no default
+method, and a source sweep forbids `@tauri-apps`, `__TAURI_INTERNALS__`,
+`isTauri` and `canHost(` outside `client/src/platform/`. The client part of
+[the book](https://busytools.github.io/forge/) is the visual map of every
+surface it can draw.
 
 ## Getting started
 

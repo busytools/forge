@@ -227,9 +227,13 @@ drawn entirely off the socket. **The page holds the socket on every
 client** (`client/src/socket.ts`): desktop, Android and the web all dial
 the same transport, and the Tauri shell owns no connection of its own. The
 shared core is TypeScript; the only client-specific capabilities cross a
-no-defaults `Platform` seam (`client/src/platform/web.ts` for a browser,
-`client/src/platform/tauri.ts` for the shell), and the thin Tauri host
-implements each member over its OS-native commands and events.
+no-defaults `Platform` seam (`client/src/platform/index.ts`:
+`client/src/platform/web.ts` for a browser, `client/src/platform/tauri.ts`
+for the Tauri shell). **Every member is required and both clients implement
+each explicitly; there is no base implementation and no default method**, and
+a source sweep forbids `@tauri-apps`, `__TAURI_INTERNALS__`, `isTauri` and
+`canHost(` outside `client/src/platform/`. The thin Tauri host implements
+each member over its OS-native commands and events.
 
 **Single-instance per config dir.** One `forge` owns a config dir
 (`$CLAUDE_CONFIG_DIR`, else `~/.claude`) and manages many sessions in
