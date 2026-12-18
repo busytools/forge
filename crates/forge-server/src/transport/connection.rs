@@ -3749,12 +3749,19 @@ where
                         "this connection has not claimed"
                     );
                 }
+                // **What later code needs is read off the update before it is
+                // moved into the client form.** A uniquely owned update moves
+                // rather than deep-cloning: a seal can carry a windowed
+                // history and a file-index update a whole walked list.
+                let seal = seal_occupant(&update)
+                    .filter(|_| frame.seq.is_some())
+                    .map(|(slot, occupant)| (slot.clone(), occupant.clone()));
                 if forwards(&update, watching, me, rotation_visible)
                     && !reading_session
                 {
                     let client = match client_update {
                         Some(client) => client,
-                        None => Arc::new(for_a_client(Arc::unwrap_or_clone(Arc::clone(&update)), cap)),
+                        None => Arc::new(for_a_client(Arc::unwrap_or_clone(update), cap)),
                     };
                     pump_update(
                         socket,
@@ -3770,11 +3777,7 @@ where
                 // **A numbered seal a watched seat crossed owes it a pushed
                 // record after the frame.** Never on `spawning`, and never to a
                 // connection that does not watch the seat.
-                if let Some((slot, occupant)) = seal_occupant(&update)
-                    && frame.seq.is_some()
-                {
-                    let slot = slot.clone();
-                    let occupant = occupant.clone();
+                if let Some((slot, occupant)) = seal {
                     handle_seal(
                         socket,
                         state,
