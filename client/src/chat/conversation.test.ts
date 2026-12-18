@@ -6269,6 +6269,32 @@ describe('the conversation the chat draws', () => {
     }
   });
 
+  /**
+   * **A refused empty conversation is re-asked when the seat is reopened.**
+   * A first page refused leaves a loaded empty record; leaving and returning
+   * to the held chat asks the newest page again rather than keeping the
+   * refusal until a remount.
+   */
+  it('re-asks a refused conversation when it is shown again', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([], 'c0'));
+    server.refuse('more', 'the conversation is not held yet', ORCHESTRATOR);
+    expect(get(chat.value).refused, 'precondition: the refusal stands').toBe(
+      'the conversation is not held yet',
+    );
+    expect(get(chat.value).turns).toHaveLength(0);
+    const asked = server.more().length;
+
+    chat.leaving();
+    chat.showing();
+
+    expect(server.more().length, 'the return asked the page again').toBe(asked + 1);
+    expect(server.more().at(-1), 'for the newest page').toMatchObject({ before: null });
+    stop();
+  });
+
   it('draws a null-seat more refusal over the conversation it belongs to', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);

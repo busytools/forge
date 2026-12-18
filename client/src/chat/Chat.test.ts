@@ -695,6 +695,27 @@ describe('the chat column as it draws', () => {
     expect(drawn()).toContain('forge holds no session for that seat');
   });
 
+  it('offers a retry control on a zero-turn refused conversation, and it pulls', () => {
+    const server = stub();
+    draw({}, server);
+    server.send({ kind: 'error', what: 'more', why: 'forge holds no session for that seat' });
+
+    const retry = [...document.querySelectorAll('button')].find(
+      (button) => button.textContent?.trim() === 'Retry',
+    );
+    expect(retry, 'the refused empty conversation offered no retry control').toBeDefined();
+    const before = server.asks.length;
+    retry?.click();
+    flushSync();
+
+    expect(server.asks.length, 'the retry did not ask').toBe(before + 1);
+    expect(server.asks.at(-1), 'the retry asks the newest page').toMatchObject({
+      kind: 'more',
+      conversation: ORCHESTRATOR,
+      before: null,
+    });
+  });
+
   it('keeps the conversation drawn when a page is refused', () => {
     // **A refusal is about an ASK, not about the conversation.** A page asked
     // for before the seat's conversation is held is refused with words that

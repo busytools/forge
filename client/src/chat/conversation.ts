@@ -2985,10 +2985,16 @@ export class Chat {
         if (!sent) this.returnWanted = true;
       } else if (this.missed && !this.refresh()) {
         this.returnWanted = true;
+      } else if (this.held.refused !== null && this.inFlight === null) {
+        // **A refused conversation is re-asked on the return.** A refusal is
+        // drawn and never put on a timer; the reopen asks the newest page
+        // when no ask is in flight, as the zero-turn retry control does.
+        const sent = this.held.loaded ? this.refresh() : this.ask(null);
+        if (!sent) this.returnWanted = true;
       }
     }
     // **A refusal met while away is drawn, never re-asked by a timer.** The
-    // reader's next pull or reopen asks the page.
+    // reopen above and the reader's pull or retry control ask the page.
   }
 
   /** A return whose refresh was swallowed: fire it now that the ask settled. */

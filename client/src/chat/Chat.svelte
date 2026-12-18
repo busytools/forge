@@ -3282,9 +3282,11 @@
     // read again once the entry's own draw has painted.
     if (entering) return;
     if (viewport === null || viewport.scrollHeight === 0) return;
-    // **A refused conversation is recovered by the reader's next scroll or
-    // reopen.** A refusal publishes; without this the fill re-asks on every
-    // refusal at the frame cadence (#2411).
+    // **A refused conversation is recovered by the reader's retry control in
+    // the zero-turn state, their next pull, or a reopen**, which asks the
+    // newest page again when nothing is in flight. A refusal publishes;
+    // without this the fill re-asks on every refusal at the frame cadence
+    // (#2411).
     if (!held.loaded || held.refused !== null) return;
     // A page that repeats the cursor it was asked with is the walk's own
     // stop; the fill stops on it too. **The mark is the conversation's**,
@@ -3829,6 +3831,20 @@
    * that moves the head, and it comes with that change (see `shift`). An ask
    * that never went arms nothing, because no change follows it.
    */
+  /**
+   * Ask the newest page again from a refused conversation's retry control.
+   *
+   * The refusal belongs to the ask, not to the conversation; the zero-turn
+   * state has no list to scroll and `older()` refuses a null cursor, so this
+   * is the reader's door back to the page.
+   */
+  function retryRefused(): void {
+    const chat = working;
+    if (chat === null || !chat.refresh()) return;
+    chat.markColumnAsk();
+    outstanding += 1;
+  }
+
   function loadOlder(turns: number): boolean {
     const chat = working;
     if (chat === null || chat.older(turns) !== true) return false;
@@ -3863,9 +3879,13 @@
        turns held it is a line above them instead, because the refusal belongs
        to the ask rather than to the conversation - replacing the list would
        take the reader's own history away and unmount the thing whose scroll
-       asks again. -->
+       asks again. The zero-turn state draws no list, so its retry control is
+       the reader's own door to ask the page again; a reopen re-asks too. -->
   <div class="conv">
-    <p class="hold off">This forge would not answer for this conversation: {held.refused}</p>
+    <p class="hold off">
+      This forge would not answer for this conversation: {held.refused}
+      <button class="chip" type="button" onclick={retryRefused}>Retry</button>
+    </p>
   </div>
 {:else if !held.loaded}
   <!-- Connected, and the first page has not come back. **The band says the
