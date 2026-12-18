@@ -965,6 +965,20 @@ impl ProdVaultFacade {
         let mut sentence = first;
         let tool = prepared.tool;
         loop {
+            if self.reloaded(session) {
+                // A reload during the unlock attempt that parked this retry
+                // card has already replaced the account: park nothing for it.
+                session.audit(
+                    caller,
+                    tool,
+                    prepared.draft.item_id.as_deref(),
+                    prepared.draft.item_name.as_deref(),
+                    prepared.draft.field.as_deref(),
+                    "approve",
+                    "failed: the vault configuration changed",
+                );
+                return Err(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+            }
             let mut draft = parked_draft.clone();
             sentence.clone_into(&mut draft.summary);
             draft.id = uuid::Uuid::new_v4();
@@ -1713,6 +1727,18 @@ impl ProdVaultFacade {
     ) -> Result<(), VaultToolError> {
         let mut sentence = first;
         loop {
+            if self.reloaded(session) {
+                // A reload during the unlock attempt that parked this retry
+                // card has already replaced the account: park nothing for it.
+                Self::audit_batch(
+                    session,
+                    caller,
+                    items,
+                    "approve",
+                    "failed: the vault configuration changed",
+                );
+                return Err(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+            }
             let mut draft = VaultBatchDraft::new(parked_rows.to_vec());
             draft.summary = sentence.to_owned();
             draft.needs_unlock = true;
@@ -18616,6 +18642,149 @@ mod tests {
             lines[1]["result"],
             "failed: the session locked after the operation was approved; the door was lost"
         );
+        assert!(lines.iter().all(|line| line["result"] != "ok"), "nothing ran");
+    }
+
+    /// **A reload during an unlock attempt that is refused parks no retry
+    /// card.** The refusal is audited, then the reload: the call returns
+    /// `SESSION_CHANGED` and nothing stays parked.
+    #[tokio::test]
+    async fn a_reload_during_a_refused_unlock_parks_no_retry_card() {
+        use forge_primitives::AskSource;
+
+        let unlock = unlockable();
+        let refused =
+            r#"{"error":"invalid_grant","error_description":"Username or password is incorrect"}"#
+                .to_owned();
+        let (seen, seen_rx) = tokio::sync::oneshot::channel();
+        let (release, release_rx) = tokio::sync::oneshot::channel();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let address = serve_steps(vec![
+            Step {
+                path: "/identity/accounts/prelogin",
+                reply: Reply::Json(unlock.prelogin.clone()),
+                pause: Some((seen, release_rx)),
+            },
+            step("/identity/connect/token", Reply::Status { code: 400, body: refused }),
+        ])
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, facade, caller, _session, mut rx) =
+            locked_unlockable_workspace(address, dir.path());
+        let asked = caller.clone();
+        let mut call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.folder_list(&asked).await })
+        };
+        let first = parked_draft(&mut rx).await;
+        assert!(first.needs_unlock, "the locked card asks for the unlock");
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("the wrong password".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+        seen_rx.await.expect("the unlock reached the server");
+        let next = VaultConfig {
+            url: "http://127.0.0.1:1".to_owned(),
+            email: "other@example.com".to_owned(),
+            idle_minutes: None,
+        };
+        *workspace.vault.write() = Some(Arc::new(
+            test_session(&next, Some(dir.path()), "store").expect("the new session"),
+        ));
+        release.send(()).expect("the server answers");
+        let result = finish_without_new_cards(
+            &mut call,
+            &mut rx,
+            &[first.id],
+            "the reload during the refused unlock returns without a card",
+        )
+        .await;
+        assert!(
+            matches!(&result, Err(VaultToolError::Message(message)) if message.contains("configuration changed")),
+            "{result:?}",
+        );
+        assert!(workspace.asks.asks(&caller).is_empty(), "no retry card is parked");
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 2, "refusal then reload: {}", audit_text(&dir));
+        assert_eq!(lines[0]["result"], "failed: login_refused");
+        assert_eq!(lines[1]["result"], "failed: the vault configuration changed");
+        assert!(lines.iter().all(|line| line["result"] != "ok"), "nothing ran");
+    }
+
+    /// **The batch twin of the reload during a refused unlock: no retry card
+    /// parks, and each action audits the refusal then the reload.**
+    #[tokio::test]
+    async fn a_batch_reload_during_a_refused_unlock_parks_no_retry_card() {
+        use forge_primitives::AskSource;
+
+        let unlock = unlockable();
+        let refused =
+            r#"{"error":"invalid_grant","error_description":"Username or password is incorrect"}"#
+                .to_owned();
+        let (seen, seen_rx) = tokio::sync::oneshot::channel();
+        let (release, release_rx) = tokio::sync::oneshot::channel();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let address = serve_steps(vec![
+            Step {
+                path: "/identity/accounts/prelogin",
+                reply: Reply::Json(unlock.prelogin.clone()),
+                pause: Some((seen, release_rx)),
+            },
+            step("/identity/connect/token", Reply::Status { code: 400, body: refused }),
+        ])
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, facade, caller, _session, mut rx) =
+            locked_unlockable_workspace(address, dir.path());
+        let asked = caller.clone();
+        let mut call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.batch(&asked, vec![VaultAction::FolderList]).await })
+        };
+        let first = parked_batch(&mut rx).await;
+        assert!(first.needs_unlock, "the locked batch asks for the unlock");
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("the wrong password".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+        seen_rx.await.expect("the unlock reached the server");
+        let next = VaultConfig {
+            url: "http://127.0.0.1:1".to_owned(),
+            email: "other@example.com".to_owned(),
+            idle_minutes: None,
+        };
+        *workspace.vault.write() = Some(Arc::new(
+            test_session(&next, Some(dir.path()), "store").expect("the new session"),
+        ));
+        release.send(()).expect("the server answers");
+        let outcome = finish_without_new_cards(
+            &mut call,
+            &mut rx,
+            &[first.id],
+            "the reload during the refused unlock returns without a card",
+        )
+        .await;
+        assert!(
+            matches!(&outcome, Err(VaultToolError::Message(message)) if message.contains("configuration changed")),
+            "{outcome:?}",
+        );
+        assert!(workspace.asks.asks(&caller).is_empty(), "no retry card is parked");
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 2, "refusal then reload: {}", audit_text(&dir));
+        assert_eq!(lines[0]["result"], "failed: login_refused");
+        assert_eq!(lines[1]["result"], "failed: the vault configuration changed");
         assert!(lines.iter().all(|line| line["result"] != "ok"), "nothing ran");
     }
 
