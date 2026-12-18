@@ -176,22 +176,29 @@ describe('the system bars', () => {
 
   it('scopes the page inset to page roots so a component modifier cannot pick it up', () => {
     const code = sheet.replace(/\/\*[\s\S]*?\*\//g, ' ');
-    // Every selector compound naming the `wrap` class must be `main.wrap`: a
-    // bare `.wrap` in a selector list, as a descendant, or with a pseudo-class
-    // reaches component modifiers again. At-rule heads (`@media ... {`) are
-    // skipped; keyframe stops carry no `wrap` class.
-    const offenders: string[] = [];
-    for (const match of code.matchAll(/([^{}]+)\{/g)) {
-      const selector = (match[1] ?? '').trim();
-      if (selector === '' || selector.startsWith('@')) continue;
-      for (const part of selector.split(',')) {
-        const compound = part.trim();
-        if (/(^|[^\w-])\.wrap(?![\w-])/.test(compound) && compound !== 'main.wrap') {
-          offenders.push(compound);
+    const offendersIn = (source: string): string[] => {
+      const found: string[] = [];
+      for (const match of source.matchAll(/([^{}]+)\{/g)) {
+        const selector = (match[1] ?? '').trim();
+        if (selector === '' || selector.startsWith('@')) continue;
+        for (const part of selector.split(',')) {
+          const compound = part.trim();
+          if (/\.wrap(?![\w-])/.test(compound) && compound !== 'main.wrap') found.push(compound);
         }
       }
-    }
-    expect(offenders, 'a selector other than main.wrap reaches a .wrap class').toEqual([]);
+      return found;
+    };
+    // The scan sees every shape that would reach a component modifier: a bare
+    // class, an attached one, a descendant or a pseudo-class. At-rule heads
+    // (`@media ... {`) are skipped; keyframe stops carry no `wrap` class.
+    expect(
+      offendersIn(
+        '.wrap { padding: 0 } div.wrap { padding: 0 } .x.wrap { padding: 0 } ' +
+          '.some .wrap { padding: 0 } main.wrap:hover { padding: 0 } main.wrap { padding: 0 }',
+      ),
+      'the scan catches a non-page-root .wrap selector',
+    ).toEqual(['.wrap', 'div.wrap', '.x.wrap', '.some .wrap', 'main.wrap:hover']);
+    expect(offendersIn(code), 'a selector other than main.wrap reaches a .wrap class').toEqual([]);
     expect(rulesFor('main.wrap').length, 'main.wrap carries both tiers').toBeGreaterThan(1);
   });
 
