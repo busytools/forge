@@ -3079,11 +3079,14 @@ export class Chat {
     if (this.shown) return;
     this.shown = true;
     const owed = this.deferredAsk;
-    // **An empty window above a floor walks its cursor on the return.**
-    // Nothing is asked while the seat is hidden (an unshown seat pulls
-    // nothing, row 193d9eac); the return is where the below-floor read goes
-    // out, and it serves an owed or missed refresh too - a newest page would
-    // answer the same empty tail again.
+    // **A floor-waiting window walks its floor cursor on the return.** Nothing
+    // is asked while the seat is hidden (an unshown seat pulls nothing, row
+    // 193d9eac); the return is where the below-floor read goes out, and it
+    // serves an owed or missed refresh too - a newest page would answer the
+    // same empty tail again. **With an ask already in flight** this branch
+    // sends nothing and holds nothing: the landing that settles that ask runs
+    // `takePage`'s post-fold floor walk while the seat is shown, and that is
+    // the read.
     if (floorWaiting(this.held)) {
       this.deferredAsk = false;
       if (this.inFlight === null && !this.older()) this.returnWanted = true;
