@@ -54,11 +54,17 @@ when it leaves. Its 8px right margin clears the scroller's 8px scrollbar
 gutter and lines the pile up with the composer card's right edge.
 A pile deeper than half the conversation box
 is capped there, so the conversation keeps the rest - the other half less the
-pile's 8px bottom margin - and the composer stays fully on screen: its card
-list scrolls internally while the `queued N`
-header stays visible, and the keyboard walk parks the card list at its foot
-so the face card stays visible as the walk moves. Every waiting prompt stays
-reachable in the list; nothing is hidden by the cap. Its head and its ending
+pile's 8px bottom margin - and the composer stays fully on screen. The pile is
+a flex column with the `queued N` header pinned above its body (`.qbody`),
+and the body is the one scroller: the card list (`.qlist`) and any ending
+lines (`.qends`: the refused sends and the queue-ended line) scroll together
+under the cap, so neither can shrink the other to a sliver. The keyboard walk
+parks the body at its foot - over the cards, or at the newest ending line
+when one is drawn below them - so the newest card or line stays visible when
+the room can hold it, and every waiting prompt, ending line and retry control
+stays reachable; nothing is hidden by the cap. The ending-only pile has no
+card list or header and holds its `.qends` lines alone in its body. Its head
+and its ending
 line each sit on their own content-hugging opaque pill ground, and the
 follow circle lifts above the pile's extent while a pile or ending line is
 drawn - the pile's own height plus the 8px bottom margin plus the 14px

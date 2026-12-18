@@ -70,15 +70,15 @@
      between the header and the top card. */
 
   /* The pile box: in the app it sits in flow at the conversation box's foot,
-     capped at half the box, with the card list scrolling inside under a
-     pinned `queued N` header. The capped tile draws that shape at a fixed
-     drawing cap so the pinned header and internal scroll are visible. */
+     capped at half the box, with the pile body scrolling the card list and
+     any ending lines inside under a pinned `queued N` header. The capped tile
+     draws that shape at a fixed drawing cap so the pinned header and internal
+     scroll are visible. */
   .qwrap { display: flex; flex-direction: column; min-height: 0; }
-  .qwrap .qlist { min-height: 0; flex: 0 1 auto; }
+  .qwrap .qbody { min-height: 0; flex: 0 1 auto; }
   .qwrap.capped { max-height: 240px; overflow: hidden; }
-  .qwrap.capped .qlist { overflow-y: auto; }
-  .qends { display: flex; flex-direction: column; overflow-y: auto; min-height: 0;
-    flex: 0 1 auto; }
+  .qwrap.capped .qbody { overflow-y: auto; }
+  .qends { display: flex; flex-direction: column; }
   .qstack { position: relative; }
   .qcard { position: absolute; left: 0; right: 0; bottom: 0;
     border: 1px solid var(--line); border-radius: var(--r); background: var(--s2);
@@ -202,7 +202,7 @@ function foot(tile, spec) {
   el.className = 'tile';
   el.innerHTML =
     `<div class="tcap">${spec.cap}</div>
-     <div class="qwrap${spec.bounded ? ' capped' : ''}"><div class="qcount"></div><div class="qlist"><div class="qstack"></div></div><div class="qends qend"></div></div>
+     <div class="qwrap${spec.bounded ? ' capped' : ''}"><div class="qcount"></div><div class="qbody"><div class="qlist"><div class="qstack"></div></div><div class="qends qend"></div></div></div>
      <div class="surf">
        <div class="live-row"><span class="live-fig"><span class="ring"></span><span>12s</span><span class="sep">&#183;</span>
          <span>1.2k&#8593; 340&#8595;</span><span class="sep">&#183;</span><span>91% cached</span></span></div>
@@ -315,8 +315,8 @@ for (const [id, specs] of Object.entries(tiles)) {
   specs.forEach(s => {
     const el = foot(g, s);
     if (s.bounded) {
-      const ql = el.querySelector('.qlist');
-      if (ql) ql.scrollTop = ql.scrollHeight;
+      const qb = el.querySelector('.qbody');
+      if (qb) qb.scrollTop = qb.scrollHeight;
     }
   });
 }

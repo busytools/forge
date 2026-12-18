@@ -34,8 +34,9 @@ nothing. The queue
 pile is the conversation box's own
 in-flow foot, below the scroller and above the composer: it takes its own
 height and shrinks the conversation viewport by that height plus its 8px
-bottom margin, capped at half the conversation box with its card list
-scrolling internally (the queue page draws that). While
+bottom margin, capped at half the conversation box, its pile body
+(`.qbody`) scrolling the card list and any ending lines under the pinned
+`queued N` header (the queue page draws that). While
 a pile or ending line is drawn the 44px follow circle lifts above the
 pile's extent - the pile's height plus the 8px bottom margin plus the 14px
 clearance - clamped 14px inside the conversation's top edge below any status

@@ -611,9 +611,15 @@ conversation viewport by the pile's height plus its 8px bottom margin, and
 the viewport restores when the pile leaves; the 8px right margin clears the
 scroller's 8px scrollbar gutter and lines the pile up with the composer
 card's right edge. A pile deeper than half the conversation box is
-capped there: its card list scrolls internally while the `queued N` header
-stays visible, the keyboard walk parks the card list at its foot so the
-face card stays visible, and every waiting prompt stays reachable. While a
+capped there: the `queued N` header stays pinned above the pile body
+(`.qbody`), which scrolls the card list (`.qlist`) and any ending lines
+(`.qends`: the refused sends and the queue-ended line) as one region under
+the cap, so neither can shrink the other to a sliver. The keyboard walk parks
+the body at its foot - over the cards, or at the newest ending line when one
+is drawn below them - so the newest card or line stays visible when the room
+can hold it, and every waiting prompt, ending line and retry control stays
+reachable. The ending-only pile has no card list or header and holds its
+`.qends` lines alone in its body. While a
 pile or ending line is drawn the 44px follow circle lifts above the pile's
 extent - the pile's own height plus its 8px bottom margin plus the 14px
 clearance - and is clamped inside the room below any status line standing
