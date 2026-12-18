@@ -155,9 +155,11 @@ history is the record.
    own address - no scratch forge, no `/tmp` tree, the change in front of the
    maintainer as fast as vite starts. **The browser tab must be admitted
    first, or it fails; the desktop dev window needs nothing.**
-   The socket's Origin gate reads a page's origin, and the dev client's is
-   `http://localhost:1420`; `just client-dev` runs the same page under the
-   Tauri window and its dial carries no Origin, so the gate never sees it.
+   The socket's Origin gate reads the page's origin, and the dev browser
+   tab's is `http://localhost:1420`; `just client-dev` runs the same page
+   under the Tauri window, where the page socket sends the Tauri origin
+   (`tauri://localhost` on macOS, `http://tauri.localhost` on Android),
+   which the gate admits as a shell origin.
    **Check the live forge's build before pointing a tab at it**: its stamp
    carries the short SHA (the home's header draws it). A binary at or after
    #2743 (`git merge-base --is-ancestor 11b8cd848 <sha>`), or a release whose
@@ -197,10 +199,11 @@ history is the record.
      (The built bundle is also the client that does not collide when another
      stack already holds the ports.)
      **Point a scratch shell at the stack with a `--config` override, not by
-     typing in its connect screen**: the window url may carry the address,
-     and the shell dials it at launch (`serverParameter` outranks the
-     remembered one), which is one less thing for the maintainer to do and
-     lands the look straight in a session -
+     typing in its connect screen**: the window url carries the address, the
+     page reads `?server=` at launch (`serverParameter` outranks the
+     remembered one in `client/src/shell/Shell.svelte`), and its own socket
+     dials it, which is one less thing for the maintainer to do and lands the
+     look straight in a session -
      `{"identifier":"dev.vedhavyas.forge.<name>","bundle":{"createUpdaterArtifacts":false},"app":{"windows":[{"title":"forge <name>","width":1440,"height":900,"url":"/?server=127.0.0.1:<port>"}]}}`
      written to a file and passed as `--config <path>`. Two details that cost
      a look: **the url is `/?server=...`, never `index.html?server=...`** -
@@ -229,9 +232,10 @@ history is the record.
      in the app shell, build that shell as a release bundle too (`tauri
      build`, the same `--config` override; never `tauri dev`). Then restart
      the scratch server so its host processes are replaced: a running debug
-     host outlives a rebuild. A debug host encodes a 1440x900 frame in about
-     2 s and a debug client build decodes one in about 68 ms, which reads as
-     broken typing rather than a slow build. The debug host is for tests, never
+     host outlives a rebuild. A debug host encodes frames slowly enough that
+     a look reads as broken typing rather than a slow build; the canvas decode
+     is page work (`createImageBitmap`), so measure either in the look rather
+     than relying on a recorded number. The debug host is for tests, never
      for a look.
    - The stack takes browser WebSockets as they come - a raw handshake with an
      Origin header answers 101 plus the greeting; no CORS step exists.
