@@ -708,3 +708,36 @@ describe('the locked vault card without an enrolment', () => {
     );
   });
 });
+
+/** The single-card ask wearing an update's masked diff, a Tab stop of its own. */
+function withDiff(ask: Ask): Ask {
+  if (ask.kind !== 'vault') throw new Error('a single vault ask');
+  return {
+    ...ask,
+    request: { ...ask.request, tool: 'vault__update', maskedDiff: 'password changed' },
+  };
+}
+
+describe('the single vault card with a masked diff', () => {
+  it('names the diff stop in the locked card hint', async () => {
+    shell.answers.set('biometric_availability', () => ({
+      available: false,
+      biometric: false,
+      reason: 'this platform has no biometric gate yet',
+    }));
+    mountDock(withDiff(aVaultAsk(true)));
+    await settled();
+    expect(drawn(), 'the locked hint names the diff, the fields and the verbs').toContain(
+      'Tab through the diff, the fields and the verbs',
+    );
+  });
+
+  it('names the diff stop in the unlocked card hint', async () => {
+    mountDock(withDiff(aVaultAsk(false)));
+    await settled();
+    expect(drawn(), 'the unlocked hint names the diff and the verbs').toContain(
+      'Tab through the diff and the verbs',
+    );
+    expect(drawn(), 'and does not promise a field stop').not.toContain("the card's verbs");
+  });
+});

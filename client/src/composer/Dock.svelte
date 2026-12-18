@@ -1044,6 +1044,10 @@
   const vaultNeedsUnlock = $derived(
     vaultAsk !== null && (vaultAsk.request.needsUnlock || vaultLocked),
   );
+  /** Whether the held single card draws a masked diff, which is a Tab stop. */
+  const vaultSingleDiff = $derived(
+    vaultAsk !== null && vaultAsk.kind === 'vault' && vaultAsk.request.maskedDiff !== null,
+  );
   /** Whether the held batch's actions did not narrow to a readable list: a
    *  missing or malformed `actions` leaves the card with nothing to approve. */
   const vaultBatchEmpty = $derived(
@@ -2575,9 +2579,17 @@
             <span><kbd>Enter</kbd> activates</span>
           {:else}
             {#if vaultNeedsUnlock}
-              <span><kbd>Tab</kbd> between the fields and the card's verbs</span>
+              <span
+                ><kbd>Tab</kbd>
+                {vaultSingleDiff
+                  ? 'through the diff, the fields and the verbs'
+                  : "between the fields and the card's verbs"}</span
+              >
             {:else}
-              <span><kbd>Tab</kbd> between the verbs</span>
+              <span
+                ><kbd>Tab</kbd>
+                {vaultSingleDiff ? 'through the diff and the verbs' : 'between the verbs'}</span
+              >
             {/if}
             <span><kbd>Enter</kbd> activates</span>
           {/if}
