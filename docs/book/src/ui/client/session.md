@@ -701,7 +701,7 @@ like any page), so the dropped turns come back in place, and the cursor walk
 above the page reaches the rest. The first page left carries the cursor that
 re-fetches the stretch above it - the one its page was asked with, or, when
 the kept top is the page floor (the top of a rendered page, not the server
-floor above), that page's own handle. A cut inside the
+floor defined above), that page's own handle. A cut inside the
 newest page is different: the kept top's handle names the place above the
 whole page, so the cursor walk cannot reach the cut rows - the no-cursor ask
 above is what re-fetches them, and a failed one is paced by the empty-page
