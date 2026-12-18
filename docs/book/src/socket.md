@@ -1289,13 +1289,22 @@ the task ends, the path its `task_notification` ending frame carries in
 `output_file` is the one the read uses, and a file that has gone since
 answers file-gone. **A running row watches instead of polling.**
 `call_output_watch {session, call_id, watch}` starts or stops a tail watch on
-the connection, with no reply: `watch: true` pushes the current tail promptly
-(or no-path while the file has not appeared), then each change, then one final
-tail when the call's ending frame is folded, and stops; `watch: false` stops
-it and an unknown key is a no-op. The pushes are `update` frames carrying
-`call_output` with `seq: null` and `span: 1`. `read_call_output` stays for a
-row opened on an already-settled call. Nothing is parsed out of prose on
-either side.
+the connection, with no reply; `call_id` is the call's `tool_use_id` - the id
+`read_call_output` takes and the task's `task_started` and
+`task_notification` frames carry. `watch: true` is accepted only for a seat
+subject this connection holds an admitted subscription for; a watch naming a
+seat it does not watch (including one whose subscribe is still queued behind
+another read) is silently ignored - the server logs
+`call_output_watch_unwatched` and sends nothing. An accepted `watch: true`
+pushes the current tail promptly (or no-path while the file has not appeared),
+then each change, then one final tail when the call's ending frame is folded,
+and stops; a repeated `watch: true` for a live watch adds nothing. A
+connection holds at most 32 watches: a watch past the cap is silently ignored
+with `call_output_watch_capped`, and `watch: false` stops a watch while an
+unknown key is a no-op. The pushes are `update` frames carrying `call_output`
+with `seq: null` and `span: 1`. The watch is connection-scoped - a new
+connection starts with none - and `read_call_output` stays for a row opened
+on an already-settled call. Nothing is parsed out of prose on either side.
 
 ## What a client receives
 
