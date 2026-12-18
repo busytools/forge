@@ -422,25 +422,44 @@
   let holder: HTMLElement | null = null;
   let focused = $state(false);
 
+  /** Focus landing anywhere in the pile (the listbox, the ending region or a
+   * retry control) records the composer bar it would hand back to. */
+  function onPileFocusIn(): void {
+    holder = pile?.closest('.session-page')?.querySelector<HTMLElement>('.composer') ?? null;
+    focused = true;
+  }
+
+  /** Focus leaving the pile for another control clears the handback; a null
+   * target means focus was dropped (usually a node removed under it), which
+   * the handback effect below answers. */
+  function onPileFocusOut(event: FocusEvent): void {
+    const next = event.relatedTarget;
+    if (next instanceof Node && pileRoot?.contains(next)) return;
+    if (next === null) return;
+    focused = false;
+  }
+
   /**
    * Entering the pile - the empty box's up, or a click - lands on the newest,
    * which is where the walk's next up goes older from.
    */
   function onfocus(): void {
-    holder = pile?.closest('.session-page')?.querySelector<HTMLElement>('.composer') ?? null;
-    focused = true;
+    onPileFocusIn();
     if (active === null && drawn.length > 0) {
       cursor = drawn[drawn.length - 1]?.uuid ?? null;
     }
   }
 
   /**
-   * The pile unmounting while it holds the keyboard hands it back to the box:
-   * the last row leaving would otherwise drop focus on the body, and the next
-   * keystroke with it.
+   * The pile losing the focused node it held - a branch swap, the last row
+   * leaving, a retry clearing its ending - hands the keyboard back to the box:
+   * otherwise focus drops on the body and the next keystroke with it.
    */
   $effect(() => {
-    if (drawn.length === 0 && focused) {
+    void drawn.length;
+    void endingCount;
+    if (!focused) return;
+    if (pileRoot === null || !pileRoot.contains(document.activeElement)) {
       focused = false;
       draft()?.focus();
     }
@@ -471,7 +490,7 @@
 </script>
 
 {#if drawn.length > 0}
-  <div class="pile" bind:this={pileRoot}>
+  <div class="pile" bind:this={pileRoot} onfocusin={onPileFocusIn} onfocusout={onPileFocusOut}>
     <!-- The head is OUTSIDE the listbox: a listbox holds options and nothing
          else, so the cancel control - the mouse's way to the same act as
          backspace - sits beside it rather than inside an option. -->
@@ -491,7 +510,6 @@
         aria-label="Queued prompts"
         aria-activedescendant={active ?? ''}
         {onfocus}
-        onblur={() => (focused = false)}
         onkeydown={onkey}
         onclick={() => queueList?.focus()}
       >
@@ -584,7 +602,12 @@
        the pile was, because a row that vanishes silently reads as one that was
        delivered. It rides the same in-flow pile so the conversation viewport
        shrinks as it appears and restores as it leaves. -->
-  <div class="pile endings" bind:this={pileRoot}>
+  <div
+    class="pile endings"
+    bind:this={pileRoot}
+    onfocusin={onPileFocusIn}
+    onfocusout={onPileFocusOut}
+  >
     <div class="qbody" bind:this={pile}>
       <!-- The ending region is a keyboard stop so a clipped line or retry
            can be scrolled into view; the pile body is the scroller. -->

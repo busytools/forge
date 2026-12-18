@@ -1154,6 +1154,24 @@ describe('the walk and the box in one composer', () => {
     expect(document.activeElement, 'the pile going takes nothing with it').toBe(harness.box());
   });
 
+  it('hands focus back to the box when the ending region is replaced by the drawn pile', () => {
+    const { connection } = recording();
+    const seat = subjectKey({ session: SLOT });
+    echoes.post(seat, 'r1', 'refused one', false, echoes.mint());
+    echoes.refuse(seat, 'r1', 'the socket closed');
+    const harness = composed([], connection);
+    const ends = host.querySelector<HTMLElement>('.qends');
+    if (ends === null) throw new Error('the ending-only pile drew no endings');
+    ends.focus();
+    flushSync();
+    expect(document.activeElement, 'the ending region took focus').toBe(ends);
+    harness.page.rows = rows('arrived');
+    flushSync();
+    expect(document.activeElement, 'the replaced ending region hands focus to the box').toBe(
+      harness.box(),
+    );
+  });
+
   it('parks a freshly mounted deep pile at its foot and keeps a scrolled-up reader on a non-face arrival', () => {
     const restore = stubPileGeometry(
       () => 480,
