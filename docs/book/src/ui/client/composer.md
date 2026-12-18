@@ -167,6 +167,15 @@ the operation's own result payload (for example `vault__folder_delete` names the
 unlock); a batch result row's `summary` carries the refilled summary. A read's vault-side
 attachment name and size appear only when the session was already open as the call parked.
 
+**The card's two doors are distinct.** The card's password form asks for the Vaultwarden
+master password (with its optional 2FA code). The platform's biometric gate is the client's
+own authenticator that releases the wrapping key - the desktop's macOS Touch ID, Android's
+platform biometric gate, or the web client's passkey/platform gate - and the device password
+is that platform authenticator's own user-presence fallback (for example the Mac login
+password or the device passcode), never the Vaultwarden master password. The gate's
+enrolment, the release of the wrapping key and its wire are described on the
+[socket page](../../socket.md).
+
 **Approving a locked card unlocks the shared session and runs the operation in one step.**
 The answer carries the unlock material - the master password and its optional 2FA code, or
 the refresh token and user key a device gesture released - and the blocked call waits for that
