@@ -1142,7 +1142,7 @@ on the folded bar.</p>
       </div></div>
       <p class="note" style="margin:8px 0 0">A crossing that hears nothing for the 30 s bound
       releases the wait without confirming the answer. The timed-out verb stays live so it can be
-      sent again; the others stay unavailable, because the shell's writer is FIFO and a different
+      sent again; the others stay unavailable, because the connection's writer is FIFO and a different
       decision would queue behind the earlier answer. Escape is offered only when it re-sends a
       timed-out decline.</p>
     </div>
@@ -1709,7 +1709,7 @@ on the folded bar.</p>
       </div></div>
       <p class="note" style="margin:8px 0 0">A crossing that hears nothing for the 30 s bound
       releases the wait without confirming the answer. The timed-out verb stays live so it can
-      be sent again; the others stay unavailable, because the shell's writer is FIFO and a
+      be sent again; the others stay unavailable, because the connection's writer is FIFO and a
       different decision would queue behind the earlier answer. Escape is offered only when it
       re-sends a timed-out decline.</p>
     </div>
