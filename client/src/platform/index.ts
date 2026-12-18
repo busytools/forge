@@ -15,9 +15,7 @@ import type { PerfRecord } from '../perf';
 import type { BrowserDownloadWire, BrowserFileWire } from '../protocol';
 import type { Route } from '../routes';
 import type { Shared } from '../share/pending';
-import type { SharedFile, ShareProgress, Uploaded } from '../share/upload';
-import type { SessionSlot } from '../wire/types';
-import { tauriPlatform, tauriShareUpload } from './tauri';
+import { tauriPlatform } from './tauri';
 import { webPlatform } from './web';
 
 export interface Platform {
@@ -64,19 +62,4 @@ export function platform(): Platform {
 /** Pin a platform for a test, or pass `null` to let the marker decide again. */
 export function setPlatform(p: Platform | null): void {
   active = p;
-}
-
-/**
- * The shell's share-upload channel command, until the driver moves to
- * TypeScript over the page socket. Not a Platform capability; it is deleted
- * with that move.
- */
-export async function shareUploadThroughHost(
-  seat: SessionSlot,
-  files: SharedFile[],
-  uploadId: number | null,
-  onProgress: (progress: ShareProgress) => void,
-): Promise<Uploaded> {
-  if (platform() !== tauriPlatform) throw new Error('sharing a file needs the app');
-  return tauriShareUpload(seat, files, uploadId, onProgress);
 }

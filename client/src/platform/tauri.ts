@@ -30,8 +30,6 @@ import type { PerfRecord } from '../perf';
 import type { BrowserDownloadWire, BrowserFileWire } from '../protocol';
 import type { Route } from '../routes';
 import type { Shared } from '../share/pending';
-import type { SharedFile, ShareProgress, Uploaded } from '../share/upload';
-import type { SessionSlot } from '../wire/types';
 import type { Platform } from './index';
 
 /** How long the readiness announcement waits for the intake, at most. */
@@ -71,23 +69,6 @@ async function ackShare(seq: number): Promise<void> {
   } catch (why) {
     console.warn('the share intake was not told the push arrived', why);
   }
-}
-
-/**
- * The shell's share-upload channel command, until the driver moves to
- * TypeScript over the page socket. Not a Platform capability; it is deleted
- * with that move.
- */
-export async function tauriShareUpload(
-  seat: SessionSlot,
-  files: SharedFile[],
-  uploadId: number | null,
-  onProgress: (progress: ShareProgress) => void,
-): Promise<Uploaded> {
-  const { Channel, invoke: invokeCommand } = await import('@tauri-apps/api/core');
-  const channel = new Channel<ShareProgress>();
-  channel.onmessage = onProgress;
-  return invokeCommand<Uploaded>('client_share_upload', { seat, files, uploadId, channel });
 }
 
 export const tauriPlatform: Platform = {

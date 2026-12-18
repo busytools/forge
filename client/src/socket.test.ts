@@ -1248,6 +1248,24 @@ describe('the connection', () => {
     await Promise.allSettled(asks.filter((ask) => ask !== null));
   });
 
+  /** The three file-upload commands answer through a reply too. */
+  it('sends reply_to for the file upload commands', async () => {
+    const { server, conn } = await connected();
+
+    const asks = [
+      conn.dispatch({ file_upload_begin: { key: ORCHESTRATOR, files: [] } }),
+      conn.dispatch({ file_upload_resume: { key: ORCHESTRATOR, upload_id: 1 } }),
+      conn.dispatch({ file_upload_end: { key: ORCHESTRATOR, upload_id: 1 } }),
+    ];
+    await until(() => commands(server.received).length === 3, 'the upload commands');
+    const ids = commands(server.received).map((command) => command.reply_to);
+    for (const id of ids) expect(typeof id).toBe('number');
+    expect(new Set(ids).size, 'each upload ask gets its own channel').toBe(3);
+
+    conn.close();
+    await Promise.allSettled(asks);
+  });
+
   /**
    * **A unit variant is its name alone.** The core's externally-tagged enum
    * writes `DictateCatalogueCheck` as the string `"dictate_catalogue_check"`,

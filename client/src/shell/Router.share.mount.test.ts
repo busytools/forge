@@ -22,7 +22,18 @@ import Router from './Router.svelte';
 // done state and the second one's arrival is what the test observes.
 vi.mock('../share/upload', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../share/upload')>();
-  return { ...actual, uploadShare: vi.fn(() => Promise.resolve({ paths: ['/inbox/first.jpg'] })) };
+  return {
+    ...actual,
+    uploadShare: vi.fn(
+      (
+        _connection: unknown,
+        _seat: unknown,
+        _files: unknown,
+        _uploadId: number | null,
+        _onProgress: unknown,
+      ) => Promise.resolve({ paths: ['/inbox/first.jpg'] }),
+    ),
+  };
 });
 
 let app: Record<string, unknown> | null = null;

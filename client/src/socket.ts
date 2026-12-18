@@ -418,6 +418,12 @@ export const ANSWERS_THROUGH_A_REPLY: ReadonlySet<string> = new Set([
   // `true`/`false`, which decides whether the vault locks.
   'biometric_release',
   'biometric_rewrite',
+  // The three share-upload commands: the transport answers them from its
+  // own inbox registry, and the reply carries the upload id, the offsets or
+  // the written paths.
+  'file_upload_begin',
+  'file_upload_resume',
+  'file_upload_end',
 ]);
 
 /**
