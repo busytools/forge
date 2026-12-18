@@ -48,12 +48,13 @@ function aBatchAsk(needsUnlock = false): Ask {
       summary: '3 vault actions, applied in order',
       // **A locked batch carries no decrypted names**: the core sends id-only
       // summaries and no item names until the session unlocks, while the
-      // unlocked rows keep the names it resolved.
+      // unlocked rows keep the names it resolved. The replaced attachment is
+      // named by its id under lock, never its decrypted file name.
       actions: needsUnlock
         ? [
             {
               tool: 'vault__update',
-              summary: "change password on 'cipher-bank'",
+              summary: "change password, notes on 'cipher-bank'",
               itemId: 'cipher-bank',
               itemName: null,
               field: null,
@@ -73,13 +74,13 @@ function aBatchAsk(needsUnlock = false): Ask {
             },
             {
               tool: 'vault__attachment_put',
-              summary: "replace 'recovery.txt' on 'cipher-bank' with 'codes.txt'",
+              summary: "replace 'att-recovery' on 'cipher-bank' with 'codes.txt'",
               itemId: 'cipher-bank',
               itemName: null,
               field: null,
               destination: null,
               maskedDiff: null,
-              attachment: { name: 'codes.txt', size: 2048, replaces: 'recovery.txt' },
+              attachment: { name: 'codes.txt', size: 2048, replaces: 'att-recovery' },
             },
           ]
         : [
@@ -524,6 +525,14 @@ describe('the locked vault batch card', () => {
       drawn().replaceAll('cipher-bank', ''),
       'nor any decrypted item name beyond its cipher id',
     ).not.toContain('bank');
+    expect(drawn(), 'the locked update summary lists the fields its diff masks').toContain(
+      "change password, notes on 'cipher-bank'",
+    );
+    expect(
+      drawn(),
+      'the locked attachment row names the replaced attachment by its id',
+    ).toContain("replace 'att-recovery' on 'cipher-bank' with 'codes.txt'");
+    expect(drawn(), 'and never its decrypted file name').not.toContain('recovery.txt');
     expect(drawn(), 'and names the ids the core sent').toContain('id: cipher-bank');
     expect(drawn()).toContain('id: cipher-notes');
   });
