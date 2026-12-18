@@ -1045,7 +1045,7 @@ impl ProdVaultFacade {
     /// made its facts readable: the name and summary feed the audit line and
     /// the tool or batch result, and no card is re-emitted.
     async fn refill_action(&self, session: &Arc<VaultSession>, prepared: &mut PreparedAction) {
-        match &prepared.state {
+        match &mut prepared.state {
             PreparedState::Get { id, fields, .. } => {
                 if let Ok(cipher) = session.get_cipher(id).await
                     && let Ok(keys) = session.keys()
@@ -1102,8 +1102,7 @@ impl ProdVaultFacade {
                 prepared.draft.summary =
                     format!("restore '{}' from the trash", name.as_deref().unwrap_or(id.as_str()));
             }
-            PreparedState::Fill { item_id, field, tab, .. } => {
-                let mut origins = Vec::new();
+            PreparedState::Fill { item_id, field, tab, origins, .. } => {
                 if let Ok(cipher) = session.get_cipher(item_id).await
                     && let Ok(keys) = session.keys()
                 {
@@ -1111,12 +1110,19 @@ impl ProdVaultFacade {
                         prepared.draft.item_name = Some(name);
                     }
                     if let Ok(item_origins) = item_uri_origins(&keys, &cipher) {
-                        origins = item_origins;
+                        *origins = item_origins;
                     }
                 }
+                // A failed later lookup keeps the origins an earlier refill
+                // already decrypted; only a fresh answer replaces them.
                 let name = prepared.draft.item_name.clone();
-                prepared.draft.summary =
-                    fill_summary(field, name.as_deref(), item_id, tab, &origins);
+                prepared.draft.summary = fill_summary(
+                    field.as_str(),
+                    name.as_deref(),
+                    item_id.as_str(),
+                    tab.as_str(),
+                    origins.as_slice(),
+                );
             }
             PreparedState::AttachmentGet { item_id, attachment_id, destination_shown, .. } => {
                 if let Ok(cipher) = session.get_cipher(item_id).await
@@ -2109,6 +2115,7 @@ impl ProdVaultFacade {
                 let mut draft = VaultDraft::new(VaultTool::Fill, String::new());
                 draft.item_id = Some(item_id.clone());
                 draft.field = Some(field.clone());
+                let mut fill_origins = Vec::new();
                 if session.is_locked() {
                     draft.summary = format!("type {field} for item {item_id} into {tab}");
                 } else {
@@ -2145,13 +2152,20 @@ impl ProdVaultFacade {
                     draft.item_name = name;
                     let name = draft.item_name.clone();
                     draft.summary = fill_summary(&field, name.as_deref(), &item_id, &tab, &origins);
+                    fill_origins = origins;
                 }
                 Ok(PreparedAction {
                     session: Arc::clone(session),
                     host: Some(host),
                     tool: VaultTool::Fill,
                     draft,
-                    state: PreparedState::Fill { item_id, field, target, tab },
+                    state: PreparedState::Fill {
+                        item_id,
+                        field,
+                        target,
+                        tab,
+                        origins: fill_origins,
+                    },
                 })
             }
             VaultAction::AttachmentGet { item_id, attachment_id, destination } => {
@@ -2593,7 +2607,7 @@ impl ProdVaultFacade {
                 .await;
                 approved.write_done(result)
             }
-            PreparedState::Fill { item_id, field, target, tab: _ } => {
+            PreparedState::Fill { item_id, field, target, .. } => {
                 let Some(host) = host else {
                     return approved.fail(VaultToolError::NotConfigured);
                 };
@@ -2982,6 +2996,9 @@ enum PreparedState {
         field: String,
         target: Option<String>,
         tab: String,
+        /// The item URI origins the last successful lookup decrypted: kept
+        /// across a failed later lookup so the summary stays origin-bearing.
+        origins: Vec<String>,
     },
     AttachmentGet {
         item_id: String,
@@ -19430,5 +19447,59 @@ mod tests {
             );
         }
         assert!(!workspace.asks.is_waiting(first.id, &caller), "the card's id is spent");
+    }
+
+    /// **A failed later fill refill keeps the origins an earlier refill
+    /// decrypted.** The prepared draft stores the origins and only a fresh
+    /// answer replaces them, so the origin-bearing summary survives a lookup
+    /// that fails.
+    #[tokio::test]
+    async fn a_failed_fill_refill_keeps_the_origins_an_earlier_refill_decrypted() {
+        use crate::vault::crypto::{encrypt_str, make_symmetric_key, sha256_hex};
+
+        let user_key = make_symmetric_key();
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key).expect("the name"),
+            "login": {
+                "uri": encrypt_str("https://bank.example/login", &user_key).expect("the uri"),
+                "password": encrypt_str("hunter2", &user_key).expect("the password"),
+            },
+        })
+        .to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let address = serve_steps(vec![
+            step("/api/ciphers/item-1", Reply::Json(cipher.clone())),
+            step("/api/ciphers/item-1", Reply::Json(cipher)),
+            step("/api/ciphers/item-1", Reply::Status { code: 500, body: "{}".to_owned() }),
+        ])
+        .await;
+        let (_workspace, facade, caller, _dir, _rx, session) =
+            unlocked_worker_workspace(address, user_key, sha256_hex(b"unlocked-key"));
+        let mut item = facade
+            .prepare_action(
+                &session,
+                &caller,
+                VaultAction::Fill {
+                    item_id: "item-1".to_owned(),
+                    field: "password".to_owned(),
+                    target: None,
+                },
+                RevealSlot::Root,
+                None,
+            )
+            .await
+            .expect("the fill prepares");
+        let origin_summary = "type password for 'bank' into https://bank.example (the item's URI is https://bank.example)";
+        assert_eq!(item.draft.summary, origin_summary);
+        facade.refill_action(&session, &mut item).await;
+        assert_eq!(item.draft.summary, origin_summary, "a successful refill keeps the origins");
+        facade.refill_action(&session, &mut item).await;
+        assert_eq!(
+            item.draft.summary, origin_summary,
+            "a failed later lookup keeps the origins the earlier refill decrypted",
+        );
+        assert_eq!(item.draft.item_name.as_deref(), Some("bank"));
     }
 }
