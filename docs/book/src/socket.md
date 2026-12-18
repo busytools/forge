@@ -398,7 +398,13 @@ tracing-log events are `vault_ask_resolved` and `vault_ask_abandoned` (the
 latter for an abandoned card). **The unlock is the single
 gate's, once for the whole batch**: a locked batch card's approval unlocks
 the shared session and runs the actions in the agent's order, with no second
-batch card; the locked card's rows carry only what needs no keys (each fill
+batch card - except a destination confirmation when the reveal directory moved:
+when a lock during the batch card's wait cleared a batch `get`'s reveal
+directory and the refresh re-prepares a new destination, the gate parks a
+fresh confirmation card naming the new destination (rows refreshed with their
+names, summaries and new destination) before running; the `get` runs only
+after that card is approved, and when destinations did not change there is no
+second card. The locked card's rows carry only what needs no keys (each fill
 action still reads the tab's origin), and the refill after unlock supplies
 the decrypted item names: the result rows' `summary` carries the refilled
 summary and the audit lines record the decrypted `item_name` (a fill row's
@@ -469,7 +475,10 @@ batch lands in its own private subdirectory under the session's reveal root,
 so two gets in one batch keep both sets of files; the next reveal (single or
 batch) or a vault lock clears the previous plaintext, and a clean process
 exit removes the temp directory (a killed process leaves it under the temp
-root until the OS clears it).
+root until the OS clears it). A lock during a batch card's wait that clears a
+batch `get`'s reveal directory makes the refresh re-prepare a new
+destination, and the fresh confirmation card above parks naming it before the
+batch runs; when no destination changed there is no second card.
 
 **A device's enrolment is kept current, not created, over the socket.** No
 command creates one: a client that already holds a sealed row keeps it

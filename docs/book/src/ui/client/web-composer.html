@@ -1000,7 +1000,7 @@ on the folded bar.</p>
           <div class="desc">Unlocking approves and runs this call.</div>
           <div class="acts"><span class="btn p off">Approve</span>
             <span class="btn">Send back with a note</span><span class="btn d">Decline</span></div>
-          <div class="keys"><span><span class="k">tab</span> between the fields and the verbs</span>
+          <div class="keys"><span><span class="k">tab</span> between the fields and the card's verbs</span>
             <span><span class="k">&#9166;</span> activates</span>
             <span><span class="k">esc</span> declines</span></div>
         </div></div></div>
@@ -1039,7 +1039,7 @@ on the folded bar.</p>
           <div class="desc mono">writes to: /tmp/forge-vault-1</div>
           <div class="acts"><span class="btn p">Approve</span>
             <span class="btn">Send back with a note</span><span class="btn d">Decline</span></div>
-          <div class="keys"><span><span class="k">tab</span> between the verbs</span>
+          <div class="keys"><span><span class="k">tab</span> between the fields and the card's verbs</span>
             <span><span class="k">&#9166;</span> activates</span>
             <span><span class="k">esc</span> declines</span></div>
         </div></div></div>
@@ -1074,7 +1074,7 @@ on the folded bar.</p>
           <div class="desc">Unlocking approves and runs this call.</div>
           <div class="acts"><span class="btn p off">Approve</span>
             <span class="btn">Send back with a note</span><span class="btn d">Decline</span></div>
-          <div class="keys"><span><span class="k">tab</span> between the fields and the verbs</span>
+          <div class="keys"><span><span class="k">tab</span> between the fields and the card's verbs</span>
             <span><span class="k">&#9166;</span> activates</span>
             <span><span class="k">esc</span> declines</span></div>
         </div></div></div>
@@ -1156,7 +1156,7 @@ on the folded bar.</p>
           <div class="acts"><span class="btn p">Approve</span>
             <span class="btn off">Send back with a note</span>
             <span class="btn d off">Decline</span></div>
-          <div class="keys"><span><span class="k">tab</span> between the verbs</span>
+          <div class="keys"><span><span class="k">tab</span> between the fields and the card's verbs</span>
             <span><span class="k">&#9166;</span> activates</span></div>
         </div></div></div>
       </div></div>
@@ -1254,7 +1254,10 @@ on the folded bar.</p>
       with this device</code> and its approval unlocks the shared session and runs the operation
       in one step: the unlock material it releases rides that one answer, and there is no second
       card. The item's name appears after the unlock in the audit JSONL line's item_name field
-      and the operation's own result payload, never a summary.</p>
+      and the operation's own result payload, never a summary. The drawing shows the this-device
+      variants; where the gate's fallback is the device password, the button reads <code>Unlock
+      and approve with the device password</code> and the Enter hint reads <code>Enter unlocks
+      and approves with the device password</code>.</p>
     </div>
     <div class="col">
       <div class="lab">held vault call, locked &middot; the gesture refused <span class="h">340px</span></div>
@@ -1429,7 +1432,11 @@ on the folded bar.</p>
       <p class="note" style="margin:8px 0 0">All thirteen single vault tools can ride a batch,
       reads included: a <span class="mono">get</span> row names its fields and the destination
       its plaintext lands in, and an attachment row names the file, its size and what it
-      replaces. A send-back note is one note for the whole batch.</p>
+      replaces. A send-back note is one note for the whole batch. A lock during the card's wait
+      can clear the reveal root; a <span class="mono">get</span> re-prepared at a new destination
+      parks a fresh confirmation card naming the new destination before the batch runs (rows
+      refreshed with names, summaries and new destination), and when no destination moved there
+      is no second card.</p>
     </div>
     <div class="col vb-col">
       <div class="lab">held vault batch, locked</div>
@@ -1478,7 +1485,13 @@ on the folded bar.</p>
         </div></div></div>
       </div></div>
       <p class="note" style="margin:8px 0 0">A locked batch card's approval unlocks the shared
-      session and runs every action in this order, with no second batch card. The rows carry only
+      session and runs every action in this order, with no second batch card - except a
+      destination confirmation when the reveal directory moved: if a lock during the wait cleared
+      a batch <span class="mono">get</span>'s reveal directory and the refresh re-prepared a new
+      destination, a fresh confirmation card parks before the batch runs, naming the new
+      destination with the rows refreshed (their names, summaries and new destination), and the
+      <span class="mono">get</span> runs only after that card is approved; when destinations did
+      not change there is no second card. The rows carry only
       what needs no keys: each row's summary names its item id and a fill row still names the
       tab's origin; after unlock the result rows' summary carries the refilled summary and the
       audit JSONL lines record the decrypted item_name (the line's fields are at, caller, tool,

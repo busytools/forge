@@ -278,7 +278,12 @@ approve with this device` (`Unlock and approve with the device password` on the 
 fallback), with the Enter hint `Enter unlocks and approves with this device`. On the password
 form its verb keeps the batch's approve label (`Approve all N`, or `Approve` for one action),
 unavailable until the password is entered, because approving unlocks the shared session and
-runs every action in this order, with no second batch card. After unlock the rows' decrypted
+runs every action in this order, with no second batch card - except a destination
+confirmation when the reveal directory moved: when a lock during the card's wait cleared a
+batch `get`'s reveal directory and the refresh re-prepares a new destination, a fresh
+confirmation card parks before the batch runs, naming the new destination with the rows
+refreshed (their names, summaries and new destination); the `get` runs only after that card
+is approved, and when destinations did not change there is no second card. After unlock the rows' decrypted
 item names appear in the result rows' `summary` (which carries the refilled summary) and in
 the audit JSONL lines' `item_name` fields (a fill row's summary also carries the item's URI
 origins as `(the item's URI is X)` for one URI or `(the item's URIs are X, Y)` for several;

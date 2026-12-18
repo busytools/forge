@@ -903,7 +903,13 @@ class is in the prose, not a JSON key. A declined or sent-back batch returns a
 plain refusal error, not a `results` list.
 
 A locked batch card's approval unlocks the shared session and runs the
-actions in order, with no second card. The locked card's rows carry only what
+actions in order, with no second card. **A destination confirmation is the one
+second card**: when a lock during the batch card's wait cleared a batch `get`'s
+reveal directory and the refresh re-prepares a new destination, the gate parks
+a fresh confirmation card naming the new destination (rows refreshed with
+names, summaries and new destination) before running; the `get` runs only
+after that card is approved, and when no destination changed there is no
+second card. The locked card's rows carry only what
 needs no keys (each fill action still reads the tab's origin); after the
 unlock the refill supplies the decrypted item names - the result rows'
 `summary` carries the refilled summary and the audit JSONL lines record
@@ -935,7 +941,10 @@ A `vault__get` action with `fields` in a batch lands in its own private
 subdirectory under the session's reveal root, so two gets in one batch keep
 both sets of files; the next reveal (single or batch) or a vault lock clears
 the previous plaintext, and a clean process exit removes the temp directory
-(a killed process leaves it under the temp root until the OS clears it).
+(a killed process leaves it under the temp root until the OS clears it). A
+lock that clears the root during a batch card's wait re-prepares a batch `get`
+at a new destination and parks the confirmation card above; when no
+destination changed there is no second card.
 
 Every vault operation is held for the reader's approval and appends one line
 to `<app-support>/vault/audit-<config-dir-store-key>.jsonl` - when, who,
