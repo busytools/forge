@@ -255,7 +255,7 @@ describe('the unlocked vault batch card', () => {
       document.querySelector('.dock input[type="password"]'),
       'an unlocked card draws no unlock field',
     ).toBeNull();
-    expect(drawn(), 'and no unlock line').not.toContain('Approving unlocks the shared session');
+    expect(drawn(), 'and no unlock line').not.toContain('Unlocking approves');
   });
 
   it('draws a one-action batch with the bare approve verb', async () => {
@@ -480,9 +480,8 @@ describe('the locked vault batch card', () => {
     expect(drawn(), 'the locked hint names the list, its diffs and the fields').toContain(
       'Tab through the list, its diffs and the fields',
     );
-    expect(drawn(), 'the card says approving unlocks first').toContain(
-      'Approving unlocks the shared session first; the batch card returns under a fresh id ' +
-        'whose rows gain the decrypted item names and summaries, and its own approval runs them.',
+    expect(drawn(), 'the card says unlocking approves and runs every action').toContain(
+      'Unlocking approves and runs every action, in this order.',
     );
   });
 
@@ -527,7 +526,10 @@ describe('the locked vault batch card', () => {
       button('Approve all 3'),
       'the gesture is the primary action, not a bare approve',
     ).toBeNull();
-    expect(button('Unlock with this device'), 'the gesture names this device').not.toBeNull();
+    expect(
+      button('Unlock and approve with this device'),
+      'the gesture names this device',
+    ).not.toBeNull();
     expect(
       document.querySelector('.dock input[type="password"]'),
       'the password fields stay closed until they are asked for',
@@ -535,9 +537,11 @@ describe('the locked vault batch card', () => {
     expect(drawn(), 'the hint names the list and its diffs before the verbs').toContain(
       'Tab through the list, its diffs and the verbs',
     );
-    expect(drawn(), 'and promises Enter unlocks').toContain('Enter unlocks with this device');
+    expect(drawn(), 'and promises Enter unlocks').toContain(
+      'Enter unlocks and approves with this device',
+    );
     expect(drawn(), 'not the single card tab hint').not.toContain('Tab to the password');
-    button('Unlock with this device')?.click();
+    button('Unlock and approve with this device')?.click();
     await settled();
 
     expect(
@@ -619,7 +623,7 @@ describe('the locked vault batch card', () => {
     mountDock(aBatchAsk(true));
     await settled();
     expect(
-      button('Unlock with this device'),
+      button('Unlock and approve with this device'),
       'precondition: the gesture is the primary action',
     ).not.toBeNull();
 

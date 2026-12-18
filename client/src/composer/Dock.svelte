@@ -1842,8 +1842,8 @@
   {/snippet}
 
   <!-- The unlock block both vault cards wear: the biometric gesture where the
-       device offers one (its own approve, which unlocks only), else the
-       master-password field plus the optional 2FA field. -->
+       device offers one (which unlocks and approves), else the master-password
+       field plus the optional 2FA field. -->
   {#snippet vaultUnlock()}
     {#if vaultBiometric}
       <!-- The gesture leads and the password is one click beneath it: a
@@ -1862,7 +1862,7 @@
           {#if releasing}
             waiting for {gate?.biometric ? 'this device' : 'the device password'}…
           {:else}
-            Unlock with {gate?.biometric ? 'this device' : 'the device password'}
+            Unlock and approve with {gate?.biometric ? 'this device' : 'the device password'}
           {/if}
         </button>
         <button class="btn link" onclick={useVaultPassword}> use the Vaultwarden password </button>
@@ -2149,6 +2149,7 @@
       {/if}
       {#if vaultNeedsUnlock}
         {@render vaultUnlock()}
+        <div class="desc">Unlocking approves and runs this call.</div>
       {/if}
       {#if vaultRefusal !== null}
         <!-- Why the last press did not send: the locked card's guard, a
@@ -2236,11 +2237,8 @@
           the result names each item applied or failed.
         </div>
         {#if vaultNeedsUnlock}
-          <div class="desc">
-            Approving unlocks the shared session first; the batch card returns under a fresh id
-            whose rows gain the decrypted item names and summaries, and its own approval runs them.
-          </div>
           {@render vaultUnlock()}
+          <div class="desc">Unlocking approves and runs every action, in this order.</div>
         {/if}
       {/if}
       {#if vaultRefusal !== null}
@@ -2549,7 +2547,7 @@
                  refuses. -->
             {#if vaultTimedOut === null || vaultTimedOut === 'approve'}
               <span
-                ><kbd>Enter</kbd> unlocks with {gate?.biometric
+                ><kbd>Enter</kbd> unlocks and approves with {gate?.biometric
                   ? 'this device'
                   : 'the device password'}</span
               >
