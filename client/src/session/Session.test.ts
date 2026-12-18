@@ -311,11 +311,14 @@ describe('the session shell as it draws', () => {
 
 const sheet = readFileSync(new URL('../assets/web.css', import.meta.url), 'utf8');
 
-/** One selector's declarations, whitespace-normalised, or '' where it has none. */
+/** One selector's declarations, comments and whitespace stripped, or '' where it has none. */
 function ruleText(source: string, selector: string): string {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const found = [...source.matchAll(new RegExp(`^\\s*${escaped}\\s*\\{([^}]*)\\}`, 'gm'))];
-  return (found.at(-1)?.[1] ?? '').replace(/\s+/g, ' ').trim();
+  return (found.at(-1)?.[1] ?? '')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 describe('the page rules as both sheets draw them', () => {
@@ -340,6 +343,13 @@ describe('the page rules as both sheets draw them', () => {
       '.session-page.rail-static .rail.left',
       '.session-page .composer',
       '.composer',
+      '.comp',
+      '.surf',
+      '.slot',
+      '.live-row',
+      '.conv-body',
+      '.conv',
+      '.follow',
       'main.chat',
       '.session-page main.chat',
       '.session-page.rail-static main.chat',

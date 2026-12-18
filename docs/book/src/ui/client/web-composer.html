@@ -67,12 +67,13 @@
      child of `main.chat` below the conversation box, so the conversation box
      ends at its top (with a pile drawn the scroller ends at the pile top) and
      its body slot scrolls an over-tall card. */
-  .comp { position: relative; display: flex; flex-direction: column; gap: 2px; }
+  .comp { position: relative; display: flex; flex-direction: column; gap: 2px;
+    flex: 0 1 auto; min-height: 0; }
   .surf { position: relative; container-type: inline-size;
     border: 1.5px solid var(--ctl); border-radius: 16px;
     background: linear-gradient(180deg, rgba(20,25,38,.72), rgba(13,17,26,.78));
     backdrop-filter: blur(10px); box-shadow: 0 14px 38px rgba(0,0,0,.42);
-    display: flex; flex-direction: column;
+    display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0;
     transition: border-color .3s ease; }
   .surf.rec { border-color: color-mix(in srgb, var(--accent) 35%, var(--hot)); }
   .surf.tr { border-color: var(--blue); }
@@ -94,7 +95,7 @@
   /* Never wraps: the chips past the measured width collapse behind +N, and
      the row clips rather than scrolling sideways. */
   .live-row { position: relative; display: flex; align-items: center; gap: 2px;
-    flex-wrap: nowrap; padding: 5px 10px 5px 8px;
+    flex: none; flex-wrap: nowrap; padding: 5px 10px 5px 8px;
     border-bottom: 1px solid var(--line); overflow: hidden;
     font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); }
   .live-fig { display: inline-flex; align-items: center; gap: 6px; flex: none;
@@ -139,7 +140,8 @@
   .live-panel .lp-row { display: flex; align-items: center; padding: 3px 6px; }
 
   /* ---------- the body slot ---------- */
-  .slot { display: flex; flex-direction: column; }
+  .slot { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0;
+    overflow-y: auto; }
   .line { display: flex; align-items: center; gap: 8px; padding: 10px 12px 10px 14px; }
   .line .txt { flex: 1; min-width: 0; font-size: var(--fs-prose); line-height: 1.5;
     white-space: pre-wrap; word-break: break-word; }

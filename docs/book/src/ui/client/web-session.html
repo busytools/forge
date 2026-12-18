@@ -582,7 +582,7 @@
   /* The scroller ends at the pile top when a pile is drawn, otherwise at the
      composer top, and shrinks with the in-flow foot; its 8px right padding
      and stable scrollbar gutter are its own. */
-  .conv { overflow-y: auto; flex: 1; min-height: 0;
+  .conv { display: flex; flex-direction: column; overflow-y: auto; flex: 1; min-height: 0;
     padding: 0 8px 0 0; scrollbar-gutter: stable;
     line-height: 1.35; }
   /* The older-history ask, said at the column's top edge: the wheel is clamped
@@ -1345,14 +1345,17 @@
      or the prompt's, when one waits - are children of it, split by hairlines;
      the ring's colour is the state, and what it is DOING wins over focus:
      recording, transcribing, the landed beat and an error each take it. */
+  .comp { position: relative; display: flex; flex-direction: column; gap: 2px;
+    flex: 0 1 auto; min-height: 0; }
   .surf { position: relative; container-type: inline-size;
     border: 1.5px solid var(--ctl); border-radius: 16px;
     background: linear-gradient(180deg, rgba(20,25,38,.72), rgba(13,17,26,.78));
     backdrop-filter: blur(10px); box-shadow: 0 14px 38px rgba(0,0,0,.42);
-    display: flex; flex-direction: column;
+    display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0;
     transition: border-color .3s ease; }
   /* The card's one body slot, below the live row. */
-  .slot { display: flex; flex-direction: column; }
+  .slot { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0;
+    overflow-y: auto; }
   .line { display: flex; align-items: center; gap: 10px; padding: 10px 12px 10px 14px; }
   /* The state rides the shown specimen's own class, so the ring follows the
      chip that is on rather than decorating every state at once. */
@@ -1361,7 +1364,7 @@
   /* The live row: the turn's figures and the seat's chips, one line, never
      wrapping - what does not fit collapses behind +N. */
   .live-row { position: relative; display: flex; align-items: center; gap: 2px;
-    flex-wrap: nowrap; padding: 5px 10px 5px 8px;
+    flex: none; flex-wrap: nowrap; padding: 5px 10px 5px 8px;
     border-bottom: 1px solid var(--line); overflow: hidden;
     font-family: var(--mono); font-size: var(--fs-label); color: var(--dim); }
   .live-fig { display: inline-flex; align-items: center; gap: 6px; flex: none;
