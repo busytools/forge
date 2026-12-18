@@ -622,12 +622,14 @@ describe('the chat column as it draws', () => {
       ask: 0,
       data: { header: {}, conversation: { turns: [], cursor: '1', compaction_count: 0 } },
     });
-    expect(
-      server.asks.filter((ask) => ask.kind === 'more'),
-      'the empty tail page walks its floor cursor',
-    ).toEqual([
-      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: expect.any(Number) },
-    ]);
+    const floorAsk = server.asks.filter(
+      (ask): ask is Extract<ClientMessage, { kind: 'more' }> => ask.kind === 'more',
+    );
+    expect(floorAsk, 'the empty tail page walks its floor cursor').toHaveLength(1);
+    expect(floorAsk[0]).toEqual(
+      expect.objectContaining({ kind: 'more', conversation: ORCHESTRATOR, before: '1' }),
+    );
+    expect(floorAsk[0]?.turns).toBeGreaterThan(0);
     expect(drawn(), 'the column does not claim the seat has no history').not.toContain(
       'Nothing said yet',
     );
