@@ -32,6 +32,7 @@ import { inFlightOf } from '../session/apply';
 import type { Connection } from '../socket';
 import type { SessionSlot } from '../wire/types';
 import { places } from './conversations';
+import { isDispatched } from './join';
 import { promptLifecycleFrame } from '../wire/home';
 import { echoes } from './echoes.svelte';
 import { noteArrival } from './motion';
@@ -1354,9 +1355,13 @@ function opensATurn(message: unknown): boolean {
  * `backgrounded_bash_lifecycle.jsonl`), so the live fold opens at this frame
  * or the two paths disagree about where a turn begins (#3054). An agent's
  * ending opens no turn in either fold: its row is the dispatch row, in the
- * turn that opened the instance.
+ * turn that opened the instance. **A dispatched frame opens no turn either**:
+ * a sub-agent's own task notification is parented to the dispatch, the read
+ * fold skips it through `is_dispatched`, and here it joins the enclosing
+ * turn instead of opening a phantom one.
  */
 function completesTask(message: unknown): boolean {
+  if (isDispatched(message)) return false;
   const held = message as { type?: unknown; subtype?: unknown } | null;
   return held?.type === 'system' && held.subtype === 'task_notification';
 }

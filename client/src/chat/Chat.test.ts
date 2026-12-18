@@ -3,6 +3,7 @@ import { createRawSnippet, flushSync, mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { pendingAsksFor } from '../ask-ledger.testing';
+import { scrollAsk } from '../session/scroll-ask';
 import { Chat as HandedChat, HISTORY_WINDOW_BYTES, type Conversation } from './conversation';
 import { conversationsFor, places } from './conversations';
 import parityEvents from './testing/parity-events.json';
@@ -28,6 +29,7 @@ import {
   gate,
   measured as listMeasured,
   moved,
+  moves,
   pinned,
   setElement,
   setMeasured,
@@ -327,6 +329,75 @@ const completed = (call: string, task: string): unknown => ({
   status: 'completed',
   summary: 'Background command "Watch CI" completed',
 });
+
+/**
+ * A turn the server's fold opened at a background sub-agent's own
+ * `task_notification`: the notification and the frames after it carry the
+ * dispatch in `parent_tool_use_id`, and the only unparented frame is a
+ * lifecycle tick the chat draws nothing for. Taken from the 12:25 IST probe's
+ * turn 1 (`/tmp/chat-empty-gaps-probe-out.json`), so the client folds it to
+ * zero units.
+ */
+const subAgentOnlyTurn = (): unknown[] => {
+  const child = 'call-d74bf265-5fec-4a71-ae75-b1dc45e05123';
+  return [
+    {
+      type: 'system',
+      subtype: 'task_notification',
+      task_id: 't-in',
+      status: 'completed',
+      output_file: '',
+      summary: 'Test Omada controller API paths directly',
+      uuid: 'n-in',
+      session_id: 's',
+      tool_use_id: 'call-a1a5905e-c544-43cd-b7ae-945c074e5504',
+      parent_tool_use_id: child,
+    },
+    {
+      type: 'user',
+      parent_tool_use_id: child,
+      uuid: 'u-in',
+      session_id: 's',
+      message: { role: 'user', content: [{ type: 'text', text: 'continue' }] },
+    },
+    {
+      type: 'assistant',
+      parent_tool_use_id: child,
+      uuid: 'a-in',
+      session_id: 's',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'still checking' }] },
+    },
+    {
+      type: 'system',
+      subtype: 'task_progress',
+      task_id: 't-in',
+      tool_use_id: child,
+      uuid: 'p-in',
+      session_id: 's',
+    },
+    {
+      type: 'system',
+      subtype: 'thinking_tokens',
+      uuid: 'th-in',
+      estimated_tokens_delta: 12,
+      session_id: 's',
+    },
+    {
+      type: 'system',
+      subtype: 'task_updated',
+      task_id: 't-in',
+      uuid: 'up-in',
+      session_id: 's',
+    },
+    {
+      type: 'system',
+      subtype: 'background_tasks_changed',
+      tasks: [],
+      uuid: 'bt-in',
+      session_id: 's',
+    },
+  ];
+};
 
 /**
  * The parity event list, shared with the read fold: one background story.
@@ -1367,6 +1438,317 @@ describe('the chat column as it draws', () => {
       return turn !== null && turn.childElementCount === 0;
     });
     expect(empty, 'no item is seated with nothing to draw').toHaveLength(0);
+  });
+
+  it('draws no item for a turn that folds to zero rows', async () => {
+    // The 12:25 IST gap: the server's fold opened a turn at a background
+    // sub-agent's own task_notification, and every frame in it was either
+    // the agent's or a silent tick. The client folded it to zero units and
+    // still handed the list an item, which `.turn { min-height: 24px }`
+    // seated as the blank band between the completed turn and the next
+    // prompt.
+    const server = stub();
+    draw({}, server);
+    server.answer([
+      { key: 't-ask', messages: [typed('check the report')] },
+      { key: 't-child', messages: subAgentOnlyTurn() },
+      { key: 't-done', messages: [saidWord('finished')] },
+    ]);
+    await painted();
+
+    const keys = [...document.querySelectorAll('[data-t]')].map((row) =>
+      row.getAttribute('data-t'),
+    );
+    expect(keys, 'the zero-row turn is no list item').toEqual(['t-ask', 't-done']);
+    const items = [...document.querySelectorAll<HTMLElement>('.conv > .turn')];
+    expect(items, 'and no wrapper was seated for it').toHaveLength(2);
+  });
+
+  it('says a zero-row conversation has nothing to show and marks it empty', async () => {
+    // A conversation whose held turns all fold to zero rows (a page of
+    // sub-agent frames, or the wire's no-turn fallback) has no list item at
+    // all; it must not read as a blank pane or as a measured conversation.
+    const server = stub();
+    drawnMark.mockClear();
+    draw({}, server);
+    server.answer([{ key: 't-child', messages: subAgentOnlyTurn() }]);
+    await painted();
+
+    expect(document.querySelector('[data-t]'), 'no list item draws').toBeNull();
+    expect(drawn(), 'the column says so rather than drawing a blank pane').toContain(
+      'Nothing to show here',
+    );
+    expect(drawn(), 'and does not claim the seat has no history').toContain(
+      "this conversation's turns draw no chat rows",
+    );
+    expect(drawn(), 'the empty-seat copy stays for an empty seat').not.toContain(
+      'Nothing said yet',
+    );
+    expect(
+      drawnMark,
+      'the mark is the loaded-empty state, not a failed conversation',
+    ).toHaveBeenCalledWith('empty', undefined);
+  });
+
+  it('keeps the refusal and a pending fill over a zero-row conversation marked', async () => {
+    // A refusal over a held conversation whose turns draw no rows still draws
+    // the server's words, above the hold line, and marks itself refused
+    // rather than empty.
+    const server = stub();
+    drawnMark.mockClear();
+    draw({}, server);
+    server.answer([{ key: 't-child', messages: subAgentOnlyTurn() }], '2');
+    expect(drawnMark, 'a fill owed above is not the settled empty state').not.toHaveBeenCalledWith(
+      'empty',
+      undefined,
+    );
+
+    server.send({ kind: 'error', what: 'more', why: 'the conversation is not held yet' });
+    await painted();
+
+    expect(drawn(), 'the refusal draws above the hold line').toContain(
+      'This forge would not answer for this conversation',
+    );
+    expect(drawn(), 'the hold line stays under it').toContain('Nothing to show here');
+    expect(drawnMark, 'the refusal is its own mark, never empty').toHaveBeenCalledWith(
+      'refused',
+      undefined,
+    );
+    expect(drawnMark, 'and the refused column never marks as empty').not.toHaveBeenCalledWith(
+      'empty',
+      undefined,
+    );
+  });
+
+  it('keeps a zero-row page open while a cursor remains before its fill asks', () => {
+    // Two zero-row turns leave the conversation's own walk.fill out (it only
+    // fills a page under two drawn rows), so the cursor-vs-askedFor guard is
+    // the only thing holding the open unmarked until the column fill asks.
+    const server = stub();
+    drawnMark.mockClear();
+    draw({}, server);
+    server.answer(
+      [
+        { key: 't-zero-a', messages: subAgentOnlyTurn() },
+        { key: 't-zero-b', messages: subAgentOnlyTurn() },
+      ],
+      '2',
+    );
+    expect(drawnMark, 'a cursor-owed fill is not the settled empty state').not.toHaveBeenCalledWith(
+      'empty',
+      undefined,
+    );
+  });
+
+  it('draws no item for a zero-row newest turn, and pins no row for it', async () => {
+    // The newest turn here is a settled page turn (`live` false, `running`
+    // unset), so `newestRow` finds no report unit and the pin holds nothing.
+    // A running turn whose only frames are a sub-agent's is the next test.
+    const server = stub();
+    draw({}, server);
+    server.answer([
+      { key: 't-ask', messages: [typed('check the report')] },
+      { key: 't-child', messages: subAgentOnlyTurn() },
+    ]);
+    await painted();
+
+    const keys = [...document.querySelectorAll('[data-t]')].map((row) =>
+      row.getAttribute('data-t'),
+    );
+    expect(keys, 'the newest turn with nothing to draw is no item').toEqual(['t-ask']);
+    expect(pinnedRow.of(PIN), 'and the pin holds no report for it').toBeNull();
+  });
+
+  it("pins a running turn whose only frames are a sub-agent's, and draws no item for it", async () => {
+    // A turn the core says is running folds a `live-report` unit, which the
+    // pin draws and `carriedKey` removes from the list's copy; with nothing
+    // else in the turn the list must hand over no item at all.
+    const server = stub();
+    drawnMark.mockClear();
+    draw({}, server);
+    // The seat's snapshot carries the page and the running answer together,
+    // as a subscribe answer does: the turn opens running from its first read.
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 1,
+      data: {
+        header: { turn_in_flight: true },
+        conversation: {
+          turns: [{ key: 't-run', messages: subAgentOnlyTurn() }],
+          cursor: null,
+          compaction_count: 0,
+        },
+      },
+    });
+    await painted();
+
+    expect(pinnedRow.of(PIN), 'the pin draws the running report').not.toBeNull();
+    expect(document.querySelector('[data-t]'), 'and the list holds no item for it').toBeNull();
+    expect(
+      drawnMark,
+      'a running turn held only in the pin is not the settled empty state',
+    ).not.toHaveBeenCalledWith('empty', undefined);
+  });
+
+  it('keeps the sub-agent frames of a turn the list does not draw', async () => {
+    // Dropping the item must not drop the frames: the dispatch row's own
+    // timeline and the agents strip read the raw messages of every held
+    // turn, not the list rows.
+    const dispatch = {
+      type: 'assistant',
+      uuid: 'a-dispatch',
+      message: {
+        id: 'm-dispatch',
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            id: 'toolu_task',
+            name: 'Task',
+            input: { description: 'review', subagent_type: 'code-reviewer', prompt: 'read' },
+          },
+        ],
+      },
+    };
+    const ack = {
+      type: 'user',
+      uuid: 'u-ack',
+      message: {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'toolu_task', content: 'launched' }],
+      },
+    };
+    const childOnly = [
+      {
+        type: 'system',
+        subtype: 'task_notification',
+        task_id: 't-in',
+        status: 'completed',
+        output_file: '',
+        summary: 'done',
+        uuid: 'n-in',
+        session_id: 's',
+        tool_use_id: 'call-inner',
+        parent_tool_use_id: 'toolu_task',
+      },
+      {
+        type: 'assistant',
+        parent_tool_use_id: 'toolu_task',
+        uuid: 'a-inner',
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'tool_use', id: 'child-1', name: 'Bash', input: { command: 'hidden-work' } },
+          ],
+        },
+      },
+    ];
+
+    const server = stub();
+    draw({}, server);
+    server.answer([
+      { key: 't1', messages: [dispatch, ack] },
+      { key: 't-child', messages: childOnly },
+    ]);
+    subagents.sync([
+      {
+        name: 'review',
+        dispatch_id: 'toolu_task',
+        agent_type: 'code-reviewer',
+        running: true,
+        failed: false,
+        backgrounded: true,
+        ended_at: null,
+        calls: 1,
+        tail: [],
+        usage: null,
+      },
+    ]);
+    await painted();
+
+    expect(
+      document.querySelector('[data-t="t-child"]'),
+      'the sub-agent-only turn draws no item',
+    ).toBeNull();
+    const row = document.querySelector('details[data-sg="toolu_task"]');
+    if (!(row instanceof HTMLDetailsElement)) throw new Error('the dispatch row drew');
+    row.open = true;
+    row.dispatchEvent(new Event('toggle'));
+    flushSync();
+    expect(row.textContent ?? '', 'the expansion still reaches the sub-agent work').toContain(
+      'hidden-work',
+    );
+  });
+
+  it('sends no dispatch jump to a turn that draws nothing', async () => {
+    const server = stub();
+    draw({}, server);
+    server.answer([
+      { key: 't-ask', messages: [typed('check the report')] },
+      {
+        key: 't-child',
+        messages: [
+          {
+            type: 'assistant',
+            uuid: 'a-in',
+            parent_tool_use_id: 'call-dispatch',
+            message: {
+              role: 'assistant',
+              content: [{ type: 'tool_use', id: 'tu-nested', name: 'Task', input: {} }],
+            },
+          },
+        ],
+      },
+    ]);
+    await painted();
+    moves.length = 0;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      scrollAsk.set({ what: 'dispatch', token: 1, call: 'tu-nested' });
+      flushSync();
+      vi.advanceTimersByTime(3_000);
+      expect(moved(), 'no jump is asked for a turn with no item').toEqual([]);
+    } finally {
+      scrollAsk.set(null);
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives up a saved place whose turn draws no item instead of scrolling to a negative index', async () => {
+    const server = stub();
+    const column = mount(SeatSwitch, {
+      target: document.body,
+      props: {
+        connection: server.connection,
+        first: ORCHESTRATOR,
+        second: { ...ORCHESTRATOR, label: 'w1' },
+      },
+    }) as unknown as { flip: () => void };
+    app = column;
+    flushSync();
+    server.answer([
+      { key: 't-ask', messages: [typed('check the report')] },
+      { key: 't-child', messages: subAgentOnlyTurn() },
+    ]);
+    await painted();
+    moves.length = 0;
+    const seat = subjectKey({ session: ORCHESTRATOR });
+    places.keep(seat, null, { key: 't-child:u-in#0', into: 0 });
+
+    column.flip();
+    flushSync();
+    await painted();
+    column.flip();
+    flushSync();
+    await painted();
+    await painted();
+    await painted();
+
+    expect(moved(), 'no scroll is asked for a turn with no item').toEqual([]);
+    expect(places.of(seat), 'and the place with nothing to land on is forgotten').toBeUndefined();
+    expect(drawn(), 'the real turn still draws').toContain('check the report');
+    places.forget(seat);
   });
 
   it('pins the row for a turn the seat says is running, not only one the frames built', () => {

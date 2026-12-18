@@ -4469,9 +4469,11 @@ export function fold(
   if (!live) drawOrphanProviderState();
   // **A turn with nothing else keeps its endings' markers.** The suppression
   // above is the dispatch-row rule; a page that later gains the dispatch can
-  // take away the only line a held turn had, and a turn drawing nothing is
-  // the 24px blank band the list gives every turn. A live turn is not blank -
-  // its running report is its row - so only a settled fold takes markers.
+  // take away the only line a held turn had, and an ending's words must not
+  // be lost with it - the marker keeps the turn a row of the chat, and the
+  // column's zero-row guard would otherwise drop the turn whole. A live turn
+  // is not blank - its running report is its row - so only a settled fold
+  // takes markers.
   if (units.length === 0 && suppressed.length > 0 && !(live && !sawResult)) {
     for (const held of suppressed) {
       push({
@@ -4585,7 +4587,7 @@ const memos = new WeakMap<object, TurnMemo>();
  * cost a re-fold of every turn on screen - which is what identity would do to
  * every turn for as long as any fact is on the page.
  */
-function sameFacts(a: PageFacts, b: PageFacts): boolean {
+export function sameFacts(a: PageFacts, b: PageFacts): boolean {
   if (a === b) return true;
   if (
     a.settled.size !== b.settled.size ||
@@ -4602,6 +4604,97 @@ function sameFacts(a: PageFacts, b: PageFacts): boolean {
   }
   for (const call of a.dispatches) {
     if (!b.dispatches.has(call)) return false;
+  }
+  return true;
+}
+
+/**
+ * Keep one `PageFacts` object while its content holds.
+ *
+ * **The memo reads facts by identity first**, and `pageFactsOf` builds a
+ * fresh object whenever any fact is on the page - so without this an
+ * unchanged turn would pay the by-value set walk on every arriving frame.
+ * Reuse the previous object while the content is the same; a real change is
+ * a new object and is meant to reach the memo.
+ */
+export function heldFacts(previous: PageFacts, next: PageFacts): PageFacts {
+  return sameFacts(previous, next) ? previous : next;
+}
+
+/**
+ * The page-fact keys one frame can be read by: a call it makes or answers,
+ * and any call a task notice among its words names. The fold reads the page
+ * facts only by call id (`dispatches.has`, `drawn.has`, `settled.get`).
+ */
+function addFactIds(ids: Set<string>, frame: unknown): void {
+  if (isDispatched(frame)) return;
+  const held = frame as Frame | null;
+  if (held === null || typeof held !== 'object') return;
+  if (held.type === 'assistant' || held.type === 'user') {
+    for (const block of blocksOf(held.message?.content)) {
+      const field = block as {
+        type?: unknown;
+        id?: unknown;
+        tool_use_id?: unknown;
+        text?: unknown;
+        prompt?: unknown;
+      };
+      if (
+        (field.type === 'tool_use' || field.type === 'server_tool_use') &&
+        typeof field.id === 'string'
+      ) {
+        ids.add(field.id);
+        continue;
+      }
+      if (
+        (field.type === 'tool_result' || field.type === 'server_tool_result') &&
+        typeof field.tool_use_id === 'string'
+      ) {
+        ids.add(field.tool_use_id);
+        continue;
+      }
+      const words =
+        field.type === 'text' && typeof field.text === 'string'
+          ? field.text
+          : field.type === 'queued_command' && field.prompt !== undefined
+            ? typeof field.prompt === 'string'
+              ? field.prompt
+              : JSON.stringify(field.prompt)
+            : null;
+      if (words === null) continue;
+      for (const match of words.matchAll(/<tool-use-id>([^<]+)<\/tool-use-id>/g)) {
+        const call = match[1]?.trim();
+        if (call !== undefined && call !== '') ids.add(call);
+      }
+    }
+    return;
+  }
+  if (held.type === 'system') {
+    const call = (held as { tool_use_id?: unknown }).tool_use_id;
+    if (typeof call === 'string' && call !== '') ids.add(call);
+  }
+}
+
+/**
+ * Whether this turn reads the page facts the same way in `facts` as in the
+ * memo's.
+ *
+ * **Most turns read no fact that moved.** A dispatch opening or a stop
+ * settling changes the page facts for the calls it names; a turn naming none
+ * of them folds to the same units, so only the turns holding a changed id
+ * fold afresh.
+ */
+function sameTurnFacts(
+  memo: TurnMemo,
+  turn: { messages: readonly unknown[] },
+  facts: PageFacts,
+): boolean {
+  if (memo.facts === facts) return true;
+  const ids = carriedValue(turn, 'fact-ids', () => new Set<string>(), addFactIds);
+  for (const id of ids) {
+    if (memo.facts.settled.get(id) !== facts.settled.get(id)) return false;
+    if (memo.facts.drawn.has(id) !== facts.drawn.has(id)) return false;
+    if (memo.facts.dispatches.has(id) !== facts.dispatches.has(id)) return false;
   }
   return true;
 }
@@ -4882,12 +4975,23 @@ export function turnFold(
     memo.self === self &&
     memo.live === live &&
     memo.ended === ended &&
-    sameFacts(memo.facts, facts) &&
+    sameTurnFacts(memo, turn, facts) &&
     extendsFrom(memo.messages, messages)
   ) {
+    // The memo now holds this publish's identity for the facts, so the next
+    // hit compares them as one object rather than walking the sets again.
+    memo.facts = facts;
+    // **An unchanged turn is one frame list, not a copy of it.** The common
+    // memo hit is an equal-length array (the turn's own, or the same turn
+    // re-published), and slicing it to an empty tail would allocate once per
+    // turn per publish for nothing.
+    if (messages.length === memo.messages.length) {
+      memo.messages = messages;
+      return memo.units;
+    }
     const tail = messages.slice(memo.messages.length) as Frame[];
     if (tail.every(carriesNothing)) {
-      const units = tail.length === 0 ? memo.units : advance(memo, tail);
+      const units = advance(memo, tail);
       memo.messages = messages;
       return units;
     }
