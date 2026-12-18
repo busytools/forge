@@ -319,15 +319,16 @@ function ruleText(source: string, selector: string): string {
   return (found.at(-1)?.[1] ?? '').replace(/\s+/g, ' ').trim();
 }
 
-describe('the header brand as both sheets draw it', () => {
+describe('the page rules as both sheets draw them', () => {
   /**
    * **The drawing is the visual truth, so a rule edited in one sheet alone is
-   * one surface described two ways.** The chip's pill and the summoned rail's
-   * park-and-slide are exactly the kind of numbers a later pass tweaks in one
-   * file - so they are read rule for rule, whitespace-normalised, the way the
-   * row rules are.
+   * one surface described two ways.** The chip's pill, the summoned rail's
+   * park-and-slide and the composer overlay with the chat column that
+   * anchors it are exactly the kind of rules a later pass tweaks in one file -
+   * so they are read rule for rule, whitespace-normalised, the way the row
+   * rules are.
    */
-  it('mirrors the chip and summoned-rail rules in both sheets', () => {
+  it('mirrors the chip, rail, composer and chat rules in both sheets', () => {
     const page = readFileSync(repoPath('docs/book/src/ui/client/web-session.html'), 'utf8');
     const book = /<style>([\s\S]*?)<\/style>/.exec(page)?.[1] ?? '';
     for (const selector of [
@@ -338,6 +339,11 @@ describe('the header brand as both sheets draw it', () => {
       '.session-page .rail.left',
       '.session-page.rail-open .rail.left',
       '.session-page.rail-static .rail.left',
+      '.session-page .composer',
+      '.composer',
+      'main.chat',
+      '.session-page main.chat',
+      '.session-page.rail-static main.chat',
       '.pal .grp',
       '.rail .eng',
     ]) {
@@ -771,42 +777,125 @@ describe('the app grid', () => {
   });
 
   /**
-   * **The composer overlays the conversation's foot in its one grid cell.**
-   * `main.chat` fills the cell and `.composer` anchors to the cell's end at
-   * content height over it, so composer chrome changing never resizes the
-   * conversation viewport. The scroller reserves only the resting composer
+   * **The composer is an absolute overlay anchored to the chat column's
+   * foot.** `main.chat` is `position: relative` and fills the page grid's one
+   * row; `.composer` is taken out of flow at its bottom edge, so composer
+   * chrome changes never resize the conversation viewport and no grid
+   * alignment places it. The scroller reserves only the resting composer
    * height through `--composer-rest`, and no margin reopens a gap above the
    * composer.
    */
-  it('overlays the composer on the conversation foot in one grid cell', () => {
-    expect(body('.session-page'), 'the page grid has a second row again').toContain(
-      'grid-template-rows: minmax(0, 1fr)',
+  it('anchors the composer at the chat column foot as an absolute overlay', () => {
+    // **One page-grid rule and one row.** The removed late duplicate restated
+    // the row template; one rule is the single source of truth for it, since
+    // a later `.session-page` rule could override the row track. A two-track
+    // template would leave a second track empty below the chat rather than
+    // give the overlay another containing block: `.composer` is absolutely
+    // positioned with `bottom: 0` inside `main.chat` (`position: relative`),
+    // which is pinned to `grid-row: 1`.
+    const pageRules = [...sheet.matchAll(/^\s*\.session-page\s*\{([^}]*)\}/gm)].map((hit) =>
+      (hit[1] ?? '').replace(/\s+/g, ' ').trim(),
     );
+    expect(pageRules.length, 'the page grid is spelled more than once').toBe(1);
+    const page = pageRules[0] ?? '';
+    expect(page, 'the page is not a grid').toContain('display: grid');
+    expect(page, 'the page grid has a second row again').toMatch(
+      /grid-template-rows:\s*minmax\(0, 1fr\);/,
+    );
+    // **The chat sits in the page grid's only row of its column**, the
+    // overlay's containing block: the base rule owns column 1 and the
+    // static rail pushes it to column 2.
     expect(body('.session-page main.chat'), 'the chat leaves the shared row').toContain(
-      'grid-row: 1',
+      'grid-column: 1; grid-row: 1',
     );
+    expect(
+      body('.session-page.rail-static main.chat'),
+      'the static rail stops pushing the chat past its column',
+    ).toContain('grid-column: 2; grid-row: 1');
+    expect(body('main.chat'), 'the chat column is not the overlay anchor').toContain(
+      'position: relative',
+    );
+    // **No scoped rule overrides the anchor's positioning**: only the base
+    // `main.chat` rule may declare `position`, and it declares `relative`.
+    const chatRules = [...sheet.matchAll(/^([^\n{}]*main\.chat[^\n{}]*)\{([^}]*)\}/gm)].map(
+      (hit) => ({
+        selector: (hit[1] ?? '').trim(),
+        rule: (hit[2] ?? '').replace(/\s+/g, ' ').trim(),
+      }),
+    );
+    expect(
+      chatRules.some(
+        (hit) => hit.selector === 'main.chat' && hit.rule.includes('position: relative'),
+      ),
+      'the chat column no longer anchors the overlay',
+    ).toBe(true);
+    expect(
+      chatRules
+        .filter((hit) => hit.selector !== 'main.chat')
+        .filter((hit) => /position\s*:/.test(hit.rule)),
+      'a scoped rule overrides the chat column positioning',
+    ).toEqual([]);
     const slot = body('.session-page .composer');
-    expect(slot, 'the composer leaves the chat cell it overlays').toContain('grid-row: 1');
-    expect(slot, 'the composer is not anchored to the cell end').toContain('align-self: end');
+    expect(slot, 'the composer is not taken out of flow').toContain('position: absolute');
+    expect(slot, 'the composer is back in flow as a grid item').not.toContain('position: relative');
+    expect(
+      [...slot.matchAll(/position\s*:\s*([a-z-]+)/g)].map((hit) => hit[1]),
+      'a later position declaration overrides the composer overlay',
+    ).toEqual(['absolute']);
+    expect(slot, 'the composer is not anchored across the chat column').toContain(
+      'left: 0; right: 0; bottom: 0',
+    );
     expect(slot, 'the overlay box intercepts clicks meant for the conversation').toContain(
       'pointer-events: none',
     );
     expect(slot, 'the overlay leaves the column scrollbar gutter clear').toContain(
       'padding: 0 8px 2px 0',
     );
-    // Every rule the sheet writes for `.composer`, not just the last: the
-    // grid placement is the sheet's last one and would answer for it.
-    const composer = [...sheet.matchAll(/^\s*\.composer\s*\{([^}]*)\}/gm)].map(
-      (hit) => hit[1] ?? '',
-    );
-    expect(composer.length, 'the sheet spells .composer at all').toBeGreaterThan(0);
-    expect(composer.join(' '), 'the grid row gap is back above the composer').not.toContain(
-      'margin-top',
-    );
+    expect(slot, 'a grid alignment places the composer again').not.toContain('align-self');
+    expect(slot, 'a grid row places the composer again').not.toContain('grid-row');
+    expect(slot, 'a grid column places the composer again').not.toContain('grid-column');
+    // **Every rule whose selector names `.composer`**, not only the exact
+    // standalone selector: a contextual rule or a bare `.composer` rule can
+    // add grid placement, alignment, a top margin or another position value
+    // to the composer element without touching the slot rule above.
+    const composerRules = [...sheet.matchAll(/^([^\n{}]*\.composer\b[^\n{}]*)\{([^}]*)\}/gm)]
+      .map((hit) => ({
+        selector: (hit[1] ?? '').trim(),
+        rule: (hit[2] ?? '').replace(/\s+/g, ' ').trim(),
+      }))
+      .filter((hit) => !hit.selector.includes('/*'));
+    expect(composerRules.length, 'the sheet spells .composer at all').toBeGreaterThan(0);
+    const joined = composerRules.map((hit) => hit.rule).join(' ');
+    expect(joined, 'the grid row gap is back above the composer').not.toContain('margin-top');
+    expect(joined, 'a grid row places the composer again').not.toContain('grid-row');
+    expect(joined, 'a grid column places the composer again').not.toContain('grid-column');
+    expect(joined, 'a grid alignment places the composer again').not.toContain('align-self');
+    for (const hit of composerRules) {
+      const positions = [...hit.rule.matchAll(/position\s*:\s*([a-z-]+)/g)].map(
+        (match) => match[1],
+      );
+      expect(
+        positions.filter((value) => value !== 'absolute'),
+        `${hit.selector} positions the composer away from the overlay`,
+      ).toEqual([]);
+    }
     expect(
-      composer.some((rule) => rule.includes('padding: 0 8px 2px 0')),
+      composerRules.some((hit) => hit.rule.includes('padding: 0 8px 2px 0')),
       'the composer leaves the scrollbar gutter clear on the right',
     ).toBe(true);
+    // The standalone rule keeps serving surfaces outside `.session-page`
+    // (the dev specimens), so it must carry the padding on its own.
+    expect(body('.composer'), 'the standalone composer rule lost its foot padding').toContain(
+      'padding: 0 8px 2px 0',
+    );
+    expect(sheet, 'the rail-static composer override is back').not.toContain(
+      '.session-page.rail-static .composer',
+    );
+    // Two ids from the removed `display: contents` wrapper pair of an older
+    // layout (`#session-body`, `#composer-slot`): no element in `client/src`
+    // carries either, so the page has no such wrapper around the composer.
+    expect(sheet, 'the dead session body rule is back').not.toContain('#session-body');
+    expect(sheet, 'the dead composer slot rule is back').not.toContain('#composer-slot');
     const comp = [...sheet.matchAll(/^\s*\.comp\s*\{([^}]*)\}/gm)].map((hit) => hit[1] ?? '');
     expect(
       comp.some((rule) => rule.includes('pointer-events: auto')),
@@ -830,9 +919,9 @@ describe('the app grid', () => {
       'bottom: calc(var(--composer-rest, 0px) + 14px)',
     );
     const slot = body('.session-page .composer');
-    expect(slot, 'the composer is its own stacking context').toContain('position: relative');
-    const stack = Number(/z-index:\s*(\d+)/.exec(slot)?.[1]);
-    const circle = Number(/z-index:\s*(\d+)/.exec(follow)?.[1]);
+    expect(slot, 'the composer is its own stacking context').toContain('position: absolute');
+    const stack = Number([...slot.matchAll(/z-index:\s*(\d+)/g)].at(-1)?.[1]);
+    const circle = Number([...follow.matchAll(/z-index:\s*(\d+)/g)].at(-1)?.[1]);
     expect(Number.isFinite(stack), 'the composer declares a z-index').toBe(true);
     expect(Number.isFinite(circle), 'the follow button declares a z-index').toBe(true);
     expect(stack, 'composer chrome paints over the follow button').toBeGreaterThan(circle);
@@ -871,11 +960,14 @@ describe('the app grid', () => {
 
 /**
  * **The takeover's picture is never inside the chat column** (#2726). The
- * bar gates every sibling on its own path inert, and the chat column is one
- * of them; a picture inside it would be gated with the chat, so on every
- * client that paints its own canvas the gestures and the keyboard field
- * would be unreachable. `.takeover` is fixed-position, so its place in the
- * DOM costs nothing.
+ * bar renders in the composer inside `main.chat`, and its inert walk gates
+ * the composer's siblings (`.sess`, `.conv-body`) and the page-level
+ * siblings (rail, scrim, terminal surface), never `main.chat` itself,
+ * skipping any `.takeover` sibling by class. Kept at page level, the
+ * picture also stays outside the composer's `pointer-events: none` wrapper
+ * and the gated chat subtree, so its canvas and keyboard field remain
+ * reachable wherever the client paints them. `.takeover` is fixed-position,
+ * so its place in the DOM costs nothing.
  */
 describe('the browser takeover in the page', () => {
   it('keeps the picture out of the chat column', () => {

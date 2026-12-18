@@ -1568,19 +1568,17 @@ details[open] > summary .arw { transform: rotate(90deg); }
   backdrop-filter: blur(2px); opacity: 0; pointer-events: none;
   transition: opacity .18s ease; }
 .session-page.rail-open:not(.rail-peek) .scrim { opacity: 1; pointer-events: auto; }
-/* One cell for the conversation and the composer: the chat fills the column
-   and the composer sits over its bottom edge at its own content height, so
-   composer chrome changes never resize the conversation viewport. The
+/* The composer overlays the chat column's foot as an absolutely positioned
+   box inside `main.chat` (already position: relative): the overlay is out of
+   flow, so its chrome changes never resize the conversation viewport. The
    scroller reserves only the resting composer height (--composer-rest).
-   The composer is its own stacking context above the conversation column's
-   (`.conv-body` is layout-contained), so transient chrome - a dock ask, a
-   notice, a take card - covers the follow button rather than the reverse.
-   Its right padding clears the 8px scrollbar gutter, so the overlay never
-   paints over or intercepts the column's scrollbar. */
+   `.conv-body` is layout-contained, so the composer's own stacking context
+   (z-index 7) paints above the follow circle and the queue pile. Its right
+   padding clears the 8px scrollbar gutter, so the overlay never covers or
+   intercepts the column's scrollbar. */
 .session-page main.chat { grid-column: 1; grid-row: 1; }
-.session-page .composer { grid-column: 1; grid-row: 1; align-self: end;
-  position: relative; z-index: 7; pointer-events: none; padding: 0 8px 2px 0; }
-.session-page.rail-static .composer { grid-column: 2; }
+.session-page .composer { position: absolute; left: 0; right: 0; bottom: 0;
+  z-index: 7; pointer-events: none; padding: 0 8px 2px 0; }
 .comp { pointer-events: auto; }
 
 /* ---------- the command palette ---------- */
@@ -3227,15 +3225,14 @@ details.leaf.nrow details.raw pre { margin: 4px 0 2px; padding: 6px 9px; border:
    rather than two looping copies of one shape, so the track does not
    animate. */
 
-/* The composer's own slot at the foot of the chat column, in the same grid
-   cell as the conversation: the surface is anchored at the cell's end and
-   overlays the conversation, so transient chrome never resizes the viewport.
-   Its padding is the only thing keeping the box off the column's bottom edge
-   and its 8px right inset clears the scroller's scrollbar gutter, so the
-   overlay never covers the scrollbar strip; the scroller reserves only the
-   resting height (`.conv`'s bottom padding reads `--composer-rest`). No top
-   padding: the last row's own trailing space is the whole of the foot's gap,
-   so the end reads like the middle. */
+/* The composer wrapper's padding for any surface that mounts it outside the
+   session page (dev specimens): the session page's own overlay rule,
+   `.session-page .composer` above, carries the positioning and the same
+   padding. The 8px right inset keeps the box clear of a scroller's scrollbar
+   gutter; the scroller reserves only the resting height (`.conv`'s bottom
+   padding reads `--composer-rest`). No top padding: the last row's own
+   trailing space is the whole of the foot's gap, so the end reads like the
+   middle. */
 .composer { padding: 0 8px 2px 0; }
 .comp { position: relative; display: flex; flex-direction: column; gap: 2px; }
 /* The one surface: the strip lane, the prompt lane and the composer lane are
@@ -3708,15 +3705,6 @@ button.chip:hover { border-color: var(--ctl); color: var(--text); }
 .ac .it .p em { font-style: normal; color: var(--accent); }
 .ac .it .d { margin-left: auto; color: var(--dim); font-size: var(--fs-data);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* The page puts the composer beside the region its stream swaps rather
-   than inside it, so a morph of the columns cannot reach the field being
-   typed into. Both wrappers dissolve, so the composer is still a grid item
-   of the app and still sits over the chat column's foot. */
-#session-body, #composer-slot { display: contents; }
-/* One row: the chat fills the only column there is, and the composer is
-   anchored to the same cell's end over it. */
-.session-page { grid-template-rows: minmax(0, 1fr); }
-.composer { grid-column: 1; grid-row: 1; align-self: end; }
 
 /* The flat token rather than a tint, so --dim on the marked row is one
    measured number (4.65:1) instead of an alpha layer no check can name. */

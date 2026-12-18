@@ -1852,6 +1852,37 @@ describe('the session page over a socket', () => {
   });
 
   /**
+   * **The composer is an overlay inside the chat column, not a page-grid
+   * sibling.** The v1.2.36 desktop WKWebView detached the composer from the
+   * chat column's foot when it shared the page grid's one cell with
+   * `main.chat` (positioned, z-indexed, `align-self: end`; removing any one
+   * of position: relative, z-index, padding, the rail's row span or the row
+   * template cleared it there, and a relayout re-edged it). The overlay now
+   * sits out of flow inside `main.chat`, anchored to its foot, so this test
+   * guards that structure.
+   */
+  it('anchors the composer inside the chat column after the conversation', async () => {
+    const composer = createRawSnippet(() => ({ render: () => '<span class="box"></span>' }));
+    await open(sessionFixture, homeWire, { composer });
+    const chat = document.querySelector('main.chat');
+    const kids = chat === null ? [] : [...chat.children];
+    const composerEl = kids.find((el) => el.classList.contains('composer')) ?? null;
+    const convEl = kids.find((el) => el.classList.contains('conv-body')) ?? null;
+    expect(composerEl, 'the composer is not inside the chat column').not.toBeNull();
+    expect(convEl?.nextElementSibling, 'the composer does not follow the conversation box').toBe(
+      composerEl,
+    );
+    expect(
+      composerEl?.querySelector('.box'),
+      'the composer snippet is not in its wrapper',
+    ).not.toBeNull();
+    expect(
+      document.querySelector('.session-page > .composer'),
+      'the composer is a page-grid sibling again',
+    ).toBeNull();
+  });
+
+  /**
    * **A visited seat keeps its subscription between visits.** The first visit
    * opens it and the leave no longer gives it back, so a return draws the
    * record the frames kept current without a second subscribe. Only a session
