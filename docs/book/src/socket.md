@@ -68,9 +68,11 @@ occupant's epoch.** Every numbered frame the workspace emits for a seat
 carries a `seq` on that seat's counter; a snapshot's `header.seq` says where
 the stream stands and the occupant's session id beside it is the epoch those
 numbers belong to (the session snapshot table below names the `header`
-fields). The client's `RECORD_BACKED` set is the update variants a whole
-record rebuilds, so a frame naming one needs no replay while the record is
-stale.
+fields). The client's `RECORD_BACKED` set is the update variants whose effect
+a fresh whole-record rebuild carries, which is why a missed-range replay skips
+them and a frame naming one needs no replay while the record is stale; an
+update outside that set is momentary - its effect lives only in that frame, so
+one that is not delivered or replayed is lost.
 
 **A seat's reconnect fresh answer fills the stretch it skipped once.** When
 an ask-bearing `snapshot` answer lands for a seat the client already holds,
@@ -893,11 +895,12 @@ sit between the window's rows and no arithmetic lines the two numberings up,
 so a walk from any cursor converges on the same descending chain of rows.
 The transcript read's cap is `turns * SPAN_ROWS_PER_TURN` rows (150 rows per
 turn, the row budget a page's own turn count asks for). Where that read cannot
-answer as asked - no file, a row the file does not carry, one further from
-the file's end than the cap reaches - the walk falls back to the transcript's
-own newest rows, an overlap page the client already holds part of, rather
-than leaving the history unreachable; the answer IS the empty page only when
-nothing the file carries answers (no file, an empty file, or a read that
+answer as asked - a row the file does not carry, one further from the file's
+end than the cap reaches - the walk falls back to the transcript's own newest
+rows, an overlap page the client already holds part of, rather than leaving
+the history unreachable; a missing file reaches the empty page directly, the
+fallback read having nothing to carry, and the answer IS the empty page only
+when nothing the file carries answers (no file, an empty file, or a read that
 failed), and what it ends is the history, not the seat. A refusal names its
 own cause and carries no retry instruction.
 
@@ -1338,21 +1341,31 @@ on an already-settled call. Nothing is parsed out of prose on either side.
   its trigger seal and before later numbered frames for that seat**: the
   numbered `connected` or `session_replaced` frame crosses first, the pushed
   record follows once it encodes, and later numbered frames for the seat wait
-  behind it. A subscribe read in flight replays its captured frames and
-  answers, then the push follows; `spawning` never pushes, and only a seat
-  the connection watches (an answered subscription, a read in flight or a
-  sessionless watch) is pushed to. **Triggers coalesce to one push for the
-  latest occupant**: a repeated trigger while a push is owed or encoding adds
-  nothing, and a seal naming a newer occupant aborts the superseded encode,
-  replays its held trigger and encodes the latest occupant once. **A push's
-  record `header.seq` is cut on the connection loop when the push starts**,
-  so every numbered frame emitted after that cut is replayed after the push
-  and carries a `seq` at or above the pushed record's `header.seq`. **A
-  momentary frame in the push window is preserved client-side and drawn on
-  the pushed record**: a non-record-backed update that arrives while the push
-  is in flight is held and applied over the pushed record rather than dropped
-  when the push lands. **A push
-  that cannot finish inside its 240-second bound is an `error`**, not a
+  behind it. **Every numbered `connected` or `session_replaced` seal delivered
+  to a page on a watched seat is followed by a pushed record**: the connection
+  tracks, per seat, the latest seal epoch it has handled, and a seal at that
+  epoch delivers and owes a push
+  of its own even when it repeats an earlier one, while a replayed seal naming
+  a strictly older epoch is dropped, frame and push alike, because a newer
+  seal already superseded it. A subscribe read in flight replays its captured
+  frames and answers, then the push follows; `spawning` never pushes, and only
+  a seat the connection watches (an answered subscription, a read in flight or
+  a sessionless watch) is pushed to. **Triggers coalesce only while a push is
+  owed, and a seal during an encode restarts it**: a repeated trigger while a
+  push is owed and not yet encoding adds nothing, while a numbered seal
+  arriving while a push is encoding - the same occupant or a different one -
+  aborts that encode, replays what it held (the seal among them), and encodes
+  the latest occupant once, so the pushed record follows the latest seal. **A
+  push's record `header.seq` is taken from the seat's next-seq counter on the
+  connection loop when the push starts**, in the epoch of the seal it follows:
+  numbered frames the seat emits while the push encodes are held behind the
+  push and delivered after the pushed record - a server-side ordering, not a
+  client replay - each carrying a `seq` at or above the pushed record's
+  `header.seq`. **A momentary update in the push window is preserved
+  client-side and drawn on the pushed record**: an update outside
+  `RECORD_BACKED` that arrives while the push is in flight is held and
+  applied over the pushed record rather than dropped when the push lands. **A
+  push that cannot finish inside its 240-second bound is an `error`**, not a
   snapshot: `what: "snapshot_push"`, `seat` naming the seat, `why`, and no
   `ask`, and the subscription keeps watching. **A push clears a prior refusal
   on the seat** (the page replaces the record and its refused state), and a
@@ -1507,8 +1520,8 @@ on an already-settled call. Nothing is parsed out of prose on either side.
   carried. **The range is answered from the
   seat's own window while it holds the frames, and from the session's
   transcript below that**: the transcript's own newest rows cross, at most
-  256 frames and 4 MiB (the answer's byte budget, the socket's frame bound
-  kept well inside its inflate limit), numbered to end at `to` (the range's
+  256 frames and 4 MiB (the answer's byte budget, well under the client
+  socket's 256 MiB inflate limit), numbered to end at `to` (the range's
   end), because what a frame was numbered is minted in memory and written
   down nowhere. The client resumes exactly where it was reading rather than
   asking again for a stretch that can never arrive.
@@ -1517,7 +1530,7 @@ content_hash, threads, reviews}`** - in answer to `document_read`: the
   seat it was read for, the resolved absolute path the viewer addresses by,
   the kind the read detected (`markdown`, `pdf`, `text`, or `{"other":
 "<extension>"}` kept as itself), the bytes base64 - the ceiling keeps a
-  document well inside the socket's frame bound - whether the DOCUMENT is
+  document well inside the client socket's 256 MiB inflate limit - whether the DOCUMENT is
   reviewable, which is its own fact: markdown and text are, a PDF and an
   unrecognised kind are not, so the viewer's door does not depend on how the
   page was reached - the document's own hash as DECIMAL DIGITS (the same convention an
