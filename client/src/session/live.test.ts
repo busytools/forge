@@ -3654,6 +3654,38 @@ describe('the record a page holds over an update stream', () => {
     stop();
   });
 
+  /**
+   * **A diff absent from the answer leaves the held one standing too.** The
+   * absorbed review-diff guard covers both a `diff: null` and a record that
+   * omits the field entirely; a stale or ordinary answer carries no diff to
+   * replace the review page's own read.
+   */
+  it('keeps the held diff when an ordinary whole answer omits the diff field', () => {
+    const connection = drivable();
+    const view = watchSession(connection, ORCHESTRATOR, true, { review: true });
+    const stop = view.subscribe(() => {});
+    connection.land(snapshotOf(ORCHESTRATOR, { diff: reviewDiff }, { epoch: 'e1', seq: 1 }));
+    expect(get(view).wire?.diff?.base, 'precondition: the diff is held').toEqual({
+      state: 'local',
+    });
+
+    rereadSeat(connection, ORCHESTRATOR, { review: false });
+    connection.land(
+      snapshotOf(
+        ORCHESTRATOR,
+        { conversation: { turns: [], compaction_count: 0 } },
+        { epoch: 'e1', seq: 2 },
+      ),
+    );
+
+    expect(
+      get(view).wire?.diff?.base,
+      'an ordinary whole answer that omitted diff wiped the held diff',
+    ).toEqual({ state: 'local' });
+    expect(get(view).wire?.diff?.branchAhead.state, 'and kept its layer').toBe('populated');
+    stop();
+  });
+
   it('drops the held diff when the review page lets the seat go', () => {
     const connection = drivable();
     const view = watchSession(connection, ORCHESTRATOR, true, { review: true });

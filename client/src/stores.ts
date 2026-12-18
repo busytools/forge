@@ -114,26 +114,6 @@ export interface Store {
    */
   applied(version: number | null, snapshot: unknown): void;
   /**
-   * Merge the four read-only slices a whole read carries (`diff`, `reviews`,
-   * `tree_reviews` and `resume_sessions`) into the held snapshot without
-   * replacing it.
-   *
-   * A stale shell answer - a catch-up or replacement the frames have outrun -
-   * is older than the record the page holds, but its four slices have no
-   * frame of their own and are the server's own read of those stores. The
-   * record, the update tail, held patches, state and version stay; a store
-   * with no record yet is left untouched. **Only the same occupant's slices
-   * merge**: the held and incoming headers must name the same
-   * `header.session_id` (missing and null both read as none), the check the
-   * shell's own fold makes before it merges. **A null or absent `diff` does
-   * not overwrite the held diff**: an outrun answer carries none, and the
-   * held one is still the review page's own read.
-   *
-   * Optional on the interface so hand-built test doubles still satisfy it;
-   * every store this module creates carries it.
-   */
-  readOnly?(data: unknown): void;
-  /**
    * A patch could not be placed: hold it for a page to draw (rule 25), and
    * mark the store as catching up while one whole read is asked for.
    */
@@ -256,15 +236,6 @@ function compactedTail(updates: SessionUpdate[]): SessionUpdate[] {
   return kept;
 }
 
-/** The four fields a whole read carries that no frame can move. */
-const READ_ONLY_FIELDS = ['diff', 'reviews', 'tree_reviews', 'resume_sessions'] as const;
-
-/** The occupant a record's header names; missing and null both read as none. */
-function epochOf(record: unknown): string | null {
-  const header = (record as { header?: { session_id?: unknown } } | null)?.header;
-  return typeof header?.session_id === 'string' ? header.session_id : null;
-}
-
 function createStore(subject: Subject, state: StoreState = { kind: 'loading' }): Store {
   const inner = writable<StoreValue>({
     snapshot: null,
@@ -313,29 +284,6 @@ function createStore(subject: Subject, state: StoreState = { kind: 'loading' }):
         // not, and its version stays whatever the whole read said.
         version: version ?? held.version,
       })),
-    readOnly: (data) =>
-      inner.update((held) => {
-        if (held.snapshot === null || typeof held.snapshot !== 'object') return held;
-        if (data === null || typeof data !== 'object') return held;
-        // **The slices are one occupant's.** A stale answer naming another
-        // occupant is not merged over this record; missing and null
-        // `session_id` both read as none, as the shell's fold reads them.
-        if (epochOf(held.snapshot) !== epochOf(data)) return held;
-        const slices = data as Record<string, unknown>;
-        const merged: Record<string, unknown> = {
-          ...(held.snapshot as Record<string, unknown>),
-        };
-        for (const field of READ_ONLY_FIELDS) {
-          if (!(field in slices)) continue;
-          const value = slices[field];
-          // **A null or absent diff does not clear a held one.** An answer
-          // that outran the session's diff carries null where the review
-          // page still holds the real diff; only a real diff replaces it.
-          if (field === 'diff' && (value === null || value === undefined)) continue;
-          merged[field] = value;
-        }
-        return { ...held, snapshot: merged };
-      }),
     gap: (why) => inner.update((held) => ({ ...held, state: { kind: 'resyncing', why } })),
     unplaced: (data) =>
       inner.update((held) => ({
