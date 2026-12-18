@@ -730,10 +730,7 @@ mod tests {
         let gone = dir.path().join("gone.txt");
         let picked = read_picked_files(
             &mock_app(),
-            vec![
-                tauri_plugin_fs::FilePath::Path(notes),
-                tauri_plugin_fs::FilePath::Path(gone),
-            ],
+            vec![tauri_plugin_fs::FilePath::Path(notes), tauri_plugin_fs::FilePath::Path(gone)],
         )
         .expect("answers");
         assert_eq!(
