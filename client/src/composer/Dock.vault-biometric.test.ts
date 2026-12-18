@@ -307,6 +307,21 @@ describe('the locked vault card with an enrolment', () => {
     await settled();
 
     expect(document.body.textContent).toContain('the authenticator refused the gesture');
+    const alert = document.querySelector('.dock .unlock [role="alert"]');
+    expect(alert?.textContent, 'the refusal draws inside the unlock block').toBe(
+      'the authenticator refused the gesture',
+    );
+    const helper = Array.from(document.querySelectorAll('.dock .desc')).find(
+      (line) => line.textContent?.trim() === 'Unlocking approves and runs this call.',
+    );
+    expect(helper, 'the helper line draws below the unlock block').toBeDefined();
+    expect(helper?.closest('.unlock'), 'outside the unlock block').toBeNull();
+    expect(
+      alert !== null && helper !== undefined
+        ? (alert.compareDocumentPosition(helper) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+        : false,
+      'the refusal precedes the helper line',
+    ).toBe(true);
     expect(dispatched, 'a refused gesture never settles the call').toHaveLength(0);
     expect(
       button('Unlock and approve with this device'),

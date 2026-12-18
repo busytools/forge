@@ -1049,6 +1049,11 @@
   const vaultBatchEmpty = $derived(
     vaultAsk !== null && vaultAsk.kind === 'vault_batch' && vaultAsk.request.actions.length === 0,
   );
+  /** Whether the unlock block draws the refusal inline: the block holds the
+   *  control the refusal came from, so a locked card's refusal sits under it
+   *  and before the helper line. An empty batch draws no unlock block, so its
+   *  refusal keeps the standalone line under the card. */
+  const vaultRefusalInline = $derived(vaultNeedsUnlock && !vaultBatchEmpty);
   /** Whether the card's primary action is the platform gesture. */
   const vaultBiometric = $derived(
     vaultNeedsUnlock &&
@@ -1843,14 +1848,15 @@
 
   <!-- The unlock block both vault cards wear: the biometric gesture where the
        device offers one (which unlocks and approves), else the master-password
-       field plus the optional 2FA field. -->
+       field plus the optional 2FA field. A locked card's refusal draws inside
+       the block, under the control it came from and before the helper line. -->
   {#snippet vaultUnlock()}
-    {#if vaultBiometric}
-      <!-- The gesture leads and the password is one click beneath it: a
-           broken sensor is a working path away, never a dead end. A
-           refused gesture leaves the card standing, says why in the
-           platform's own words, and never settles the call. -->
-      <div class="unlock">
+    <div class="unlock">
+      {#if vaultBiometric}
+        <!-- The gesture leads and the password is one click beneath it: a
+             broken sensor is a working path away, never a dead end. A
+             refused gesture leaves the card standing, says why in the
+             platform's own words, and never settles the call. -->
         <button
           class="btn p bio"
           bind:this={vaultBiometricButton}
@@ -1866,9 +1872,7 @@
           {/if}
         </button>
         <button class="btn link" onclick={useVaultPassword}> use the Vaultwarden password </button>
-      </div>
-    {:else}
-      <div class="unlock">
+      {:else}
         <Field
           editor="dock"
           class="fld"
@@ -1897,8 +1901,14 @@
             onUnlockKey(event);
           }}
         />
-      </div>
-    {/if}
+      {/if}
+      {#if vaultRefusal !== null && vaultRefusalInline}
+        <!-- Why the last press on a locked card did not send, or why the
+             gesture refused: the platform's own words under the control
+             that produced them. -->
+        <p class="desc why" role="alert">{vaultRefusal}</p>
+      {/if}
+    </div>
   {/snippet}
 
   {#snippet previewRegion(label: string, text: string, source: boolean)}
@@ -2151,11 +2161,10 @@
         {@render vaultUnlock()}
         <div class="desc">Unlocking approves and runs this call.</div>
       {/if}
-      {#if vaultRefusal !== null}
-        <!-- Why the last press did not send: the locked card's guard, a
-             gesture that refused, or an answer the socket would not carry.
-             Drawn for every vault card, because a refusal that only an
-             unlock card can show is invisible on an ordinary approve. -->
+      {#if vaultRefusal !== null && !vaultRefusalInline}
+        <!-- Why the last press did not send: an answer the socket would not
+             carry, or a crossing that timed out. A locked card's refusal
+             draws inside its unlock block instead. -->
         <p class="desc why" role="alert">{vaultRefusal}</p>
       {/if}
     {:else if ask.kind === 'vault_batch'}
@@ -2241,7 +2250,7 @@
           <div class="desc">Unlocking approves and runs every action, in this order.</div>
         {/if}
       {/if}
-      {#if vaultRefusal !== null}
+      {#if vaultRefusal !== null && !vaultRefusalInline}
         <p class="desc why" role="alert">{vaultRefusal}</p>
       {/if}
     {:else}
