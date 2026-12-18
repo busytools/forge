@@ -1244,6 +1244,9 @@ describe('the walk and the box in one composer', () => {
       echoes.post(seat, 'p1', 'arriving', false, echoes.mint());
       flushSync();
       expect(document.activeElement, 'an outside control keeps focus').toBe(other);
+      echoes.clearSeat(seat);
+      flushSync();
+      expect(document.activeElement, 'an emptied pile does not steal focus').toBe(other);
     } finally {
       other.remove();
     }
@@ -1397,9 +1400,40 @@ describe('the walk and the box in one composer', () => {
       };
       flushSync();
       expect(scroller.scrollTop, 'the foot park uses fractional heights').toBeCloseTo(87.85, 2);
+      key(harness.pile(), 'ArrowUp');
+      key(harness.pile(), 'ArrowUp');
+      expect(
+        scroller.scrollTop,
+        'the face park above the ending uses fractional heights',
+      ).toBeCloseTo(31.75, 2);
     } finally {
       Reflect.deleteProperty(HTMLElement.prototype, 'getBoundingClientRect');
       restoreGeometry();
+    }
+  });
+
+  it('keeps a scrolled-up reader place when the first ending line mounts', () => {
+    const { connection } = recording();
+    const seat = subjectKey({ session: SLOT });
+    let height = 480;
+    const restore = stubPileGeometry(
+      () => height,
+      () => 120,
+      () => 56,
+    );
+    try {
+      draw(rows('one', 'two'), connection);
+      const scroller = host.querySelector<HTMLElement>('.qbody');
+      if (scroller === null) throw new Error('the pile body did not draw');
+      scroller.scrollTop = 100;
+      scroller.dispatchEvent(new Event('scroll'));
+      height = 530;
+      echoes.post(seat, 'r1', 'refused one', false, echoes.mint());
+      echoes.refuse(seat, 'r1', 'the socket closed');
+      flushSync();
+      expect(scroller.scrollTop, 'a scrolled-up reader keeps their place').toBe(100);
+    } finally {
+      restore();
     }
   });
 
@@ -1486,14 +1520,16 @@ describe('the walk and the box in one composer', () => {
   });
 
   it('parks the body at its foot when an ending arrives while the reader is face-parked', () => {
+    const ro = stubResizeObserver();
     const { connection } = recording();
     const seat = subjectKey({ session: SLOT });
     echoes.post(seat, 'r1', 'refused one', false, echoes.mint());
     echoes.refuse(seat, 'r1', 'the socket closed');
     let height = 480;
+    let client = 120;
     const restore = stubPileGeometry(
       () => height,
-      () => 120,
+      () => client,
       () => 56,
     );
     try {
@@ -1512,8 +1548,12 @@ describe('the walk and the box in one composer', () => {
       };
       flushSync();
       expect(scroller.scrollTop, 'the new ending parks the body at its foot').toBe(385);
+      client = 80;
+      ro.fire(scroller);
+      expect(scroller.scrollTop, 'the resize after the ending keeps the foot park').toBe(425);
     } finally {
       restore();
+      ro.restore();
     }
   });
 

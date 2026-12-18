@@ -7149,6 +7149,7 @@ describe('the remembered row heights and the resized viewport', () => {
         conv.tabIndex,
         'the conversation viewport is a programmatic focus target, not a Tab stop',
       ).toBe(-1);
+      expect(conv.hasAttribute('tabindex'), 'the scroller wrote its own tabindex').toBe(true);
 
       // The viewport carries its own programmatic focus target (tabindex -1,
       // set where the scroller attaches), so the handback works in every
