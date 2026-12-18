@@ -524,13 +524,15 @@ conversation page the client already holds. It asks one newest-page read to
 catch up what arrived while it was not folding; when that starting page
 carries at most one drawn row (whatever its state) and a cursor for older
 history, the column first asks for the page above it. A page with no drawn row
-and a cursor naming history below its floor - the window the server serves when
-it rebuilt an evicted seat's copy from the frames its ring kept - is not an
-empty seat: the column walks that cursor (below-floor read answered from the
-transcript) and keeps the read wait up until rows land or a refusal is set.
-Only a cursorless empty page draws the empty copy. A return to such a seat
-may show rows a moment later than a held seat, and scrolling pages the history
-above. Its saved place is kept while a read that may carry its row is in
+and a cursor for older history is not an empty seat. That page is the server's
+tail window: its held copy of the seat was dropped for memory and rebuilt
+from only the newest frames, so the older history lives in the session
+transcript and the cursor names where the read starts. The column walks that
+cursor - a below-floor read, answered from the transcript's newest rows - and
+keeps the read wait up until rows land, the read is refused, or the cursor is
+spent with no rows. Only an empty page with no cursor draws the empty copy. A
+return to such a seat may show rows a moment later than a held seat, and
+scrolling pages the history above. Its saved place is kept while a read that may carry its row is in
 flight, owed, or refused and retried, or while older pages remain loadable,
 and restored once the pages carrying its row land; a later entry whose
 window carries the row restores the place and clears any give-up mark. It is
