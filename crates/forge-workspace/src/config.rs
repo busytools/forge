@@ -2390,7 +2390,8 @@ max_size_mib = 0
     fn a_document_ceiling_past_the_wire_cap_is_refused_at_load() {
         assert_eq!(
             DOCUMENT_MAX_MIB_LIMIT, 190,
-            "the most the 256 MiB frame cap carries once a document crosses base64-encoded",
+            "the most the client socket's 256 MiB inflate bound carries once a document \
+             crosses base64-encoded",
         );
         let dir = tempdir().expect("tempdir");
         write_config(
@@ -2400,7 +2401,14 @@ max_size_mib = 0
         let err = load_from_dir(dir.path()).expect_err("over the wire cap must not load");
         let said = err.to_string();
         assert!(said.contains("max_size_mib = 191"), "the error names the value: {said}");
-        assert!(said.contains("256 MiB"), "and the reason names the frame cap: {said}");
+        assert!(
+            said.contains("256 MiB") && said.contains("inflate"),
+            "and the reason names the client socket's inflate bound: {said}",
+        );
+        assert!(
+            !said.contains("frame cap"),
+            "and does not name the deleted desktop frame cap: {said}",
+        );
 
         write_config(
             dir.path(),

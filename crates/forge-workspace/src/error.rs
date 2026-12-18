@@ -122,7 +122,7 @@ pub enum WorkspaceError {
     DocumentCeilingInvalid { path: PathBuf, value: u64 },
 
     #[error(
-        "documents max_size_mib = {value} in forge.toml at {} is over the wire's ceiling; a document crosses the socket base64-encoded and the desktop client's frame cap is 256 MiB, so the most a ceiling can name is {} MiB - remove the key for the {} MiB default",
+        "documents max_size_mib = {value} in forge.toml at {} is over the wire's ceiling; a document crosses the socket base64-encoded and the client socket refuses a compressed frame inflated past 256 MiB, so the most a ceiling can name is {} MiB - remove the key for the {} MiB default",
         path.display(),
         crate::config::DOCUMENT_MAX_MIB_LIMIT,
         crate::config::DEFAULT_DOCUMENT_MAX_MIB
