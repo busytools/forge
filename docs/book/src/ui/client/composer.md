@@ -204,14 +204,17 @@ answer is on its way, and only the seat's pending read dropping the ask takes it
 press whose frame never crossed leaves the parked call on screen. A refusal, or a press that
 could not send, says why on the card and the verbs answer again.
 
-**A refused unlock re-parks the call as a failure card.** A wrong master password, a refused
-device unlock, or a session that locked while the card waited settles the spent card as
-approved, records the failure class in the audit, and parks the call again under a fresh id:
+**A refused unlock that a retype fixes re-parks the call as a failure card.** Only the
+`LoginRefused` (a wrong master password, or a 2FA code the server would not take), the
+`ReleaseRefused` (a refused device unlock), and the `Locked` (a session that locked while the
+card waited) refusals settle the spent card as approved, record the failure class in the
+audit, and park the call again under a fresh id:
 its line names the failure (`the master password was refused; type it again to retry`, `the
 device unlock was refused; enter the master password to retry`, or `the vault locked while
 the card waited; unlock it again to retry`) and asks for the unlock again - the password
 field, or the device gesture where the card leads with it - so the retry happens where the
-person is. The retry card re-parks from the draft as it was parked, never from a refilled
+person is. Any other unlock failure (prelogin, sync, key or transport) ends the call with
+the tool row's error and parks no retry card. The retry card re-parks from the draft as it was parked, never from a refilled
 one, so it shows only the key-free facts; its unlock runs the already-approved operation with
 no further approval card. A second relock after that retry fails the call as locked (`Locked`)
 rather than looping. A `[vault]` reload during or after the unlock answers session changed and runs
@@ -250,12 +253,14 @@ the audit JSONL lines' `item_name` fields (a fill row's summary also carries the
 origins; actions with no decryptable item stay as they were), while the headline stays the
 count line; a fill whose
 tab origin does not match the item's URI after unlock fails only that item while the rest
-still run. A refused unlock re-parks the batch card as a failure card whose headline is the
-refusal sentence (`the master password was refused; type it again to retry`, `the vault
-locked while the card waited; unlock it again to retry`, or `the device unlock was refused;
-enter the master password to retry`), with the unlock asked again where the person is; the
-retry card re-parks from the as-parked key-free rows, and its retry unlock runs the batch
-with no further approval card. If the session locks while the card waits, the card draws the
+still run. A refused unlock that a retype fixes re-parks the batch card as a failure card
+whose headline is the refusal sentence (`the master password was refused; type it again to
+retry`, `the vault locked while the card waited; unlock it again to retry`, or `the device
+unlock was refused; enter the master password to retry`), with the unlock asked again where
+the person is; the retry card re-parks from the as-parked key-free rows, and its retry
+unlock runs the batch with no further approval card. Any other unlock failure (prelogin,
+sync, key or transport) ends the batch with the tool row's error and parks no retry card.
+If the session locks while the card waits, the card draws the
 unlock fields: an approval carrying unlock material offered on the card itself (a typed
 master password or the device gesture) opens the session in place and the already-approved
 batch runs; an approval carrying no unlock material on a card parked locked answers locked

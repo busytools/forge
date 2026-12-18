@@ -1077,12 +1077,15 @@ on the folded bar.</p>
             <span><span class="k">esc</span> declines</span></div>
         </div></div></div>
       </div></div>
-      <p class="note" style="margin:8px 0 0">A refused unlock does not leave the card gone with a
-      tool-row error. The spent card settles as approved, the failure class is recorded in the
-      audit, and the call re-parks under a fresh id whose line names the failure - the master
-      password was refused, the device unlock was refused, or the vault locked while the card
-      waited - with the unlock asked again, by the password field or the device gesture where
-      the card leads with it: the retry happens where the person is. The retry card re-parks from
+      <p class="note" style="margin:8px 0 0">A refused unlock that a retype fixes does not leave the card gone with a
+      tool-row error. Only <span class="mono">LoginRefused</span>, <span class="mono">ReleaseRefused</span>
+      and <span class="mono">Locked</span> re-park a retry card: the spent card settles as
+      approved, the failure class is recorded in the audit, and the call re-parks under a fresh
+      id whose line names the failure - the master password was refused, the device unlock was
+      refused, or the vault locked while the card waited - with the unlock asked again, by the
+      password field or the device gesture where the card leads with it: the retry happens where
+      the person is. Any other unlock failure (prelogin, sync, key or transport) ends the call
+      with the tool row's error and parks no retry card. The retry card re-parks from
       the draft as it was parked, so it names no item the unlock never opened; its unlock runs
       the already-approved operation with no further approval card. A session that locks under a
       card approved while open re-parks the failure card naming the lock, and an approval
@@ -1472,10 +1475,12 @@ on the folded bar.</p>
       while the headline stays the count line. On the password form the verb keeps the <span
       class="mono">Approve all 2</span> label, unavailable until the password is entered, because
       the approval is what performs the unlock; the helper line says <code>Unlocking approves and
-      runs every action, in this order.</code> A refused unlock settles the spent card and
+      runs every action, in this order.</code> A refused unlock that a retype fixes (the
+      LoginRefused, ReleaseRefused or Locked refusal) settles the spent card and
       re-parks a failure card under a fresh id whose headline is the refusal sentence, re-parked
       from the key-free rows it drew; its retry unlock runs the batch with no further approval
-      card. If the session locks while the card waits, the card draws the unlock fields: an
+      card. Any other unlock failure (prelogin, sync, key or transport) ends the batch with the
+      tool row's error and parks no retry card. If the session locks while the card waits, the card draws the unlock fields: an
       approval carrying unlock material opens the session in place and the already-approved batch
       runs; an approval carrying no unlock material on a card parked locked answers locked and
       runs nothing, while a card drawn unlocked that locked while it waited re-parks the failure
@@ -1671,12 +1676,15 @@ on the folded bar.</p>
             <span><span class="k">esc</span> declines</span></div>
         </div></div></div>
       </div></div>
-      <p class="note" style="margin:8px 0 0">A refused unlock does not leave the batch gone with a
-      tool-row error. The spent card settles as approved, the failure class is recorded in the
-      audit, and the batch re-parks under a fresh id whose failure sentence is its headline - the
-      master password was refused, the device unlock was refused, or the vault locked while the
-      card waited - with the unlock asked again, by the password field or the device gesture
-      where the card leads with it. The retry card re-parks from the key-free rows as they were
+      <p class="note" style="margin:8px 0 0">A refused unlock that a retype fixes does not leave the batch gone with a
+      tool-row error. Only <span class="mono">LoginRefused</span>, <span class="mono">ReleaseRefused</span>
+      and <span class="mono">Locked</span> re-park a retry card: the spent card settles as
+      approved, the failure class is recorded in the audit, and the batch re-parks under a fresh
+      id whose failure sentence is its headline - the master password was refused, the device
+      unlock was refused, or the vault locked while the card waited - with the unlock asked
+      again, by the password field or the device gesture where the card leads with it. Any other
+      unlock failure (prelogin, sync, key or transport) ends the batch with the tool row's error
+      and parks no retry card. The retry card re-parks from the key-free rows as they were
       parked, so it names no item the unlock never opened, and its retry unlock runs the batch
       with no further approval card. The alert line under the unlock block is where a refusal the
       card itself raises draws - a press that could not send, a timed-out answer, a refused

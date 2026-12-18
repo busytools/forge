@@ -305,10 +305,16 @@ payload, while a batch result row's `summary` carries the refilled summary,
 as the batch section states). A fill's origin check
 runs after the unlock before typing: a mismatch answers `the tab is on X but
 the item's URI is Y; nothing was typed`, types nothing, leaves the session
-unlocked and draws no card. A refused unlock settles the
+unlocked and draws no card. A refused unlock that a retype fixes settles the
 spent card as approved, records the failure class in the audit, and re-parks
 a failure card under a fresh id naming the refusal; its retry unlock runs the
-already-approved operation with no further approve card. A card drawn
+already-approved operation with no further approve card. The retry applies
+only to the `LoginRefused` (`the master password was refused; type it again
+to retry`), `ReleaseRefused` (`the device unlock was refused; enter the
+master password to retry`) and `Locked` (`the vault locked while the card
+waited; unlock it again to retry`) refusals; any other unlock failure
+(prelogin, sync, key or transport) ends the call with the tool row's error
+and parks no retry card. A card drawn
 unlocked that locks while it waits and is answered without unlock material
 re-parks a failure card naming the lock (`the vault locked while the card
 waited; unlock it again to retry`), whose retry unlock runs the operation;
@@ -402,8 +408,12 @@ nothing, while a card drawn unlocked that locked while it waited re-parks the
 batch card as a failure card naming the lock (`the vault locked while the
 card waited; unlock it again to retry`), and its retry unlock runs the batch
 without a further batch-approval card. A second relock after that retry fails
-the batch as `Locked`. A refused unlock re-parks a failure card naming the
-refusal whose retry unlock runs the batch without a further approval card; a
+the batch as `Locked`. A refused unlock that a retype fixes (`LoginRefused`,
+`ReleaseRefused` or `Locked`, the same three sentences a single call's retry
+card names) re-parks a failure card naming the refusal whose retry unlock
+runs the batch without a further approval card; any other unlock failure
+(prelogin, sync, key or transport) ends the batch with the tool row's error
+and parks no retry card; a
 late or duplicate answer to a spent id is refused and cannot run the actions
 twice or settle another card. An
 unlock pushes a restamped `vault_batch_ask_pending` for each parked batch card

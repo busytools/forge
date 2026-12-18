@@ -219,8 +219,11 @@ impl VaultTools {
          answers locked and runs nothing, while a card drawn unlocked that locked \
          while it waited re-parks a card naming the lock and asking for the unlock \
          again, and its retry runs the already-approved actions without another \
-         approval card. A refused unlock re-parks a card naming the refusal, and its \
-         retry unlock runs the already-approved actions without another approval card. \
+         approval card. A refused unlock that a retype fixes (LoginRefused, \
+         ReleaseRefused or Locked) re-parks a card naming the refusal, and its \
+         retry unlock runs the already-approved actions without another approval card; \
+         any other unlock failure (prelogin, sync, key or transport) ends the batch \
+         with the tool row's error and parks no retry card. \
          The call is held; the card \
          is the approval for this call, so never pre-ask the same decision in chat \
          first."

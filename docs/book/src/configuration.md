@@ -907,12 +907,14 @@ unlock the refill supplies the decrypted item names - the result rows'
 `summary` carries the refilled summary and the audit JSONL lines record
 `item_name` (a fill row's summary also carries the item's URI origins as
 `(the item's URI is ...)`; actions with no decryptable item stay as they
-were), while the headline stays the count line. A refused unlock re-parks
-a failure card whose headline is the refusal sentence: `the master password
-was refused; type it again to retry`, `the vault locked while the card waited;
-unlock it again to retry`, or `the device unlock was refused; enter the
-master password to retry`; its retry unlock runs the batch without a further
-approval card. If the session locks while the card waits, the card draws the
+were), while the headline stays the count line. A refused unlock that a retype
+fixes re-parks a failure card whose headline is the refusal sentence:
+`the master password was refused; type it again to retry` (`LoginRefused`),
+`the vault locked while the card waited; unlock it again to retry` (`Locked`),
+or `the device unlock was refused; enter the master password to retry`
+(`ReleaseRefused`); its retry unlock runs the batch without a further
+approval card. Any other unlock failure (prelogin, sync, key or transport)
+ends the batch with the tool row's error and parks no retry card. If the session locks while the card waits, the card draws the
 unlock fields: an approval carrying unlock material offered on the card itself
 (a typed master password or the device gesture) opens the session in place and
 the already-approved batch runs; an approval carrying no unlock material on a
