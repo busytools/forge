@@ -10587,6 +10587,8 @@ struct CallOutputWatchCache {
     settled: bool,
     scanned_len: usize,
     copy_epoch: Option<u64>,
+    copy_generation: Option<u64>,
+    copy_dropped: Option<usize>,
     copy_epoch_known: bool,
     path_for: Option<forge_workspace::output_tail::CallOutputTarget>,
     path: Option<PathBuf>,
@@ -10599,6 +10601,8 @@ impl CallOutputWatchCache {
         self.settled = false;
         self.scanned_len = 0;
         self.copy_epoch = None;
+        self.copy_generation = None;
+        self.copy_dropped = None;
         self.copy_epoch_known = false;
         self.path_for = None;
         self.path = None;
@@ -10634,9 +10638,11 @@ impl CallOutputWatchCache {
     }
 }
 
-/// One watch wake's blocking step: take the copy lock only to absorb new
-/// frames, then resolve the cached target and stat/read the output file
-/// without the lock. Returns the updated cache and the read outcome.
+/// One watch wake's blocking step: take the copy lock once to read the copy's
+/// identity (stream epoch, generation, dropped base) and absorb new frames,
+/// then resolve the cached target and stat/read the output file without the
+/// lock. A replace, reseed or shed front moves the identity and resets the
+/// cache. Returns the updated cache and the read outcome.
 fn call_output_watch_step(
     conversations: &Conversations,
     surface: &ViewSurface,
@@ -10650,14 +10656,22 @@ fn call_output_watch_step(
         cache.reset_conversation();
         return (cache, CallOutputRead { output: CallOutput::NoPath, settled: false });
     };
-    let epoch = conversations.copy_stream_epoch(key);
-    if !cache.copy_epoch_known || cache.copy_epoch != epoch {
-        cache.reset_conversation();
-        cache.copy_epoch = epoch;
-        cache.copy_epoch_known = true;
-    }
     let (target, settled) = {
         let conversation = held.lock();
+        let epoch = conversation.stream_epoch();
+        let generation = conversation.generation();
+        let dropped = conversation.dropped();
+        let moved = !cache.copy_epoch_known
+            || cache.copy_epoch != Some(epoch)
+            || cache.copy_generation != Some(generation)
+            || cache.copy_dropped != Some(dropped);
+        if moved {
+            cache.reset_conversation();
+            cache.copy_epoch = Some(epoch);
+            cache.copy_generation = Some(generation);
+            cache.copy_dropped = Some(dropped);
+            cache.copy_epoch_known = true;
+        }
         cache.absorb_history(conversation.messages(), call_id);
         (cache.target.clone(), cache.settled)
     };
@@ -12011,6 +12025,157 @@ mod tests {
         assert_eq!(cache.target, None, "a shrunk history clears the cached target");
         assert!(!cache.settled, "and its settled fact");
         assert_eq!(cache.scanned_len, 0);
+    }
+
+    /// **A same-epoch copy replaced with a longer one resets the scan**: a
+    /// `task_started` row in the new copy's prefix is found even though the
+    /// previous copy was scanned to its end.
+    #[test]
+    fn a_same_epoch_longer_copy_reveals_a_prefix_task_started() {
+        use forge_workspace::output_tail::CallOutputTarget;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
+            .expect("the fleet builds");
+        let state = TransportState::for_workspace(&fleet.workspace());
+        let seat = orchestrator();
+        let started: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": "t-1",
+            "description": "run",
+            "uuid": "u-1",
+            "session_id": "sess-1",
+            "tool_use_id": "tu-1",
+        }))
+        .expect("a task_started frame");
+        let unrelated: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+            "type": "user",
+            "uuid": "u-x",
+            "session_id": "sess-1",
+            "message": {"role": "user", "content": "unrelated"},
+        }))
+        .expect("an unrelated row");
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(vec![unrelated.clone()], 0, 0));
+        let epoch = state.conversations.copy_stream_epoch(&seat);
+        let (cache, _) = call_output_watch_step(
+            &state.conversations,
+            &state.surface,
+            &seat,
+            "tu-1",
+            CallOutputWatchCache::default(),
+        );
+        assert_eq!(cache.target, None, "precondition: the first copy names no call");
+
+        state.conversations.replace(
+            &seat,
+            crate::transport::conversation::Conversation::new(vec![started, unrelated], 0, 0),
+        );
+        assert_eq!(
+            state.conversations.copy_stream_epoch(&seat),
+            epoch,
+            "precondition: the replacement keeps the same stream epoch",
+        );
+        let (cache, _) = call_output_watch_step(
+            &state.conversations,
+            &state.surface,
+            &seat,
+            "tu-1",
+            cache,
+        );
+        assert_eq!(
+            cache.target,
+            Some(CallOutputTarget::Task {
+                session_id: "sess-1".to_owned(),
+                task_id: "t-1".to_owned(),
+            }),
+            "the replaced copy's prefix is rescanned and finds the call",
+        );
+    }
+
+    /// **A shed-front copy resets the watch cache**: the same-length history
+    /// of a new copy does not keep the previous target and settled fact.
+    #[test]
+    fn a_shed_front_copy_resets_the_watch_cache() {
+        use forge_workspace::output_tail::CallOutputTarget;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
+            .expect("the fleet builds");
+        let state = TransportState::for_workspace(&fleet.workspace());
+        let seat = orchestrator();
+        let started: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": "t-1",
+            "description": "run",
+            "uuid": "u-1",
+            "session_id": "sess-1",
+            "tool_use_id": "tu-1",
+        }))
+        .expect("a task_started frame");
+        let notification: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_notification",
+            "task_id": "t-1",
+            "tool_use_id": "tu-1",
+            "status": "completed",
+            "output_file": "/tmp/out",
+            "summary": "done",
+            "session_id": "sess-1",
+            "uuid": "u-end",
+        }))
+        .expect("a task_notification frame");
+        let unrelated: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+            "type": "user",
+            "uuid": "u-x",
+            "session_id": "sess-1",
+            "message": {"role": "user", "content": "unrelated"},
+        }))
+        .expect("an unrelated row");
+        state.conversations.insert(
+            &seat,
+            crate::transport::conversation::Conversation::new(
+                vec![started, notification],
+                0,
+                0,
+            ),
+        );
+        let (cache, _) = call_output_watch_step(
+            &state.conversations,
+            &state.surface,
+            &seat,
+            "tu-1",
+            CallOutputWatchCache::default(),
+        );
+        assert_eq!(
+            cache.target,
+            Some(CallOutputTarget::Named(PathBuf::from("/tmp/out"))),
+            "precondition: the first copy's call settled",
+        );
+        assert!(cache.settled);
+
+        state.conversations.replace(
+            &seat,
+            crate::transport::conversation::Conversation::new(
+                vec![unrelated.clone(), unrelated],
+                0,
+                5,
+            ),
+        );
+        let (cache, read) = call_output_watch_step(
+            &state.conversations,
+            &state.surface,
+            &seat,
+            "tu-1",
+            cache,
+        );
+        assert_eq!(cache.target, None, "the shed-front copy cleared the old target");
+        assert!(!cache.settled, "and its settled fact");
+        assert_eq!(cache.scanned_len, 2);
+        assert_eq!(read.output, forge_primitives::CallOutput::NoPath);
     }
 
     /// **An unchanged output file (same size and mtime) skips the tail
