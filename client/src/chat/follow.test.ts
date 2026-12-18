@@ -73,17 +73,28 @@ const ORCHESTRATOR: SessionSlot = { org: 'Busytools', project: 'forge', label: '
 /** The seat the column is moved to, for the test that changes it under a reader. */
 const OTHER: SessionSlot = { org: 'Busytools', project: 'forge', label: 'other' };
 
-/** One turn as a page carries it. */
+/**
+ * One turn as a page carries it: one row of the reader's own words.
+ *
+ * The placeholder carries words because a turn that folds to no rows is no
+ * list item at all - the column's zero-row guard - and these cases lay the
+ * column out over turns that are rows.
+ */
 const turn = (key: string): unknown => ({
   key,
-  messages: [{ type: 'user', uuid: `u-${key}`, message: { role: 'user', content: [] } }],
+  messages: [
+    {
+      type: 'user',
+      uuid: `u-${key}`,
+      message: { role: 'user', content: [{ type: 'text', text: `${key} said` }] },
+    },
+  ],
 });
 
 /**
  * One turn carrying words, which is what draws a row the anchor can hold.
- *
- * A user message with no content draws nothing at all, so the empty `turn`
- * above has no `data-k` row to find.
+ * (The `turn` placeholder above draws the same one row; `spoken` names the
+ * intent at the call sites that anchor on the row.)
  */
 const spoken = (key: string): unknown => ({
   key,
@@ -2978,9 +2989,17 @@ describe('whether the column follows the newest end', () => {
     // gate refuses (a handoff after an unpaid send is one wire path there) had
     // neither the pin nor the restore, and the column moved under them.
     const server = stub();
-    await draw(server);
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
     server.page([spoken('a'), spoken('b'), spoken('c'), spoken('d')]);
     await settle();
+    expect(list(), 'precondition: the list has drawn the spoken turns').not.toBeNull();
     layOut(40);
     readerAt(50);
     await settle();
@@ -3012,11 +3031,17 @@ describe('whether the column follows the newest end', () => {
    */
   it('holds a parked reader through an equal-height reorder', async () => {
     const server = stub();
-    await draw(server);
-    // Keys of their own: `draw` has already paged t1/t2, and a page reusing
-    // those keys hands the list DOM it has already drawn.
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
     server.page([spoken('a'), spoken('b'), spoken('c'), spoken('d')]);
     await settle();
+    expect(list(), 'precondition: the list has drawn the spoken turns').not.toBeNull();
     layOut(40);
     readerAt(50);
     await settle();
@@ -3121,6 +3146,59 @@ describe('whether the column follows the newest end', () => {
     expect(element.offset, "the reader's row carried them down with it").toBe(250);
   });
 
+  it('re-captures the anchor when its turn folds to zero rows', async () => {
+    const server = stub();
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
+    server.page([spoken('a'), spoken('b'), spoken('c')]);
+    await settle();
+    layOut(40);
+    readerAt(50);
+    await settle();
+    clear();
+
+    // The turn the reader holds folds to no rows: its row is gone with the
+    // turn, not waiting outside the window, so the place re-captures.
+    server.page([
+      spoken('a'),
+      {
+        key: 'b',
+        messages: [
+          {
+            type: 'system',
+            subtype: 'task_notification',
+            task_id: 't-in',
+            tool_use_id: 'call-inner',
+            status: 'completed',
+            output_file: '',
+            summary: 'done',
+            uuid: 'n-b',
+            session_id: 's',
+            parent_tool_use_id: 'call-dispatch',
+          },
+        ],
+      },
+      spoken('c'),
+    ]);
+    await settle();
+    layOut(40);
+    resized();
+    await settle();
+
+    // A later move above them is carried from the re-captured place.
+    layOut(40, 240);
+    resized();
+    await settle();
+
+    expect(element.offset, "the reader's row carried them down with it").toBe(250);
+  });
+
   /**
    * **A second publish before the paint must not eat the restore.** A
    * reorder's pass is owed on the paint after the detecting run, and the
@@ -3131,9 +3209,17 @@ describe('whether the column follows the newest end', () => {
    */
   it('still restores when a second publish lands before the paint', async () => {
     const server = stub();
-    await draw(server);
+    clear();
+    clearObservers();
+    setMeasured(TOTAL, VIEWPORT);
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
     server.page([spoken('a'), spoken('b'), spoken('c'), spoken('d')]);
     await settle();
+    expect(list(), 'precondition: the list has drawn the spoken turns').not.toBeNull();
     layOut(40);
     readerAt(50);
     await settle();
@@ -5486,6 +5572,73 @@ describe('the badge on the way back', () => {
     readerAt(50);
     await settle();
     expect(badge(), 'the cleared count reopened with the next park').toBeNull();
+  });
+
+  it('does not count a zero-row turn appended while parked', async () => {
+    const server = stub();
+    await parkedColumn(server);
+    expect(badge(), 'nothing appended yet').toBeNull();
+
+    server.page([
+      spoken('t1'),
+      spoken('t2'),
+      spoken('t3'),
+      {
+        key: 't-zero',
+        messages: [
+          {
+            type: 'system',
+            subtype: 'task_notification',
+            task_id: 't-in',
+            tool_use_id: 'call-inner',
+            status: 'completed',
+            output_file: '',
+            summary: 'done',
+            uuid: 'n-zero',
+            session_id: 's',
+            parent_tool_use_id: 'call-dispatch',
+          },
+        ],
+      },
+    ]);
+    await settle();
+    expect(badge(), 'a turn with no item is not announced').toBeNull();
+  });
+
+  it('counts a zero-row turn once it draws its first row', async () => {
+    const server = stub();
+    await parkedColumn(server);
+    expect(badge(), 'nothing appended yet').toBeNull();
+
+    server.page([
+      spoken('t1'),
+      spoken('t2'),
+      spoken('t3'),
+      {
+        key: 't-zero',
+        messages: [
+          {
+            type: 'system',
+            subtype: 'task_notification',
+            task_id: 't-in',
+            tool_use_id: 'call-inner',
+            status: 'completed',
+            output_file: '',
+            summary: 'done',
+            uuid: 'n-zero',
+            session_id: 's',
+            parent_tool_use_id: 'call-dispatch',
+          },
+        ],
+      },
+    ]);
+    await settle();
+    expect(badge(), 'a turn with no item is not announced').toBeNull();
+
+    // A frame that draws joins the newest turn, giving it its first row.
+    server.frame();
+    await settle();
+    expect(badge(), 'the turn is counted once it draws a row').toBe('1');
   });
 
   it('counts a send the reader made on another client, and does not carry them to it', async () => {

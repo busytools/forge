@@ -269,4 +269,50 @@ describe('a turn too tall to draw as one item', () => {
     query.mockRestore();
     vi.useRealTimers();
   });
+
+  it('splits a turn of few frames that draws over the row split', () => {
+    // The split reads the fold's drawn rows, not a frame count: one prompt
+    // and four assistant messages carrying thirty-five calls each are five
+    // frames for 141 drawn rows, and must still reach the list as slices.
+    const CALLS_PER_FRAME = 35;
+    const FRAMES = 4;
+    const messages: unknown[] = [prompting('go')];
+    for (let frame = 0; frame < FRAMES; frame += 1) {
+      messages.push({
+        type: 'assistant',
+        uuid: `a-run-${frame}`,
+        timestamp: '2026-10-01T06:00:01Z',
+        message: {
+          id: `m-run-${frame}`,
+          role: 'assistant',
+          model: 'claude-opus-5',
+          content: Array.from({ length: CALLS_PER_FRAME }, (_, at) => ({
+            type: 'tool_use',
+            id: `toolu_run_${frame}_${at}`,
+            name: 'Read',
+            input: { file_path: `src/run-${frame}-${at}.rs` },
+          })),
+        },
+      });
+    }
+    expect(messages.length, 'precondition: under the old frame threshold').toBeLessThan(120);
+
+    const server = stub();
+    app = mount(Chat, {
+      target: document.body,
+      props: { slot: ORCHESTRATOR, connection: server.connection },
+    });
+    flushSync();
+    server.page([{ key: 't-run', messages }]);
+
+    const items = [...document.querySelectorAll('.conv [data-t]')];
+    expect(items.length, 'a short-framed tall turn is taken apart').toBeGreaterThan(1);
+    expect(items.length, 'into the prompt row and the row slices').toBe(
+      1 + Math.ceil((FRAMES * CALLS_PER_FRAME) / PART_ROWS),
+    );
+    expect(
+      document.querySelectorAll('.conv details.leaf').length,
+      'every call still draws in its slice',
+    ).toBe(FRAMES * CALLS_PER_FRAME);
+  });
 });
