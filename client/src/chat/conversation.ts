@@ -469,12 +469,7 @@ export const NOTHING: Conversation = {
  * draws the read wait rather than the empty copy while it is owed).
  */
 export function floorWaiting(held: Conversation): boolean {
-  return (
-    held.loaded &&
-    held.turns.length === 0 &&
-    held.cursor !== null &&
-    held.refused === null
-  );
+  return held.loaded && held.turns.length === 0 && held.cursor !== null && held.refused === null;
 }
 
 /**
@@ -3768,7 +3763,8 @@ export class Chat {
             // page carrying a floor cursor is not asked again**: the landing's
             // floor walk reads the history below its floor.
             this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
-            if (fresh && (rows.length === 0 || !named) && !floorWaiting(this.held)) this.askOrSettle();
+            if (fresh && (rows.length === 0 || !named) && !floorWaiting(this.held))
+              this.askOrSettle();
           } else if (sameOccupant && fresh && !stale) {
             // **An authoritative record loads the conversation even when its
             // page is empty or names no handle** - otherwise a hidden seat
@@ -4061,7 +4057,10 @@ export class Chat {
       this.held.turns.length === 0 &&
       this.held.cursor !== null;
     const floorEnd =
-      !crossing && this.held.turns.length === 0 && this.held.cursor !== null && (emptied || stopped);
+      !crossing &&
+      this.held.turns.length === 0 &&
+      this.held.cursor !== null &&
+      (emptied || stopped);
     if (!crossing) {
       if (emptied && !floorEnd) this.emptyBeats += 1;
       else this.emptyBeats = 0;
@@ -4577,10 +4576,9 @@ export class Chat {
       // **`drawn` counts rows, so a page whose split rows joined reads as
       // one** and may ask for a page it did not strictly need - a read rather
       // than a wrong row, and the guard is what keeps the history reachable.
-      // **An empty snapshot asks for its newest page instead** (its own
-      // branch calls `askOrSettle`) unless it carries a floor cursor, which
-      // the floor walk below reads below the floor, so this fill does not
-      // walk it too.
+      // **An empty snapshot is not walked by this fill**: its own branch
+      // asks the newest page when it carries no floor cursor, and the floor
+      // walk below reads a floor cursor when it does.
       walk.fill =
         !crossing &&
         direction === 'newest' &&
@@ -4935,8 +4933,9 @@ export class Chat {
     // cursor.** This holds for every landing kind and for an already loaded
     // conversation, not only a fresh page: the newest page an empty snapshot
     // used to ask for would answer the same empty tail again. A landing that
-    // answered with the cursor it was asked with is the walk's own stop and
-    // asks nothing more (`askedFor`).
+    // answered with the cursor it was asked with leaves `askedFor` on it, so
+    // this does not ask that cursor again (`floorEnd` has already ended a
+    // zero-turn window on that landing).
     const floor = !crossing && floorWaiting(this.held) && this.held.askedFor !== this.held.cursor;
     if ((walk.fill || floor) && this.shown) {
       this.older();
