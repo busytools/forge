@@ -67,7 +67,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 # has neither Accessibility nor Screen Recording, so the app drives itself
 # over a socket (full screen, its own page's JavaScript, its windows, a
 # screenshot of itself). Production bundles never enable it.
-look-driver = ["dep:block2", "dep:objc2-web-kit"]
+look-driver = ["dep:objc2-web-kit"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -136,14 +136,19 @@ objc2-foundation = { version = "0.3", features = [
     "NSURL",
 ] }
 objc2-app-kit = { version = "0.3", features = [
+    "block2",
     "NSAlert",
     "NSApplication",
     "NSBitmapImageRep",
+    "NSEvent",
+    "NSGraphicsContext",
     "NSImage",
+    "NSPasteboard",
     "NSSavePanel",
     "NSWindow",
 ] }
-block2 = { version = "0.6", optional = true }
+# The key monitor's block and the look driver's completion handlers.
+block2 = "0.6"
 objc2-web-kit = { version = "0.3", features = ["WKWebView", "WKSnapshotConfiguration", "block2"], optional = true }
 
 [dev-dependencies]

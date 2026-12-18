@@ -39,6 +39,8 @@ fn updater(app: &tauri::AppHandle) -> Result<tauri_plugin_updater::Updater, Stri
 use tauri::Manager as _;
 
 pub mod biometric;
+#[cfg(target_os = "macos")]
+mod chords;
 mod launch;
 mod log_bridge;
 #[cfg(test)]
@@ -431,6 +433,12 @@ pub fn run() -> u8 {
             // shipping bundle never compiles it).
             #[cfg(all(target_os = "macos", feature = "look-driver"))]
             look::init(app.handle());
+            // **The page canvas's command chords replace the app menu's
+            // key equivalents only while it holds the keyboard**: the
+            // monitor watches the page's focus and forwards only its eight
+            // chords, leaving every other menu shortcut alone.
+            #[cfg(target_os = "macos")]
+            chords::install(app.handle());
             Ok(())
         })
         .build(context);
