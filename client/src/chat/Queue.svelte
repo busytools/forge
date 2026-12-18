@@ -511,6 +511,9 @@
         </div>
       </div>
       {#if refused.length > 0 || line !== null}
+        <!-- The ending region is a keyboard stop so a clipped line or retry
+             can be scrolled into view; the pile body is the scroller. -->
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
         <div class="qends" tabindex="0" role="group" aria-label="Refused sends and queue endings">
           {#each refused as ending, at (`refused-${at}`)}
             <!-- **A retry needs words to send.** A refused image-only press has
@@ -552,6 +555,9 @@
        shrinks as it appears and restores as it leaves. -->
   <div class="pile endings" bind:this={pileRoot}>
     <div class="qbody" bind:this={pile}>
+      <!-- The ending region is a keyboard stop so a clipped line or retry
+           can be scrolled into view; the pile body is the scroller. -->
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div class="qends" tabindex="0" role="group" aria-label="Refused sends and queue endings">
         {#each refused as ending, at (`refused-${at}`)}
           <!-- A retry needs words to send, here as on the drawn pile above. -->
