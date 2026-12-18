@@ -12,7 +12,6 @@
 
 import { dropAsks, retireFor } from './ask-ledger';
 import { journalRefusal, journalUpdate } from './eviction-journal';
-import { READ_BOUND_MS, ReadBounds, SLOW_RETRY_MS } from './read-bound';
 import { report } from './report';
 import { refused, NOT_SENT } from './refusals';
 import { StreamGate } from './session/stream';
@@ -99,10 +98,8 @@ export interface Connection {
    * filters every update against, so a second subscribe with nothing given
    * back would grow the list for the life of the connection.
    *
-   * **Answers whether the ask really went**, which a page's own refresh has
-   * no use for and the read bound has: a connection that is down or closed
-   * has nothing to ask on, and a bound must not re-arm for a read it did not
-   * ask.
+   * **Answers whether the ask really went**, which a caller racing a drop
+   * needs: a connection that is down or closed has nothing to ask on.
    */
   /**
    * Ask for a subject again. `review` is the review page's own read: the
@@ -257,6 +254,24 @@ export interface Connection {
    */
   frame(bytes: Uint8Array): boolean;
   /**
+   * Send one binary chunk, paced on the socket's write buffer.
+   *
+   * The bytes are handed to the socket at once. Resolves `true` when the
+   * socket is open and its write buffer is at or below 256 KiB, or once a
+   * shared 8 ms drain check sees it there; resolves `false` when the socket
+   * is not open, the write threw, the socket closed before it drained, or
+   * 30 s passed.
+   */
+  sendChunk(bytes: Uint8Array): Promise<boolean>;
+  /**
+   * Start or stop tailing one call's output on this connection.
+   *
+   * A state assertion, not a request: set semantics per connection, session
+   * and call id. Nothing answers it; a closed socket does nothing, and the
+   * caller re-arms watches when the connection opens again.
+   */
+  watchCallOutput(session: SessionSlot, callId: string, watch: boolean): void;
+  /**
    * One input event from the controlling viewer.
    *
    * **The wire carries the gesture, not CDP**: a press, a wheel, a key or
@@ -336,12 +351,9 @@ export interface Connection {
    * frame (the shell also stamps its liveness and byte-progress reports),
    * or `null` before the connection has ever opened.
    *
-   * **The page's own silence clock, and the read bound's evidence.** Two
-   * consumers read it: `silence.ts`'s line (what actually arrived, against
+   * **The page's own silence clock.** `silence.ts`'s line reads it against
    * `status()`, the transport's account of the link; `Shell.svelte` seeds
-   * that line from here at boot) and `read-bound.ts`'s late-versus-lost
-   * test, where a frame inside the bound means a still-loading named read is
-   * queued rather than lost. A transport whose own loop has stopped
+   * that line from here at boot. A transport whose own loop has stopped
    * reporting leaves the page only this; the measured case is the 8 November
    * server wedge, where the process stayed up and the page heard nothing.
    */
@@ -775,24 +787,12 @@ export { report } from './report';
 
 export function connect(
   url: string,
-  boundMs: number = READ_BOUND_MS,
+  /** Ignored: the subscription promise needs no read timer. Kept until callers stop passing it. */
+  _boundMs?: number,
   replyBoundMs: number = REPLY_BOUND_MS,
 ): Connection & BrowserWire & TerminalWire {
   const stores = new Stores();
   const settingsOwner: object = {};
-  /**
-   * The bound on a subscription's first read: a subject still loading when
-   * it runs out is asked again, so a snapshot lost on a live socket is not
-   * a wait with nothing behind it.
-   */
-  const bounds = new ReadBounds(
-    stores,
-    (what) => refresh(what),
-    boundMs,
-    SLOW_RETRY_MS,
-    () => heardAt,
-    (why) => report('a read deferred past its span; asking it again', why),
-  );
   /**
    * The whole-read and patch rule this transport shares with the shell's:
    * see `wire/apply.ts`. Only the three things that are this connection's own
@@ -869,6 +869,54 @@ export function connect(
    * the moment it could first have spoken rather than from a pre-drop frame.
    */
   let heardAt: number | null = null;
+
+  /** The socket write-buffer mark above which a chunk send waits for drain. */
+  const SEND_CHUNK_HIGH_WATER = 256 * 1024;
+  /** How often a waiting chunk send rechecks the socket's write buffer. */
+  const SEND_CHUNK_POLL_MS = 8;
+  /** The longest one chunk send waits for buffer drain before answering false. */
+  const SEND_CHUNK_TIMEOUT_MS = 30_000;
+  /** The drain loop's timer and the socket it polls, or `null` when idle. */
+  let drainTimer: ReturnType<typeof setInterval> | null = null;
+  let drainSock: WebSocket | null = null;
+  /** The chunk sends waiting for the write buffer to fall below the mark. */
+  let drainWaiters: { resolve: (sent: boolean) => void; deadline: number }[] = [];
+
+  /** Resolve every waiting chunk send with the same drain verdict. */
+  function stopDrain(sent: boolean): void {
+    if (drainTimer !== null) clearInterval(drainTimer);
+    drainTimer = null;
+    drainSock = null;
+    const waiting = drainWaiters;
+    drainWaiters = [];
+    for (const waiter of waiting) waiter.resolve(sent);
+  }
+
+  /** One drain check: a drained buffer or a closed socket settles every waiter. */
+  function drainTick(): void {
+    const sock = drainSock;
+    if (sock === null || sock !== socket || !isOpen()) {
+      stopDrain(false);
+      return;
+    }
+    if (sock.bufferedAmount <= SEND_CHUNK_HIGH_WATER) {
+      stopDrain(true);
+      return;
+    }
+    const now = Date.now();
+    const waiting = drainWaiters;
+    const keep: typeof drainWaiters = [];
+    for (const waiter of waiting) {
+      if (now >= waiter.deadline) waiter.resolve(false);
+      else keep.push(waiter);
+    }
+    drainWaiters = keep;
+    if (drainWaiters.length === 0) {
+      if (drainTimer !== null) clearInterval(drainTimer);
+      drainTimer = null;
+      drainSock = null;
+    }
+  }
 
   /**
    * Stamp the link and tell its watchers, which is what makes the stamp
@@ -986,6 +1034,10 @@ export function connect(
   /** Arm the probe for a link that has been quiet since now. */
   function armQuiet(): void {
     clearLiveness();
+    // **A server older than the probe is never asked**, so it owes no timer
+    // either: a probe that returns unanswered would only keep the page's
+    // clock awake for a question that cannot go out.
+    if (!speaksLiveness()) return;
     quiet = setTimeout(probe, LIVENESS_EVERY_MS);
   }
 
@@ -1090,7 +1142,6 @@ export function connect(
       return null;
     }
     // A refusal is an answer: nothing is owed on that subject any more.
-    bounds.clearKey(key);
     // **A refusal the store already holds is not news.** A page that asks a
     // refused subject again on a beat meets the same words every time, and
     // reporting them again would warn once per retry for no new information.
@@ -1144,10 +1195,6 @@ export function connect(
       emitAsk({ seat, ask, kind: 'subscribe', state: 'sent' });
     }
     subscribed.set(key, (subscribed.get(key) ?? 0) + 1);
-    // The read this ask owes is bounded from here: nothing else would ask
-    // again for a snapshot that simply never came. The review page's own read
-    // gets the same bound: its server-side read no longer waits on the network.
-    bounds.arm(what);
   }
 
   /**
@@ -1218,6 +1265,9 @@ export function connect(
         protocolSkew = skewOf(message);
         greetingProtocol = typeof message.version === 'number' ? message.version : null;
         greeted = true;
+        // The greeting decides whether a quiet probe will ever be asked: an
+        // older server leaves no quiet timer armed.
+        armQuiet();
         // **The claim is a v40 message, and the greeting decides.** A server
         // below that version answers it as one it does not know, and the
         // refusal is booked on a subscription still waiting for its own
@@ -1240,20 +1290,24 @@ export function connect(
         takeSettings(message.document, settingsOwner);
         return;
       case 'snapshot': {
-        // **The answer names the ask it answers.** An ask id this side does
-        // not know (or a frame that carries none) is reported rather than
-        // matched to another outstanding ask by position; the snapshot still
-        // reaches the stream and the listeners.
-        const ask = typeof message.ask === 'number' ? message.ask : null;
-        if (ask === null || !awaiting.has(ask)) {
-          report('a snapshot arrived for an ask this client cannot account for', {
-            subject: message.subject,
-            ask: message.ask,
-          });
-        } else {
-          awaiting.delete(ask);
+        // **A pushed record answers no ask.** Its identity was checked at the
+        // boundary; it seeds the stream and reaches the listeners as the
+        // current full record, spending no awaiting entry.
+        if (message.push === undefined) {
+          // **The answer names the ask it answers.** An ask id this side does
+          // not know is reported rather than matched to another outstanding
+          // ask by position; the snapshot still reaches the stream and the
+          // listeners.
+          const ask = typeof message.ask === 'number' ? message.ask : null;
+          if (ask === null || !awaiting.has(ask)) {
+            report('a snapshot arrived for an ask this client cannot account for', {
+              subject: message.subject,
+              ask: message.ask,
+            });
+          } else {
+            awaiting.delete(ask);
+          }
         }
-        bounds.clear(message.subject);
         // The shared rule seeds the record and its version, and ends any
         // resync the subject was waiting on: this IS the read that gap asked
         // for.
@@ -1634,15 +1688,37 @@ export function connect(
         // after it as well.
         const at = performance.now();
         message = JSON.parse(raw) as ServerMessage;
-        // **The parse's own mark (#2513).** A large snapshot's parse is a
-        // main-thread cost between a click and its subscribe's answer, so the
-        // record carries the frame's length and the time the parse took.
+        // **A wire snapshot carries exactly one of `ask` and `push`.** A
+        // both/neither frame is reported and dropped: it is not the read that
+        // gap asked for, not a push, and nothing here can say which ask or
+        // store it belonged to.
         if (message.kind === 'snapshot') {
-          // **A parsed frame is a wire frame here**: this transport has no
-          // stored record to hand over, and its own parse can quantise to
-          // zero on a coarse clock (#aa9ff6bf). This branch runs only for a
-          // kind-'snapshot' message, and says so (#193d9eac).
-          noteSnapshot(message.subject, raw.length, performance.now() - at, 'wire', 'snapshot');
+          const hasAsk = message.ask !== undefined;
+          const hasPush = message.push !== undefined;
+          if (hasAsk === hasPush) {
+            report(
+              hasAsk
+                ? 'a snapshot carried both an ask and a push'
+                : 'a snapshot carried neither an ask nor a push',
+              { subject: message.subject, ask: message.ask, push: message.push },
+            );
+            return;
+          }
+          // **The parse's own mark (#2513).** A large snapshot's parse is a
+          // main-thread cost between a click and its subscribe's answer, so
+          // the record carries the frame's length, the time the parse took,
+          // and whether this frame was a server push. **A parsed frame is a
+          // wire frame here**: this transport has no stored record to hand
+          // over (#aa9ff6bf). This branch runs only for a kind-'snapshot'
+          // message, and says so (#193d9eac).
+          noteSnapshot(
+            message.subject,
+            raw.length,
+            performance.now() - at,
+            'wire',
+            'snapshot',
+            hasPush,
+          );
         }
       } catch (why) {
         report('the server sent a frame this client could not read', why);
@@ -1681,6 +1757,7 @@ export function connect(
       if (next !== socket) return;
       clearLiveness();
       socket = null;
+      stopDrain(false);
       currentDrop = null;
       // **The greeting died with the connection.** The footer keeps its
       // number; a probe must wait for the next server to say what it speaks.
@@ -2137,6 +2214,31 @@ export function connect(
       }
       return true;
     },
+    sendChunk(bytes) {
+      if (!isOpen() || socket === null) return Promise.resolve(false);
+      const sock = socket;
+      try {
+        sock.send(bytes as Uint8Array<ArrayBuffer>);
+      } catch (why) {
+        report('a binary chunk could not be sent', why);
+        return Promise.resolve(false);
+      }
+      if (sock.bufferedAmount <= SEND_CHUNK_HIGH_WATER) return Promise.resolve(true);
+      if (drainSock !== sock) {
+        // One drain loop per socket: a different socket's loop (a reconnect)
+        // is ended first, and its waiters answer false.
+        stopDrain(false);
+        drainSock = sock;
+        drainWaiters = [];
+        drainTimer = setInterval(drainTick, SEND_CHUNK_POLL_MS);
+      }
+      return new Promise<boolean>((resolve) => {
+        drainWaiters.push({ resolve, deadline: Date.now() + SEND_CHUNK_TIMEOUT_MS });
+      });
+    },
+    watchCallOutput(session, callId, watch) {
+      sendClient({ kind: 'call_output_watch', session, call_id: callId, watch });
+    },
     browserInput(event) {
       if (!isOpen()) return false;
       inputSeq += 1;
@@ -2191,7 +2293,7 @@ export function connect(
       // receive its snapshot.
       gate?.asksLost();
       rangeAsks.clear();
-      bounds.stop();
+      stopDrain(false);
       if (retry !== null) clearTimeout(retry);
       retry = null;
       failPending('the connection was closed');
@@ -2205,8 +2307,8 @@ export function connect(
   // The server emits `dictate_started` the moment a take begins, so a
   // subscription racing that press would miss the frame and the take's row
   // would never draw. One subscription per connection is free, its answer is
-  // an empty snapshot that clears the read bound at once, and `onopen`
-  // re-asks every held subject - so a reconnect takes it again.
+  // an empty snapshot that settles the store at once, and `onopen` re-asks
+  // every held subject - so a reconnect takes it again.
   subscribe('dictate');
 
   open();

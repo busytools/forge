@@ -67,6 +67,8 @@ function recording(): Connection {
     readDocument: refuse,
     seatRange: refuse,
     frame: refuse,
+    sendChunk: refuse,
+    watchCallOutput: refuse,
     browserInput: refuse,
     onBrowserFrame: refuse,
     onMessage: refuse,

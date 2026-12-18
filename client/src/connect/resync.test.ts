@@ -71,6 +71,8 @@ function fakeConnection() {
     readDocument: () => false,
     seatRange: () => false,
     frame: () => false,
+    sendChunk: () => Promise.resolve(false),
+    watchCallOutput: () => {},
     browserInput: () => false,
     onBrowserFrame: () => () => {},
     onMessage: () => () => {},

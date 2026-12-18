@@ -76,6 +76,8 @@ function recording(): { connection: Connection; sent: Record<string, unknown>[] 
     readDocument: () => false,
     seatRange: () => false,
     frame: () => false,
+    sendChunk: () => Promise.resolve(false),
+    watchCallOutput: () => {},
     browserInput: () => false,
     onBrowserFrame: () => () => {},
     onMessage: () => () => {},
