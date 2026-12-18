@@ -2428,6 +2428,14 @@
    * later drawing is the one that measures click-to-first-row, and only it
    * lets a quiet follow.
    */
+  function terminalState(): Parameters<typeof noteDrawn>[0] | null {
+    if (held.turns.length === 0 && (waking || spawning)) return 'waking';
+    if (held.turns.length === 0 && held.refused !== null) return 'refused';
+    if (!held.loaded) return null;
+    if (floorWaiting(held)) return null;
+    return held.turns.length === 0 ? 'empty' : 'conversation';
+  }
+
   /**
    * Whether the held conversation is a window above a floor whose below-floor
    * walk is still owed: loaded, no rows drawn yet, and a cursor naming the
@@ -2442,14 +2450,6 @@
     return (
       state.loaded && state.turns.length === 0 && state.cursor !== null && state.refused === null
     );
-  }
-
-  function terminalState(): Parameters<typeof noteDrawn>[0] | null {
-    if (held.turns.length === 0 && (waking || spawning)) return 'waking';
-    if (held.turns.length === 0 && held.refused !== null) return 'refused';
-    if (!held.loaded) return null;
-    if (floorWaiting(held)) return null;
-    return held.turns.length === 0 ? 'empty' : 'conversation';
   }
 
   /**
