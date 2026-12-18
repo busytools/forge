@@ -3446,6 +3446,7 @@ where
                             watching,
                             holds,
                             reads,
+                            watches,
                             &mut held,
                             &mut seal_pending,
                             &mut settles,
@@ -3487,6 +3488,7 @@ where
                             watching,
                             holds,
                             reads,
+                            watches,
                             &mut held,
                             &mut seal_pending,
                             &mut settles,
@@ -4550,6 +4552,7 @@ async fn handle_copy_wake<S>(
     watching: &mut Watching,
     holds: &mut Holds<'_>,
     reads: &mut Reads,
+    watches: &mut CallOutputWatches,
     held: &mut Batch,
     seal_pending: &mut Option<oneshot::Receiver<()>>,
     settles: &mut Settles,
@@ -4588,6 +4591,7 @@ where
         release_admitted(watching, holds, &subject);
         if let Subject::Session(seat) = &subject {
             prune_push(socket, state, watching, held, seal_pending, settles, reads, seat).await?;
+            release_seat_watches(watching, watches, seat);
         }
         send(
             socket,
@@ -4722,6 +4726,7 @@ async fn finish_read<S>(
     watching: &mut Watching,
     holds: &mut Holds<'_>,
     reads: &mut Reads,
+    watches: &mut CallOutputWatches,
     held: &mut Batch,
     seal_pending: &mut Option<oneshot::Receiver<()>>,
     settles: &mut Settles,
@@ -4918,6 +4923,7 @@ where
                         watching,
                         holds,
                         reads,
+                        watches,
                         held,
                         seal_pending,
                         settles,
@@ -4948,6 +4954,7 @@ async fn refuse_subscribe<S>(
     watching: &mut Watching,
     holds: &mut Holds<'_>,
     reads: &mut Reads,
+    watches: &mut CallOutputWatches,
     held: &mut Batch,
     seal_pending: &mut Option<oneshot::Receiver<()>>,
     settles: &mut Settles,
@@ -4963,6 +4970,7 @@ where
     release_admitted(watching, holds, subject);
     if let Subject::Session(slot) = subject {
         prune_push(socket, state, watching, held, seal_pending, settles, reads, slot).await?;
+        release_seat_watches(watching, watches, slot);
     }
     send(
         socket,
@@ -15792,6 +15800,296 @@ mod tests {
             0,
             "the fault releases the hold exactly once",
         );
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A call-output watch armed while a subscribe is admitted is dropped
+    /// when the waiting subscribe times out.** The watch is tied to the seat
+    /// hold the subscription gave back, so a later output change pushes
+    /// nothing.
+    #[tokio::test(start_paused = true)]
+    async fn a_waiting_subscribe_timeout_stops_its_call_output_watch() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
+            .expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        forge_workspace::set_seat_ring_cap(&fleet.workspace(), 1);
+        let seat = orchestrator();
+        fleet.workspace().register_domain_session(seat.clone(), None);
+        fleet.workspace().set_session_id_in_domain(
+            &seat,
+            Some(forge_primitives::SessionId::from("5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45")),
+        );
+        let base = tempfile::tempdir().expect("the task output base");
+        forge_workspace::output_tail::set_task_output_base(Some(base.path().to_path_buf()));
+        let _base_reset = TaskOutputBaseReset;
+        let cwd = state.surface.cwd_for_session(&seat).expect("the seat's cwd resolves");
+        let slug = forge_workspace::userdata::catalog::scan::project_key_for_directory(Some(
+            &cwd.to_string_lossy(),
+        ));
+        let uid = std::fs::metadata(base.path()).expect("the base metadata").uid();
+        let tasks =
+            base.path().join(format!("claude-{uid}")).join(slug).join("sess-run").join("tasks");
+        std::fs::create_dir_all(&tasks).expect("create the planted tasks tree");
+        let output_file = tasks.join("t-run.output");
+        std::fs::write(&output_file, "one\n").expect("plant the output file");
+        let started: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": "t-run",
+            "description": "watch",
+            "uuid": "u-run",
+            "session_id": "sess-run",
+            "tool_use_id": "tu-run",
+        }))
+        .expect("a task_started frame");
+        state.conversations.insert(
+            &seat,
+            crate::transport::conversation::Conversation::new(vec![started], 0, 0),
+        );
+        fleet.emit(connected_seal(
+            &seat,
+            "5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45",
+            vec![a_said_row("u1", "hello")],
+        ));
+        fleet.emit(a_chat_update(&seat, a_said_row("u2", "after the seal")));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed(&to_server, &seat);
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        advance_and_settle(wire::CATCH_UP_WAIT + wire::SEAL_WAIT + Duration::from_millis(10)).await;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        let pushed_lines = |written: &Arc<Mutex<Vec<ServerMessage>>>| -> Vec<Vec<String>> {
+            written
+                .lock()
+                .expect("the frame log")
+                .iter()
+                .filter_map(|frame| match frame {
+                    ServerMessage::Update { update, .. } => match &**update {
+                        SessionUpdate::CallOutput {
+                            key,
+                            call_id,
+                            output: forge_primitives::CallOutput::Lines(lines),
+                        } if key == &seat && call_id == "tu-run" => Some(lines.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect()
+        };
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::CallOutputWatch {
+                    session: seat.clone(),
+                    call_id: "tu-run".to_owned(),
+                    watch: true,
+                })
+                .expect("the watch encodes")
+                .into(),
+            ))
+            .expect("the watch goes");
+        until(
+            || pushed_lines(&written) == vec![vec!["one".to_owned()]],
+            "the initial tail pushed while the subscribe waited",
+        )
+        .await;
+
+        // Two hops with a ping between: the wedge watchdog ends a connection
+        // silent for the full bound; the wait runs past its own bound.
+        advance_and_settle(READ_BOUND / 2).await;
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the fence ping goes");
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .any(|frame| matches!(frame, ServerMessage::Pong))
+            },
+            "the ping reset the connection's wedge clock",
+        )
+        .await;
+        advance_and_settle(READ_BOUND / 2 + Duration::from_secs(1)).await;
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Error { what, why, ask: Some(1), seat: Some(slot), .. }
+                            if what == "subscribe"
+                                && slot == &seat
+                                && why == "the record read did not finish inside its bound"
+                    )
+                })
+            },
+            "the waiting subscribe timed out",
+        )
+        .await;
+
+        // A later output change and fold wake must reach no watch.
+        std::fs::write(&output_file, "one\ntwo\n").expect("append the output");
+        state.conversations.consumed(&seat, 2);
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::sleep(CALL_OUTPUT_WATCH_COALESCE + Duration::from_millis(50)).await;
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            pushed_lines(&written).len(),
+            1,
+            "the timed-out subscription's call-output watch was dropped",
+        );
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A subscribe refused past its bound stops the call-output watch armed
+    /// while it was admitted.** The refusal releases the last entry and hold,
+    /// and no watch outlives them.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_subscribe_stops_its_call_output_watch() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
+            .expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        fleet.workspace().register_domain_session(seat.clone(), None);
+        fleet.workspace().set_session_id_in_domain(
+            &seat,
+            Some(forge_primitives::SessionId::from("5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45")),
+        );
+        let base = tempfile::tempdir().expect("the task output base");
+        forge_workspace::output_tail::set_task_output_base(Some(base.path().to_path_buf()));
+        let _base_reset = TaskOutputBaseReset;
+        let cwd = state.surface.cwd_for_session(&seat).expect("the seat's cwd resolves");
+        let slug = forge_workspace::userdata::catalog::scan::project_key_for_directory(Some(
+            &cwd.to_string_lossy(),
+        ));
+        let uid = std::fs::metadata(base.path()).expect("the base metadata").uid();
+        let tasks =
+            base.path().join(format!("claude-{uid}")).join(slug).join("sess-run").join("tasks");
+        std::fs::create_dir_all(&tasks).expect("create the planted tasks tree");
+        let output_file = tasks.join("t-run.output");
+        std::fs::write(&output_file, "one\n").expect("plant the output file");
+        let started: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": "t-run",
+            "description": "watch",
+            "uuid": "u-run",
+            "session_id": "sess-run",
+            "tool_use_id": "tu-run",
+        }))
+        .expect("a task_started frame");
+        state.conversations.insert(
+            &seat,
+            crate::transport::conversation::Conversation::new(vec![started], 0, 0),
+        );
+        let hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_reads(Arc::clone(&hold));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed(&to_server, &seat);
+        tokio::time::timeout(Duration::from_secs(10), hold.entered.notified())
+            .await
+            .expect("the subscribe read reached its hold");
+        let pushed_lines = |written: &Arc<Mutex<Vec<ServerMessage>>>| -> Vec<Vec<String>> {
+            written
+                .lock()
+                .expect("the frame log")
+                .iter()
+                .filter_map(|frame| match frame {
+                    ServerMessage::Update { update, .. } => match &**update {
+                        SessionUpdate::CallOutput {
+                            key,
+                            call_id,
+                            output: forge_primitives::CallOutput::Lines(lines),
+                        } if key == &seat && call_id == "tu-run" => Some(lines.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect()
+        };
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::CallOutputWatch {
+                    session: seat.clone(),
+                    call_id: "tu-run".to_owned(),
+                    watch: true,
+                })
+                .expect("the watch encodes")
+                .into(),
+            ))
+            .expect("the watch goes");
+        until(
+            || pushed_lines(&written) == vec![vec!["one".to_owned()]],
+            "the initial tail pushed while the subscribe encoded",
+        )
+        .await;
+
+        advance_and_settle(READ_BOUND / 2).await;
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the fence ping goes");
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .any(|frame| matches!(frame, ServerMessage::Pong))
+            },
+            "the ping reset the connection's wedge clock",
+        )
+        .await;
+        advance_and_settle(READ_BOUND / 2 + Duration::from_secs(1)).await;
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Error { what, why, ask: Some(1), seat: Some(slot), .. }
+                            if what == "subscribe"
+                                && slot == &seat
+                                && why == "the record read did not finish inside its bound"
+                    )
+                })
+            },
+            "the subscribe was refused past its bound",
+        )
+        .await;
+
+        std::fs::write(&output_file, "one\ntwo\n").expect("append the output");
+        state.conversations.consumed(&seat, 2);
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::sleep(CALL_OUTPUT_WATCH_COALESCE + Duration::from_millis(50)).await;
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            pushed_lines(&written).len(),
+            1,
+            "the refused subscription's call-output watch was dropped",
+        );
+        hold.release.add_permits(1);
         drop(to_server);
         let _ = driven.await;
     }
