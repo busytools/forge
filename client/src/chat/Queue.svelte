@@ -228,13 +228,45 @@
   let parkMode: 'foot' | 'face' = 'foot';
 
   /** The ending region's height, read untracked: mounting `.qends` when the
-   * first ending arrives must not re-run the face park. */
-  const endingHeight = (): number => untrack(() => endsEl?.offsetHeight ?? 0);
+   * first ending arrives must not re-run the face park. Fractional layout
+   * height when the element has layout, the rounded offsetHeight when it
+   * does not (jsdom, where it is stubbed). */
+  const endingHeight = (): number =>
+    untrack(() => {
+      const node = endsEl;
+      if (node === null) return 0;
+      const height = node.getBoundingClientRect().height;
+      return height > 0 ? height : node.offsetHeight;
+    });
+
+  /** The pile body's scrolled content height: the card list plus any ending
+   * lines at their fractional layout heights, or scrollHeight where there is
+   * no layout to measure (jsdom). Read untracked so DOM reads inside the
+   * parking effect add no reactive dependencies. */
+  const contentHeight = (el: HTMLElement): number =>
+    untrack(() => {
+      const cards = queueList?.getBoundingClientRect().height ?? 0;
+      const ends = endsEl?.getBoundingClientRect().height ?? 0;
+      if (cards > 0 || ends > 0) return cards + ends;
+      return el.scrollHeight;
+    });
+
+  /** The pile body's visible height: fractional layout height with a
+   * fallback to clientHeight where there is no layout (jsdom). */
+  const bodyHeight = (el: HTMLElement): number =>
+    untrack(() => {
+      const height = el.getBoundingClientRect().height;
+      return height > 0 ? height : el.clientHeight;
+    });
+
+  const footTarget = (el: HTMLElement): number => Math.max(0, contentHeight(el) - bodyHeight(el));
+  const faceTarget = (el: HTMLElement): number =>
+    Math.max(0, contentHeight(el) - endingHeight() - bodyHeight(el));
 
   /** Park the pile body at its foot: the newest card, or the newest ending
    * line below the cards. */
   const parkFoot = (el: HTMLElement): void => {
-    el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    el.scrollTop = footTarget(el);
     parkMode = 'foot';
     scrolledAway = false;
   };
@@ -243,7 +275,7 @@
    * viewport: the face card's bottom, above any ending lines below the
    * stack. With no ending region this is the foot itself. */
   const parkFace = (el: HTMLElement): void => {
-    el.scrollTop = Math.max(0, el.scrollHeight - endingHeight() - el.clientHeight);
+    el.scrollTop = faceTarget(el);
     parkMode = 'face';
     scrolledAway = false;
   };
@@ -270,8 +302,8 @@
     void faceRow;
     void hasCards;
     const onScroll = (): void => {
-      const foot = Math.max(0, el.scrollHeight - el.clientHeight);
-      const face = Math.max(0, el.scrollHeight - endingHeight() - el.clientHeight);
+      const foot = footTarget(el);
+      const face = faceTarget(el);
       scrolledAway = Math.abs(el.scrollTop - foot) > 2 && Math.abs(el.scrollTop - face) > 2;
     };
     if (hasCards) parkFace(el);

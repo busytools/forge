@@ -1354,6 +1354,54 @@ describe('the walk and the box in one composer', () => {
     }
   });
 
+  it('parks the face and the foot on fractional layout metrics', () => {
+    const { connection } = recording();
+    const restoreGeometry = stubPileGeometry(
+      () => 152,
+      () => 64,
+      () => 56,
+    );
+    const rect = (height: number): DOMRect =>
+      ({
+        height,
+        width: 0,
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, 'getBoundingClientRect');
+    Object.defineProperty(HTMLElement.prototype, 'getBoundingClientRect', {
+      configurable: true,
+      value(this: HTMLElement) {
+        if (this.classList?.contains('qbody')) return rect(64.25);
+        if (this.classList?.contains('qlist')) return rect(96);
+        if (this.classList?.contains('qends')) return rect(56.1);
+        return original?.value?.call(this) ?? rect(0);
+      },
+    });
+    try {
+      const harness = composed(rows('oldest', 'middle', 'newest'), connection);
+      const scroller = host.querySelector<HTMLElement>('.qbody');
+      if (scroller === null) throw new Error('the pile body did not draw');
+      expect(scroller.scrollTop, 'the face park uses fractional heights').toBeCloseTo(31.75, 2);
+      harness.page.ended = {
+        text: 'ended',
+        state: 'not_sent',
+        reason: 'the session ended before this prompt ran',
+        source: 'you',
+      };
+      flushSync();
+      expect(scroller.scrollTop, 'the foot park uses fractional heights').toBeCloseTo(87.85, 2);
+    } finally {
+      Reflect.deleteProperty(HTMLElement.prototype, 'getBoundingClientRect');
+      restoreGeometry();
+    }
+  });
+
   it('parks a remounted mixed pile at its foot like a fresh mount', () => {
     const { connection } = recording();
     const restore = stubPileGeometry(
