@@ -941,12 +941,14 @@
    * there rather than landing over a status banner or the session header. A
    * zero measurement is jsdom's no-layout reading and does not hide it. */
   const followHidden = $derived(roomHeight !== null && roomHeight > 0 && roomHeight < 63);
-  /** Whether the follow button holds keyboard focus, so hiding it can hand
-   * focus back to the conversation instead of dropping it on the document
-   * body. */
+  /** Whether the follow button holds keyboard focus, so hiding it (the room
+   * dropping below its minimum, or the button's own activation unmounting it)
+   * can hand focus back to the conversation instead of dropping it on the
+   * document body. */
   let followFocused = $state(false);
   $effect(() => {
-    if (followHidden && followFocused) {
+    if (!followFocused) return;
+    if (followHidden || !parked) {
       followFocused = false;
       viewport?.focus();
     }
@@ -1264,6 +1266,10 @@
 
   function scrollViewport(node: HTMLElement): () => void {
     viewport = node;
+    // Programmatic focus target for the follow circle's handback: WebKit does
+    // not focus a plain scroll container, and -1 keeps this element out of
+    // the Tab sequence where the browser would otherwise make it a stop.
+    node.tabIndex = -1;
     viewHeight = node.clientHeight;
     const holder = node.closest<HTMLElement>('.conv-body');
     roomHeight = holder === null ? null : holder.clientHeight - node.offsetTop;

@@ -7110,7 +7110,7 @@ describe('the remembered row heights and the resized viewport', () => {
     expect(followBottom(200, 60, null), 'a short scroller clamps to the box ceiling').toBe(
       'bottom: 210px',
     );
-    expect(followBottom(75, 46, 150), 'the measured box height drives the clamp').toBe(
+    expect(followBottom(75, 46, 150), 'the measured room height drives the clamp').toBe(
       'bottom: 92px',
     );
     expect(followBottom(60, 300, null), 'a tall box keeps the plain lift').toBe('bottom: 82px');
@@ -7146,10 +7146,10 @@ describe('the remembered row heights and the resized viewport', () => {
       const circle = document.querySelector<HTMLButtonElement>('button.follow');
       expect(circle, 'the circle returns once the box has room').not.toBeNull();
 
-      // A browser's scrollable conversation takes focus; jsdom needs the tab
-      // stop written on it to model that. When the focused circle hides, the
-      // keyboard goes back to the conversation rather than the body.
-      conv.setAttribute('tabindex', '0');
+      // The viewport carries its own programmatic focus target (tabindex -1,
+      // set where the scroller attaches), so the handback works in every
+      // engine. When the focused circle hides, the keyboard goes back to the
+      // conversation rather than the body.
       circle?.focus();
       flushSync();
       expect(document.activeElement, 'the circle holds focus').toBe(circle);
@@ -7162,7 +7162,6 @@ describe('the remembered row heights and the resized viewport', () => {
         'hiding the focused circle hands focus back to the conversation',
       ).toBe(conv);
     } finally {
-      conv.removeAttribute('tabindex');
       document.body.appendChild(conv);
       box.remove();
     }
