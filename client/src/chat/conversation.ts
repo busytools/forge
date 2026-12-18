@@ -3407,11 +3407,15 @@ export class Chat {
     this.retry = setTimeout(() => {
       this.retry = null;
       if (this.running === null || !this.shown) return;
-      if (this.read().refused === null) return;
-      // The retry's read is a newest-page read sent after the cue, so it
-      // answers a pending reread only once it commits: a busy ask or a closed
-      // socket leaves the cue for a landing's `fireReread`.
-      if (this.ask(null)) this.pendingReread = false;
+      const held = this.read();
+      if (held.refused === null) return;
+      // A refused below-floor read retries its own floor cursor: a newest
+      // page would answer the same empty tail and re-enter the floor wait.
+      // The read is sent after the cue, so it answers a pending reread only
+      // once it commits: a busy ask or a closed socket leaves the cue for a
+      // landing's `fireReread`.
+      const sent = held.turns.length === 0 && held.cursor !== null ? this.older() : this.ask(null);
+      if (sent) this.pendingReread = false;
     }, RETRY_MS);
   }
 

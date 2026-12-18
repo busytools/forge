@@ -799,6 +799,60 @@ describe('the chat column as it draws', () => {
     expect(reports.at(-1), 'a refused floor is no longer a read wait').toBe(true);
   });
 
+  it('retries a refused below-floor read at its floor cursor without leaving the refusal', async () => {
+    vi.useFakeTimers();
+    try {
+      const server = stub();
+      const reports: boolean[] = [];
+      draw({ onloaded: (loaded: boolean) => reports.push(loaded) }, server);
+      server.send({
+        kind: 'snapshot',
+        subject: { session: ORCHESTRATOR },
+        ask: 0,
+        data: { header: {}, conversation: { turns: [], cursor: '1', compaction_count: 0 } },
+      });
+      flushSync();
+      expect(reports.at(-1), 'precondition: the floor read is a wait').toBe(false);
+
+      server.send({
+        kind: 'error',
+        what: 'more',
+        why: 'the conversation is not held yet; asking again may find it',
+        seat: ORCHESTRATOR,
+      });
+      flushSync();
+      expect(drawn(), 'the refusal line takes the column').toContain(
+        'the conversation is not held yet',
+      );
+      expect(reports.at(-1), 'a refused floor is no longer a read wait').toBe(true);
+      const asked = server.asks.filter((ask) => ask.kind === 'more').length;
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      flushSync();
+      const more = server.asks.filter(
+        (ask): ask is Extract<ClientMessage, { kind: 'more' }> => ask.kind === 'more',
+      );
+      expect(more, 'the retry sends one read').toHaveLength(asked + 1);
+      expect(more.at(-1), 'and it walks the floor cursor, not the newest page').toEqual(
+        expect.objectContaining({ kind: 'more', conversation: ORCHESTRATOR, before: '1' }),
+      );
+      expect(drawn(), 'the refusal line stays while the retry is out').toContain(
+        'the conversation is not held yet',
+      );
+      expect(reports.at(-1), 'the band keeps its read finished').toBe(true);
+      expect(drawn(), 'the column does not flip back to a wait').not.toContain('Nothing said yet');
+
+      server.answer([{ key: 't1', messages: [saidWord('the history below the floor')] }], null);
+      await painted();
+      expect(drawn(), 'the retried below-floor page draws').toContain(
+        'the history below the floor',
+      );
+      expect(reports.at(-1), 'the transcript page is loaded').toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('hands back the words the server turned the conversation down with', () => {
     const server = stub();
     draw({}, server);
