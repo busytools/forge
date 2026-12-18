@@ -512,8 +512,9 @@
      or ending line is drawn the 44px follow circle lifts above the pile's
      extent - the pile's own height plus its 8px bottom margin plus the
      circle's 14px clearance - clamped 14px inside the room's top edge (the
-     room is the space below any status line standing above the conversation:
-     the scroller plus the pile and its 8px margin): when the pile's top
+     room is the space below any status line standing above the conversation,
+     a refusal, catching-up or unread-update line: the scroller plus the pile
+     and its 8px margin): when the pile's top
      reaches the top 72px of that room (the 44px circle
      plus two 14px gaps) the circle sits 14px under its top edge, or 14px
      above the foot for a room under 72px tall; a laid-out box leaving a room
@@ -2491,8 +2492,11 @@ stands above it; the order the states are read in is the one a reader has to be 
       A pile deeper than half the conversation box is capped there: the
       <span class="mono">queued N</span> header stays pinned above the pile
       body, which scrolls the card list and any ending lines as one region;
-      the walk parks the body so the face card sits above any ending lines, and
-      a new ending line parks the body at its foot when it can hold it. While a
+      the walk parks the body so the face card (the walked row, or the newest
+      while the walk is in the box) sits above any ending lines; a new ending
+      line parks the body at its foot to show it when the reader sits at the
+      foot (a line taller than the body still leaves its top and retry control
+      above the viewport). While a
       pile or ending line is drawn the 44px follow circle lifts above its
       extent - the pile's own height plus the 8px bottom margin plus the 14px
       clearance - clamped inside the room below any status line above the
@@ -2501,8 +2505,9 @@ stands above it; the order the states are read in is the one a reader has to be 
       scroller plus the pile and its 8px margin; with no box mounted, the
       scroller plus the pile and its 8px margin is the fallback): when the pile's top reaches
       the top 72px of that room the circle sits 14px under its top edge, or
-      14px above the foot for a room under 72px tall; a measured room under
-      63px (the 44px circle, its 14px foot gap and the 5px badge overhang) hides
+      14px above the foot for a room under 72px tall; a laid-out box leaving a
+      room under 63px (the 44px circle, its 14px foot gap and the 5px badge
+      overhang) hides
       the circle, including a room collapsed to zero or negative by status
       lines, while a box reporting no layout leaves it. Once a short room
       clamps it, the pile can cover the circle since the pile paints over it

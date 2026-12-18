@@ -43,9 +43,11 @@
    *
    * **One mechanism makes the depth.** Every row is absolutely positioned at
    * the pile's foot and lifted by one step per queued prompt, so the rows
-   * behind the face show as edges rather than as a list: the height the pile
-   * occupies is the face plus those steps, and the chat column above shrinks
-   * by exactly that much. The face is whichever row the walk is on - the
+   * behind the face show as edges rather than as a list: the stack inside is
+   * the face plus those steps, the pile box is capped at half the conversation
+   * box with its body (`.qbody`) scrolling faces and ending lines, and the
+   * conversation viewport shrinks by the pile's height plus its 8px bottom
+   * margin. The face is whichever row the walk is on - the
    * newest when the walk is in the box - and only the face draws its words.
    * **The step is wide on purpose** (the maintainer, 2026-10-04): at six pixels the
    * edges read as one smudge, so every queued prompt shows a strip of its own

@@ -42,8 +42,8 @@ bottom margin, capped at half the conversation box, its pile body
 a pile or ending line is drawn the 44px follow circle lifts above the
 pile's extent - the pile's height plus the 8px bottom margin plus the 14px
 clearance - clamped 14px inside the room's top edge: the room is the clear
-space below any status line standing above the conversation (a refusal or
-catching-up line), the conversation box less its 2px top inset and any such
+space below any status line standing above the conversation (a refusal,
+catching-up or unread-update line), the conversation box less its 2px top inset and any such
 line above the scroller: the scroller plus the pile and its 8px bottom margin.
 When the pile's top reaches
 the top 72px of that room (the 44px circle plus two 14px gaps) the
