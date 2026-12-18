@@ -1,8 +1,8 @@
 # A session
 
 The seat's own page: the conversation in the middle, the projects rail
-beside it, and at the foot the surface the [queue pile](./queue.md) and
-the [composer](./composer.md) share. It is addressed by the seat's slot -
+beside it, and at the foot the [queue pile](./queue.md) in flow just above
+the [composer](./composer.md). It is addressed by the seat's slot -
 `/session/{org}/{project}/{label}` - so a seat is a URL a deep link can
 reach; `/new` and `/resume` swap the occupant and leave the slot alone.
 
