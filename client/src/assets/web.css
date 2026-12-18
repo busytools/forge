@@ -1581,9 +1581,7 @@ details[open] > summary .arw { transform: rotate(90deg); }
    queue pile, and its right padding clears the 8px scrollbar gutter. */
 .session-page main.chat { grid-column: 1; grid-row: 1; }
 .session-page .composer { position: relative; display: flex; flex-direction: column;
-  flex: 0 1 auto; min-height: 0; z-index: 7; pointer-events: none;
-  padding: 0 8px 2px 0; }
-.comp { pointer-events: auto; }
+  flex: 0 1 auto; min-height: 0; z-index: 7; padding: 0 8px 2px 0; }
 
 /* ---------- the command palette ---------- */
 

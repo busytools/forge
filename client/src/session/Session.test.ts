@@ -848,9 +848,8 @@ describe('the app grid', () => {
       'the composer must not be a scroll container: its popovers hang above it and would clip',
     ).not.toContain('overflow-y: auto');
     expect(slot, 'the composer is its own stacking context').toContain('z-index: 7');
-    expect(slot, 'the wrapper intercepts clicks meant for the conversation').toContain(
-      'pointer-events: none',
-    );
+    expect(slot, 'the in-flow composer must take pointer events for its scrollbar')
+      .not.toContain('pointer-events: none');
     expect(slot, 'the composer leaves the column scrollbar gutter clear').toContain(
       'padding: 0 8px 2px 0',
     );
@@ -917,11 +916,6 @@ describe('the app grid', () => {
     expect(body('.comp'), 'the comp shrinks inside the composer column').toContain(
       'min-height: 0',
     );
-    const comp = [...sheet.matchAll(/^\s*\.comp\s*\{([^}]*)\}/gm)].map((hit) => hit[1] ?? '');
-    expect(
-      comp.some((rule) => rule.includes('pointer-events: auto')),
-      'the surface cannot be clicked through the wrapper box',
-    ).toBe(true);
     const conv = body('.conv');
     expect(conv, 'the scroller keeps its top and right padding').toContain('padding: 2px 8px 0 0');
     expect(conv, 'the scroller can shrink to zero').toContain('min-height: 0');
@@ -985,8 +979,8 @@ describe('the app grid', () => {
  * the composer's siblings (`.sess`, `.conv-body`) and the page-level
  * siblings (rail, scrim, terminal surface), never `main.chat` itself,
  * skipping any `.takeover` sibling by class. Kept at page level, the
- * picture also stays outside the composer's `pointer-events: none` wrapper
- * and the gated chat subtree, so its canvas and keyboard field remain
+ * picture also stays outside the composer wrapper and the gated chat subtree,
+ * so its canvas and keyboard field remain
  * reachable wherever the client paints them. `.takeover` is fixed-position,
  * so its place in the DOM costs nothing.
  */

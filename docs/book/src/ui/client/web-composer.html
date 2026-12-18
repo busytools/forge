@@ -65,9 +65,8 @@
      exactly one of the field, an ask, a take's card or a blocked line. On the
      session page the composer is the column's in-flow foot, the last flex
      child of `main.chat` below the conversation box, so the conversation
-     viewport ends at its top and only the card takes the pointer. */
-  .comp { position: relative; display: flex; flex-direction: column; gap: 2px;
-    pointer-events: auto; }
+     viewport ends at its top and its body slot scrolls an over-tall card. */
+  .comp { position: relative; display: flex; flex-direction: column; gap: 2px; }
   .surf { position: relative; container-type: inline-size;
     border: 1.5px solid var(--ctl); border-radius: 16px;
     background: linear-gradient(180deg, rgba(20,25,38,.72), rgba(13,17,26,.78));

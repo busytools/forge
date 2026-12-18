@@ -209,13 +209,10 @@
   .session-page main.chat { grid-column: 1; grid-row: 1; }
   .session-page.rail-static main.chat { grid-column: 2; grid-row: 1; }
   .session-page .composer { position: relative; display: flex; flex-direction: column;
-    flex: 0 1 auto; min-height: 0; z-index: 7; pointer-events: none;
-    padding: 0 8px 2px 0; }
-  /* The card takes the pointer; the transparent wrapper lets a click on the
-     bare column reach the conversation. The drawing's mock state switcher
-     stays clickable beside it. */
-  .comp, .session-page .composer .surf, .session-page .composer .cstates {
-    pointer-events: auto; }
+    flex: 0 1 auto; min-height: 0; z-index: 7; padding: 0 8px 2px 0; }
+  /* The composer is in flow, so nothing sits under its padding to reach: it
+     takes pointer events itself (its body slot scrolls an over-tall card)
+     and the drawing's mock state switcher stays clickable beside it. */
 
   .dot { width: 11px; height: 11px; flex: 0 0 11px; }
   .dot.live { border: 1.6px solid rgba(244,118,0,.3); border-top-color: var(--accent);
