@@ -579,7 +579,8 @@ column's `<main class="chat">` element, below the conversation box
 (`.conv-body`, the box below the header that holds the scrolling
 conversation and the queue pile): `position: relative; display: flex; flex-direction: column;
 flex: 0 1 auto; min-height: 0; z-index: 7; padding: 0 8px 2px 0`; its body slot
-(`.slot`) scrolls, and the composer itself is not a scroll container. The
+(`.slot`, the card body below the live row) scrolls, and the composer itself
+is not a scroll container. The
 conversation viewport shrinks as the composer grows and restores as it
 shrinks, so the conversation box ends at the composer top; with a pile drawn
 the scroller and its scrollbar end at the pile top, otherwise at the composer
