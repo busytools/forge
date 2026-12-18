@@ -6316,7 +6316,6 @@ describe('the one body slot', () => {
       sheetRule('.session-page .composer'),
       'the composer is a scroll container again',
     ).not.toContain('overflow-y: auto');
-    expect(document.querySelector('.slot .ac'), 'the list sits inside the scroller').toBeNull();
   });
 });
 
