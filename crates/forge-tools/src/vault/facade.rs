@@ -497,23 +497,21 @@ pub trait VaultFacade: Send + Sync {
 
 /// What a batch destination confirmation needs to park and resolve.
 struct BatchConfirmation {
-    /// The rows the confirmation card draws: refreshed rows when the session
-    /// was unlocked when it parked, as-parked rows when it parked locked.
+    /// The rows the confirmation card draws: the refreshed rows. The card
+    /// always parks on an unlocked session, so the names and summaries a
+    /// refill decrypted may appear here.
     rows: Vec<VaultBatchItem>,
     /// The as-parked rows with only each destination moved to the confirmed
-    /// one: every retry card and the post-unlock destination check use these.
+    /// one: every retry card re-parks from these, never the refilled rows.
     retry_rows: Vec<VaultBatchItem>,
-    /// Whether the shared session was locked when the confirmation parked.
-    parked_locked: bool,
 }
 
 /// Build a destination confirmation's rows from the as-parked snapshot and
-/// the refreshed drafts: retry rows never carry a name or summary a refill
-/// decrypted, and a confirmation parked on a locked session is key-free too.
+/// the refreshed drafts: the card's own rows are the refreshed rows, and the
+/// retry rows never carry a name or summary a refill decrypted.
 fn batch_confirmation(
     items: &[PreparedAction],
     parked_rows: &[VaultBatchItem],
-    parked_locked: bool,
 ) -> BatchConfirmation {
     let retry_rows: Vec<VaultBatchItem> = parked_rows
         .iter()
@@ -524,12 +522,8 @@ fn batch_confirmation(
             row
         })
         .collect();
-    let rows = if parked_locked {
-        retry_rows.clone()
-    } else {
-        items.iter().map(|item| VaultBatchItem::from_draft(&item.draft)).collect()
-    };
-    BatchConfirmation { rows, retry_rows, parked_locked }
+    let rows = items.iter().map(|item| VaultBatchItem::from_draft(&item.draft)).collect();
+    BatchConfirmation { rows, retry_rows }
 }
 
 /// The production facade: a weak host, so it reads the current `[vault]`
@@ -1493,8 +1487,20 @@ impl ProdVaultFacade {
             .zip(parked_rows.iter())
             .any(|(item, parked)| item.draft.destination != parked.destination);
         if destination_changed {
-            let confirm_parked_locked = session.is_locked();
-            let confirmation = batch_confirmation(items, &parked_rows, confirm_parked_locked);
+            if session.is_locked() {
+                // The lock already cleared the reveal root the refresh just
+                // prepared into, so the moved slot is dead and a confirmation
+                // card could never run: fail rather than park one.
+                Self::audit_batch(
+                    session,
+                    caller,
+                    items,
+                    "approve",
+                    "failed: the session locked after the operation was approved; the door was lost",
+                );
+                return Err(VaultToolError::Locked);
+            }
+            let confirmation = batch_confirmation(items, &parked_rows);
             self.confirm_batch_destination(caller, intent, session, items, confirmation).await?;
         }
         // Every path through the confirmation (or past it) still holds a live
@@ -1505,12 +1511,14 @@ impl ProdVaultFacade {
 
     /// Park the destination confirmation card for a batch `get` whose
     /// refreshed slot landed somewhere the approved card did not name, and
-    /// await its answer. Decline and send-back run nothing; an approval
-    /// settles the confirmation and continues. A refusal or a lock under the
-    /// card re-parks retry cards from the as-parked rows with the confirmed
-    /// destinations, never from the refilled rows; a lock during its wait
-    /// that moves the destination again fails the batch as `Locked` before
-    /// any action runs.
+    /// await its answer. The card always parks on an unlocked session.
+    /// Decline and send-back run nothing; an approval settles the
+    /// confirmation and continues. A refused unlock or a lock under the card
+    /// re-parks retry cards from the as-parked rows with the confirmed
+    /// destinations, never from the refilled rows; an approval without unlock
+    /// material on this card re-parks the lock retry card; a lock during its
+    /// wait that moves the destination again fails the batch as `Locked`
+    /// before any action runs.
     async fn confirm_batch_destination(
         &self,
         caller: &SessionSlot,
@@ -1519,15 +1527,12 @@ impl ProdVaultFacade {
         items: &mut [PreparedAction],
         confirmation: BatchConfirmation,
     ) -> Result<(), VaultToolError> {
-        let BatchConfirmation {
-            rows: confirm_rows,
-            retry_rows: confirm_retry_rows,
-            parked_locked: confirm_parked_locked,
-        } = confirmation;
+        let BatchConfirmation { rows: confirm_rows, retry_rows: confirm_retry_rows } =
+            confirmation;
         let mut confirm_draft = VaultBatchDraft::new(confirm_rows.clone());
         CONFIRM_DESTINATION_MOVED.clone_into(&mut confirm_draft.summary);
         let Some((confirm_id, confirm_receiver)) =
-            self.asks.register_batch_intent(intent, caller, confirm_draft, confirm_parked_locked)
+            self.asks.register_batch_intent(intent, caller, confirm_draft, false)
         else {
             Self::audit_batch(
                 session,
@@ -1582,18 +1587,6 @@ impl ProdVaultFacade {
                     self.asks.settle(confirm_id, caller, VaultAskEnding::Approved);
                     self.asks.rebase();
                     self.run_still_live_batch(session, caller, intent, items)?;
-                }
-                None if confirm_parked_locked => {
-                    Self::audit_batch(
-                        session,
-                        caller,
-                        items,
-                        "approve",
-                        "failed: a locked session was approved without the master password",
-                    );
-                    confirm_guard.armed = false;
-                    self.asks.settle(confirm_id, caller, VaultAskEnding::Approved);
-                    return Err(VaultToolError::Locked);
                 }
                 None => {
                     Self::audit_batch(
@@ -20527,12 +20520,11 @@ mod tests {
         assert!(entries.is_empty(), "no refreshed slot survives the failure: {entries:?}");
     }
 
-    /// **A confirmation card parked on a locked session draws the as-parked
-    /// key-free rows with the confirmed destinations; one parked unlocked
-    /// draws the refreshed rows.** The retry rows never carry a name or
-    /// summary a refill decrypted.
+    /// **A confirmation card draws the refreshed rows; its retry rows are
+    /// the as-parked rows with the confirmed destinations.** No retry row
+    /// carries a name or summary a refill decrypted.
     #[tokio::test]
-    async fn batch_confirmation_rows_keep_refilled_names_only_on_an_unlocked_confirmation() {
+    async fn batch_confirmation_rows_are_refreshed_and_retry_rows_keep_the_as_parked_draft() {
         let (_workspace, facade, caller, _dir, _rx) = locked_worker_workspace();
         let session = facade.session().expect("the session");
         let group = uuid::Uuid::new_v4();
@@ -20555,121 +20547,15 @@ mod tests {
         item.draft.summary = "read password for 'bank'".to_owned();
         item.draft.destination = Some("/tmp/confirmed-slot".to_owned());
 
-        let locked = batch_confirmation(std::slice::from_ref(&item), &parked_rows, true);
-        assert!(locked.parked_locked);
-        assert_eq!(locked.rows[0].item_name, None, "a locked confirmation is key-free");
-        assert_eq!(locked.rows[0].summary, "read password for item item-1");
-        assert_eq!(locked.rows[0].destination.as_deref(), Some("/tmp/confirmed-slot"));
-        assert_eq!(locked.retry_rows[0].item_name, None);
-        assert_eq!(locked.retry_rows[0].summary, "read password for item item-1");
-        assert_eq!(locked.retry_rows[0].destination.as_deref(), Some("/tmp/confirmed-slot"));
-
-        let unlocked = batch_confirmation(std::slice::from_ref(&item), &parked_rows, false);
-        assert!(!unlocked.parked_locked);
-        assert_eq!(unlocked.rows[0].item_name.as_deref(), Some("bank"));
-        assert_eq!(unlocked.rows[0].summary, "read password for 'bank'");
-        assert_eq!(unlocked.rows[0].destination.as_deref(), Some("/tmp/confirmed-slot"));
-        assert_eq!(unlocked.retry_rows[0].item_name, None);
-        assert_eq!(unlocked.retry_rows[0].summary, "read password for item item-1");
-        assert_eq!(unlocked.retry_rows[0].destination.as_deref(), Some("/tmp/confirmed-slot"));
-    }
-
-    /// **A confirmation parked on a locked session draws key-free rows and an
-    /// approval without material returns `Locked` with no retry card.**
-    #[tokio::test]
-    async fn a_locked_parked_confirmation_answered_without_material_returns_locked_without_a_retry_card()
-     {
-        use forge_primitives::AskSource;
-
-        let address: std::net::SocketAddr = "127.0.0.1:1".parse().expect("addr");
-        let dir = tempfile::tempdir().expect("tempdir");
-        let (workspace, facade, caller, session, mut rx) =
-            locked_unlockable_workspace(address, dir.path());
-        let group = uuid::Uuid::new_v4();
-        let mut item = facade
-            .prepare_action(
-                &session,
-                &caller,
-                VaultAction::Get { id: "item-1".to_owned(), fields: vec!["password".to_owned()] },
-                RevealSlot::Batch(group),
-                None,
-            )
-            .await
-            .expect("a locked get prepares");
-        let parked_rows = vec![VaultBatchItem::from_draft(&item.draft)];
-        // Simulate the refill a locked-parked batch runs before the refresh:
-        // the item draft gains a decrypted name and summary, which the
-        // confirmation's rows must not carry while the session is locked.
-        item.draft.item_name = Some("bank".to_owned());
-        item.draft.summary = "read password for 'bank'".to_owned();
-        // A lock cleared the root and the refresh moved the destination to a
-        // fresh slot the confirmation card names.
-        session.lock();
-        ProdVaultFacade::refresh_batch_slots(&session, std::slice::from_mut(&mut item))
-            .expect("the refresh re-prepares the stale slot");
-        let confirmed = item.draft.destination.clone().expect("the confirmed destination");
-        let confirmation = batch_confirmation(std::slice::from_ref(&item), &parked_rows, true);
-        assert_eq!(confirmation.rows[0].item_name, None);
-        assert_eq!(confirmation.rows[0].summary, "read password for item item-1");
-        assert_eq!(confirmation.rows[0].destination.as_deref(), Some(confirmed.as_str()));
-
-        let asked = caller.clone();
-        let task_session = Arc::clone(&session);
-        let asks = Arc::clone(&workspace.asks);
-        let call = {
-            let facade = Arc::clone(&facade);
-            tokio::spawn(async move {
-                let intent = asks.begin(&asked);
-                let mut items = vec![item];
-                facade
-                    .confirm_batch_destination(
-                        &asked,
-                        &intent,
-                        &task_session,
-                        &mut items,
-                        confirmation,
-                    )
-                    .await
-            })
-        };
-        let card = parked_batch(&mut rx).await;
-        assert!(card.needs_unlock, "the confirmation parked locked");
+        let confirmation = batch_confirmation(std::slice::from_ref(&item), &parked_rows);
+        assert_eq!(confirmation.rows[0].item_name.as_deref(), Some("bank"));
+        assert_eq!(confirmation.rows[0].summary, "read password for 'bank'");
+        assert_eq!(confirmation.rows[0].destination.as_deref(), Some("/tmp/confirmed-slot"));
+        assert_eq!(confirmation.retry_rows[0].item_name, None);
+        assert_eq!(confirmation.retry_rows[0].summary, "read password for item item-1");
         assert_eq!(
-            card.summary,
-            "the reveal destination moved; approving runs the batch at the new destination",
-        );
-        assert_eq!(card.actions.len(), 1);
-        assert!(card.actions[0].item_name.is_none(), "the locked confirmation is key-free");
-        assert_eq!(card.actions[0].summary, "read password for item item-1");
-        assert_eq!(card.actions[0].destination.as_deref(), Some(confirmed.as_str()));
-        assert!(
-            !serde_json::to_string(&card).expect("serialise").contains("bank"),
-            "the locked confirmation carries no refilled name or summary",
-        );
-
-        approve(&workspace, &caller, card.id);
-        let result = tokio::time::timeout(std::time::Duration::from_secs(30), call)
-            .await
-            .expect("the confirmation finishes")
-            .expect("the confirmation task joins");
-        assert!(matches!(result, Err(VaultToolError::Locked)), "{result:?}");
-        while let Ok(frame) = rx.try_recv() {
-            assert!(
-                !matches!(
-                    frame,
-                    VaultUpdate::AskPending { .. } | VaultUpdate::BatchAskPending { .. }
-                ),
-                "no retry card parks: {frame:?}",
-            );
-        }
-        assert!(workspace.asks.asks(&caller).is_empty(), "nothing stays parked");
-        assert!(session.is_locked(), "nothing unlocked the session");
-        let lines = tool_audit_lines(&dir);
-        assert_eq!(lines.len(), 1, "one line for the refused confirmation: {}", audit_text(&dir));
-        assert_eq!(lines[0]["decision"], "approve");
-        assert_eq!(
-            lines[0]["result"],
-            "failed: a locked session was approved without the master password"
+            confirmation.retry_rows[0].destination.as_deref(),
+            Some("/tmp/confirmed-slot")
         );
     }
 
