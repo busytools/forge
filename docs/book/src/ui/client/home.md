@@ -21,7 +21,7 @@ nothing to draw, and the client never falls back to bundled data.
 | Region | Shows | Read from |
 |---|---|---|
 | Upstream | the core's held service status, above the band and only when there is one: `claude status` and the status line's own words, in the warn tone or the bad one an error report takes | `service_status` |
-| Header | the brand mark, `forge`, and the three builds as labelled pairs - `server` (the forge serving the socket), `client` (this app) and `claude` (the CLI both drive) - with `socket` and its protocol beside them; each update notice sits on the build it belongs to (in a browser, the latest published), and the fleet totals close the line | `ClientSettings.mark` from the greeting; `forge_version_short`; `CLIENT_VERSION`; `PROTOCOL_VERSION`; `cli_version`; the shell's update check, or the served `latest.json`; `agents`, `fleet` and `projects` counted |
+| Header | the brand mark, `forge`, and the three builds as labelled pairs - `server` (the forge serving the socket), `client` (this app) and `claude` (the CLI both drive) - with `socket` and its protocol beside them; each update notice sits on the build it belongs to (in a browser, the latest published), and the fleet totals close the line | `ClientSettings.mark` from the greeting; `forge_version_short`; `CLIENT_VERSION`; `PROTOCOL_VERSION`; `cli_version`; the Tauri host's update check, or the served `latest.json`; `agents`, `fleet` and `projects` counted |
 | Band | five cards: the gateway listener, the client's own address, dictation, the account pool, and the extensions | `accounts.gateway`, the connection the client made, `dictate.snapshot`, `accounts.loading`, the `extensions` subject |
 | Fleet sections | up to three sections, the rail's own: `needs you`, `working` and `asleep`, each appearing when it holds a project and carrying its count; the asleep section starts expanded here but folds behind its count when closed, so the page can put the quiet half away | the same rank the rail groups by, read from each project's strongest seat - an ask first, then a run, then a sleep; an ask on the user is a mark on the row and never a rank |
 | Fleet row | one per project: the strongest seat mark, the project, its branch and changed-file count, when it last moved (the newest `last_activity` among its seats and the sessions its catalog of on-disk transcripts remembers, `now`/`3h`/`2d`, or `never` for a project with neither a seat nor a session behind it), its seats, `live of cap slots · queue`, the named misses, and the ways in - the row itself, each seat, and the board | `fleet` for the counts and the misses; `projects` for the tree; `agents` and `projects[].project.last_activity` for the seats and the age |
@@ -171,11 +171,11 @@ happening to it, and nothing about it is the reader's to act on.
   browser, where the APK is installed by hand; the line goes back to the
   offer, so a second tap reopens the page. A failed install draws `- update
   failed, retry`. A check
-  that could not run draws `update check failed - <reason>`, in the shell's
+  that could not run draws `update check failed - <reason>`, in the platform's
   own words and as text rather than a control: a build that is current and a
   check that failed are different facts, and the reason is what tells them
   apart.
-- **A browser tab**: outside the shell there is nothing to install, so the
+- **A browser tab**: a web page has no Tauri host and nothing to install, so the
   header draws the two facts instead - `client vX`, the build it is serving,
   and `latest vY` when the app it was served with carries a manifest naming a
   newer release. It is text, not a control: the next load carries the new
@@ -205,23 +205,28 @@ happening to it, and nothing about it is the reader's to act on.
   patch that lands while the home's first read is still in flight is not
   one**: it is held with the store and the answer on its way carries it, so
   the page draws the read wait and no unread-update line.
-- **A connection that dropped, or one that stopped answering**: the page
-  keeps what it last read and says so above it, and the notice stays until a
-  fresh read lands rather than clearing the moment the socket reopens - the
-  window between those two is the one place a reader cannot tell stale rows
-  from current ones. A link whose status still says `open` while nothing at
-  all has arrived past its own probe window is drawn as quiet:
-  `No word from <address> for 2h - showing the last read`. The socket's own
-  deadlines cover a dead socket, and the page's own clock is the backstop for
-  a server that stopped answering while the socket stayed up; the line clears
-  as soon as frames are heard again.
-- **A forge on another protocol**: the shell draws one line above the page
-  naming the command that updates the stale half and this client's build -
-  and the answering build where the greeting carried it - and the page
+- **A connection that dropped, or one that stopped answering**: the Svelte
+  app shell (`client/src/shell/Shell.svelte`) draws the connection line above
+  the page from the page socket's status - and hands it to the rail footer on
+  a drawn session page - while the page keeps what it last read. The notice
+  stays until a fresh read lands rather than clearing the moment the socket
+  reopens - the window between those two is the one place a reader cannot
+  tell stale rows from current ones. A link whose status still says `open`
+  while nothing at all has arrived past its own probe window is drawn as
+  quiet: `No word from <address> for 2h - showing the last read`. The
+  socket's own deadlines cover a dead socket, and the page's own clock is the
+  backstop for a server that stopped answering while the socket stayed up;
+  the line clears as soon as frames are heard again.
+- **A forge on another protocol**: the Svelte app shell
+  (`client/src/shell/Shell.svelte`) draws one line above the page - computed
+  from the greeting and frames that arrived over the page socket on every
+  client - naming the command that updates the stale half and this client's
+  build, and the answering build where the greeting carried it; the page
   behind it is live. Nothing is refused over a version: the notice is the
-  whole answer, drawn wherever a surface meets the skew. It is the one the
-  shell stands down on at the door's route, where the door draws its own
-  copy in its own column.
+  whole answer, drawn wherever a surface meets the skew. It is the one
+  `Shell.svelte` stands down on at the door's route, where the door draws
+  its own copy in its own column; a drawn session page takes the line into
+  its rail footer.
 
 **The unseen mark is drawn from a read of its own.** `unseen` is the list
 of seats whose last turn finished while no client was showing them, and

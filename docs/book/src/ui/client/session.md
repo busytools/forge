@@ -825,14 +825,16 @@ re-asks it.
   words are drawn. A seat read gets its one answer or its refusal and no
   client re-ask follows a slow answer, a refusal or a quiet link; a dropped
   connection reconnects and re-subscribes the shown seat itself.
-- **A connection that dropped, or one that stopped answering**: the page
-  keeps what it last read, and the rail's footer says so where the build
-  facts live. A link whose status still says `open` while nothing at all has
-  arrived past its own probe window is drawn as quiet:
-  `No word from <address> for 2h - showing the last read`; the line clears as
-  soon as frames are heard again.
-- **A forge on another protocol**: the same footer line names the skew; the
-  page behind it is live, and nothing is refused over a version.
+- **A connection that dropped, or one that stopped answering**: the Svelte
+  app shell (`client/src/shell/Shell.svelte`) computes the line from the page
+  socket's status and hands it to this page's rail footer, where the build
+  facts live, while the page keeps what it last read. A link whose status
+  still says `open` while nothing at all has arrived past its own probe window
+  is drawn as quiet: `No word from <address> for 2h - showing the last read`;
+  the line clears as soon as frames are heard again.
+- **A forge on another protocol**: `client/src/shell/Shell.svelte` reads the
+  greeting over the page socket and hands the line to the same rail footer;
+  the page behind it is live, and nothing is refused over a version.
 - **An account the poller has not reported**: a window-billed account keeps
   its 5h and 7d rows with `-` for a window it has no reading for, and a
   project whose account chip has not resolved draws the account it declares -
@@ -881,8 +883,9 @@ affordance hover uncovers - a touch screen keeps it shown and a keyboard
 focus reveals it, so it is reachable either way.
 
 **The system bars are the page's own edges.** The Android window draws
-edge-to-edge, so the shell measures the status bar and the gesture bar and
-writes the four lengths as `--safe-*`; the header row, the chat's foot and
-the summoned rail are each padded by them. A tap in the status bar's band
-goes to the system before the page sees it, so the chip and the palette's
-magnifier - the touch door to the rail - have to sit clear of it.
+edge-to-edge, so the Android native host (`MainActivity.kt`) measures the
+status bar and the gesture bar and writes the four lengths as `--safe-*` into
+the page; the header row, the chat's foot and the summoned rail are each
+padded by them. A tap in the status bar's band goes to the system before the
+page sees it, so the chip and the palette's magnifier - the touch door to the
+rail - have to sit clear of it.

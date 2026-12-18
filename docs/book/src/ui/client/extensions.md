@@ -134,8 +134,9 @@ because of a query.
 - **Reading**: connected, and the subject's snapshot has not landed.
 - **Refused**: the server turned the subscription down, in its own words.
   The address is not what is wrong, so the door is not drawn.
-- **A connection that dropped**: the shell's own line stands above every
-  page, and this one keeps what it last read.
+- **A connection that dropped**: the Svelte app shell
+  (`client/src/shell/Shell.svelte`) draws its connection line above the page
+  from the page socket's status, and this one keeps what it last read.
 
 ## The pieces it takes from the pages beside it
 

@@ -30,13 +30,20 @@ bundle built.
 
 ## The shell
 
-`src-tauri/` is a thin Tauri 2 OS host around the page: the page holds
-the socket on every client and shares one TypeScript core, with the
-capabilities that differ by client behind the `Platform` seam
-(`src/platform/web.ts` in a browser, `src/platform/tauri.ts` in the shell).
-The shell carries the native picker and save dialog, notifications, share
-intake, microphone capture, clipboard, biometrics and updates, and none of
-the socket, the records or the browser. The crate is its own cargo workspace
+Two layers are called the shell and they are not interchangeable. **The
+Svelte app shell** is `client/src/shell/Shell.svelte`, the page root on
+every client: it owns the page's one socket connection, the route, and the
+top-line strips drawn over the pages - the protocol-skew line, a settings
+frame that could not be read, and the stale or quiet connection line -
+handing pages that connection; a drawn session page takes the line into its
+rail footer. **The Tauri shell** (`src-tauri/`) is the thin Tauri 2 OS host
+around the page: the page holds the socket on every client and shares one
+TypeScript core, with the capabilities that differ by client behind the
+`Platform` seam (`src/platform/web.ts` in a browser, `src/platform/tauri.ts`
+in the shell). The Tauri shell carries the native picker and save dialog,
+notifications, share intake, microphone capture, clipboard, biometrics,
+updates and the perf sink, and none of the socket, the records or the
+browser. The crate is its own cargo workspace
 root, so the repo's cargo gates and CI's other cargo jobs do not reach it:
 CI's `client-tauri` job runs its clippy and tests, and the `cargo fmt
 --check` job runs the rustfmt check against its manifest. Both run when the
@@ -267,15 +274,15 @@ that seat is news again. A decision wait on the board notifies once per raise,
 with no focus exemption. The page runs the rule on every client
 (`src/notify.ts`) and hands the notice to `platform.notify`.
 
-The shell delivers through `tauri-plugin-notification`
+The Tauri shell delivers through `tauri-plugin-notification`
 (`src-tauri/src/notify.rs`): the notification carries the seat, a click brings
 the window forward and the page opens that seat (or the board, for a decision
 wait). **Android needs both the `POST_NOTIFICATIONS` permission and the
-`asks` channel**, and both are registered at startup; the shell holds a notice
-while Android cannot show a permission prompt and asks when the person is back
-in the app. A browser page delivers through its own `Notification` API: it
-queues what would fire until the next pointer or key gesture and asks for
-permission then, because browsers refuse a request made without user
+`asks` channel**, and both are registered at startup; the Tauri host holds a
+notice while Android cannot show a permission prompt and asks when the person
+is back in the app. A browser page delivers through its own `Notification`
+API: it queues what would fire until the next pointer or key gesture and asks
+for permission then, because browsers refuse a request made without user
 activation, and it respects a refusal silently and never asks again.
 
 The icon is the `panes` mark from `src/brand.ts`, on the `--bg` ground in
