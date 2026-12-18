@@ -64,9 +64,10 @@ parks the body at its foot - over the cards, or at the newest ending line
 when one is drawn below them - so the newest card or line stays visible when
 the room can hold it, and every waiting prompt, ending line and retry control
 stays reachable; nothing is hidden by the cap. The ending-only pile has no
-card list or header and holds its `.qends` lines alone in its body. Its head
-and its ending
-line each sit on their own content-hugging opaque pill ground, and the
+card list or header and holds its `.qends` lines alone in its body. The
+`.qends` group is a keyboard focus stop, so a clipped ending line or retry
+can be scrolled into view from the keyboard. Its head and its ending line
+each sit on their own content-hugging opaque pill ground, and the
 follow circle lifts above the pile's extent while a pile or ending line is
 drawn - the pile's own height plus the 8px bottom margin plus the 14px
 clearance - and is clamped inside the room below any status line standing
