@@ -562,6 +562,9 @@ async fn snapshot_answering(
             // The effective config is server-wide and unprompted, so it can
             // arrive before the answer like any queued update.
             ServerMessage::Settings { .. } => {}
+            // A pushed whole record is not an answer; the subscribe's own
+            // snapshot still follows with its ask.
+            ServerMessage::Snapshot { push: Some(_), .. } => {}
             ServerMessage::Snapshot { subject, data, .. } => return (subject, data, passed),
             other => panic!("a subscribe is answered with a snapshot, not {other:?}"),
         }
@@ -1532,6 +1535,7 @@ async fn a_take_frame_never_overtakes_the_seal_queued_before_it() {
                 index += 1;
             }
             Some(ServerMessage::Settings { .. }) => {}
+            Some(ServerMessage::Snapshot { push: Some(_), .. }) => {}
             other => panic!("waited for the seal and the take's start, heard {other:?}"),
         }
     }
@@ -4021,7 +4025,11 @@ async fn a_client_declares_answering_on_a_subscribe_and_not_on_its_first_word() 
     // A first message that is not a subscribe, which used to fix the role.
     send(
         &mut socket,
-        ClientMessage::More { conversation: orchestrator_seat(), before: None, turns: 5 },
+        ClientMessage::More {
+            conversation: SessionSlot::for_label("Nowhere", "nothing", Some("orchestrator")),
+            before: None,
+            turns: 5,
+        },
     )
     .await;
     let _ = next_server(&mut socket).await;
@@ -4921,43 +4929,33 @@ async fn a_more_for_a_seat_that_is_not_there_names_it_in_words() {
     assert!(!why.contains("SessionSlot {"), "the sentence is not a Debug dump: {why}");
 }
 
-/// A page asked for a seat forge has a directory for but holds nothing for is
-/// refused by the arm that runs once the directory resolves, and its sentence
-/// names the seat in its own words too - the Debug form is what the sweep dug
-/// out here.
-///
-/// The path is the issue's own scenario: a project `forge.toml` declares with
-/// nothing started, so the roster resolves the directory and the refusal that
-/// answers is this arm rather than the no-session one above it.
+/// A page asked for a seat forge has a directory for but holds nothing for
+/// waits for the copy on the fold's notifications; a page that never gets a
+/// copy times out at the bound rather than refusing after a seed wait.
 #[tokio::test]
-async fn a_more_for_a_seat_nothing_holds_names_it_in_words() {
-    let mut socket = connected().await;
+async fn a_more_for_a_seat_nothing_holds_yet_waits_rather_than_refusing() {
+    let (url, _fleet) = a_server().await;
+    let mut socket = connect(&url).await;
     send(
         &mut socket,
         ClientMessage::More { conversation: orchestrator_seat(), before: None, turns: 5 },
     )
     .await;
-
-    let ServerMessage::Error { what, why, .. } = next_server(&mut socket).await else {
-        panic!("expected an error")
-    };
-    assert_eq!(what, "more", "the refusal comes from the paging arm: {why}");
-    assert!(why.contains("TestOrg/proj/orchestrator"), "the seat is named in its own words: {why}");
-    assert!(!why.contains("SessionSlot {"), "the sentence is not a Debug dump: {why}");
+    let early = tokio::time::timeout(Duration::from_millis(900), next_server(&mut socket)).await;
+    assert!(early.is_err(), "the page read waited instead of refusing at the seed bound");
+    drop(socket);
 }
 
-/// Both paging refusals a reader can be shown name the seat in its own words.
-///
-/// The fold-failure arm has no deterministic route through the socket - its
-/// only failure is the fold's own task dying, and the held conversation's
-/// locks are poison-tolerant - so its sentence is pinned at the source beside
-/// the socket-level pin on the reachable one.
+/// The seats a page refusal can name are formatted in their own words.
+/// The not-held refusal is gone (a settling copy is waited on), so the fold
+/// failure's sentence is pinned here and the sessionless `more` refusal is
+/// pinned over the socket by `a_more_for_a_seat_that_is_not_there_names_it_in_words`.
 #[test]
 fn the_paging_refusals_name_the_seat_in_words() {
     let source = include_str!("../src/transport/connection.rs");
     assert!(
-        source.contains("\"the conversation for {} is not held yet"),
-        "the not-held refusal still formats the seat through Debug",
+        !source.contains("is not held yet"),
+        "the not-held refusal was replaced by the settling-copy wait",
     );
     assert!(
         source.contains("\"the fold over {} did not finish"),
@@ -6577,14 +6575,12 @@ async fn a_caught_up_seat_answers_a_reconnect_with_a_shed_window() {
     }
 }
 
-/// **A copy no window can cover is refused, not answered with a hole.**
-///
-/// The fold is stuck and the seat's own window has shed the frames below the
-/// number an answer would carry, so the only honest answer is none: the read
-/// names the seat and the reason, and the client reads it as ask-again rather
-/// than as a record with a row silently missing from it.
+/// **A copy whose window cannot cover it waits rather than answering with a
+/// hole.** The fold is stuck and the seat's own window has shed the frames
+/// below the number an answer would carry; the read stays pending instead of
+/// being refused or answered from a short window.
 #[tokio::test]
-async fn a_copy_no_window_can_cover_is_refused_rather_than_answered() {
+async fn a_copy_no_window_can_cover_waits_rather_than_answered_with_a_hole() {
     let (url, fleet, state) = a_server_with_state().await;
     let seat = orchestrator_seat();
     wait_for_the_fold(&fleet).await;
@@ -6611,20 +6607,13 @@ async fn a_copy_no_window_can_cover_is_refused_rather_than_answered() {
         },
     )
     .await;
-    let message = next_server(&mut socket).await;
-    state.conversations.hold_the_fold(false);
-
-    let ServerMessage::Error { what, why, .. } = message else {
-        panic!("an answer whose copy cannot be covered was answered anyway: {message:?}")
-    };
-    assert_eq!(what, "subscribe", "the refusal names what was asked for");
+    let early = tokio::time::timeout(Duration::from_millis(1500), next_server(&mut socket)).await;
     assert!(
-        why.contains(&seat.display())
-            && why.contains("has not settled")
-            && why.contains("behind the number an answer would carry"),
-        "and names the seat and this reason rather than the seal one, so a stuck fold is forge's \
-         problem and not a row lost in silence: {why}",
+        early.is_err(),
+        "a copy behind its window is waited on, not answered with a hole or refused: {early:?}",
     );
+    state.conversations.hold_the_fold(false);
+    drop(socket);
 }
 
 /// **A seal the watermark has jumped past still applies its history.**
@@ -6645,9 +6634,8 @@ async fn a_seal_the_watermark_jumped_past_still_applies_its_history() {
         ViewFacts { session_id: Some(session.clone()), ..Default::default() },
     );
     // **This empty copy stands in for the occupant-less one a replay leaves**:
-    // the occupant check takes it as the seat's, so the first answer fills it
-    // from the window. A copy materialised from the ring would be refused
-    // instead (#2446); the skip-guard this pins is the fold's own.
+    // the copy cannot prove the seal landed, so the subscribe waits for the
+    // fold rather than filling ahead of it.
     state.conversations.insert(&seat, Conversation::empty());
 
     state.conversations.hold_the_fold(true);
@@ -6668,8 +6656,8 @@ async fn a_seal_the_watermark_jumped_past_still_applies_its_history() {
         msg: a_said_frame("the live row"),
     });
 
-    // The first answer fills from the window: the live row lands and the
-    // watermark is moved to its number - the seal's own.
+    // The subscribe waits for the fold to apply the seal instead of filling
+    // from the window ahead of it.
     let mut socket = connect(&url).await;
     send(
         &mut socket,
@@ -6681,17 +6669,14 @@ async fn a_seal_the_watermark_jumped_past_still_applies_its_history() {
         },
     )
     .await;
-    let _ = snapshot_answering(&mut socket).await;
+    let early = tokio::time::timeout(Duration::from_millis(900), next_server(&mut socket)).await;
+    assert!(early.is_err(), "the subscribe waits for the fold to apply the seal: {early:?}",);
 
-    // **The fold's own mark, not a clock, says the copy is ready.** The first
-    // answer's catch-up marked the live frame's number, and the seal re-mints
-    // that same number, so a wait on it cannot tell the stale mark from the
-    // one the reseed leaves behind - and a read landing between the reseed's
-    // two applies sees the history without the live row. One more frame, past
-    // the live row and carrying no row of its own, can only be marked by the
-    // fold after it has taken both: the test issues no subscribe while it
-    // waits, so an encode's catch-up cannot mark the number from the ring
-    // alone and leave the unringed seal's reseed still pending.
+    // **The fold's own mark, not a clock, says the copy is ready.** One more
+    // frame, past the live row and carrying no row of its own, can only be
+    // marked by the fold after it has taken both: the test issues no subscribe
+    // while it waits, so an encode's catch-up cannot mark the number from the
+    // ring alone and leave the unringed seal's reseed still pending.
     fleet.emit(SessionUpdate::TurnComplete { key: seat.clone(), terminal_reason: None });
     let settled = fleet.workspace().seat_next_seq(&seat).saturating_sub(1);
     state.conversations.hold_the_fold(false);
@@ -6702,19 +6687,9 @@ async fn a_seal_the_watermark_jumped_past_still_applies_its_history() {
         state.conversations.consumed_for(&seat),
     );
 
-    // One answer, with the fold past both frames: the seal must have applied
-    // despite the watermark, or the history it carries never reaches the copy.
-    let mut socket = connect(&url).await;
-    send(
-        &mut socket,
-        ClientMessage::Subscribe {
-            what: Subject::Session(seat.clone()),
-            answering: true,
-            review: false,
-            ask: 1,
-        },
-    )
-    .await;
+    // The pending subscribe answers, with the fold past both frames: the seal
+    // must have applied despite the watermark, or the history it carries
+    // never reaches the copy.
     let (_, data, _) = snapshot_answering(&mut socket).await;
 
     assert_eq!(
@@ -6769,8 +6744,8 @@ async fn an_answer(socket: &mut Client) -> ServerMessage {
     }
 }
 
-/// **A fill that cannot reach the seal's history is refused, not synthesised**
-/// (#2446).
+/// **A fill that cannot reach the seal's history waits for the fold rather
+/// than being synthesised** (#2446).
 ///
 /// A seal is not in the ring, so catch_up's fallback built a copy from the
 /// ring's frames alone and the answer paired the new epoch's number with the
@@ -6778,11 +6753,12 @@ async fn an_answer(socket: &mut Client) -> ServerMessage {
 /// stamps the synthetic copy with the header's occupant, so it reads as the
 /// seat's own.
 ///
-/// **A fold that never applies the seal has no answer to give**, which is what
-/// this pins: the read waits out the seal's own bound and refuses by name. The
-/// transient window is `a_read_during_a_lagging_seal_answers_once_the_fold_catches_up`.
+/// **A fold that has not applied the seal has no answer to give**, which is
+/// what this pins: the read waits for the fold rather than synthesising a copy
+/// from the ring. The transient window is
+/// `a_read_during_a_lagging_seal_answers_once_the_fold_catches_up`.
 #[tokio::test]
-async fn a_fill_through_a_pending_seal_is_refused_rather_than_synthesised() {
+async fn a_fill_through_a_pending_seal_waits_for_the_fold_rather_than_synthesising() {
     let (url, fleet, state) = a_server_with_state().await;
     let seat = orchestrator_seat();
     wait_for_the_fold(&fleet).await;
@@ -6799,42 +6775,22 @@ async fn a_fill_through_a_pending_seal_is_refused_rather_than_synthesised() {
         },
     )
     .await;
-    let answer = an_answer(&mut socket).await;
-    state.conversations.hold_the_fold(false);
-
-    let ServerMessage::Error { what, why, .. } = answer else {
-        panic!(
-            "an answer whose copy never had the seal's history was served rather than refused: \
-             {answer:?}"
-        );
-    };
-    assert_eq!(what, "subscribe", "the refusal names what was asked for");
+    let early = tokio::time::timeout(Duration::from_millis(1500), next_server(&mut socket)).await;
     assert!(
-        why.contains(&seat.display())
-            && why.contains("has not settled")
-            && why.contains("epoch's seal"),
-        "and names the seat and this reason rather than the copy-behind one, so the silent row \
-         loss has an artefact: {why}",
+        early.is_err(),
+        "an answer whose copy never had the seal's history was served rather than waited on: \
+         {early:?}"
     );
 
-    // **The same read after the fold has taken the seal answers its history**,
-    // which is what the refusal was protecting.
+    // **The pending read answers its history once the fold has taken the
+    // seal**, which is what the wait protects.
     let settled = fleet.workspace().seat_next_seq(&seat).saturating_sub(1);
+    state.conversations.hold_the_fold(false);
     assert!(
         state.conversations.await_consumed(&seat, settled, SEED_WAIT).await,
         "the fold never took the seal and the live row: the watermark is {}",
         state.conversations.consumed_for(&seat),
     );
-    send(
-        &mut socket,
-        ClientMessage::Subscribe {
-            what: Subject::Session(seat.clone()),
-            answering: true,
-            review: false,
-            ask: 1,
-        },
-    )
-    .await;
     let (_, data, _) = snapshot_answering(&mut socket).await;
 
     assert_eq!(
@@ -8043,40 +7999,36 @@ async fn a_range_ask_from_another_epoch_is_refused() {
     );
 }
 
-/// A page that cannot be answered is REFUSED, because an empty one lies.
-///
-/// **An empty page carries `cursor: null`, and a client reads that as "nothing
-/// above" and stops asking** - so answering a question the server could not
-/// answer with a value that looks like the answer makes a seat's history
-/// unreachable rather than merely late.
+/// **A page for a seat whose copy has not arrived waits rather than
+/// refusing**, and answers once the copy is current. A page that never gets
+/// a copy is the bound's fault answer, never an empty page and never an
+/// "ask again" refusal.
 #[tokio::test]
-async fn a_more_that_cannot_be_answered_is_refused() {
-    let (url, fleet) = a_server().await;
-    // A seat with a session, so the refusal below is about the CONVERSATION
-    // and not about the seat being absent.
-    fleet.seed_transcript("TestOrg", "proj", "orchestrator", &[]).expect("the transcript seeds");
-
+async fn a_more_for_a_seat_with_no_copy_yet_waits_then_answers() {
+    let (url, _fleet, state) = a_server_with_state().await;
     let mut socket = connect(&url).await;
     send(
         &mut socket,
         ClientMessage::More { conversation: orchestrator_seat(), before: None, turns: 5 },
     )
     .await;
-
-    let ServerMessage::Error { what, why, seat, .. } = next_server(&mut socket).await else {
-        panic!("a page that cannot be answered is refused rather than answered empty")
+    // Past the old SEED_WAIT: no refusal and no empty page crossed.
+    let early = tokio::time::timeout(Duration::from_millis(900), next_server(&mut socket)).await;
+    assert!(early.is_err(), "the page read waited instead of refusing at the seed bound");
+    state.conversations.insert(&orchestrator_seat(), Conversation::new(Vec::new(), 0, 0));
+    let page = loop {
+        match next_server(&mut socket).await {
+            message @ ServerMessage::Page { .. } => break message,
+            ServerMessage::Update { .. } | ServerMessage::Settings { .. } => continue,
+            other => panic!("expected a page, got {other:?}"),
+        }
     };
-    assert_eq!(what, "more", "the refusal names what was asked for");
-    assert!(
-        why.contains("not held yet"),
-        "and says why, so a client can tell a delay from an end: {why}",
-    );
-    assert_eq!(
-        seat,
-        Some(orchestrator_seat()),
-        "**and names the seat it belongs to**: the connection is shared, so a client holding \
-         several seats' asks can only drain its own against a refusal that says which seat it is",
-    );
+    let ServerMessage::Page { conversation, turns, cursor } = page else {
+        unreachable!("matched a page above")
+    };
+    assert_eq!(conversation, orchestrator_seat(), "the page names its seat");
+    assert!(turns.is_empty(), "an empty copy is an empty page, not a refusal");
+    assert!(cursor.is_none(), "and carries no cursor");
 }
 
 /// A seat a client is showing has its working tree read, and the row it
@@ -13492,8 +13444,13 @@ async fn a_thought_heavy_resume_serves_its_whole_thinking_sum() {
             ClientMessage::More { conversation: seat.clone(), before: Some(before), turns: 20 },
         )
         .await;
-        let ServerMessage::Page { turns, cursor: next, .. } = next_server(&mut socket).await else {
-            panic!("a page is the answer to a request for more")
+        let (turns, next) = loop {
+            match next_server(&mut socket).await {
+                ServerMessage::Page { turns, cursor, .. } => break (turns, cursor),
+                ServerMessage::Update { .. } | ServerMessage::Settings { .. } => continue,
+                ServerMessage::Snapshot { push: Some(_), .. } => continue,
+                other => panic!("a page is the answer to a request for more, got {other:?}"),
+            }
         };
         sum += spent(turns.iter().flat_map(|turn| turn.messages.iter()));
         cursor = next;

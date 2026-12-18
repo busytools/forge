@@ -2839,7 +2839,7 @@ fn folded_len(frames: &[Value], key: Option<&str>) -> usize {
 /// empty conversation, which a client draws as a seat with nothing to show,
 /// while a page is REFUSED - an empty page carries `cursor: null`, and a
 /// client reads that as the end of the history rather than as a delay.
-const SEED_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+pub(crate) const SEED_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Whether `held` may answer as `slot`'s current copy: the loose occupant
 /// match, except while the seat's latest epoch opened on rows a copy could
@@ -3009,6 +3009,50 @@ async fn await_current(
         );
     }
     held
+}
+
+/// The seat's conversation for a page read, waited on until its copy is
+/// current.
+///
+/// **A page never refuses a copy that is merely late**: a held copy that is
+/// not yet current, or a seat whose first copy has not arrived, waits on the
+/// fold's notifications until it can answer. The caller's `READ_BOUND` (the
+/// id-less read bound) is the fault answer; the transcript seed is paid once,
+/// only while the seat still holds no copy.
+pub(crate) async fn page_conversation(
+    state: &TransportState,
+    slot: &SessionSlot,
+    timings: &mut OpenTimings,
+    cover: u64,
+) -> Arc<Held> {
+    let mut seeded_tried = false;
+    loop {
+        let seeded = state.conversations.seeded_notice();
+        tokio::pin!(seeded);
+        seeded.as_mut().enable();
+        let mut consumed = state.conversations.consumed_watch(slot);
+        let occupant = state.surface.header(slot).session_id;
+        let current =
+            |held: &Arc<Held>| copy_is_current(&state.surface, slot, held, occupant.as_ref());
+        if let Some(held) = state.conversations.get(slot).filter(|held| current(held)) {
+            return held;
+        }
+        if !seeded_tried && state.conversations.get(slot).is_none() {
+            seeded_tried = true;
+            if let Some(held) = seed_from_transcript(state, slot, timings, cover).await
+                && current(&held)
+            {
+                return held;
+            }
+            if let Some(held) = state.conversations.get(slot).filter(|held| current(held)) {
+                return held;
+            }
+        }
+        tokio::select! {
+            () = seeded.as_mut() => {}
+            _ = consumed.changed() => {}
+        }
+    }
 }
 
 /// The conversation the seat's transcript holds, for a seat this transport

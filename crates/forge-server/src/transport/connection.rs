@@ -36,8 +36,8 @@ use super::origin as origin_gate;
 use super::wire::{
     CopyEpoch, FileContentWire, NotReady, OpenTimings, ReadFailure, ReviewedThreadWire,
     SettledRead, SettledSnapshot, StreamVersion, cap_message_record, cap_tool_records, catch_up,
-    conversation_for, copy_epoch_state, copy_looks_current, encode_seat_patch, encode_subject,
-    encode_subject_timed, floor_cursor, page_within, patch_for_record, patch_projection,
+    copy_epoch_state, copy_looks_current, encode_seat_patch, encode_subject, encode_subject_timed,
+    floor_cursor, page_conversation, page_within, patch_for_record, patch_projection,
     placement_wire, project_patch, wait_for_copy_current,
 };
 use super::{PROTOCOL_VERSION, TransportState, WRITE_BOUND, WriteStalled, write_within};
@@ -9632,28 +9632,7 @@ async fn more_page(
     // here**: this path holds the `Arc` it is handed, and an eviction can
     // drop the map entry without touching the copy the page is built from.
     let cover = state.surface.seat_next_seq(&conversation).saturating_sub(1);
-    let Some(held) =
-        conversation_for(state, &conversation, &mut OpenTimings::default(), cover).await
-    else {
-        // **A question that cannot be answered is REFUSED rather than
-        // answered with a value that looks like one.** An empty page carries
-        // `cursor: null`, and a client reads that as "nothing above" and
-        // stops asking - so a copy that did not become current would make
-        // the seat's history unreachable rather than merely late, and a
-        // plausible `compaction_count: 0` would ride along with it.
-        return ServerMessage::Error {
-            what: "more".to_owned(),
-            why: format!(
-                "the conversation for {} is not held yet, so this page cannot be answered; \
-                 asking again may find it",
-                conversation.display()
-            ),
-            seat: Some(conversation),
-            dispatch_id: None,
-            ask: None,
-            epoch: None,
-        };
-    };
+    let held = page_conversation(state, &conversation, &mut OpenTimings::default(), cover).await;
     let seat = conversation.clone();
     // **A cursor at or below the window's floor is a page the transcript
     // answers.** The held conversation stops at its oldest frame, and a
@@ -14323,6 +14302,102 @@ mod tests {
             "the subscription keeps watching after a push fault",
         );
         hold.release.add_permits(1);
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A page read waits on the fold for a settling copy** instead of
+    /// refusing after `SEED_WAIT`, and answers with the page once current.
+    #[tokio::test(start_paused = true)]
+    async fn a_more_read_waits_for_a_settling_copy() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        let (to_server, fed, driven) = a_driven_connection(&state);
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::More {
+                    conversation: seat.clone(),
+                    before: None,
+                    turns: 5,
+                })
+                .expect("the more encodes")
+                .into(),
+            ))
+            .expect("the more goes");
+        // Past the old 500 ms seed wait and well inside READ_BOUND.
+        advance_and_settle(wire::SEED_WAIT + Duration::from_millis(100)).await;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            !written_frame(&fed.lock().expect("the frame log"), |message| matches!(
+                message,
+                ServerMessage::Page { .. } | ServerMessage::Error { .. }
+            ))
+            .is_some(),
+            "the page read waits on the fold rather than refusing after SEED_WAIT",
+        );
+        // The copy arrives: inserted current for the seat (no occupant yet).
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+        until(
+            || {
+                written_frame(&fed.lock().expect("the frame log"), |message| {
+                    matches!(
+                        message,
+                        ServerMessage::Page { conversation, .. } if conversation == &seat
+                    )
+                })
+                .is_some()
+            },
+            "the page answers once the copy is current",
+        )
+        .await;
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A page read past its bound is the unfinished fault** with the words
+    /// that carry no retry instruction.
+    #[tokio::test(start_paused = true)]
+    async fn a_more_read_past_its_bound_faults_without_a_retry_hint() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let (to_server, fed, driven) = a_driven_connection(&state);
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::More {
+                    conversation: orchestrator(),
+                    before: None,
+                    turns: 5,
+                })
+                .expect("the more encodes")
+                .into(),
+            ))
+            .expect("the more goes");
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        advance_and_settle(READ_BOUND + Duration::from_secs(1)).await;
+        until(
+            || {
+                written_frame(&fed.lock().expect("the frame log"), |message| {
+                    matches!(
+                        message,
+                        ServerMessage::Error { what, why, .. }
+                            if what == "more"
+                                && why == "the page read did not finish"
+                    )
+                })
+                .is_some()
+            },
+            "the bound answers with the unfinished fault and no retry instruction",
+        )
+        .await;
         drop(to_server);
         let _ = driven.await;
     }
