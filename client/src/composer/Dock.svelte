@@ -2574,7 +2574,11 @@
             {/if}
             <span><kbd>Enter</kbd> activates</span>
           {:else}
-            <span><kbd>Tab</kbd> between the fields and the card's verbs</span>
+            {#if vaultNeedsUnlock}
+              <span><kbd>Tab</kbd> between the fields and the card's verbs</span>
+            {:else}
+              <span><kbd>Tab</kbd> between the verbs</span>
+            {/if}
             <span><kbd>Enter</kbd> activates</span>
           {/if}
         {:else}

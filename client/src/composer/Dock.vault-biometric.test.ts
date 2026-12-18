@@ -655,6 +655,10 @@ describe('the vault card with the vault already unlocked', () => {
     mountDock(aVaultAsk(false));
     await settled();
 
+    expect(drawn(), 'the unlocked card has no fields to tab between').toContain(
+      'Tab between the verbs',
+    );
+    expect(drawn(), 'and does not promise a field stop').not.toContain("the card's verbs");
     expect(shell.calls, 'no probe while no unlock is needed').toEqual([]);
     button('Approve')?.click();
     await settled();
@@ -678,6 +682,9 @@ describe('the locked vault card without an enrolment', () => {
     expect(button('Approve'), 'the password card keeps its approve').not.toBeNull();
     expect(drawn(), 'the password card says unlocking approves and runs this call').toContain(
       'Unlocking approves and runs this call.',
+    );
+    expect(drawn(), 'the locked card tabs between the fields and the verbs').toContain(
+      "Tab between the fields and the card's verbs",
     );
     expect(
       shell.calls.map((call) => call.command),
