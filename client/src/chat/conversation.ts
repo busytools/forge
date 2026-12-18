@@ -2028,8 +2028,6 @@ export class Chat {
    * walk's cursor never came.
    */
   private retry: ReturnType<typeof setTimeout> | null = null;
-  /** The beat timer for a failed floor walk on an empty window. */
-  private floorRetry: ReturnType<typeof setTimeout> | null = null;
   /**
    * When an older ask last came back EMPTY, and how many in a row have.
    *
@@ -2829,7 +2827,6 @@ export class Chat {
         window.removeEventListener('focus', wake);
       }
       this.clearRetry();
-      this.clearFloorRetry();
       this.deferredAsk = false;
       this.evictedReturn = false;
       this.snapshotExpected = false;
@@ -3045,10 +3042,7 @@ export class Chat {
     // answer the same empty tail again.
     if (this.floorOwed()) {
       this.deferredAsk = false;
-      if (this.inFlight === null && !this.older()) {
-        if (this.held.reaskAt !== null) this.armFloorRetry();
-        else this.returnWanted = true;
-      }
+      if (this.inFlight === null && !this.older()) this.returnWanted = true;
     } else if (!(owed && !this.held.loaded && this.snapshotExpected)) {
       // The snapshot's fresh page pays a deferred ask, or the snapshot branch
       // asks once when the snapshot carries no page; the debt stays owed until
@@ -3081,9 +3075,6 @@ export class Chat {
   /** The seat's page has gone: the draw stops, the fold does not. */
   leaving(): void {
     this.shown = false;
-    // **A hidden seat pulls nothing**, so the floor walk's beat timer does
-    // not fire while away; `showing()` walks or re-arms on the return.
-    this.clearFloorRetry();
     // **A walk belongs to the seat's reader** (row 193d9eac): one armed when
     // the page goes would step pages on hidden landings - the whole newest
     // page when a cut stands - for rows nobody draws. It closes with the
@@ -3387,35 +3378,6 @@ export class Chat {
       clearTimeout(this.retry);
       this.retry = null;
     }
-  }
-
-  /** Drop the floor walk's beat timer; a hidden seat or a gone chat owes none. */
-  private clearFloorRetry(): void {
-    if (this.floorRetry !== null) {
-      clearTimeout(this.floorRetry);
-      this.floorRetry = null;
-    }
-  }
-
-  /**
-   * Ask the floor cursor again at the empty-page beat after a failed read.
-   *
-   * **An empty window has no list to carry the beat**, so the chat paces its
-   * own retry: one ask a beat, widening as the empty answers repeat. The
-   * beat is `reaskAt` on the record, the same one the column's fill waits
-   * out for a window with rows.
-   */
-  private armFloorRetry(): void {
-    if (this.floorRetry !== null || this.running === null) return;
-    const at = this.held.reaskAt;
-    if (at === null || !this.floorOwed()) return;
-    const delay = Math.max(0, at - Date.now()) + 1;
-    this.floorRetry = setTimeout(() => {
-      this.floorRetry = null;
-      if (this.running === null || !this.shown || !this.floorOwed()) return;
-      if (this.inFlight !== null) return;
-      this.older();
-    }, delay);
   }
 
   /**
@@ -4070,13 +4032,21 @@ export class Chat {
     // the seat without spending an empty-page beat or arming the retry. A
     // crossing landing is no `more` answer either, so it stamps no beat.
     const emptied = answer === 'page' && pageRows.length === 0 && cursor === null;
+    // **A zero-turn window above a floor ends when its below-floor read
+    // answers nothing.** The transcript holds no rows to show for this seat
+    // and the window holds none to keep reachable, so keeping the floor
+    // cursor would leave the column in its read wait, with the composer
+    // blocked, for good. A window with rows keeps the failed-read rule above
+    // unchanged.
+    const floorEnd =
+      !crossing && emptied && this.held.turns.length === 0 && this.held.cursor !== null;
     if (!crossing) {
-      if (emptied) this.emptyBeats += 1;
+      if (emptied && !floorEnd) this.emptyBeats += 1;
       else this.emptyBeats = 0;
-      this.emptyAt = emptied ? Date.now() : 0;
+      this.emptyAt = emptied && !floorEnd ? Date.now() : 0;
     }
     const reask =
-      !crossing && emptied
+      !crossing && emptied && !floorEnd
         ? Date.now() + Math.min(RETRY_MS * 2 ** (this.emptyBeats - 1), EMPTY_RETRY_MAX_MS)
         : null;
     // The page's frames, indexed once for everything below that asks what the
@@ -4826,7 +4796,9 @@ export class Chat {
                 ? cursor
                 : (held.cursor ?? cursor)
           : emptied
-            ? held.cursor
+            ? floorEnd
+              ? null
+              : held.cursor
             : direction === 'older' || !held.loaded || !reachesHeld || paysCut
               ? cursor
               : (held.cursor ?? cursor),
@@ -4946,16 +4918,6 @@ export class Chat {
     const floor = !crossing && this.floorOwed() && this.held.askedFor !== this.held.cursor;
     if ((walk.fill || floor) && this.shown) {
       this.older();
-    }
-    // **An empty window has no list to carry the empty-page beat**, so the
-    // chat arms its own retry when a floor read failed (`reaskAt` is set) and
-    // clears it once the floor is no longer owed.
-    if (!crossing) {
-      if (this.floorOwed() && this.held.reaskAt !== null) {
-        if (this.shown) this.armFloorRetry();
-      } else {
-        this.clearFloorRetry();
-      }
     }
     this.drainSettled();
     this.applyPendingReplay();
@@ -5499,7 +5461,6 @@ export class Chat {
     // advances `settledAsks` once when a column ask was still held.
     if (held) this.forgot();
     this.clearRetry();
-    this.clearFloorRetry();
     // **And the empty-page beat goes with it.** The backoff belonged to the
     // walk over the occupant that left, and the new one decides its own pacing
     // from its own first page. Defensive rather than load-bearing today: every

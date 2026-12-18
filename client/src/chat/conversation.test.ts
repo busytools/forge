@@ -12222,10 +12222,10 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
       const server = fakeConnection();
       const chat = new Chat(server.connection, ORCHESTRATOR);
       const stop = chat.start();
-      // An empty newest page with a handle; its fill asks once and the empty
+      // A page with a row and a handle; its fill asks once and the empty
       // answer leaves the retry beat on the record.
-      server.send(page([], 'c0'));
-      expect(server.more(), 'precondition: the fill asked above the empty page').toHaveLength(1);
+      server.send(page([turn('t-seed', 'seed')], 'c0'));
+      expect(server.more(), 'precondition: the fill asked above the page').toHaveLength(1);
       server.send(page([], null));
       vi.advanceTimersByTime(2_000);
       // A refused older ask leaves the refusal and a retry beat armed, and a
@@ -12237,7 +12237,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
       server.update({ chat_appended: { key: ORCHESTRATOR, msg: promptRow('live') } });
       server.update({ notice: { id: 'n1', severity: 'warning', text: 'kept' } });
       const before = get(chat.value);
-      expect(before.turns, 'precondition: the live turn opened').toHaveLength(1);
+      expect(before.turns, 'precondition: the live turn opened').toHaveLength(2);
       expect(before.refused, 'precondition: the refusal is set').not.toBeNull();
       expect(before.reaskAt, 'precondition: the empty-page beat is set').not.toBeNull();
       expect(before.askedFor, 'precondition: the fill stop names its cursor').toBe('c0');
@@ -12247,7 +12247,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
 
       const after = get(chat.value);
       expect(server.more().length, 'the delta asked for no page').toBe(asked);
-      expect(after.turns, 'the live turn stayed one row').toHaveLength(1);
+      expect(after.turns, 'the seed row and the live turn stay two rows').toHaveLength(2);
       const settled = after.turns.at(-1);
       expect(settled, 'the live turn is held').toBeDefined();
       expect(inFlight(settled as NonNullable<typeof settled>), 'the turn is settled').toBe(false);
@@ -13831,37 +13831,25 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
-  it('keeps the floor cursor and retries at the empty-page beat when the walk answers nothing', () => {
-    vi.useFakeTimers();
-    try {
-      const server = fakeConnection();
-      const chat = new Chat(server.connection, ORCHESTRATOR);
-      const stop = chat.start();
-      server.send(record([], '1'));
-      expect(server.more(), 'the floor cursor is walked').toEqual([
-        { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
-      ]);
-      // The transcript answers nothing: the existing failed-read rule keeps
-      // the cursor and arms the empty-page beat.
-      server.send(page([], null));
-      const failed = get(chat.value);
-      expect(failed.turns, 'nothing to draw').toEqual([]);
-      expect(failed.cursor, 'the floor cursor stays for the retry').toBe('1');
-      expect(failed.reaskAt, 'the empty-page beat is armed').not.toBeNull();
-      expect(server.more(), 'the retry waits the beat').toHaveLength(1);
-      vi.advanceTimersByTime(2_001);
-      expect(server.more(), 'the beat asks the floor cursor again').toEqual([
-        { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
-        { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
-      ]);
-      server.send(page([turn('t1', 'the history below the floor')], null));
-      const held = get(chat.value);
-      expect(held.turns.map((turn) => turn.key)).toEqual(['t1']);
-      expect(held.cursor, 'the transcript page ended the floor').toBeNull();
-      stop();
-    } finally {
-      vi.useRealTimers();
-    }
+  it('ends the floor when the below-floor read answers nothing', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(record([], '1'));
+    expect(server.more(), 'the floor cursor is walked').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+    ]);
+    // The transcript holds no rows to show for this seat: the floor ends
+    // rather than leaving the column in its read wait for good.
+    server.send(page([], null));
+    const held = get(chat.value);
+    expect(held.loaded, 'the empty answer is a loaded answer').toBe(true);
+    expect(held.turns, 'nothing to draw').toEqual([]);
+    expect(held.cursor, 'the floor ended with nothing below').toBeNull();
+    expect(held.reaskAt, 'no retry beat is armed').toBeNull();
+    expect(chat.older(), 'the ended floor asks nothing more').toBe(false);
+    expect(server.more(), 'and no second ask went out').toHaveLength(1);
+    stop();
   });
 
   it('walks the floor cursor when the seat returns, not while it is hidden', () => {
