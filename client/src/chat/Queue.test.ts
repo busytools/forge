@@ -279,48 +279,52 @@ describe('the queue pile', () => {
     expect(host.querySelector('.pile')).toBeNull();
   });
 
-  it('overlays the column above the resting composer and never resizes the list', () => {
-    // The pile hangs absolutely above the resting composer surface: it never
-    // takes flow height, so its appearing or leaving cannot resize the list.
+  it('sits in flow inside the conversation box and shrinks the list', () => {
+    // The pile takes its own flow height at the foot of `.conv-body`, after
+    // the scroller, so its appearing or leaving resizes the conversation
+    // viewport rather than overlaying it. The 50% cap bounds it against
+    // `.conv-body`, and `.qlist` scrolls the cards inside the capped box.
     const { connection } = recording();
     draw(rows('one'), connection);
 
-    // The rule is read from the component's own style block and the app's
-    // sheet, so a move between them still resolves; the presence check below
-    // fails loudly rather than letting an absent rule read as NaN. Only the
-    // rule is fed to the parser: the app sheet carries syntax this jsdom
-    // cannot read, and a whole-sheet parse would drop it.
-    const markup = host.innerHTML;
-    const css = `${SHEET}\n${QUEUE_STYLE}`;
-    const rule = /\.pile\s*\{[^}]*\}/.exec(css)?.[0] ?? '';
-    expect(rule, 'the pile rule is in one of the sheets').toContain('position: absolute');
-    expect(rule, 'it hangs above the composer live box, resting height as fallback').toContain(
-      'bottom: calc(var(--composer-live, var(--composer-rest, 0px)) + 8px)',
-    );
-    expect(rule, 'it leaves the scrollbar gutter clear on the right').toContain('right: 8px');
-    expect(rule, 'it sits over the conversation column and the follow circle').toContain(
+    const rule = /\.pile\s*\{[^}]*\}/.exec(QUEUE_STYLE)?.[0] ?? '';
+    expect(rule, 'the pile rule is in the component style').not.toBe('');
+    for (const declaration of [
+      'position: relative',
+      'flex: 0 1 auto',
+      'min-height: 0',
+      'max-height: 50%',
+      'overflow: hidden',
+      'display: flex',
+      'flex-direction: column',
       'z-index: 7',
-    );
+      'margin: 0 8px 8px 0',
+    ]) {
+      expect(rule, `the pile rule declares ${declaration}`).toContain(declaration);
+    }
+    for (const stale of ['position: absolute', 'bottom:', '--composer-live', '--composer-rest']) {
+      expect(rule, `the pile rule drops ${stale}`).not.toContain(stale);
+    }
+    const listRule = /\.qlist\s*\{[^}]*\}/.exec(QUEUE_STYLE)?.[0] ?? '';
+    expect(listRule, 'the card list rule is in the component style').not.toBe('');
+    for (const declaration of ['overflow-y: auto', 'min-height: 0', 'flex: 0 1 auto']) {
+      expect(listRule, `the card list rule declares ${declaration}`).toContain(declaration);
+    }
+    const css = `${SHEET}\n${QUEUE_STYLE}`;
     const followZ = Number(/\.follow \{([^}]*)\}/.exec(css)?.[1]?.match(/z-index:\s*(\d+)/)?.[1]);
     const pileZ = Number(rule.match(/z-index:\s*(\d+)/)?.[1]);
     expect(pileZ, 'the pile paints above the parked reader follow circle').toBeGreaterThan(followZ);
-    expect(rule, 'no seam above the pile').toContain('margin-top: 0');
-    expect(rule, 'no margin below it either').toContain('margin-bottom: 0');
-    const dom = new JSDOM(
-      `<!doctype html><html><head><style>${rule}</style></head><body><div class="conv-body">${markup}</div></body></html>`,
-      { pretendToBeVisual: true },
+    // The right margin is the 8px gutter clear of the scrollbar; the bottom
+    // margin is the 8px gap above the composer.
+    expect(rule, 'the pile keeps its 8px right gutter and foot gap').toContain(
+      'margin: 0 8px 8px 0',
     );
-    const held = dom.window.document.querySelector('.pile');
-    if (held === null) throw new Error('the pile did not draw');
-    const style = dom.window.getComputedStyle(held);
-    expect(style.position, 'the pile is out of flow').toBe('absolute');
-    expect(Number.parseFloat(style.marginTop), 'no seam above the pile').toBe(0);
-    expect(Number.parseFloat(style.marginBottom), 'no margin below it').toBe(0);
   });
 
-  it('draws the ending-only line in the same overlay', () => {
-    // The queue is empty and a card left with a word: that line must ride the
-    // absolute overlay too, or its appearing resizes the conversation list.
+  it('draws the ending-only line in the same in-flow pile', () => {
+    // The queue is empty and a card left with a word: that line rides the
+    // in-flow pile too, so its appearing shrinks the conversation viewport
+    // rather than overlaying the list.
     const { connection } = recording();
     mount(Queue, {
       target: host,
@@ -339,10 +343,29 @@ describe('the queue pile', () => {
     flushSync();
 
     const held = host.querySelector('.pile.endings');
-    expect(held, 'the ending-only branch draws inside the pile overlay').not.toBeNull();
+    expect(held, 'the ending-only branch draws inside the pile').not.toBeNull();
     expect(held?.querySelector('.ended')?.textContent, 'and the ending line is in it').toContain(
       'not sent',
     );
+  });
+
+  it('parks the card list at its foot as the walk moves so the face card stays visible', () => {
+    const { connection } = recording();
+    draw(rows('oldest', 'middle', 'newest', 'fourth'), connection);
+    const list = pile();
+    Object.defineProperty(list, 'scrollHeight', { configurable: true, value: 480 });
+    Object.defineProperty(list, 'clientHeight', { configurable: true, value: 120 });
+
+    key(list, 'ArrowUp');
+    // The walk enters at the newest, which is already the face; the next step
+    // moves the face and parks the list at its foot.
+    list.scrollTop = 0;
+    key(list, 'ArrowUp');
+    expect(list.scrollTop, 'the face card stays visible at the foot of the list').toBe(480);
+
+    list.scrollTop = 0;
+    key(list, 'ArrowUp');
+    expect(list.scrollTop, 'and stays parked as the walk reaches the oldest').toBe(480);
   });
 
   it('grounds the pile header and ending line on an opaque surface', () => {

@@ -165,31 +165,22 @@
 
   /* ---------- panes: checked is COLLAPSED, and the handle lives in the
      chat header so it stays clickable while the pane is gone ---------- */
-  /* The chat fills its grid cell and is `position: relative`; the
-     composer is an absolutely positioned overlay inside `main.chat`, anchored
-     to its foot, so its chrome never resizes the conversation. The
-     column reserves only the composer's resting height as bottom padding
-     (web.css's --composer-rest on the session page), so a dock card, a
-     take, a notice, pasted images or the queue pile overlays the column
-     instead of moving it. The composer is its own stacking context above
-     the conversation column's (.conv-body is layout-contained), so its own
-     chrome covers the follow button and the queue pile; the queue pile sits
-     inside the column, and while a pile or ending line is drawn the 44px
-     follow button lifts above the pile's extent - the pile's own height plus
-     the 8px gap above the composer's live box plus the 14px clearance. Once
-     the box height is measured the lift is clamped inside the conversation
-     box: when the pile's top reaches the top 72px of the box the button
-     sits 14px under the box top, or 14px above the foot for a box under
-     72px tall. While the lift is unclamped the button keeps its 14px
-     clearance above the pile and the pile never covers it; once clamped, a
-     pile whose top reaches the pinned button's band - including any pile
-     deeper than the column - can cover it; the composer stays above both.
-     Its right padding
-     clears the 8px scrollbar gutter so it never paints over or intercepts
-     the column's scrollbar. */
+  /* The chat fills its grid cell and is a `position: relative` flex column;
+     the composer is its last in-flow flex child, below `.conv-body`, so the
+     conversation viewport shrinks as the composer grows and restores as it
+     shrinks, and the scroller box ends at the composer top so no chat content
+     draws under it. An over-tall composer takes the room below the header and
+     scrolls internally, keeping its bottom and controls on screen. The
+     composer is its own stacking context (z-index 7) so its floating
+     popovers paint above the conversation and the queue pile, and its right
+     padding clears the 8px scrollbar gutter. The queue pile sits in flow
+     inside `.conv-body` after the scroller and shrinks the conversation
+     viewport by its height; it is capped at half the conversation box and its
+     card list scrolls internally. Above an in-flow pile the 44px follow button
+     lifts by the pile's height plus the 8px gap and the 14px clearance,
+     clamped 14px inside the conversation box top (the 72px rule). */
   .session-page { display: grid; grid-template-columns: minmax(0,1fr);
     grid-template-rows: minmax(0, 1fr);
-    --composer-rest: 83px; --composer-live: 83px;
     gap: var(--ins);
     padding: calc(var(--ins) + var(--safe-top)) calc(var(--ins) + var(--safe-right))
       calc(var(--ins) + var(--safe-bottom)) calc(var(--ins) + var(--safe-left));
@@ -217,8 +208,8 @@
   }
   .session-page main.chat { grid-column: 1; grid-row: 1; }
   .session-page.rail-static main.chat { grid-column: 2; grid-row: 1; }
-  .session-page .composer { position: absolute; left: 0; right: 0; bottom: 0;
-    z-index: 7; pointer-events: none; padding: 0 8px 2px 0; }
+  .session-page .composer { position: relative; flex: 0 1 auto; min-height: 0;
+    overflow-y: auto; z-index: 7; pointer-events: none; padding: 0 8px 2px 0; }
   /* The card takes the pointer; the transparent wrapper lets a click on the
      bare column reach the conversation. The drawing's mock state switcher
      stays clickable beside it. */
@@ -399,7 +390,7 @@
     transform: translateX(min(0px, calc(100cqw - 100%))); }
 
   /* ---------- chat ---------- */
-  /* The column fills its grid cell and anchors the composer overlay at its
+  /* The column fills its grid cell and holds the composer in flow at its
      foot (`position: relative`), so min-height:0 lets the conversation
      scroller shrink to the cell. */
   main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0;
@@ -555,17 +546,17 @@
      book page; a terminal draws one row per line at 1.231em of its own text
      size, and 1.35 is nearer that without sitting on it - a browser still has to
      fit a descender under a line of monospace. */
-  /* The conversation's own box below the header: the list scrolls inside it,
-     and the states the column pins to an edge anchor here rather than to the
-     page's column. */
+  /* The conversation's own box below the header is a flex column holding the
+     scroller (flex 1) and the in-flow queue pile at its foot; the states the
+     column pins to an edge anchor here rather than to the page's column. */
   .conv-body { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0;
     /* The conversation's own container: the width guard on a stacked table
        asks the column, and this element holds the chat and nothing else. */
     container-type: inline-size; }
-  /* The bottom padding is the resting composer's height: the composer
-     overlays the column's foot, and its chrome never resizes this box. */
-  .conv { overflow-y: auto; flex: 1;
-    padding: 2px 8px var(--composer-rest, 0px) 0; scrollbar-gutter: stable;
+  /* The scroller ends at the composer top and shrinks with the in-flow foot;
+     its 8px right padding clears the scrollbar gutter. */
+  .conv { overflow-y: auto; flex: 1; min-height: 0;
+    padding: 2px 8px 0 0; scrollbar-gutter: stable;
     line-height: 1.35; }
   /* The older-history ask, said at the column's top edge: the wheel is clamped
      at the top while a page is in flight, so the wait is drawn. */
@@ -574,20 +565,12 @@
     border: 1px solid var(--line); background: var(--s2); color: var(--muted);
     font-family: var(--mono); font-size: var(--fs-label); white-space: nowrap; }
   /* The way back to the foot while the reader is parked: a 44px circle on every
-     client, carrying the turns that landed since they stopped. It floats
-     above the resting composer surface (--composer-rest) and sits below the
-     composer's stacking context, so a taller draft or transient composer
-     chrome stays on top of it; while a pile or ending line is drawn the
-     conversation lifts it above the pile's extent - the pile's own height
-     plus the 8px gap above the composer's live box plus the 14px clearance.
-     Once the box height is measured the lift is clamped inside the
-     conversation box: when the pile's top reaches the top 72px of the box
-     the button sits 14px under the box top, or 14px above the foot for a
-     box under 72px tall. While the lift is unclamped the button keeps its
-     14px clearance above the pile and the pile never covers it; once
-     clamped, a pile whose top reaches the pinned button's band - including
-     any pile deeper than the column - can cover it. */
-  .follow { position: absolute; right: 18px; bottom: calc(var(--composer-rest, 0px) + 14px); z-index: 6;
+     client, carrying the turns that landed since they stopped. It sits 14px
+     above the conversation box's bottom edge (the composer top in the
+     in-flow foot) and below the composer's stacking context; above an
+     in-flow pile the conversation lifts it through an inline bottom offset,
+     clamped 14px inside the box top (the 72px rule). */
+  .follow { position: absolute; right: 18px; bottom: 14px; z-index: 6;
     width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center;
     background: var(--s2); border: 1px solid var(--ctl); color: var(--muted);
     cursor: pointer; }
@@ -1303,12 +1286,10 @@
   .leaf.running > summary { color: var(--text); }
   .leaf.running .tn::after { content: ""; }
 
-  /* The foot sits flush here as it does in the app: the composer is an
-     absolutely positioned overlay inside `main.chat` anchored to its bottom
-     (`.session-page .composer` above), with no row gap to cancel. It sits
-     over the conversation's bottom reserve rather than beside it, and its
-     8px right inset clears the scroller's scrollbar gutter so the overlay
-     never covers the scrollbar strip. */
+  /* The foot sits flush here as it does in the app: the composer is the last
+     in-flow flex child of `main.chat` below `.conv-body`
+     (`.session-page .composer` above), with no row gap. Its 8px right inset
+     clears the scroller's scrollbar gutter. */
   .composer { padding: 0 8px 2px 0; }
   /* One slot, several states. The chips pick which one the box is in. A
      drawing-only strip floating above the overlaid card, on a ground of its

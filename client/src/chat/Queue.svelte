@@ -122,12 +122,13 @@
    * construction - the words never wrap. Measuring would tie the pile to a
    * `ResizeObserver` for a number the theme already fixes.
    *
-   * **The arithmetic has no cap**: a pile deeper than the room draws deeper
-   * than the room, on purpose - a cap would hide waiting prompts, which is
-   * the opposite of what the pile is for. The other edge of the same coin is
-   * the idle send: `queued` and `sent` land inside one beat (measured
-   * 1-5 ms), so its card is up for about a frame and the eye mostly meets the
-   * chat row the drain draws.
+   * **The stack's own arithmetic has no cap**: it draws the whole stack and
+   * the capped `.pile` box scrolls its card list instead, so a deep queue
+   * keeps every waiting prompt reachable while the face card stays visible at
+   * the list's foot. The other edge of the same coin is the idle send:
+   * `queued` and `sent` land inside one beat (measured 1-5 ms), so its card is
+   * up for about a frame and the eye mostly meets the chat row the drain
+   * draws.
    */
   const FACE_HEIGHT = 64;
 
@@ -194,6 +195,17 @@
 
   /** Where the face sits: the cursor's row, or the newest when the walk is in the box. */
   const face = $derived(faceAt(active, drawn));
+
+  /**
+   * The card list is parked at its foot as the face changes, so inside the
+   * capped pile box the face card (the newest, or the row the walk is on)
+   * stays visible at the bottom of the stack while the `queued N` header
+   * stays put.
+   */
+  $effect(() => {
+    void face;
+    if (pile !== null) pile.scrollTop = pile.scrollHeight;
+  });
 
   /**
    * The words the card draws, as one rendered line.
@@ -462,8 +474,8 @@
 {:else if line !== null || refused.length > 0}
   <!-- The queue is empty and a card left with a word: the line stands where
        the pile was, because a row that vanishes silently reads as one that was
-       delivered. It rides the same absolute overlay as the pile so its
-       appearing never resizes the conversation list. -->
+       delivered. It rides the same in-flow pile so the conversation viewport
+       shrinks as it appears and restores as it leaves. -->
   <div class="pile endings" bind:this={pileRoot}>
     {#each refused as ending, at (`refused-${at}`)}
       <!-- A retry needs words to send, here as on the drawn pile above. -->
@@ -492,45 +504,42 @@
 {/if}
 
 <style>
-  /* The pile overlays the conversation's foot: its face plus one step per
-     row above it hangs absolutely over the column, above the composer's whole
-     live box, so its appearing or leaving never resizes the list. */
+  /* The pile sits in flow at the foot of `.conv-body`, after the scrolling
+     list: it takes its rendered height, so the conversation viewport shrinks
+     as it appears and restores as it leaves. A pile taller than half the
+     conversation box is capped there (`max-height: 50%` resolves against
+     `.conv-body`) and its `.qlist` scrolls the cards internally while the
+     `queued N` header stays visible. Its 8px right margin keeps the gutter
+     clear and its 8px bottom margin is the gap above the composer. It paints
+     above the follow circle (z-index 7 over 6) so a deep clamped pile covers
+     it; the composer's own stacking context (z-index 7) paints above both. */
   .qlist {
     outline: none;
+    overflow-y: auto;
+    min-height: 0;
+    flex: 0 1 auto;
   }
-  /* **The pile hangs above the composer's live box.** It is out of flow and
-     anchored to the column foot, lifted by the composer's live height (every
-     transient lane included, resting height as fallback) plus the 8px gap
-     above the box; no flow margin is spent above or below. Its right edge
-     stops at the scrollbar gutter so the column's scrollbar stays clear. The
-     conv-body is its containing block. It paints above the follow circle's
-     resting position (z-index 6) so the parked reader's button never covers
-     the pile, and the conversation lifts that circle above the pile's
-     published height while a pile or ending line is drawn. Once the
-     conversation box height is measured the lift is clamped inside it: when
-     the pile's top reaches the top 72px of the box the circle sits 14px
-     under the box top, or 14px above the foot for a box under 72px tall.
-     While the lift is unclamped the circle keeps its 14px clearance above
-     the pile and the pile never covers it; once clamped, a pile whose top
-     reaches the pinned circle's band - including any pile deeper than the
-     column - can cover it, as the pile's z-index 7 still paints above the
-     circle's z-index 6. The composer's own stacking context (z-index 7) is
-     above both. */
+  /* The pile is an in-flow flex column at the conversation box's foot; the
+     50% cap bounds it against `.conv-body` and `overflow: hidden` keeps the
+     rounded cards inside it while `.qlist` scrolls. The 8px bottom margin is
+     the gap above the composer and the 8px right margin clears the scrollbar
+     gutter. */
   .pile {
-    position: absolute;
-    left: 0;
-    right: 8px;
-    bottom: calc(var(--composer-live, var(--composer-rest, 0px)) + 8px);
+    position: relative;
+    flex: 0 1 auto;
+    min-height: 0;
+    max-height: 50%;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
     z-index: 7;
-    margin-top: 0;
-    margin-bottom: 0;
+    margin: 0 8px 8px 0;
   }
-  /* The header and the ending line ride the pile's overlay over the
-     conversation, so each carries its own opaque ground from the theme
-     (--dim on --s2 clears AA; --s3 does not) - a transparent line lets the
-     chat prose behind it show through its words. A content-hugging pill
-     rather than a full-width bar, so a short line does not paint a band
-     across the column; the radius and horizontal padding match the cards. */
+  /* The header and the ending line sit on the pile, so each carries its own
+     opaque ground from the theme (--dim on --s2 clears AA; --s3 does not). A
+     content-hugging pill rather than a full-width bar, so a short line does
+     not paint a band across the column; the radius and horizontal padding
+     match the cards. */
   .ended {
     width: fit-content;
     max-width: 100%;
@@ -573,10 +582,9 @@
   }
   /* The header's pieces sit together: a right-pinned hint is a step in the
      mock's tile and a canyon in the real column (#1705). It carries the same
-     opaque pill ground as the ending line, so the rows behind the overlay
-     never show through it. **The pill meets the card stack with no gap**: the
-     margin that used to sit here was a transparent slit the conversation prose
-     peeked through between the header and the top card. */
+     opaque pill ground as the ending line. **The pill meets the card stack
+     with no gap**: the margin that used to sit here was a transparent slit
+     between the header and the top card. */
   .qcount {
     display: flex;
     align-items: baseline;

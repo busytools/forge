@@ -1,16 +1,13 @@
 <script lang="ts">
   /**
    * The pile and the box as the page composes them. The page root is
-   * `.session-page` (`Session.svelte`): the queue sits inside the chat column
-   * (in the page, inside `Session.svelte`'s `.conv-body`, which wraps Chat's
-   * output) and the composer wrapper follows `.conv-body` as a direct child
-   * of `main.chat`. This harness flattens only Queue's level - Queue is a
-   * direct child of `main.chat` here, while the composer wrapper sits where
-   * the page puts it, inside `main.chat` - so the queue's keyboard walk and
-   * its handbacks to the box still find each other the way the page does:
-   * Queue and Composer locate their counterpart through
-   * `.closest('.session-page')` and then `.composer` or
-   * `.pile [role="listbox"]`.
+   * `.session-page` (`Session.svelte`): the chat column `main.chat` holds the
+   * conversation box `.conv-body` (the scrolling `.conv` followed by the
+   * in-flow Queue pile) and then the composer wrapper as a direct child. This
+   * harness mirrors that shape so the queue's keyboard walk and its handbacks
+   * to the box still find each other the way the page does: Queue and
+   * Composer locate their counterpart through `.closest('.session-page')` and
+   * then `.composer` or `.pile [role="listbox"]`.
    *
    * **A test harness, because `mount` alone cannot hand a new `rows`.** The
    * walk's two handbacks are about the pile CHANGING under the reader - the
@@ -50,7 +47,10 @@
 
 <div class="session-page">
   <main class="chat">
-    <Queue rows={held} {slot} {connection} />
+    <div class="conv-body">
+      <div class="conv"></div>
+      <Queue rows={held} {slot} {connection} />
+    </div>
     <div class="composer">
       <!-- The composer's own editor name, so the census reads it as the box it imitates. -->
       <textarea data-editor="composer"></textarea>

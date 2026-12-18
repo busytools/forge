@@ -59,7 +59,6 @@ const { conversationsFor, places, releaseConversation, rowHeightsFor, splitsFor,
 const { echoes } = await import('./echoes.svelte');
 const { noteScrollMove } = await import('../perf');
 const { subjectKey } = await import('../protocol');
-const { composerRest } = await import('../composer/rest.svelte');
 const { pileExtent } = await import('./pile-extent.svelte');
 const { default: Chat } = await import('./Chat.svelte');
 const { default: Seats } = await import('./testing/Seats.svelte');
@@ -6340,14 +6339,15 @@ describe('the circle itself', () => {
 });
 
 /**
- * **The remembered row heights and the composer reserve** (B1-B5).
+ * **The remembered row heights and a viewport that changes size** (B1-B5).
  *
  * A list mounts per seat, so a return is a fresh mount: what keeps it from
  * re-estimating every row is the cache seed built from the seat's own
- * measured heights, and what keeps composer chrome from resizing the column
- * is the resting height published on the page as `--composer-rest`.
+ * measured heights, and the in-flow composer and queue chrome resize the
+ * column's scroller viewport, so a following reader re-lands at the new foot
+ * and a parked reader keeps their place.
  */
-describe('the remembered row heights and the composer reserve', () => {
+describe('the remembered row heights and the resized viewport', () => {
   it("seeds a returning seat's list with its measured heights and lands once at the foot", async () => {
     const server = stub();
     clear();
@@ -6919,29 +6919,54 @@ describe('the remembered row heights and the composer reserve', () => {
     ]);
   });
 
-  it('follows the foot the composer reserve lifts, and leaves a parked reader alone', async () => {
+  it('lands a following reader at the new foot when the viewport shrinks', async () => {
     const server = stub();
     await draw(server);
     readerAt(FOOT);
     await settle();
     clear();
 
-    const larger = 96;
-    const grown = Math.floor(TOTAL + larger);
     setModel(TOTAL);
-    setElement(TOTAL + larger, VIEWPORT);
-    composerRest.set(subjectKey({ session: ORCHESTRATOR }), larger);
+    setElement(TOTAL, VIEWPORT - 80);
     resized();
     await settle();
 
-    expect(pinned().at(-1), 'the reserve moves the foot the follower lands on').toEqual({
-      asked: grown,
-      landed: grown - VIEWPORT,
+    expect(pinned().at(-1), 'a shorter viewport moves the foot the follower lands on').toEqual({
+      asked: Math.floor(TOTAL),
+      landed: Math.floor(TOTAL) - (VIEWPORT - 80),
     });
-    expect(element.offset, 'and the reader is at the new foot').toBe(grown - VIEWPORT);
+    expect(element.offset, 'and the reader is at the new foot').toBe(
+      Math.floor(TOTAL) - (VIEWPORT - 80),
+    );
   });
 
-  it('leaves a parked reader on their place when the composer reserve moves', async () => {
+  it('lands a following reader back at the foot when the viewport grows', async () => {
+    const server = stub();
+    await draw(server);
+    readerAt(FOOT);
+    await settle();
+    clear();
+
+    setModel(TOTAL);
+    setElement(TOTAL, VIEWPORT - 80);
+    resized();
+    await settle();
+    clear();
+
+    setElement(TOTAL, VIEWPORT);
+    resized();
+    await settle();
+
+    expect(pinned().at(-1), 'a taller viewport carries the follower back to the foot').toEqual({
+      asked: Math.floor(TOTAL),
+      landed: Math.floor(TOTAL) - VIEWPORT,
+    });
+    expect(element.offset, 'and the reader is at the restored foot').toBe(
+      Math.floor(TOTAL) - VIEWPORT,
+    );
+  });
+
+  it('leaves a parked reader on their place when the viewport shrinks and grows', async () => {
     const server = stub();
     clear();
     clearObservers();
@@ -6961,15 +6986,19 @@ describe('the remembered row heights and the composer reserve', () => {
     expect(before, 'precondition: the reader parked on a row').toBeDefined();
     clear();
 
-    const larger = 132;
     setModel(TOTAL);
-    setElement(TOTAL + larger, VIEWPORT);
-    composerRest.set(key, larger);
+    setElement(TOTAL, VIEWPORT - 80);
     resized();
     await settle();
 
-    expect(pinned(), 'a parked reader is not moved by the composer reserve').toEqual([]);
-    expect(element.offset, 'the reader stays where they were').toBe(50);
+    expect(element.offset, 'the reader stays where they were when the viewport shrinks').toBe(50);
+    expect(places.of(key)?.anchor, 'and their place is the same row').toEqual(before);
+
+    setElement(TOTAL, VIEWPORT);
+    resized();
+    await settle();
+
+    expect(element.offset, 'the reader stays where they were when the viewport grows').toBe(50);
     expect(places.of(key)?.anchor, 'and their place is the same row').toEqual(before);
   });
 
@@ -6977,6 +7006,7 @@ describe('the remembered row heights and the composer reserve', () => {
     const server = stub();
     await draw(server);
     readerAt(0);
+    resized();
     await settle();
     const key = subjectKey({ session: ORCHESTRATOR });
     const button = document.querySelector<HTMLButtonElement>('button.follow');
@@ -6987,20 +7017,14 @@ describe('the remembered row heights and the composer reserve', () => {
         'no pile leaves the stylesheet offset in charge',
       ).toBe('');
 
-      composerRest.set(key, 92);
-      composerRest.setLive(key, 148);
       pileExtent.set(key, 60);
       flushSync();
-      expect(button.style.bottom, 'a drawn pile lifts the circle above its top').toBe(
-        `${148 + 8 + 60 + 14}px`,
-      );
+      expect(button.style.bottom, 'a drawn pile lifts the circle above its top').toBe('82px');
 
       // The ending-only pile occupies the same band and lifts the circle too.
       pileExtent.set(key, 25);
       flushSync();
-      expect(button.style.bottom, 'the ending-only pile lifts the circle too').toBe(
-        `${148 + 8 + 25 + 14}px`,
-      );
+      expect(button.style.bottom, 'the ending-only pile lifts the circle too').toBe('47px');
 
       // No pile drawn returns to the stylesheet rule with no inline offset.
       pileExtent.clear(key);
@@ -7011,7 +7035,6 @@ describe('the remembered row heights and the composer reserve', () => {
       ).toBe('');
     } finally {
       pileExtent.clear(key);
-      composerRest.reset();
     }
   });
 
@@ -7029,33 +7052,36 @@ describe('the remembered row heights and the composer reserve', () => {
         document.querySelector<HTMLElement>('.conv')?.clientHeight,
         'precondition: the box reported its height',
       ).toBe(VIEWPORT);
-      composerRest.set(key, 92);
-      composerRest.setLive(key, 148);
 
       // A pile that still clears the box keeps the whole needed offset.
       pileExtent.set(key, 60);
       flushSync();
-      expect(button.style.bottom, 'a pile inside the box keeps the whole offset').toBe(
-        `${148 + 8 + 60 + 14}px`,
-      );
+      expect(button.style.bottom, 'a pile inside the box keeps the whole offset').toBe('82px');
 
       // A pile deeper than the column would push the circle past the box top
       // and over the header; the lift stops 14px under the top edge instead.
+      setMeasured(TOTAL, 60);
+      resized();
+      await settle();
       pileExtent.set(key, 200);
       flushSync();
-      expect(button.style.bottom, 'a tall pile clamps the circle inside the box').toBe(
-        `${VIEWPORT - 44 - 14}px`,
-      );
+      expect(button.style.bottom, 'a tall pile clamps the circle inside the box').toBe('210px');
 
-      // An unmeasured viewport (reported as zero) keeps the needed offset.
+      // A box under 72px tall keeps the 14px floor.
+      setMeasured(TOTAL, 40);
+      resized();
+      await settle();
+      pileExtent.set(key, 10);
+      flushSync();
+      expect(button.style.bottom, 'a box under 72px keeps the 14px floor').toBe('14px');
+
+      // A measured zero height is a real measurement and still clamps.
       setMeasured(TOTAL, 0);
       resized();
       await settle();
       pileExtent.set(key, 200);
       flushSync();
-      expect(button.style.bottom, 'an unmeasured viewport keeps the plain offset').toBe(
-        `${148 + 8 + 200 + 14}px`,
-      );
+      expect(button.style.bottom, 'a measured zero box still clamps').toBe('150px');
 
       // No pile drawn returns to the stylesheet rule with no inline offset.
       pileExtent.clear(key);
@@ -7066,7 +7092,35 @@ describe('the remembered row heights and the composer reserve', () => {
       ).toBe('');
     } finally {
       pileExtent.clear(key);
-      composerRest.reset();
+    }
+  });
+
+  it('keeps the plain offset for an unmeasured viewport', async () => {
+    const server = stub();
+    await draw(server);
+    readerAt(0);
+    await settle();
+    const key = subjectKey({ session: ORCHESTRATOR });
+    const button = document.querySelector<HTMLButtonElement>('button.follow');
+    if (button === null) throw new Error('the parked reader drew no follow circle');
+    const conv = document.querySelector<HTMLElement>('.conv');
+    if (conv === null) throw new Error('the conversation drew no scroller');
+    const held = Object.getOwnPropertyDescriptor(conv, 'clientHeight');
+    try {
+      // An unmeasured viewport reports no height yet: the lift keeps the
+      // needed offset rather than clamping against a missing measurement.
+      Object.defineProperty(conv, 'clientHeight', {
+        configurable: true,
+        get: () => null,
+      });
+      resized();
+      await settle();
+      pileExtent.set(key, 200);
+      flushSync();
+      expect(button.style.bottom, 'an unmeasured viewport keeps the plain offset').toBe('222px');
+    } finally {
+      pileExtent.clear(key);
+      if (held !== undefined) Object.defineProperty(conv, 'clientHeight', held);
     }
   });
 });

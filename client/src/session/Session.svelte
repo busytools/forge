@@ -28,7 +28,6 @@
   import { closingSeat } from './close';
   import { chosenAfterPop, railEntry, railOnTop, type RailSide } from './rail-history';
   import Queue from '../chat/Queue.svelte';
-  import { composerRest } from '../composer/rest.svelte';
   import { emptyComposer } from '../composer/view';
   import { rememberedRailMode, rememberRailMode, type RailMode } from './rail-mode';
   import { connectors } from '../chat/connectors.svelte';
@@ -67,7 +66,7 @@
 
   /**
    * The session page: the projects rail beside the chat column over one
-   * sheet, with the composer overlaid at the chat column's foot.
+   * sheet, with the composer and queue in flow at the chat column's foot.
    *
    * **The page owns the subscriptions and hands the other columns their
    * data.** The conversation and the composer are their own tasks' trees, so
@@ -673,8 +672,6 @@
   class:rail-static={columned}
   class:rail-open={overlaid && !columned}
   class:rail-peek={peekOnly}
-  style:--composer-rest={`${composerRest.of(subjectKey({ session: slot }))}px`}
-  style:--composer-live={`${composerRest.liveOf(subjectKey({ session: slot }))}px`}
 >
   <!-- The scrim a summoned rail closes on. It is a click-catcher rather than
        a control: Escape is its keyboard door and the rail's own close chip

@@ -5989,18 +5989,25 @@ describe('the strip lane', () => {
     open({});
 
     const row = document.querySelector('.live-row');
-    const measure = document.querySelector('.live-measure');
     const surf = document.querySelector('.surf');
     expect(row, 'the live row did not draw').not.toBeNull();
-    expect(measure, 'the live row measuring wrapper did not draw').not.toBeNull();
     expect(surf, 'the surface did not draw').not.toBeNull();
-    if (row === null || measure === null || surf === null) return;
-    expect(measure.contains(row), 'the live row sits inside its measuring wrapper').toBe(true);
+    if (row === null || surf === null) return;
+    expect(surf.firstElementChild, 'the live row is the surface first child').toBe(row);
     expect(
-      measure.nextElementSibling?.classList.contains('slot'),
-      'the live row is not above the body slot',
+      row.nextElementSibling?.classList.contains('slot'),
+      'the live row is directly above the body slot',
     ).toBe(true);
     expect(row.textContent, 'the row the pin published').toContain('700');
+  });
+
+  it('keeps its popovers floating and reads no composer reserve', () => {
+    for (const selector of ['.surf > .ac', '.pop']) {
+      const rule = sheetRule(selector);
+      expect(rule, `${selector} is out of flow`).toContain('position: absolute');
+      expect(rule, `${selector} hangs above the card`).toContain('bottom: calc(100% +');
+    }
+    expect(sheet, 'the sheet reads a composer reserve again').not.toMatch(/--composer-(rest|live)/);
   });
 
   it('stands on a seat with no conversation state to speak of', () => {

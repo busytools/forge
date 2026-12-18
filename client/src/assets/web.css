@@ -1568,17 +1568,18 @@ details[open] > summary .arw { transform: rotate(90deg); }
   backdrop-filter: blur(2px); opacity: 0; pointer-events: none;
   transition: opacity .18s ease; }
 .session-page.rail-open:not(.rail-peek) .scrim { opacity: 1; pointer-events: auto; }
-/* The composer overlays the chat column's foot as an absolutely positioned
-   box inside `main.chat` (already position: relative): the overlay is out of
-   flow, so its chrome changes never resize the conversation viewport. The
-   scroller reserves only the resting composer height (--composer-rest).
-   `.conv-body` is layout-contained, so the composer's own stacking context
-   (z-index 7) paints above the follow circle and the queue pile. Its right
-   padding clears the 8px scrollbar gutter, so the overlay never covers or
-   intercepts the column's scrollbar. */
+/* The composer is the last in-flow flex child of `main.chat` (already
+   position: relative and a shrinking column), below `.conv-body`: the
+   conversation viewport shrinks as the composer grows and restores as it
+   shrinks, and the scroller box ends at the composer top so no chat content
+   draws under it. When the composer alone is taller than the room below the
+   header it takes that room and scrolls internally, keeping its bottom and
+   controls on screen. It stays its own stacking context (z-index 7) so its
+   floating popovers paint above the conversation and the queue pile, and its
+   right padding clears the 8px scrollbar gutter. */
 .session-page main.chat { grid-column: 1; grid-row: 1; }
-.session-page .composer { position: absolute; left: 0; right: 0; bottom: 0;
-  z-index: 7; pointer-events: none; padding: 0 8px 2px 0; }
+.session-page .composer { position: relative; flex: 0 1 auto; min-height: 0;
+  overflow-y: auto; z-index: 7; pointer-events: none; padding: 0 8px 2px 0; }
 .comp { pointer-events: auto; }
 
 /* ---------- the command palette ---------- */
@@ -1853,10 +1854,12 @@ main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; 
    it and none is left standing alone; the tier that folds the then-first fact
    moves the dot off the one that becomes first. */
 .sess .facts > .fact + .fact::before { content: '\00b7'; color: var(--line); margin-right: 13px; }
-/* The conversation's own box, below the seat's header: the list scrolls
-   inside it and the queue stands at its foot, and the states the column pins
-   to an edge - the older-page line at the top, the way back at the foot -
-   have this as their containing block rather than the page's column. */
+/* The conversation's own box, below the seat's header: a flex column holding
+   the scrolling list (flex 1) and the in-flow queue pile at its foot, so the
+   list shrinks as the pile grows and restores as it shrinks. The states the
+   column pins to an edge - the older-page line at the top, the way back at
+   the foot, anchored to this box's bottom - have this as their containing
+   block rather than the page's column. */
 .conv-body { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0;
   /* **The conversation's own container, and only the conversation's.** The
      width guard on a stacked table asks the column's width, which the rail
@@ -1873,7 +1876,7 @@ main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; 
    so the rails, the home and the composer keep the leading they were drawn
    with. */
 .conv { display: flex; flex-direction: column; overflow-y: auto; flex: 1;
-  padding: 2px 8px var(--composer-rest, 0px) 0; scrollbar-gutter: stable; line-height: 1.35; }
+  min-height: 0; padding: 2px 8px 0 0; scrollbar-gutter: stable; line-height: 1.35; }
 /* The conversation sits at its column's foot: an auto top margin on the first
    child - the virtualiser's own content box, or a state's line - takes the
    slack, so a short conversation hugs the composer instead of leaving a void
@@ -2802,10 +2805,11 @@ details.leaf.running > summary { color: var(--text); }
    **44 square everywhere.** The touch rules raise every button's height, which
    left this one 34 wide and 44 tall - an oval a finger has to find the middle
    of; a circle that is a finger's target on one axis is one on both.
-   It floats above the resting composer surface (`--composer-rest`) and sits
-   below the composer's stacking context, so a taller draft or transient
-   composer chrome stays on top of it. */
-.follow { position: absolute; right: 18px; bottom: calc(var(--composer-rest, 0px) + 14px); z-index: 6;
+   It sits 14px above the conversation box's bottom edge, which is the
+   composer top in the in-flow foot, and below the composer's stacking
+   context. Above an in-flow pile the conversation lifts it through an inline
+   bottom offset, clamped 14px inside the box top (the 72px rule). */
+.follow { position: absolute; right: 18px; bottom: 14px; z-index: 6;
   width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center;
   background: var(--s2); border: 1px solid var(--ctl); color: var(--muted);
   cursor: pointer; }
@@ -3226,13 +3230,11 @@ details.leaf.nrow details.raw pre { margin: 4px 0 2px; padding: 6px 9px; border:
    animate. */
 
 /* The composer wrapper's padding for any surface that mounts it outside the
-   session page (dev specimens): the session page's own overlay rule,
-   `.session-page .composer` above, carries the positioning and the same
+   session page (dev specimens): the session page's own in-flow rule,
+   `.session-page .composer` above, carries the flow sizing and the same
    padding. The 8px right inset keeps the box clear of a scroller's scrollbar
-   gutter; the scroller reserves only the resting height (`.conv`'s bottom
-   padding reads `--composer-rest`). No top padding: the last row's own
-   trailing space is the whole of the foot's gap, so the end reads like the
-   middle. */
+   gutter; no top padding: the last row's own trailing space is the whole of
+   the foot's gap, so the end reads like the middle. */
 .composer { padding: 0 8px 2px 0; }
 .comp { position: relative; display: flex; flex-direction: column; gap: 2px; }
 /* The one surface: the strip lane, the prompt lane and the composer lane are

@@ -37,7 +37,6 @@
     turnSizesFor,
     type Place,
   } from './conversations';
-  import { composerRest } from '../composer/rest.svelte';
   import { pileExtent } from './pile-extent.svelte';
   import { readCallOutput } from './call-read';
   import { glideTo as glideToward, wantsMotion } from './glide';
@@ -178,12 +177,13 @@
    */
   let viewport: HTMLElement | null = $state(null);
   /**
-   * The conversation box's height in pixels, as the scroll viewport measures
-   * it. Zero until the viewport attaches or reports; the follow lift stays
-   * unclamped while it is zero, so a column with no layout yet keeps the plain
-   * offset.
+   * The conversation viewport's height in pixels, as the scroll viewport
+   * measures it; `null` until the viewport attaches or its observer first
+   * reads. A measured zero is a real measurement (an in-flow queue pile can
+   * shrink the viewport to zero) and clamps the follow lift; only `null`
+   * means there is no measurement yet and keeps the plain offset.
    */
-  let viewHeight = $state(0);
+  let viewHeight = $state<number | null>(null);
   /**
    * The viewport's own top padding, read once where it is bound.
    *
@@ -211,8 +211,7 @@
   /**
    * The seat the held conversation belongs to, which the list's key and the
    * row-height stores (`rowSizes`, `rowHeights`) read instead of the `seat`
-   * prop. The composer reserve reads the prop on purpose, matching the page's
-   * `--composer-rest` attribute for the seat being shown.
+   * prop.
    *
    * **Not the prop itself**: a prop change renders the template before the
    * seat effect hands the arriving conversation over, so reading the prop
@@ -906,24 +905,28 @@
   /** The queue pile's height for this seat, which the follow circle clears. */
   const pileHeight = $derived(pileExtent.of(seat));
   /**
-   * Lifts the follow circle above a queue pile drawn in its band: the pile's
-   * top sits its own height above the composer's live box plus the 8px gap,
-   * and the circle keeps the 14px gap it uses above the composer. No pile
-   * drawn leaves the stylesheet's own `bottom` in charge.
+   * Lifts the follow circle above a queue pile drawn in flow above the
+   * composer: the pile's box sits its own height above the composer top plus
+   * the 8px gap, and the circle keeps the 14px gap it uses above the
+   * composer. No pile drawn leaves the stylesheet's own `bottom: 14px` in
+   * charge.
    *
-   * **Clamped to the conversation box once its height is measured**, so a pile
-   * deeper than the column cannot lift the circle past the box's top edge and
-   * over the session header: the clamp keeps the circle 14px under the box
-   * top, the same gap it keeps above the composer. The `Math.max(14, ...)`
-   * floor engages when the box is under 72px tall (the 44px circle plus the
-   * two 14px gaps), so the bottom offset never drops below the 14px bottom
-   * gap. An unmeasured box keeps the needed offset as before.
+   * **Clamped to the full conversation box**, whose height is the shrunk
+   * scroller viewport (`viewHeight`) plus the pile and its 8px bottom margin:
+   * a pile deeper than the column cannot lift the circle past the box's top
+   * edge and over the session header, keeping the circle 14px under the box
+   * top. The `Math.max(14, ...)` floor engages when the box is under 72px
+   * tall (the 44px circle plus the two 14px gaps), so the bottom offset never
+   * drops below the 14px bottom gap. A measured zero viewport still clamps; an
+   * unmeasured one (`viewHeight === null`, before the scroller attaches) keeps
+   * the plain offset.
    */
   const followLift = $derived.by(() => {
     if (pileHeight <= 0) return undefined;
-    const needed = composerRest.liveOf(seat) + 8 + pileHeight + 14;
-    if (viewHeight <= 0) return `bottom: ${needed}px`;
-    return `bottom: ${Math.max(14, Math.min(needed, viewHeight - 44 - 14))}px`;
+    const needed = pileHeight + 8 + 14;
+    if (viewHeight === null) return `bottom: ${needed}px`;
+    const box = viewHeight + pileHeight + 8;
+    return `bottom: ${Math.max(14, Math.min(needed, box - 44 - 14))}px`;
   });
 
   /** Stop the glide in flight, if any, without touching where it reached. */
@@ -1057,8 +1060,6 @@
   const rowSizes = $derived(turnSizesFor(connection, shownSeat));
   /** The seat's measured item heights by row key, for the list's cache seed. */
   const rowHeights = $derived(rowHeightsFor(connection, shownSeat));
-  /** The resting composer height per seat, which the scroller reserves. */
-  const reserve = $derived(composerRest.of(seat));
   /**
    * The cache seed for the current list mount, built once per list key.
    *
@@ -1482,7 +1483,7 @@
       // A glide aimed at the element that is going must not write into it.
       stopGlide();
       viewport = null;
-      viewHeight = 0;
+      viewHeight = null;
     };
   }
 
@@ -2766,7 +2767,7 @@
   const follows = $derived(
     held.turns.length === 0
       ? null
-      : `${seat}:${held.turns.length}:${rowSizes.sizeOf(newest) ?? ''}:${reserve}`,
+      : `${seat}:${held.turns.length}:${rowSizes.sizeOf(newest) ?? ''}`,
   );
 
   /**
@@ -3038,18 +3039,15 @@
    *
    * **The element's own room, not the list's report of it.** What can lag
    * behind the browser is the content the list has measured, and a column
-   * whose room changed - the composer overlay's resting height moving the
-   * reserve - must pin on that change at once rather than wait for a
+   * whose room changed must pin on that change at once rather than wait for a
    * measurement nothing moved.
    *
-   * The column carries a bottom padding of the resting composer height, which
-   * the browser's scrollable end counts and the list's measured content does
-   * not: the term is the list's measured content plus that reserve, and
-   * `padTop` is the pane's top padding the same way.
+   * `padTop` is the pane's top padding, which the browser's scrollable end
+   * counts and the list's measured content does not.
    */
   function modelFoot(): number | null {
     if (list === null || viewport === null) return null;
-    return Math.max(0, list.getScrollSize() + reserve - viewport.clientHeight) + padTop;
+    return Math.max(0, list.getScrollSize() - viewport.clientHeight) + padTop;
   }
 
   /** The ask already answered, so a repeat of the same token is not acted on twice. */
