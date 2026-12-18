@@ -220,7 +220,10 @@ export function saveDownloadOnWeb(download: BrowserDownloadWire): string | null 
     } finally {
       anchor.remove();
       if (url.startsWith('blob:') && typeof URL.revokeObjectURL === 'function') {
-        URL.revokeObjectURL(url);
+        // **The revoke waits for a later task.** Firefox and Safari resolve
+        // the download after the click returns, and revoking synchronously
+        // can cancel it.
+        setTimeout(() => URL.revokeObjectURL(url), 0);
       }
     }
   } catch {

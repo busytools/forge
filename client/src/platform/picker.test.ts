@@ -148,27 +148,35 @@ describe('the web download save', () => {
   });
 
   it('saves the bytes through a Blob anchor and answers null', () => {
-    const clicked: { download: string; href: string }[] = [];
-    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
-      this: HTMLAnchorElement,
-    ) {
-      clicked.push({ download: this.download, href: this.href });
-    });
-    const created = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:forge-report');
-    const revoked = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    vi.useFakeTimers();
+    try {
+      const clicked: { download: string; href: string }[] = [];
+      vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+        this: HTMLAnchorElement,
+      ) {
+        clicked.push({ download: this.download, href: this.href });
+      });
+      const created = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:forge-report');
+      const revoked = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
 
-    expect(
-      saveDownloadOnWeb({
-        tab: 2,
-        name: 'report.pdf',
-        data: 'aGk=',
-        error: null,
-        dropped: false,
-        lost: null,
-      }),
-    ).toBeNull();
-    expect(created).toHaveBeenCalledTimes(1);
-    expect(clicked).toEqual([{ download: 'report.pdf', href: 'blob:forge-report' }]);
-    expect(revoked).toHaveBeenCalledWith('blob:forge-report');
+      expect(
+        saveDownloadOnWeb({
+          tab: 2,
+          name: 'report.pdf',
+          data: 'aGk=',
+          error: null,
+          dropped: false,
+          lost: null,
+        }),
+      ).toBeNull();
+      expect(created).toHaveBeenCalledTimes(1);
+      expect(clicked).toEqual([{ download: 'report.pdf', href: 'blob:forge-report' }]);
+      expect(revoked, 'the blob URL was revoked synchronously after the click').not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(0);
+      expect(revoked, 'the deferred revoke did not run').toHaveBeenCalledWith('blob:forge-report');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
