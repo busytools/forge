@@ -307,7 +307,10 @@
   let endingsSeen = -1;
   $effect(() => {
     const el = pile;
-    if (el === null) return;
+    if (el === null) {
+      endingsSeen = -1;
+      return;
+    }
     const count = endingCount;
     const first = endingsSeen < 0;
     const previous = endingsSeen;

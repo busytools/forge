@@ -1354,6 +1354,39 @@ describe('the walk and the box in one composer', () => {
     }
   });
 
+  it('parks a remounted mixed pile at its foot like a fresh mount', () => {
+    const { connection } = recording();
+    const restore = stubPileGeometry(
+      () => 480,
+      () => 120,
+      () => 28,
+    );
+    const ended: QueueEnding = {
+      text: 'the lost one',
+      state: 'not_sent',
+      reason: 'the session ended before this prompt ran',
+      source: 'you',
+    };
+    try {
+      const harness = composed(rows('one', 'two'), connection);
+      harness.page.ended = ended;
+      flushSync();
+      // Empty the pile completely, then remount cards and an ending together.
+      harness.page.rows = [];
+      harness.page.ended = null;
+      flushSync();
+      expect(host.querySelector('.pile'), 'the empty pile unmounts').toBeNull();
+      harness.page.rows = rows('one', 'two');
+      harness.page.ended = ended;
+      flushSync();
+      const scroller = host.querySelector<HTMLElement>('.qbody');
+      if (scroller === null) throw new Error('the remounted pile drew no body');
+      expect(scroller.scrollTop, 'the remount parks at the foot like a first mount').toBe(360);
+    } finally {
+      restore();
+    }
+  });
+
   it('parks a freshly mounted mixed pile at its foot when ending lines draw', () => {
     const { connection } = recording();
     const seat = subjectKey({ session: SLOT });
