@@ -39,6 +39,15 @@ async function readPickedFile(file: File): Promise<BrowserFileWire> {
  */
 let supersedeActive: (() => void) | null = null;
 
+/** The history-state key the open prompt owns, so Back closes the prompt. */
+const PROMPT_ENTRY = 'forgeFilePrompt';
+
+/** The current history entry's state, as an object this module can read. */
+function heldState(): Record<string, unknown> {
+  const held: unknown = history.state;
+  return typeof held === 'object' && held !== null ? (held as Record<string, unknown>) : {};
+}
+
 /**
  * Ask the person for files in the page: an accessible modal with a Choose
  * button that opens a hidden file input from the gesture.
@@ -46,6 +55,10 @@ let supersedeActive: (() => void) | null = null;
  * Cancel, Escape and a dismissed picker answer `[]`; a selection over either
  * cap answers `[]` too, as a native cancel does. Focus moves to the dialog
  * and returns to where it was. A newer dialog supersedes an open prompt.
+ *
+ * **The prompt takes its own history entry.** Back while it is open pops
+ * that entry and closes the prompt rather than lowering the browser takeover
+ * beneath it; a closing takeover or an unmounting surface cancels it too.
  */
 export function chooseFilesPrompt(options: {
   id: number;
@@ -56,7 +69,12 @@ export function chooseFilesPrompt(options: {
   return new Promise((resolve) => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     let finished = false;
-    const supersede = (): void => finish([]);
+    const supersede = (): void => finish([], { keepEntry: true });
+    // A superseded prompt hands its entry to its successor, so push one only
+    // when the current entry is not already ours.
+    if (heldState()[PROMPT_ENTRY] !== true) {
+      history.pushState({ ...heldState(), [PROMPT_ENTRY]: true }, '', location.href);
+    }
 
     const overlay = document.createElement('div');
     overlay.style.position = 'fixed';
@@ -168,7 +186,16 @@ export function chooseFilesPrompt(options: {
         target.focus();
       }
     };
+    const onPop = (): void => finish([], { popped: true });
+    const onLowered = (event: Event): void => {
+      if ((event as CustomEvent<string>).detail !== 'lowered') return;
+      finish([]);
+    };
+    const onCancel = (): void => finish([]);
     document.addEventListener('keydown', onKeyDown);
+    window.addEventListener('popstate', onPop);
+    window.addEventListener('forge-takeover', onLowered);
+    window.addEventListener('forge-file-prompt-cancel', onCancel);
 
     actions.append(choose, cancel);
     dialog.append(title, actions, input);
@@ -177,12 +204,23 @@ export function chooseFilesPrompt(options: {
     document.body.append(overlay);
     dialog.focus();
 
-    function finish(files: BrowserFileWire[]): void {
+    function finish(
+      files: BrowserFileWire[],
+      options: { keepEntry?: boolean; popped?: boolean } = {},
+    ): void {
       if (finished) return;
       finished = true;
       if (supersedeActive === supersede) supersedeActive = null;
       document.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('popstate', onPop);
+      window.removeEventListener('forge-takeover', onLowered);
+      window.removeEventListener('forge-file-prompt-cancel', onCancel);
       overlay.remove();
+      // **The entry this prompt pushed goes with it**, unless a newer prompt
+      // took it over or the pop that ended it already left it behind.
+      if (!options.keepEntry && !options.popped && heldState()[PROMPT_ENTRY] === true) {
+        history.back();
+      }
       if (previous !== null && previous.isConnected) previous.focus();
       resolve(files);
     }

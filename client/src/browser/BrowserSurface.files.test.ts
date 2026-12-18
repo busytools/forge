@@ -287,4 +287,39 @@ describe('the browser surface download', () => {
 
     expect(surface.downloadRefusal).toBeNull();
   });
+
+  it('signals an open prompt to cancel when the takeover closes', async () => {
+    install();
+    const { connection } = stubConnection();
+    open(connection);
+    const heard: string[] = [];
+    const listener = (): void => {
+      heard.push('cancel');
+    };
+    window.addEventListener('forge-file-prompt-cancel', listener);
+    try {
+      await closeSurface();
+      expect(heard, 'closing the takeover left the file prompt floating').toContain('cancel');
+    } finally {
+      window.removeEventListener('forge-file-prompt-cancel', listener);
+    }
+  });
+
+  it('signals an open prompt to cancel when the surface unmounts', async () => {
+    install();
+    const { connection } = stubConnection();
+    open(connection);
+    const heard: string[] = [];
+    const listener = (): void => {
+      heard.push('cancel');
+    };
+    window.addEventListener('forge-file-prompt-cancel', listener);
+    try {
+      if (shown !== null) void unmount(shown);
+      shown = null;
+      expect(heard, 'unmounting the surface left the file prompt open').toContain('cancel');
+    } finally {
+      window.removeEventListener('forge-file-prompt-cancel', listener);
+    }
+  });
 });

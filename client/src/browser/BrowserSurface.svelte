@@ -662,6 +662,9 @@
     // a new mount and leaves this token current.
     const mine = claimSurfaceMount();
     return () => {
+      // **An open file prompt goes with the surface**, whichever door closes
+      // it: the prompt listens for this cancel and answers the server empty.
+      window.dispatchEvent(new Event('forge-file-prompt-cancel'));
       if (surfaceMountIsCurrent(mine) && surface.phase !== 'closed') void closeSurface();
     };
   });

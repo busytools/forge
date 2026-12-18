@@ -195,6 +195,18 @@ function popHistory(): void {
 if (typeof window !== 'undefined') {
   window.addEventListener('popstate', () => {
     if (!pushed) return;
+    // **A pop landing on the takeover's own entry is an overlay above it
+    // closing, not the takeover leaving.** The file prompt pushes its own
+    // entry carrying this state forward; only a pop past `forgeTakeover`
+    // lowers the surface.
+    const held: unknown = history.state;
+    if (
+      typeof held === 'object' &&
+      held !== null &&
+      (held as Record<string, unknown>)['forgeTakeover'] === true
+    ) {
+      return;
+    }
     pushed = false;
     if (surface.phase === 'closed') return;
     window.dispatchEvent(new CustomEvent('forge-takeover', { detail: 'lowered' }));
@@ -552,6 +564,10 @@ export async function closeSurface(
   surface.controller = null;
   surface.editable = null;
   surface.downloadRefusal = null;
+  // **An open file prompt goes with the takeover.** Cancelling it first pops
+  // its own history entry (it sits above the takeover's) and answers the
+  // page's chooser empty, before this surface pops its entry.
+  window.dispatchEvent(new Event('forge-file-prompt-cancel'));
   popHistory();
   return null;
 }

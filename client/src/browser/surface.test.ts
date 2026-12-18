@@ -43,6 +43,7 @@ import {
   showBrowser,
   sizesAsWatcher,
   takeControl as sendControl,
+  usesPageHistory,
 } from './link';
 import {
   closeSurface,
@@ -801,6 +802,41 @@ describe('the browser surface', () => {
     window.dispatchEvent(new CustomEvent('forge-takeover', { detail: 'raised' }));
     expect(surface.phase).toBe('live');
     expect(surface.profile).toBe('hunt');
+  });
+
+  /**
+   * **A pop that lands back on the takeover's own entry is an overlay closing
+   * above it, not the takeover leaving.** The file prompt pushes its own
+   * entry carrying `forgeTakeover` forward; Back must close only the prompt
+   * and keep the surface up.
+   */
+  it('does not lower the takeover when a pop lands on its own entry', async () => {
+    vi.mocked(usesPageHistory).mockReturnValue(true);
+    try {
+      history.replaceState({ base: true }, '', '/');
+      show.mockResolvedValue({ profile: 'hunt', tab: 1 });
+      await openSurface(null);
+      expect(history.state, 'precondition: the takeover pushed its entry').toMatchObject({
+        base: true,
+        forgeTakeover: true,
+      });
+
+      // An overlay above (the file prompt) pushes its own entry; Back pops it
+      // and lands back on the takeover's state.
+      history.pushState({ ...(history.state as object), forgeFilePrompt: true }, '', '/');
+      history.back();
+      await vi.waitFor(() =>
+        expect(history.state).toEqual({ base: true, forgeTakeover: true }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(surface.phase, 'a pop onto the takeover entry lowered the surface').toBe('live');
+
+      hide.mockResolvedValue(true);
+      await closeSurface();
+    } finally {
+      vi.mocked(usesPageHistory).mockReturnValue(false);
+      history.replaceState(null, '', '/');
+    }
   });
 
   it('a hand-off with no profile lowers the profile the shell actually raised', async () => {

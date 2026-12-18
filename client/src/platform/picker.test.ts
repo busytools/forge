@@ -93,6 +93,52 @@ describe('the web file picker', () => {
     await expect(second.answer).resolves.toEqual([]);
   });
 
+  /**
+   * **The prompt owns a history entry, so Back closes the prompt rather than
+   * lowering the takeover under it.** Choosing or cancelling pops that entry
+   * again before resolving.
+   */
+  it('pushes a history entry and finishes empty when Back pops it', async () => {
+    window.history.replaceState({ base: true }, '', '/');
+    const first = opened({ id: 21 });
+    expect(window.history.state, 'the prompt pushed no history entry').toMatchObject({
+      forgeFilePrompt: true,
+      base: true,
+    });
+
+    window.history.back();
+    await expect(first.answer, 'Back did not finish the prompt empty').resolves.toEqual([]);
+    expect(first.overlay.isConnected, 'the prompt stayed mounted after Back').toBe(false);
+    await vi.waitFor(() => expect(window.history.state).toEqual({ base: true }));
+
+    // A normal cancel pops its own entry too.
+    const second = opened({ id: 22 });
+    expect(window.history.state).toMatchObject({ forgeFilePrompt: true });
+    second.cancel.click();
+    await expect(second.answer).resolves.toEqual([]);
+    await vi.waitFor(() => expect(window.history.state).toEqual({ base: true }));
+  });
+
+  /**
+   * **A closing takeover or an unmounting surface aborts the prompt empty.**
+   * The browser surface sends the cancel event on unmount and the surface's
+   * close does too; the lowered takeover event covers the keyboard's way out.
+   */
+  it('answers empty when the surface cancels the prompt', async () => {
+    window.history.replaceState({ base: true }, '', '/');
+    const first = opened({ id: 31 });
+    window.dispatchEvent(new Event('forge-file-prompt-cancel'));
+    await expect(first.answer).resolves.toEqual([]);
+    expect(first.overlay.isConnected).toBe(false);
+    await vi.waitFor(() => expect(window.history.state).toEqual({ base: true }));
+
+    const second = opened({ id: 32 });
+    window.dispatchEvent(new CustomEvent('forge-takeover', { detail: 'lowered' }));
+    await expect(second.answer).resolves.toEqual([]);
+    expect(second.overlay.isConnected).toBe(false);
+    await vi.waitFor(() => expect(window.history.state).toEqual({ base: true }));
+  });
+
   it('answers empty on cancel and Escape', async () => {
     const first = opened();
     first.cancel.click();
