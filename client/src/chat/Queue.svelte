@@ -304,9 +304,13 @@
     void faceRow;
     void hasCards;
     const onScroll = (): void => {
-      const foot = footTarget(el);
-      const face = faceTarget(el);
-      scrolledAway = Math.abs(el.scrollTop - foot) > 2 && Math.abs(el.scrollTop - face) > 2;
+      const atFoot = Math.abs(el.scrollTop - footTarget(el)) <= 2;
+      // The ending-only pile has no card stack to face-park; its top is
+      // scrolled away, never a face position.
+      const atFace = queueList !== null && Math.abs(el.scrollTop - faceTarget(el)) <= 2;
+      scrolledAway = !atFoot && !atFace;
+      if (atFoot) parkMode = 'foot';
+      else if (atFace) parkMode = 'face';
     };
     if (hasCards) parkFace(el);
     else parkFoot(el);

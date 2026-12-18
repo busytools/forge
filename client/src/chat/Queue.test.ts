@@ -1412,6 +1412,69 @@ describe('the walk and the box in one composer', () => {
     }
   });
 
+  it('keeps the foot park when the reader scrolls to the foot and then resizes', () => {
+    const ro = stubResizeObserver();
+    const { connection } = recording();
+    const seat = subjectKey({ session: SLOT });
+    echoes.post(seat, 'r1', 'refused one', false, echoes.mint());
+    echoes.refuse(seat, 'r1', 'the socket closed');
+    let client = 120;
+    const restore = stubPileGeometry(
+      () => 480,
+      () => client,
+      () => 56,
+    );
+    try {
+      draw(rows('oldest', 'middle', 'newest'), connection);
+      const list = pile();
+      const scroller = host.querySelector<HTMLElement>('.qbody');
+      if (scroller === null) throw new Error('the pile body did not draw');
+      key(list, 'ArrowUp');
+      key(list, 'ArrowUp');
+      expect(scroller.scrollTop, 'the walk parks the face above the ending').toBe(304);
+      scroller.scrollTop = 360;
+      scroller.dispatchEvent(new Event('scroll'));
+      client = 80;
+      ro.fire(scroller);
+      expect(scroller.scrollTop, 'the resize keeps the foot the reader scrolled to').toBe(400);
+    } finally {
+      restore();
+      ro.restore();
+    }
+  });
+
+  it('treats the top of an overflowing ending-only pile as scrolled away', () => {
+    const { connection } = recording();
+    const seat = subjectKey({ session: SLOT });
+    echoes.post(seat, 'r1', 'refused one', false, echoes.mint());
+    echoes.refuse(seat, 'r1', 'the socket closed');
+    let height = 300;
+    const restore = stubPileGeometry(
+      () => height,
+      () => 120,
+      () => height,
+    );
+    try {
+      const harness = composed([], connection);
+      const scroller = host.querySelector<HTMLElement>('.qbody');
+      if (scroller === null) throw new Error('the ending-only body did not draw');
+      expect(scroller.scrollTop, 'the ending-only pile mounts at its foot').toBe(180);
+      scroller.scrollTop = 0;
+      scroller.dispatchEvent(new Event('scroll'));
+      height = 330;
+      harness.page.ended = {
+        text: 'ended',
+        state: 'not_sent',
+        reason: 'the session ended before this prompt ran',
+        source: 'you',
+      };
+      flushSync();
+      expect(scroller.scrollTop, 'the scrolled-up reader keeps the top').toBe(0);
+    } finally {
+      restore();
+    }
+  });
+
   it('keeps a scrolled-up reader place when the first ending line mounts', () => {
     const { connection } = recording();
     const seat = subjectKey({ session: SLOT });
