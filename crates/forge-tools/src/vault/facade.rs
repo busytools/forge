@@ -1308,10 +1308,13 @@ impl ProdVaultFacade {
     /// session and runs the actions directly, with no second card. A refused
     /// unlock or a relock re-parks a retry card whose unlock runs the
     /// already-approved actions. The one exception is a refreshed batch `get`
-    /// destination that moved while the card waited: a confirmation card
-    /// parks under a fresh id naming the moved destination, its decline or
+    /// destination that moved after a lock or cleared reveal root, during the
+    /// card's wait or the post-unlock refill: a confirmation card
+    /// parks under a fresh id on an unlocked session naming the moved
+    /// destination, its decline or
     /// send-back runs nothing, its retry cards re-park from the as-parked
-    /// rows with the confirmed destinations, and a lock during its wait fails
+    /// rows with the confirmed destinations, and a lock during its wait (or a
+    /// destination that moves again after its unlock) fails
     /// the batch as `Locked` before any action runs.
     async fn gate_batch(
         &self,
