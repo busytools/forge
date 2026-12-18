@@ -9,6 +9,7 @@
   import { onMount, untrack } from 'svelte';
 
   import { platform } from '../platform';
+  import { isSupersededAnswer } from '../platform/picker';
   import { noteBrowserInput, noteBrowserPaint } from '../perf';
   import type {
     BrowserDownloadWire,
@@ -662,6 +663,10 @@
     } catch (why) {
       report('a browser file chooser could not be read', why);
     }
+    // **A superseded prompt answers no dialog**: the server's outstanding ask
+    // has moved to the newer dialog, so an answer for this stale id would be
+    // refused. A cancel is still a real empty answer.
+    if (isSupersededAnswer(files)) return;
     connection.browserFileAnswer(id, files);
   }
 

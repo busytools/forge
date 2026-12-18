@@ -41,6 +41,7 @@ vi.mock('./link', () => ({
 
 import { fakePlatform, type FakePlatform } from '../platform/testing';
 import { setPlatform } from '../platform';
+import { chooseFilesPrompt } from '../platform/picker';
 import type { BrowserDownloadWire, BrowserFileWire, ServerMessage } from '../protocol';
 import type { Connection } from '../socket';
 import BrowserSurface from './BrowserSurface.svelte';
@@ -147,6 +148,32 @@ describe('the browser surface file chooser', () => {
       { id: 5, multiple: false },
     ]);
     expect(answers[0]).toEqual({ id: 5, files: [] });
+  });
+
+  /// **A superseded prompt sends no answer for its stale dialog id**: the
+  /// server's outstanding ask has moved to the newer dialog, so an empty
+  /// answer for the old id is refused. Cancelling the newer prompt still
+  /// answers it.
+  it('does not answer a superseded dialog id, and answers the newer one', async () => {
+    window.history.replaceState({ base: true }, '', '/');
+    install({ chooseFiles: (options) => chooseFilesPrompt(options) });
+    const { connection, answers, emit } = stubConnection();
+    open(connection);
+
+    emit({ kind: 'browser_file_dialog', id: 1, tab: 2, multiple: true });
+    emit({ kind: 'browser_file_dialog', id: 2, tab: 2, multiple: false });
+    flushSync();
+    const prompt = document.querySelector('[data-forge-file-prompt="2"]');
+    if (!(prompt instanceof HTMLElement)) throw new Error('the newer prompt did not stay open');
+    const cancel = [...prompt.querySelectorAll('button')].find(
+      (button) => button.textContent.trim() === 'Cancel',
+    );
+    if (!(cancel instanceof HTMLButtonElement)) throw new Error('the prompt draws no Cancel');
+    cancel.click();
+
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    expect(answers, 'only the newer dialog is answered').toEqual([{ id: 2, files: [] }]);
+    await vi.waitFor(() => expect(window.history.state).toEqual({ base: true }));
   });
 
   it('reports a picker failure and answers empty', async () => {

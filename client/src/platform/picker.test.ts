@@ -3,7 +3,13 @@ import { readFileSync } from 'node:fs';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { chooseFilesPrompt, MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES, saveDownloadOnWeb } from './picker';
+import {
+  chooseFilesPrompt,
+  isSupersededAnswer,
+  MAX_UPLOAD_BYTES,
+  MAX_UPLOAD_FILES,
+  saveDownloadOnWeb,
+} from './picker';
 
 /** One selected file, with a real ArrayBuffer for the picker to read. */
 function picked(name: string, bytes: number[], size = bytes.length): File {
@@ -77,14 +83,17 @@ describe('the web file picker', () => {
   /**
    * **A newer dialog supersedes the open prompt.** One prompt is active per
    * page, as the native picker and the server replace the previous ask: the
-   * older promise answers empty and its overlay leaves before the new one
+   * older promise answers empty, marked so the surface does not answer the
+   * server's now-stale dialog id, and its overlay leaves before the new one
    * mounts.
    */
   it('supersedes an open prompt with the newer dialog', async () => {
     const first = opened({ id: 1, multiple: true });
     const second = opened({ id: 2, multiple: false });
     expect(first.overlay.isConnected, 'the superseded overlay stayed mounted').toBe(false);
-    await expect(first.answer, 'the superseded prompt did not answer empty').resolves.toEqual([]);
+    const superseded = await first.answer;
+    expect(isSupersededAnswer(superseded), 'the superseded answer is marked').toBe(true);
+    expect([...superseded], 'the superseded prompt answered no files').toEqual([]);
     expect(
       document.querySelectorAll('[data-forge-file-prompt]'),
       'two prompts are open at once',
@@ -92,7 +101,9 @@ describe('the web file picker', () => {
     expect(second.overlay.dataset['forgeFilePrompt']).toBe('2');
 
     second.cancel.click();
-    await expect(second.answer).resolves.toEqual([]);
+    const cancelled = await second.answer;
+    expect(isSupersededAnswer(cancelled), 'a cancel is a real answer').toBe(false);
+    expect(cancelled).toEqual([]);
   });
 
   /**
@@ -144,7 +155,9 @@ describe('the web file picker', () => {
   it('answers empty on cancel and Escape', async () => {
     const first = opened();
     first.cancel.click();
-    await expect(first.answer).resolves.toEqual([]);
+    const cancelled = await first.answer;
+    expect(cancelled).toEqual([]);
+    expect(isSupersededAnswer(cancelled), 'a cancellation is a real answer').toBe(false);
 
     const second = opened();
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));

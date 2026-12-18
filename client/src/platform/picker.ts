@@ -17,6 +17,18 @@ export const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
 /** The cap shared with `forge_primitives::browser`: one pick's file count. */
 export const MAX_UPLOAD_FILES = 16;
 
+/**
+ * One prompt's answer: the picked files, marked when a newer dialog
+ * superseded the prompt. A superseded answer is not the server's dialog and
+ * must not be sent back for its stale id; a cancel is a real empty answer.
+ */
+export type PromptAnswer = BrowserFileWire[] & { superseded?: true };
+
+/** Whether a prompt answer was superseded by a newer dialog. */
+export function isSupersededAnswer(answer: BrowserFileWire[]): boolean {
+  return (answer as PromptAnswer).superseded === true;
+}
+
 /** Base64 of one picked file's bytes, chunked so a large file stays off the stack. */
 function toBase64(bytes: Uint8Array): string {
   let binary = '';
@@ -66,14 +78,14 @@ function heldState(): Record<string, unknown> {
 export function chooseFilesPrompt(options: {
   id: number;
   multiple: boolean;
-}): Promise<BrowserFileWire[]> {
+}): Promise<PromptAnswer> {
   if (typeof document === 'undefined') return Promise.resolve([]);
   supersedeActive?.();
   return new Promise((resolve) => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     let finished = false;
     let component: ReturnType<typeof mount> | null = null;
-    const supersede = (): void => finish([], { keepEntry: true });
+    const supersede = (): void => finish([], { keepEntry: true, superseded: true });
     // A superseded prompt hands its entry to its successor, so push one only
     // when the current entry is not already ours.
     if (heldState()[PROMPT_ENTRY] !== true) {
@@ -119,7 +131,7 @@ export function chooseFilesPrompt(options: {
 
     function finish(
       files: BrowserFileWire[],
-      options: { keepEntry?: boolean; popped?: boolean } = {},
+      options: { keepEntry?: boolean; popped?: boolean; superseded?: boolean } = {},
     ): void {
       if (finished) return;
       finished = true;
@@ -135,7 +147,9 @@ export function chooseFilesPrompt(options: {
         history.back();
       }
       if (previous !== null && previous.isConnected) previous.focus();
-      resolve(files);
+      resolve(
+        options.superseded === true ? Object.assign(files, { superseded: true as const }) : files,
+      );
     }
   });
 }
