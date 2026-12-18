@@ -481,6 +481,11 @@ describe('the queue pile', () => {
     );
     ends?.focus();
     expect(document.activeElement, 'a keyboard reader can land on the endings').toBe(ends);
+    const focusRule = /\.qends:focus-visible\s*\{[^}]*\}/.exec(QUEUE_STYLE)?.[0] ?? '';
+    expect(
+      focusRule,
+      'the focus ring draws inside the box so the scroll clip cannot hide it',
+    ).toContain('outline-offset: -2px');
   });
 
   it('focuses the listbox when a card is clicked so the walk keys work', () => {

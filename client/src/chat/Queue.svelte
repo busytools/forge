@@ -651,6 +651,13 @@
     display: flex;
     flex-direction: column;
   }
+  /* The ending region is a keyboard stop; its ring draws inside the box so
+     the pile body's scroll clip and the face card boundary above it cannot
+     hide the ring. */
+  .qends:focus-visible {
+    outline-offset: -2px;
+    border-radius: var(--r);
+  }
   /* The pile is an in-flow flex column at the conversation box's foot; the
      50% cap bounds it against `.conv-body` and `overflow: hidden` keeps the
      rounded cards inside it while `.qbody` scrolls. The 8px bottom margin is
