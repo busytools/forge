@@ -122,6 +122,38 @@ describe('reading the closed view once', () => {
     expect(closed.statuses.size, 'and releases its close listener').toBe(0);
   });
 
+  it('settles a read on a pre-closed connection without leaking its status listener', async () => {
+    const statuses = new Set<(status: ConnectionStatus) => void>();
+    let unsubscribed = 0;
+    const refused = writable<StoreValue>({
+      snapshot: null,
+      updates: [],
+      state: { kind: 'refused', why: 'this connection is closed' },
+      dropped: 0,
+      version: null,
+      unexpected: [],
+    });
+    const connection = {
+      // A closed connection answers subscribe with a refused store whose
+      // value fires synchronously, before subscribe returns.
+      subscribe: () => ({ value: refused, unsubscribe: () => {} }),
+      unsubscribe: () => {
+        unsubscribed += 1;
+      },
+      onStatus: (fn: (status: ConnectionStatus) => void) => {
+        statuses.add(fn);
+        return () => statuses.delete(fn);
+      },
+    } as unknown as Connection;
+
+    await expect(readArchived(connection)).resolves.toEqual({
+      wire: null,
+      refused: 'this connection is closed',
+    });
+    expect(statuses.size, 'the status listener added after the synchronous answer leaked').toBe(0);
+    expect(unsubscribed, 'the refused read unsubscribes once').toBe(1);
+  });
+
   it('sets no timer and stays pending while the connection stays open', async () => {
     vi.useFakeTimers();
     try {

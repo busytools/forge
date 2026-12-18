@@ -77,18 +77,29 @@ export function archivedFrom(data: unknown): ArchivedWire {
 export function readArchived(connection: Connection): Promise<ArchivedRead> {
   return new Promise((resolve) => {
     let settled = false;
-    let stopStore: () => void = () => {};
+    let stopStore: (() => void) | null = null;
     let stopStatus: () => void = () => {};
     const finish = (value: ArchivedRead): void => {
       if (settled) return;
       settled = true;
-      stopStore();
+      stopStore?.();
       stopStatus();
+      stopStore = null;
+      stopStatus = () => {};
       connection.unsubscribe('archived');
       resolve(value);
     };
+    // **The status listener goes on before the subscribe.** A closed
+    // connection answers subscribe with a refused store whose value fires
+    // synchronously; registering the listener after that never stops it.
+    stopStatus = connection.onStatus((status) => {
+      if (status === 'closed') {
+        finish({ wire: null, refused: 'the connection closed before the archive answered' });
+      }
+    });
+    if (settled) return;
     const store = connection.subscribe('archived');
-    stopStore = store.value.subscribe((held) => {
+    const stop = store.value.subscribe((held) => {
       if (held.state.kind === 'ready') {
         // A read can be answered and still carry a store failure: the shelf
         // draws the refusal, never an empty list that reads as "nothing has
@@ -103,10 +114,9 @@ export function readArchived(connection: Connection): Promise<ArchivedRead> {
         finish({ wire: null, refused: held.state.why });
       }
     });
-    stopStatus = connection.onStatus((status) => {
-      if (status === 'closed') {
-        finish({ wire: null, refused: 'the connection closed before the archive answered' });
-      }
-    });
+    // A synchronous answer ran `finish` before `stop` existed; release the
+    // subscription now rather than leaving it live.
+    if (settled) stop();
+    else stopStore = stop;
   });
 }
