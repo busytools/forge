@@ -5061,10 +5061,13 @@ export class Chat {
     // and pays a cut nobody sees. The column fills when the seat is shown.
     // **And a landing that leaves a floor-waiting window sends the
     // below-floor read.** Every landing kind and an already loaded window are
-    // covered, not only a fresh page. `askedFor` is the guard: a page answer
-    // repeating the cursor it was asked with ended the floor in `floorEnd`,
-    // while a non-page answer can leave `askedFor` on that cursor, and
-    // re-asking it here would fetch the same answer.
+    // covered, not only a fresh page. `askedFor` is the guard: an empty page
+    // answer repeating the cursor it was asked with ended the floor in
+    // `floorEnd`, while a repeated-cursor page that carries rows does not end
+    // the floor (even when every row is held back and leaves zero turns) and
+    // can leave a floor-waiting window with `askedFor` on that cursor; a
+    // non-page answer can leave `askedFor` there too, and re-asking it here
+    // would fetch the same answer.
     const floorWalk =
       !crossing && floorWaiting(this.held) && this.held.askedFor !== this.held.cursor;
     // **An empty newest tail over uncursed rows sends its plain below-floor
