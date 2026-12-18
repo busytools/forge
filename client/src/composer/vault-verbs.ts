@@ -4,7 +4,8 @@
  * The client decides how a tool name appears (the two-stacks rule): the core
  * sends `vault__update`, the row reads `update`. One map, so the single vault
  * card can adopt the same words later without a second table. An unknown tool
- * keeps its own tail words rather than being dropped or showing the prefix.
+ * keeps its own tail words rather than showing the prefix; an empty tool name
+ * yields no label and the row draws no chip.
  */
 export interface VaultVerb {
   label: string;
