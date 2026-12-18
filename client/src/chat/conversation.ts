@@ -4961,15 +4961,16 @@ export class Chat {
     // **An unshown seat pulls nothing** (row 193d9eac): the fill's purpose is
     // the reader's fresh open, and its page is the domino that arms the walk
     // and pays a cut nobody sees. The column fills when the seat is shown.
-    // **And a landing that leaves an empty window above a floor walks its
-    // cursor.** This holds for every landing kind and for an already loaded
-    // conversation, not only a fresh page: the newest page an empty snapshot
-    // used to ask for would answer the same empty tail again. A landing that
-    // answered with the cursor it was asked with leaves `askedFor` on it, so
-    // this does not ask that cursor again (`floorEnd` has already ended a
-    // zero-turn window on that landing).
-    const floor = !crossing && floorWaiting(this.held) && this.held.askedFor !== this.held.cursor;
-    if ((walk.fill || floor) && this.shown) {
+    // **And a landing that leaves a floor-waiting window walks its floor
+    // cursor.** Every landing kind and an already loaded conversation are
+    // covered, not only a fresh page: a newest page would answer the same
+    // empty tail again. `askedFor` is the guard - a page answer repeating the
+    // cursor it was asked with ended the floor in `floorEnd`, while a
+    // non-page answer can leave the window floor-waiting with `askedFor` still
+    // naming that cursor, and re-asking it here would fetch the same answer.
+    const floorWalk =
+      !crossing && floorWaiting(this.held) && this.held.askedFor !== this.held.cursor;
+    if ((walk.fill || floorWalk) && this.shown) {
       this.older();
     }
     this.drainSettled();
