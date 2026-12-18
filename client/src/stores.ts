@@ -125,7 +125,9 @@ export interface Store {
    * with no record yet is left untouched. **Only the same occupant's slices
    * merge**: the held and incoming headers must name the same
    * `header.session_id` (missing and null both read as none), the check the
-   * shell's own fold makes before it merges.
+   * shell's own fold makes before it merges. **A null or absent `diff` does
+   * not overwrite the held diff**: an outrun answer carries none, and the
+   * held one is still the review page's own read.
    *
    * Optional on the interface so hand-built test doubles still satisfy it;
    * every store this module creates carries it.
@@ -324,7 +326,13 @@ function createStore(subject: Subject, state: StoreState = { kind: 'loading' }):
           ...(held.snapshot as Record<string, unknown>),
         };
         for (const field of READ_ONLY_FIELDS) {
-          if (field in slices) merged[field] = slices[field];
+          if (!(field in slices)) continue;
+          const value = slices[field];
+          // **A null or absent diff does not clear a held one.** An answer
+          // that outran the session's diff carries null where the review
+          // page still holds the real diff; only a real diff replaces it.
+          if (field === 'diff' && (value === null || value === undefined)) continue;
+          merged[field] = value;
         }
         return { ...held, snapshot: merged };
       }),

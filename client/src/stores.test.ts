@@ -281,6 +281,66 @@ describe('the stores one connection holds', () => {
   });
 
   /**
+   * **A stale merge carrying a null or absent diff leaves the held diff
+   * standing.** #3462 moved a seat's diff off ordinary reads, so an outrun
+   * ordinary answer carries `diff: null`; the page's own guard keeps the
+   * review page's held diff (`live.ts`), and the store's read-only merge
+   * matches it. A real diff still adopts, and a fresh whole record adopts its
+   * own diff.
+   */
+  it('keeps the held diff when a stale read-only merge carries a null or absent diff', () => {
+    const stores = new Stores();
+    const store = stores.open({ session: ORCHESTRATOR });
+    const held = {
+      header: { session_id: 'a', seq: 4 },
+      diff: { held: true },
+      reviews: [],
+      tree_reviews: null,
+      resume_sessions: null,
+      conversation: { turns: [] },
+    };
+    store.set(held);
+
+    store.readOnly?.({
+      header: { session_id: 'a', seq: 2 },
+      diff: null,
+      reviews: ['r'],
+    });
+    expect(store.snapshot(), 'a null diff overwrote the held diff').toEqual({
+      ...held,
+      reviews: ['r'],
+    });
+
+    store.readOnly?.({
+      header: { session_id: 'a', seq: 1 },
+      tree_reviews: ['t'],
+    });
+    expect(store.snapshot(), 'an absent diff cleared the held diff').toEqual({
+      ...held,
+      reviews: ['r'],
+      tree_reviews: ['t'],
+    });
+
+    store.readOnly?.({
+      header: { session_id: 'a', seq: 1 },
+      diff: { fresh: true },
+    });
+    expect(store.snapshot(), 'a real diff did not adopt').toEqual({
+      ...held,
+      diff: { fresh: true },
+      reviews: ['r'],
+      tree_reviews: ['t'],
+    });
+
+    store.set({ ...held, header: { session_id: 'b', seq: 1 }, diff: { new: true } });
+    expect(store.snapshot(), 'a fresh whole record did not adopt its diff').toEqual({
+      ...held,
+      header: { session_id: 'b', seq: 1 },
+      diff: { new: true },
+    });
+  });
+
+  /**
    * A seat's store is keyed by the seat, and what it holds belongs to one
    * occupant. A replacement that lands while nobody is reading it therefore
    * has to leave nothing behind: a fresh mount seeds from the snapshot and
