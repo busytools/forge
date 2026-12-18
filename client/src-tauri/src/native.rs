@@ -24,6 +24,9 @@ pub struct BrowserFileWire {
 /// One pending picker answer: the dialog id it belongs to and where the
 /// chosen files go.
 struct PendingPicker {
+    /// Matched only by the look driver's `resolve_picker`, which exists
+    /// only on macOS with the `look-driver` feature and in tests.
+    #[cfg(any(test, all(target_os = "macos", feature = "look-driver")))]
     id: u64,
     answer: tokio::sync::oneshot::Sender<Vec<BrowserFileWire>>,
 }
@@ -44,11 +47,14 @@ impl Picker {
     /// answers empty, and a panel already open answers the newest id.
     fn begin(&self, id: u64) -> (tokio::sync::oneshot::Receiver<Vec<BrowserFileWire>>, bool) {
         let (sender, receiver) = tokio::sync::oneshot::channel();
-        let previous = self
-            .pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .replace(PendingPicker { id, answer: sender });
+        #[cfg(any(test, all(target_os = "macos", feature = "look-driver")))]
+        let pending = PendingPicker { id, answer: sender };
+        #[cfg(not(any(test, all(target_os = "macos", feature = "look-driver"))))]
+        let pending = {
+            let _ = id;
+            PendingPicker { answer: sender }
+        };
+        let previous = self.pending.lock().unwrap_or_else(PoisonError::into_inner).replace(pending);
         if let Some(previous) = previous {
             let _ = previous.answer.send(Vec::new());
         }
@@ -279,6 +285,7 @@ fn read_within(reader: impl std::io::Read, remaining: u64) -> std::io::Result<Ve
 
 /// Take a pending picker whose `id` matches and answer it with the files at
 /// `paths`. The look driver's door to the same seam the dialog uses.
+#[cfg(any(test, all(target_os = "macos", feature = "look-driver")))]
 pub(crate) fn resolve_picker<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     id: u64,
