@@ -586,8 +586,9 @@ it ends at the composer top, while with a pile drawn the scroller (`.conv`)
 and its scrollbar end at the pile top, otherwise at the composer top, and no
 chat content draws under the composer. The composer's 8px right padding
 matches the pile's 8px right margin and the scroller's 8px scrollbar gutter,
-so the card, the pile and the scrollbar strip share one right edge (the
-conversation's content edge sits another 8px inside with a layout scrollbar);
+so the card and the pile share one right edge at the scrollbar strip's inner
+edge (with a layout scrollbar, one that takes space rather than overlaying
+the content, the conversation's content edge sits another 8px inside);
 nothing sits under it in flow. When the
 composer alone is taller than
 the room below the header - a very tall card or a short viewport - it
