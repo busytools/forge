@@ -61,6 +61,16 @@ pub(crate) fn reset_keyboard() {
     PAGE_KEYBOARD.store(false, Ordering::Relaxed);
 }
 
+/// Whether the page's keyboard-state payload says the page canvas holds the
+/// keyboard. A payload that cannot be read defaults to `false`, so the monitor
+/// never claims the chords on a message it could not understand.
+fn parse_keyboard(payload: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(payload)
+        .ok()
+        .and_then(|payload| payload.get("active").and_then(serde_json::Value::as_bool))
+        .unwrap_or(false)
+}
+
 /// The takeover's command chords, as the monitor names them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Chord {
@@ -178,11 +188,7 @@ pub(crate) fn install(app: &tauri::AppHandle) {
         return;
     };
     let _ = app.listen_any(KEYBOARD_EVENT, |event| {
-        let active = serde_json::from_str::<serde_json::Value>(event.payload())
-            .ok()
-            .and_then(|payload| payload.get("active").and_then(serde_json::Value::as_bool))
-            .unwrap_or(false);
-        PAGE_KEYBOARD.store(active, Ordering::Relaxed);
+        PAGE_KEYBOARD.store(parse_keyboard(event.payload()), Ordering::Relaxed);
     });
     let forward = app.clone();
     let block = block2::RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
@@ -283,7 +289,7 @@ mod tests {
 
     use super::{
         CHORD_EVENT, Chord, ChordEvent, KEYBOARD_EVENT, PAGE_KEYBOARD, claims, lossy_text,
-        reset_keyboard, route,
+        parse_keyboard, reset_keyboard, route,
     };
 
     /// **Only EXACTLY Command is the takeover's**, and only the eight chords
@@ -456,6 +462,29 @@ mod tests {
             route('q', true, false, false, false, true),
             None,
             "a character outside the set is not claimed",
+        );
+    }
+
+    /// **The keyboard payload reads the `active` key and defaults off**: a
+    /// garbage frame leaves the monitor claiming nothing, and the page's emit
+    /// names the same key the shell parses.
+    #[test]
+    fn the_keyboard_payload_parses_and_the_page_emits_its_key() {
+        assert!(parse_keyboard(r#"{"active":true}"#));
+        assert!(!parse_keyboard(r#"{"active":false}"#));
+        assert!(!parse_keyboard("not json"), "garbage turns the page keyboard off");
+        assert!(!parse_keyboard("{}"), "a payload without the key is off");
+        assert!(!parse_keyboard(r#"{"active":"yes"}"#), "a non-boolean is off");
+
+        let page = include_str!("../../src/platform/tauri.ts");
+        let emit = page
+            .split("emit('client://browser-keyboard'")
+            .nth(1)
+            .expect("the page emits the keyboard event");
+        let payload = emit.split(')').next().unwrap_or_default();
+        assert!(
+            payload.contains("active"),
+            "the page's emit payload names the `active` key the shell parses: {payload}"
         );
     }
 
