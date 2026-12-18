@@ -3057,12 +3057,16 @@ export class Chat {
    * conversation the state never waited: every frame folded wherever the
    * seat was, so a return draws what is already held.
    *
-   * **A return to a held seat reads nothing of its own.** The subscription
-   * outlives the page, so the frames never stopped and what is held is
-   * current; the read a return used to make was the old subscription's
-   * compensation. A seat evicted from the held set has no Chat until shown
-   * again, and its return starts a fresh Chat that seeds from the store and
-   * asks one newest-page read (`evictedReturnRead`).
+   * **A return to a non-floor held seat reads nothing of its own.** The
+   * subscription outlives the page, so the frames never stopped and what is
+   * held is current; the read a return used to make was the old subscription's
+   * compensation. **The floor-waiting return is the read-on-return case**: a
+   * loaded zero-turn window above a floor walks its below-floor read here,
+   * and only here - an unshown seat pulls nothing (row 193d9eac), so the
+   * hidden-seat gate holds the floor read until this return. A seat evicted
+   * from the held set has no Chat until shown again, and its return starts a
+   * fresh Chat that seeds from the store and settles its owed read through
+   * `evictedReturnRead`.
    * A DROP is the one case that lost frames, and `missed` is what records
    * it - the status handler asks on the reconnect, and a return meeting
    * the same in-flight ask holds its want. An ask deferred while the seat
