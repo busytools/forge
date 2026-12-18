@@ -194,9 +194,10 @@ describe('the system bars', () => {
     expect(
       offendersIn(
         '.wrap { padding: 0 } div.wrap { padding: 0 } .x.wrap { padding: 0 } ' +
-          '.some .wrap { padding: 0 } main.wrap:hover { padding: 0 } main.wrap { padding: 0 }',
+          '.some .wrap { padding: 0 } main.wrap:hover { padding: 0 } main.wrap { padding: 0 } ' +
+          '.wrap-foo { padding: 0 } @media (max-width: 760px) { main.wrap { padding: 0 } }',
       ),
-      'the scan catches a non-page-root .wrap selector',
+      'the scan catches a non-page-root .wrap selector and spares lookalikes',
     ).toEqual(['.wrap', 'div.wrap', '.x.wrap', '.some .wrap', 'main.wrap:hover']);
     expect(offendersIn(code), 'a selector other than main.wrap reaches a .wrap class').toEqual([]);
     expect(rulesFor('main.wrap').length, 'main.wrap carries both tiers').toBeGreaterThan(1);
