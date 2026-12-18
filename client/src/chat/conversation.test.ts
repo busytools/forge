@@ -15671,6 +15671,22 @@ describe('a conversation returned after eviction', () => {
     stopFailed();
   });
 
+  it('clears the evicted return debt when an empty page leaves no rows and no cursor', () => {
+    const server = fakeConnection(seededStore(null, 'loading'));
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+    expect(server.more(), 'precondition: the loading seed asks nothing').toHaveLength(0);
+    expect(chat.readOwed(), 'precondition: the evicted return owes a read').toBe(true);
+
+    // An untracked page lands while the store is still loading: the answer
+    // carries no rows and no cursor, so the return has nothing left to catch up.
+    server.send(page([], null));
+    expect(get(chat.value).loaded, 'the empty page loaded the window').toBe(true);
+    expect(server.more(), 'no newest-page read follows an empty page with no floor').toEqual([]);
+    expect(chat.readOwed(), 'and the evicted return debt is cleared').toBe(false);
+    stop();
+  });
+
   it('a refused store on an evicted return asks one recovery page', () => {
     const server = fakeConnection(seededStore(null, 'refused'));
     const chat = new Chat(server.connection, ORCHESTRATOR, true);

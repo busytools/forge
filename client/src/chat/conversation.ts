@@ -2643,12 +2643,14 @@ export class Chat {
    * Spend the evicted return's one newest-page read so rows that arrived while
    * its conversation was released are not left to the stale seed.
    *
-   * **A tail-window seed is served by its below-floor read instead.** A
-   * rebuilt tail window carries no rows and a floor cursor, so the seed's
-   * below-floor read against the transcript is the evicted return's catch-up
-   * read, and `takePage` clears this debt when it lands (rows, a moved floor
-   * cursor, or an ended floor). A window already ended empty therefore asks no
-   * newest page.
+   * **A rebuilt tail window can carry rows; a tail seed that holds rows still
+   * takes this newest read.** The frames its ring kept replay into the copy,
+   * so a tail is not always empty. A tail seed whose page holds no chat rows
+   * carries a floor cursor instead, and its below-floor read against the
+   * transcript is the evicted return's catch-up read: `takePage` clears this
+   * debt when that landing arrives (rows, a moved floor cursor, or an ended
+   * floor). A window already ended empty - or an empty page that left no rows
+   * and no cursor - therefore asks no newest page.
    *
    * The read waits for any ask already in flight; an unshown seat or a closed
    * socket hands it to `showing()` or `missed`, so it still goes out once.
@@ -2662,8 +2664,9 @@ export class Chat {
       return;
     }
     if (this.inFlight !== null) return;
-    // **A floor that ended has already read the transcript for this return**:
-    // its below-floor read answered nothing below the floor.
+    // **A zero-turn window with no cursor needs no newest read**: either a
+    // floor ended (its below-floor read answered nothing below the floor) or
+    // an empty page already landed and left no rows and no handle above them.
     if (this.held.turns.length === 0 && this.held.cursor === null) {
       this.evictedReturn = false;
       return;
