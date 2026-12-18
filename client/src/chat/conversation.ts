@@ -4588,6 +4588,9 @@ export class Chat {
       // The column's own fill and retry pay when the seat is shown.
       const rowsWithoutCursor =
         pageRows.length === 0 && held.turns.length > 0 && held.cursor === null;
+      // **An empty page carries no anchor to walk to**: the newest-page ask or
+      // the floor read owns it. Uncursored rows are the one exception, since
+      // the empty newest tail's floor cursor is the only handle above them.
       if (
         asked &&
         direction === 'newest' &&

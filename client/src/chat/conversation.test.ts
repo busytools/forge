@@ -14119,7 +14119,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
-  it('does not walk an empty snapshot with the fresh fill when a live turn is already held', () => {
+  it('arms no cursor walk for an empty snapshot with a live turn held, and asks the newest page once', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
     const stop = chat.start();
@@ -14128,9 +14128,10 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     const held = get(chat.value);
     expect(held.loaded, 'the snapshot loaded the window').toBe(true);
     expect(held.turns, 'the live turn stays held').toHaveLength(1);
-    expect(server.more(), 'the empty snapshot is not walked by the fresh fill').toEqual([
-      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
-    ]);
+    expect(
+      server.more(),
+      'no cursor walk is armed; the snapshot asks the newest page once',
+    ).toEqual([{ kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS }]);
     stop();
   });
 
