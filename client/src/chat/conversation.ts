@@ -4610,8 +4610,10 @@ export class Chat {
       // walk pays the cut with the whole newest page - ~1 MB re-encoded on
       // the server and parsed here, three times in 35 s on the measured seat.
       // The column's own fill and retry pay when the seat is shown.
-      // **An empty page carries no anchor to walk to**: the newest-page
-      // handling or the floor read owns it.
+      // **An empty page carries no anchor to walk to, so no gap walk is armed
+      // for it**: the newest-page handling or the floor read owns that result.
+      // Uncursed rows are handled by the adopted-floor older read (the
+      // post-fold `older()` call below), not the gap walk.
       if (asked && direction === 'newest' && !reachesHeld && this.shown && pageRows.length > 0) {
         // **A target that spent its budget is not walked again.** Only the
         // newest carriable turn bounds the gap; if that one is spent, stepping
