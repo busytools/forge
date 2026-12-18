@@ -4060,9 +4060,11 @@ export class Chat {
     // and this is the beat the retry is paced and widened by. A page of rows
     // that carry nothing to draw is the OTHER shape - the transcript answered
     // it, so its own cursor is taken, and a null one ends the walk as always.
-    // **A subscribe snapshot is not a `more` answer**: an empty record loads
-    // the seat without spending an empty-page beat or arming the retry. A
-    // crossing landing is no `more` answer either, so it stamps no beat.
+    // **A zero-turn window above a floor is the exception**: `floorEnd` below
+    // clears its cursor on this landing instead of keeping it, ending the
+    // floor. **A subscribe snapshot is not a `more` answer**: an empty record
+    // loads the seat without spending an empty-page beat or arming the retry.
+    // A crossing landing is no `more` answer either, so it stamps no beat.
     const emptied = answer === 'page' && pageRows.length === 0 && cursor === null;
     // **A zero-turn window above a floor ends when its below-floor read
     // answers nothing or repeats the cursor it asked with.** The transcript
@@ -4070,7 +4072,7 @@ export class Chat {
     // cursor to try, and the window holds no rows to keep reachable, so
     // keeping the floor cursor would leave the column in its read wait, with
     // the composer blocked, for good. A window with rows keeps the
-    // failed-read and repeated-cursor rules above unchanged.
+    // failed-read and repeated-cursor rules below unchanged.
     const stopped =
       !crossing &&
       answer === 'page' &&
