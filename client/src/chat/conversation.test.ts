@@ -2855,20 +2855,52 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **A plain snapshot naming another occupant is still dropped.** The push
-   * owns the swap reset; an unannounced occupant in an ask-bearing answer is
-   * the stale answer the gate exists for.
+   * **An ask-bearing answer naming a new occupant is the swap a reconnect
+   * missed.** A reconnect after an offline `/new`, `/resume` or respawn is
+   * answered by the re-subscribe with the new occupant's record; the chat
+   * must reset to it rather than folding its page onto the occupant it left.
    */
-  it('drops a plain snapshot naming another occupant', () => {
+  it('swaps to a new occupant named by an ask-bearing answer', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
     const stop = chat.start();
     server.send(recordOf('occupant-A', [turn('t1', 'old words')], 'c0'));
     server.send(page([], 'c0'));
-    server.send(recordOf('occupant-B', [turn('t2', 'new words')], 'c1'));
-    const drawn = words(chat);
-    expect(drawn, 'the old conversation stays').toContain('old words');
-    expect(drawn, 'and the unannounced occupant is not folded').not.toContain('new words');
+    expect(words(chat), 'precondition: the old occupant draws').toContain('old words');
+    const newest = newestReads(server);
+
+    server.send(recordOf('occupant-B', [turn('t2', 'new words')], 'c1', true));
+
+    expect(get(chat.value).sessionId, 'the new occupant is noted').toBe('occupant-B');
+    expect(words(chat), 'the new occupant draws').toContain('new words');
+    expect(words(chat), 'the old occupant is gone').not.toContain('old words');
+    expect(get(chat.value).turns.at(-1)?.running, 'the running state is taken').toBe(true);
+    expect(newestReads(server), 'the answer asked a newest page').toBe(newest);
+    stop();
+  });
+
+  /**
+   * **An answer naming an occupant the chat already left is still dropped.**
+   * A push owns the swap reset, and an ask-bearing answer naming the occupant
+   * that push replaced ran before the push - adopting it would wipe the live
+   * conversation.
+   */
+  it('drops an answer naming the occupant a push already replaced', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('t1', 'old words')], 'c0'));
+    server.send(page([], 'c0'));
+    server.send(catchUpOf('occupant-B', [turn('t2', 'current words')], 'c1'));
+    expect(words(chat), 'precondition: the pushed occupant draws').toContain('current words');
+    const newest = newestReads(server);
+
+    server.send(recordOf('occupant-A', [turn('t3', 'stale words')], 'c2'));
+
+    expect(get(chat.value).sessionId, 'the left occupant was adopted again').toBe('occupant-B');
+    expect(words(chat), 'the live conversation was wiped').toContain('current words');
+    expect(words(chat), 'the stale answer was folded').not.toContain('stale words');
+    expect(newestReads(server), 'the stale answer asked a page').toBe(newest);
     stop();
   });
 

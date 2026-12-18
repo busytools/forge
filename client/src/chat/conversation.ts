@@ -1696,6 +1696,9 @@ export const HISTORY_WINDOW_BYTES = 8 << 20;
  */
 const PAINT_WATCHDOG_MS = 250;
 
+/** How many occupants a conversation remembers having left, newest last. */
+const LEFT_OCCUPANTS_KEPT = 8;
+
 /** An eviction carry with nothing to restore. */
 function emptyCarry(): EvictedCarry {
   return {
@@ -1864,6 +1867,17 @@ export class Chat {
    * debt before it lands.
    */
   private snapshotExpected = false;
+
+  /**
+   * The occupants this conversation has left, newest last, bounded at
+   * [`LEFT_OCCUPANTS_KEPT`].
+   *
+   * **What tells a stale answer from a swap.** A push replacing the occupant
+   * records the id it left; an ask-bearing answer naming one of those ids
+   * ran before that push and is dropped. An id the conversation never held is
+   * a swap the page missed (a reconnect after an offline replacement).
+   */
+  private leftOccupants = new Set<string>();
 
   /**
    * Turn-end deltas that arrived while the first page was still loading.
@@ -2343,7 +2357,34 @@ export class Chat {
   private noteSession(id: unknown): void {
     if (typeof id !== 'string' || id === '') return;
     if (this.held.sessionId === id) return;
+    this.adoptOccupant(id);
+    this.leaveOccupant(this.held.sessionId);
     this.fold((held) => ({ ...held, sessionId: id }));
+  }
+
+  /**
+   * Remember `id` as an occupant this conversation has left, newest last.
+   *
+   * The ring evicts its oldest entry past [`LEFT_OCCUPANTS_KEPT`], so a seat
+   * that swaps through many occupants keeps a bounded memory of the recent
+   * ones.
+   */
+  private leaveOccupant(id: string | null): void {
+    if (id === null) return;
+    this.leftOccupants.delete(id);
+    this.leftOccupants.add(id);
+    if (this.leftOccupants.size > LEFT_OCCUPANTS_KEPT) {
+      const oldest = this.leftOccupants.values().next().value;
+      if (oldest !== undefined) this.leftOccupants.delete(oldest);
+    }
+  }
+
+  /**
+   * Adopt `id` as the conversation's occupant: it is no longer one it has
+   * left, so a return frees its slot in the ring for the occupant it crossed.
+   */
+  private adoptOccupant(id: string | null): void {
+    if (id !== null) this.leftOccupants.delete(id);
   }
 
   /**
@@ -3533,6 +3574,25 @@ export class Chat {
             }
             if (sameOccupant) this.snapshotExpected = false;
             if (this.evictedReturn && this.inFlight === null) this.evictedReturnRead();
+            return;
+          }
+          if (occupant !== null && !sameOccupant && !this.leftOccupants.has(occupant)) {
+            // **An answer naming an occupant this chat has not held is the
+            // swap a reconnect missed.** A reconnect after an offline `/new`,
+            // `/resume` or respawn answers the re-subscribe with the new
+            // occupant's record; without this the fresh page would be folded
+            // onto the occupant the chat left behind. An answer naming an
+            // occupant already in `leftOccupants` ran before a push this chat
+            // took, so it is dropped below.
+            this.replaced(occupant);
+            this.noteSession(occupant);
+            this.heard(runningOf(message.data));
+            if (validPage) {
+              this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
+            } else {
+              report('a seat snapshot carried no conversation cursor', message.data);
+            }
+            this.snapshotExpected = false;
             return;
           }
           if (sameOccupant) {
@@ -5133,6 +5193,12 @@ export class Chat {
    */
   private replaced(next: unknown): void {
     const nextId = typeof next === 'string' && next !== '' ? next : null;
+    const leaving = this.held.sessionId;
+    // Adopt the successor before recording the occupant it replaces, so a
+    // returning id frees its own ring slot before the new entry can evict
+    // the oldest genuinely-left id.
+    this.adoptOccupant(nextId);
+    if (leaving !== null && leaving !== nextId) this.leaveOccupant(leaving);
     // **A replacement is not proof the conversation changed.** A re-spawn that
     // resumes the same claude session announces one with the SAME id, and the
     // transcript the reader's place belongs to is still its own - so only an
