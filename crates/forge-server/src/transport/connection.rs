@@ -2619,15 +2619,23 @@ fn request_push(
 }
 
 /// Start encoding a queued push for `subject`'s seat when no encode is
-/// running for it and no settling subscribe holds the seat.
+/// running for it, no settling subscribe holds the seat, and no settled-turn
+/// delta is building or holds the seat's updates.
 fn start_push(
     watching: &mut Watching,
     state: &Arc<TransportState>,
     reads: &mut Reads,
+    settles: &Settles,
     subject: &Subject,
 ) {
     let Subject::Session(slot) = subject else { return };
     if watching.reading.contains(subject) {
+        return;
+    }
+    if settle_holds_subject(settles, subject) {
+        // **The push waits behind the settled-turn delta.** A seal buffered
+        // in `settles.pending` crosses from `deliver_settle_outcome`, whose
+        // handle_seal starts the push after the seal is written.
         return;
     }
     if watching.pending.iter().any(|pending| {
@@ -2780,12 +2788,12 @@ where
             .unwrap_or_default();
         deliver_capture(socket, state, watching, held, seal_pending, settles, reads, capture, true)
             .await?;
-        start_push(watching, state, reads, &subject);
+        start_push(watching, state, reads, settles, &subject);
         return Ok(());
     }
     let added = request_push(watching, slot, Some(occupant.clone()));
     if added || !watching.reading.contains(&subject) {
-        start_push(watching, state, reads, &subject);
+        start_push(watching, state, reads, settles, &subject);
     }
     Ok(())
 }
@@ -4408,7 +4416,7 @@ where
         )?;
         // **A duplicate subscription may still watch the seat**: a push
         // queued while this wait held the encode starts now.
-        start_push(watching, state, reads, &subject);
+        start_push(watching, state, reads, settles, &subject);
         return Ok(());
     }
     let generation = reads.next_read();
@@ -4565,7 +4573,7 @@ where
                 true,
             )
             .await?;
-            start_push(watching, state, reads, &done.subject);
+            start_push(watching, state, reads, settles, &done.subject);
             Ok(())
         }
         Err(refusal) => {
@@ -4619,7 +4627,7 @@ where
                         // Queue if none is owed (flipping a queued seal's
                         // cause to `session`), then start unconditionally.
                         request_push(watching, &slot, None);
-                        start_push(watching, state, reads, &done.subject);
+                        start_push(watching, state, reads, settles, &done.subject);
                     }
                     Ok(())
                 }
@@ -4767,7 +4775,7 @@ where
             }
         }
     }
-    start_push(watching, state, reads, subject);
+    start_push(watching, state, reads, settles, subject);
     Ok(())
 }
 
@@ -4824,7 +4832,7 @@ where
                     true,
                 )
                 .await?;
-                start_push(watching, state, reads, &subject);
+                start_push(watching, state, reads, settles, &subject);
                 return Ok(());
             }
             // The push answers what was owed: the entry goes once it crosses.
@@ -6326,7 +6334,7 @@ where
                         }
                     }
                 }
-                start_push(watching, state, reads, &what);
+                start_push(watching, state, reads, settles, &what);
                 return Ok(());
             }
             if reads.one.as_ref().is_some_and(|read| read.subject == what) {
@@ -15069,6 +15077,141 @@ mod tests {
             "the aborted push wrote no record for the released seat",
         );
         hold.release.add_permits(4);
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A seal captured by a subscribe read behind an in-flight settled-turn
+    /// delta does not start its push early.** The seal crosses first, then
+    /// one push, then the later frame the push held.
+    #[tokio::test]
+    async fn a_settling_seal_captured_by_a_read_pushes_after_the_seal_crosses() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        let occupant = "7d3e4f5a-6b70-4c82-9d39-1e2f3a4b5c6d";
+        fleet.workspace().register_domain_session(seat.clone(), None);
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed(&to_server, &seat);
+        until(|| seat_snapshot_in(&written, &seat), "the initial subscribe answered").await;
+
+        // A settled-turn delta is in flight for the seat.
+        let settle_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_the_settled_delta(Arc::clone(&settle_hold));
+        fleet.emit(SessionUpdate::TurnComplete { key: seat.clone(), terminal_reason: None });
+        settle_hold.entered.notified().await;
+
+        // A duplicate subscribe read is in flight and parks at the read hold.
+        let read_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_reads(Arc::clone(&read_hold));
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Session(seat.clone()),
+                    answering: false,
+                    review: false,
+                    ask: 2,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the duplicate subscribe goes");
+        read_hold.entered.notified().await;
+
+        // The seal and a later frame are captured by the read while the delta
+        // is still in flight; the queue of the push is owed behind them.
+        fleet.workspace().set_session_id_in_domain(
+            &seat,
+            Some(forge_primitives::SessionId::from(occupant)),
+        );
+        fleet.emit(a_session_replaced(&seat, occupant));
+        fleet.emit(a_chat_update(&seat, a_said_row("later-after-push", "later")));
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        let want = state.surface.seat_next_seq(&seat).saturating_sub(1);
+        state.conversations.consumed(&seat, want);
+        read_hold.release.add_permits(1);
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Snapshot { subject: Subject::Session(slot), ask: Some(2), .. }
+                        if slot == &seat
+                ))
+            },
+            "the duplicate subscribe answered",
+        )
+        .await;
+
+        // Let any early push (the defect) finish before the delta releases.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        settle_hold.release.add_permits(4);
+        until(
+            || {
+                let frames = written.lock().expect("the frame log");
+                let push = frames.iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Snapshot {
+                        subject: Subject::Session(slot),
+                        push: Some(SnapshotPush::Replacement),
+                        ..
+                    } if slot == &seat
+                ));
+                let later = frames.iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Update { update, .. }
+                        if matches!(&**update, SessionUpdate::ChatAppended { msg, .. }
+                            if serde_json::to_value(msg).is_ok_and(|value| value["uuid"] == "later-after-push"))
+                ));
+                push && later
+            },
+            "the seal, push and later frame crossed",
+        )
+        .await;
+        {
+            let frames = written.lock().expect("the frame log");
+            let seal_at = frames
+                .iter()
+                .position(|frame| matches!(
+                    frame,
+                    ServerMessage::Update { update, .. }
+                        if matches!(&**update, SessionUpdate::SessionReplaced { key, .. } if key == &seat)
+                ))
+                .expect("the seal crossed");
+            let push_positions: Vec<usize> = frames
+                .iter()
+                .enumerate()
+                .filter_map(|(at, frame)| {
+                    matches!(
+                        frame,
+                        ServerMessage::Snapshot {
+                            subject: Subject::Session(slot),
+                            push: Some(SnapshotPush::Replacement),
+                            ..
+                        } if slot == &seat
+                    )
+                    .then_some(at)
+                })
+                .collect();
+            assert_eq!(push_positions.len(), 1, "exactly one replacement push");
+            let push_at = push_positions[0];
+            let later_at = frames
+                .iter()
+                .position(|frame| matches!(
+                    frame,
+                    ServerMessage::Update { update, .. }
+                        if matches!(&**update, SessionUpdate::ChatAppended { msg, .. }
+                            if serde_json::to_value(msg).is_ok_and(|value| value["uuid"] == "later-after-push"))
+                ))
+                .expect("the later frame crossed");
+            assert!(seal_at < push_at, "the trigger seal crosses before the push");
+            assert!(push_at < later_at, "later frames wait behind the push");
+        }
         drop(to_server);
         let _ = driven.await;
     }
