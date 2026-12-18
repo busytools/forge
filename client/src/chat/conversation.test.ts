@@ -14017,7 +14017,28 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
       { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
     ]);
 
-    server.send(page([turn('t0', 'earlier history')], null));
+    server.send(page([turn('t0', 'earlier history')], '2'));
+    const first = get(chat.value);
+    expect(
+      first.turns.map((row) => row.key),
+      'the below-floor page prepends above the held row, oldest first',
+    ).toEqual(['t0', 't1']);
+    expect(first.cursor, 'the below-floor page carries the next handle').toBe('2');
+    expect(
+      server.more(),
+      'the plain older landing starts no automatic walk step of its own',
+    ).toHaveLength(2);
+
+    expect(chat.older(), 'the reader pulls the page above').toBe(true);
+    server.send(page([turn('tm1', 'oldest history')], null));
+    const last = get(chat.value);
+    expect(
+      last.turns.map((row) => row.key),
+      'each older page prepends above, oldest first',
+    ).toEqual(['tm1', 't0', 't1']);
+    expect(last.cursor, 'the chain ends at a null cursor').toBeNull();
+    expect(chat.older(), 'nothing more is asked above a null cursor').toBe(false);
+    expect(server.more(), 'and no extra ask went out').toHaveLength(3);
     expect(words(chat), 'the history above the window lands').toContain('earlier history');
     stop();
   });

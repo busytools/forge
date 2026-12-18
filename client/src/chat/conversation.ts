@@ -4126,6 +4126,19 @@ export class Chat {
       fill: false,
     };
     const floorBefore = floorWaiting(this.held);
+    // **An empty newest tail over uncursed rows adopts its floor cursor as a
+    // plain older read.** Those rows are newer than the history below the
+    // floor and carry no handle of their own, so the below-floor page lands on
+    // the normal older path above them - no gap-walk target, no automatic
+    // chain.
+    const adoptedFloor =
+      !crossing &&
+      this.held.loaded &&
+      direction === 'newest' &&
+      pageRows.length === 0 &&
+      this.held.turns.length > 0 &&
+      this.held.cursor === null &&
+      cursor !== null;
     this.fold((held) => {
       const first = !held.loaded;
       const healed = this.healedOf(held, fromPage);
@@ -4589,18 +4602,9 @@ export class Chat {
       // walk pays the cut with the whole newest page - ~1 MB re-encoded on
       // the server and parsed here, three times in 35 s on the measured seat.
       // The column's own fill and retry pay when the seat is shown.
-      const rowsWithoutCursor =
-        pageRows.length === 0 && held.turns.length > 0 && held.cursor === null;
-      // **An empty page carries no anchor to walk to**: the newest-page ask or
-      // the floor read owns it. Uncursored rows are the one exception, since
-      // the empty newest tail's floor cursor is the only handle above them.
-      if (
-        asked &&
-        direction === 'newest' &&
-        !reachesHeld &&
-        this.shown &&
-        (pageRows.length > 0 || rowsWithoutCursor)
-      ) {
+      // **An empty page carries no anchor to walk to**: the newest-page
+      // handling or the floor read owns it.
+      if (asked && direction === 'newest' && !reachesHeld && this.shown && pageRows.length > 0) {
         // **A target that spent its budget is not walked again.** Only the
         // newest carriable turn bounds the gap; if that one is spent, stepping
         // to an older one would fetch past the bound, so the walk stays off.
@@ -4996,7 +5000,11 @@ export class Chat {
     // re-asking it here would fetch the same answer.
     const floorWalk =
       !crossing && floorWaiting(this.held) && this.held.askedFor !== this.held.cursor;
-    if ((walk.fill || floorWalk) && this.shown) {
+    // **An empty newest tail over uncursed rows sends its plain older read
+    // here.** The adopted floor cursor sits below the held rows rather than
+    // above them, so the landing prepends above without a gap-walk target or
+    // an automatic chain.
+    if ((walk.fill || floorWalk || adoptedFloor) && this.shown) {
       this.older();
     }
     this.drainSettled();
