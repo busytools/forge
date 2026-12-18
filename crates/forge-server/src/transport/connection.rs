@@ -33,8 +33,8 @@ use super::envelope::{
 use super::frame::FrameTransport as _;
 use super::origin as origin_gate;
 use super::wire::{
-    CopyEpoch, FileContentWire, NotReady, OpenTimings, ReviewedThreadWire, SettledRead,
-    SettledSnapshot, StreamVersion, cap_message_record, cap_tool_records, catch_up,
+    CopyEpoch, FileContentWire, NotReady, OpenTimings, ReadFailure, ReviewedThreadWire,
+    SettledRead, SettledSnapshot, StreamVersion, cap_message_record, cap_tool_records, catch_up,
     conversation_for, copy_epoch_state, encode_seat_patch, encode_subject, encode_subject_timed,
     floor_cursor, page_within, patch_for_record, patch_projection, placement_wire, project_patch,
 };
@@ -1806,7 +1806,10 @@ struct ReadAnswer {
     prelude_ms: f64,
     queued_ms: f64,
     hold_ms: f64,
-    outcome: anyhow::Result<(serde_json::Value, OpenTimings)>,
+    /// The subscribe's review flag, kept so a pending re-read asks for the
+    /// same read.
+    review: bool,
+    outcome: Result<(serde_json::Value, OpenTimings), ReadFailure>,
 }
 
 /// One forwarded update as it crosses this connection, already transformed
@@ -1975,11 +1978,12 @@ struct ReadAnswerGuard {
     prelude_ms: f64,
     queued_ms: f64,
     hold_ms: f64,
+    review: bool,
     answered: bool,
 }
 
 impl ReadAnswerGuard {
-    fn answer(&mut self, outcome: anyhow::Result<(serde_json::Value, OpenTimings)>) {
+    fn answer(&mut self, outcome: Result<(serde_json::Value, OpenTimings), ReadFailure>) {
         self.answered = true;
         let _ = self.reply.send(Answer::Read(Box::new(ReadAnswer {
             generation: self.generation,
@@ -1992,6 +1996,7 @@ impl ReadAnswerGuard {
             prelude_ms: self.prelude_ms,
             queued_ms: self.queued_ms,
             hold_ms: self.hold_ms,
+            review: self.review,
             outcome,
         })));
     }
@@ -2004,7 +2009,7 @@ impl Drop for ReadAnswerGuard {
         if self.answered || !std::thread::panicking() {
             return;
         }
-        self.answer(Err(anyhow::anyhow!("the read ended without an answer")));
+        self.answer(Err(ReadFailure::Other(anyhow::anyhow!("the read ended without an answer"))));
     }
 }
 
@@ -2171,8 +2176,20 @@ impl Drop for AbortOnDrop {
 /// read stays in flight for the connection's life and every later subscribe
 /// queues behind it in silence.
 fn spawn_read(
+    answer: ReadAnswerGuard,
+    encode: impl std::future::Future<Output = Result<(serde_json::Value, OpenTimings), ReadFailure>>
+    + Send
+    + 'static,
+) -> AbortOnDrop {
+    spawn_read_within(answer, READ_BOUND, encode)
+}
+
+/// [`spawn_read`] with its own time bound, for a pending re-read whose whole
+/// subscribe has a deadline already running.
+fn spawn_read_within(
     mut answer: ReadAnswerGuard,
-    encode: impl std::future::Future<Output = anyhow::Result<(serde_json::Value, OpenTimings)>>
+    within: Duration,
+    encode: impl std::future::Future<Output = Result<(serde_json::Value, OpenTimings), ReadFailure>>
     + Send
     + 'static,
 ) -> AbortOnDrop {
@@ -2184,7 +2201,7 @@ fn spawn_read(
         // refusal clears the read, gives its hold back and the drain serves
         // the queue (finish_read's Err arm).
         let subject = subject_label(&answer.subject);
-        let outcome = if let Ok(outcome) = tokio::time::timeout(READ_BOUND, encode).await {
+        let outcome = if let Ok(outcome) = tokio::time::timeout(within, encode).await {
             outcome
         } else {
             tracing::warn!(
@@ -2192,13 +2209,13 @@ fn spawn_read(
                 event_name = "record_read_unfinished",
                 subject = %subject,
                 family = "subscribe",
-                bound_seconds = READ_BOUND.as_secs(),
+                bound_seconds = within.as_secs(),
                 "a client's subscribe read did not finish inside its bound, so it is \
                  answered as a refusal",
             );
-            Err(anyhow::anyhow!(
-                "the record read did not finish inside its bound; asking again may serve it"
-            ))
+            Err(ReadFailure::Other(anyhow::anyhow!(
+                "the record read did not finish inside its bound"
+            )))
         };
         answer.answer(outcome);
     }))
@@ -3585,6 +3602,7 @@ where
         return Ok(());
     }
     let Some(read) = reads.take() else { return Ok(()) };
+    let _ = done.review;
     // **The read is over whatever the outcome**, so the deferral ends with it:
     // an answer seeds the base (and any mark crosses next), and a refusal has
     // nothing left to wait for.
@@ -3710,12 +3728,8 @@ fn more_unanswered(why: ReadUnanswered, seat: &SessionSlot) -> ServerMessage {
     ServerMessage::Error {
         what: "more".to_owned(),
         why: match why {
-            ReadUnanswered::Busy => {
-                "too many reads are in flight on this connection; ask again".to_owned()
-            }
-            ReadUnanswered::Unfinished => {
-                "the page read did not finish; asking again may find it".to_owned()
-            }
+            ReadUnanswered::Busy => "too many reads are in flight on this connection".to_owned(),
+            ReadUnanswered::Unfinished => "the page read did not finish".to_owned(),
         },
         seat: Some(seat.clone()),
         dispatch_id: None,
@@ -4322,6 +4336,7 @@ where
                     prelude_ms,
                     queued_ms,
                     hold_ms,
+                    review,
                     answered: false,
                 },
                 async move { encode_subject_timed(&state, &encode_subject, review).await },
@@ -8959,6 +8974,7 @@ mod tests {
 
     use super::*;
     use crate::transport::Heartbeat;
+    use crate::transport::wire;
     use crate::work::WorkCache;
 
     /// **A slice counted twice shows as a negative remainder.** The remainder
@@ -9754,6 +9770,7 @@ mod tests {
             prelude_ms: 0.0,
             queued_ms: 0.0,
             hold_ms: 0.0,
+            review: false,
             answered: false,
         };
         let _task = spawn_read(guard, async { panic!("the encode broke") });
@@ -9784,6 +9801,7 @@ mod tests {
             prelude_ms: 0.0,
             queued_ms: 0.0,
             hold_ms: 0.0,
+            review: false,
             answered: false,
         };
         drop(cancelled);
@@ -11355,6 +11373,7 @@ mod tests {
                 prelude_ms: 0.0,
                 queued_ms: 0.0,
                 hold_ms: 0.0,
+                review: false,
                 outcome: Ok((serde_json::json!({}), OpenTimings::default())),
             })))
             .expect("the stale answer goes");
@@ -11510,8 +11529,10 @@ mod tests {
                 })
             };
         assert!(
-            refusal_why.as_deref().is_some_and(|why| why.contains("did not finish")),
-            "the bound's refusal names its own cause: {refusal_why:?}",
+            refusal_why
+                .as_deref()
+                .is_some_and(|why| why.contains("did not finish") && !why.contains("asking again")),
+            "the bound's refusal names its own cause and asks for no retry: {refusal_why:?}",
         );
         // **A refused subscribe gives its seat's hold back**, or a view of a
         // seat whose read never answered keeps the watch scanning for a
@@ -11925,6 +11946,69 @@ mod tests {
         );
         drop(to_server);
         let _ = driven.await;
+    }
+
+    /// **A sessionless seat's read is a typed cause, not a sentence.** The
+    /// subscribe path matches on this variant to enter its watch state; a
+    /// string check would break the day the refusal is reworded.
+    #[tokio::test]
+    async fn a_sessionless_read_is_typed_as_sessionless() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = TransportState::for_workspace(&fleet.workspace());
+        let absent = SessionSlot::thread("TestOrg", "proj", "nobody");
+        let outcome = encode_subject_timed(&state, &Subject::Session(absent.clone()), false).await;
+        match outcome {
+            Err(ReadFailure::Sessionless(slot)) => assert_eq!(slot, absent),
+            other => panic!("a sessionless seat is its own cause, got {other:?}"),
+        }
+    }
+
+    /// **A copy awaiting the fold's seal is a typed settling cause**, with
+    /// its `NotReady` cause kept so the waiting path can decide what to wait
+    /// for.
+    #[tokio::test(start_paused = true)]
+    async fn an_unsettled_copy_is_typed_with_its_cause() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        forge_workspace::set_seat_ring_cap(&fleet.workspace(), 1);
+        let seat = orchestrator();
+        // The workspace header must name the occupant the seal does, and its
+        // copy is empty so the occupant's sealed copy is not yet current.
+        fleet.workspace().register_domain_session(seat.clone(), None);
+        fleet.workspace().set_session_id_in_domain(
+            &seat,
+            Some(forge_primitives::SessionId::from("5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45")),
+        );
+        state.conversations.insert(&seat, crate::transport::conversation::Conversation::empty());
+        fleet.emit(connected_seal(
+            &seat,
+            "5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45",
+            vec![a_said_row("u1", "hello")],
+        ));
+        // **A post-seal numbered frame makes the read's want one.** With the
+        // seal alone `seat_next_seq - 1` is zero and catch-up answers
+        // `Missing`, never reaching the unapplied-history check.
+        fleet.emit(a_chat_update(&seat, a_said_row("u2", "after the seal")));
+        // The catch-up's own bounded waits run on the paused clock; advance
+        // past them so the read reaches its verdict.
+        let read = tokio::spawn({
+            let state = Arc::clone(&state);
+            let seat = seat.clone();
+            async move { encode_subject_timed(&state, &Subject::Session(seat), false).await }
+        });
+        advance_and_settle(wire::CATCH_UP_WAIT + wire::SEAL_WAIT + Duration::from_millis(10)).await;
+        let outcome = tokio::time::timeout(Duration::from_secs(5), read)
+            .await
+            .expect("the read reached its verdict")
+            .expect("the read task finished");
+        match outcome {
+            Err(ReadFailure::UnsettledCopy { why: NotReady::AwaitsSeal, slot }) => {
+                assert_eq!(slot, orchestrator());
+            }
+            other => panic!("an unapplied seal is a settling cause, got {other:?}"),
+        }
     }
 
     /// **An undecodable frame that names an ask echoes it on the refusal**,
@@ -12450,8 +12534,13 @@ mod tests {
         };
         let busy = why_of(more_unanswered(ReadUnanswered::Busy, &seat));
         let unfinished = why_of(more_unanswered(ReadUnanswered::Unfinished, &seat));
-        assert!(busy.contains("too many reads"), "{busy}");
-        assert!(unfinished.contains("did not finish"), "{unfinished}");
+        assert_eq!(busy, "too many reads are in flight on this connection");
+        assert_eq!(unfinished, "the page read did not finish");
+        assert!(!busy.contains("ask again"), "a busy page read carries no retry: {busy}");
+        assert!(
+            !unfinished.contains("asking again"),
+            "an unfinished page read carries no retry: {unfinished}",
+        );
         assert_ne!(busy, unfinished, "the two causes read differently");
 
         let document_busy = why_of(document_read_unanswered(ReadUnanswered::Busy, &seat));
@@ -22952,7 +23041,8 @@ mod tests {
                 prelude_ms: 0.0,
                 queued_ms: 0.0,
                 hold_ms: 0.0,
-                outcome: Err(anyhow::anyhow!("test refusal")),
+                review: false,
+                outcome: Err(ReadFailure::Other(anyhow::anyhow!("test refusal"))),
             })))
             .expect("the refusal answer goes");
         until(
