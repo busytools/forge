@@ -1003,7 +1003,7 @@ mod tests {
             "only the page's own invoke calls are command names",
         );
         let renamed: BTreeSet<&str> = ["client_notify", "client_pick_file"].into_iter().collect();
-        assert_ne!(names, renamed, "a command renamed on one side alone does not compare equal",);
+        assert_ne!(names, renamed, "a one-sided rename does not compare equal");
     }
 
     /// **A blur is the moment the rule must look again**, and no frame
