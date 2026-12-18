@@ -48,8 +48,9 @@ composer, so it takes its own height: the conversation viewport shrinks by
 the pile's height plus its 8px bottom margin when it appears and restores
 when it leaves. Its 8px right margin stops at the scrollbar's gutter so the
 column's scrollbar stays clear. A pile deeper than half the conversation box
-is capped there, so the conversation keeps the other half and the composer
-stays fully on screen: its card list scrolls internally while the `queued N`
+is capped there, so the conversation keeps the rest - the other half less the
+pile's 8px bottom margin - and the composer stays fully on screen: its card
+list scrolls internally while the `queued N`
 header stays visible, and the keyboard walk parks the card list at its foot
 so the face card stays visible as the walk moves. Every waiting prompt stays
 reachable in the list; nothing is hidden by the cap. Its head and its ending
