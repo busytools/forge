@@ -403,6 +403,23 @@ describe('the queue pile', () => {
     expect(endsRule, 'the endings do not open a second scroller').not.toContain('overflow-y');
   });
 
+  it('makes the ending lines a keyboard focus stop inside the scrolled pile body', () => {
+    const { connection } = recording();
+    const seat = subjectKey({ session: SLOT });
+    echoes.post(seat, 'r1', 'refused one', false, echoes.mint());
+    echoes.refuse(seat, 'r1', 'the socket closed');
+    draw([], connection);
+    const ends = host.querySelector<HTMLElement>('.qends');
+    expect(ends, 'the ending lines draw').not.toBeNull();
+    expect(ends?.getAttribute('tabindex'), 'the endings take keyboard focus').toBe('0');
+    expect(ends?.getAttribute('role'), 'the endings are a named group').toBe('group');
+    expect(ends?.getAttribute('aria-label'), 'the group has an accessible name').toBe(
+      'Refused sends and queue endings',
+    );
+    ends?.focus();
+    expect(document.activeElement, 'a keyboard reader can land on the endings').toBe(ends);
+  });
+
   it('parks the pile body at its foot when a new ending line arrives, unless the reader scrolled up', () => {
     const { connection } = recording();
     const seat = subjectKey({ session: SLOT });

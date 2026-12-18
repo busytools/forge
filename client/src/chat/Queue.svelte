@@ -511,7 +511,7 @@
         </div>
       </div>
       {#if refused.length > 0 || line !== null}
-        <div class="qends">
+        <div class="qends" tabindex="0" role="group" aria-label="Refused sends and queue endings">
           {#each refused as ending, at (`refused-${at}`)}
             <!-- **A retry needs words to send.** A refused image-only press has
                  none, and a button whose handler returns at once reads as broken;
@@ -552,7 +552,7 @@
        shrinks as it appears and restores as it leaves. -->
   <div class="pile endings" bind:this={pileRoot}>
     <div class="qbody" bind:this={pile}>
-      <div class="qends">
+      <div class="qends" tabindex="0" role="group" aria-label="Refused sends and queue endings">
         {#each refused as ending, at (`refused-${at}`)}
           <!-- A retry needs words to send, here as on the drawn pile above. -->
           {#if retryable(ending.source) && ending.text !== ''}
