@@ -18224,6 +18224,142 @@ mod tests {
         }
     }
 
+    /// **A retry card approved with no unlock material returns `Locked`,
+    /// audits the existing sentence and parks no third card.**
+    #[tokio::test]
+    async fn a_retry_card_approval_without_unlock_material_returns_locked() {
+        use forge_primitives::AskSource;
+
+        let unlock = unlockable();
+        let refused =
+            r#"{"error":"invalid_grant","error_description":"Username or password is incorrect"}"#
+                .to_owned();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let address = serve_steps(vec![
+            step("/identity/accounts/prelogin", Reply::Json(unlock.prelogin.clone())),
+            step("/identity/connect/token", Reply::Status { code: 400, body: refused }),
+        ])
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, facade, caller, session, mut rx) =
+            locked_unlockable_workspace(address, dir.path());
+        let asked = caller.clone();
+        let mut call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.folder_list(&asked).await })
+        };
+        let first = parked_draft(&mut rx).await;
+        assert!(first.needs_unlock);
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("the wrong password".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+        let failure = loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+                .await
+                .expect("the failure card re-parks")
+                .expect("the seat stream stays open");
+            if let VaultUpdate::AskPending { draft, .. } = frame
+                && draft.id != first.id
+            {
+                break draft;
+            }
+        };
+        assert_eq!(failure.summary, "the master password was refused; type it again to retry");
+        approve(&workspace, &caller, failure.id);
+        let result = finish_without_new_cards(
+            &mut call,
+            &mut rx,
+            &[first.id, failure.id],
+            "the no-material retry approval returns without another card",
+        )
+        .await;
+        assert!(matches!(result, Err(VaultToolError::Locked)), "{result:?}");
+        assert!(session.is_locked(), "nothing unlocked the session");
+        assert!(workspace.asks.asks(&caller).is_empty(), "no further card parks");
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 2, "refusal then locked without material: {}", audit_text(&dir));
+        assert_eq!(lines[0]["result"], "failed: login_refused");
+        assert_eq!(
+            lines[1]["result"],
+            "failed: a locked session was approved without the master password"
+        );
+    }
+
+    /// **The batch twin of the retry card approved with no unlock material:
+    /// `Locked` with one audit line per action and no third card.**
+    #[tokio::test]
+    async fn a_batch_retry_card_approval_without_unlock_material_returns_locked() {
+        use forge_primitives::AskSource;
+
+        let unlock = unlockable();
+        let refused =
+            r#"{"error":"invalid_grant","error_description":"Username or password is incorrect"}"#
+                .to_owned();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let address = serve_steps(vec![
+            step("/identity/accounts/prelogin", Reply::Json(unlock.prelogin.clone())),
+            step("/identity/connect/token", Reply::Status { code: 400, body: refused }),
+        ])
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, facade, caller, session, mut rx) =
+            locked_unlockable_workspace(address, dir.path());
+        let asked = caller.clone();
+        let mut call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.batch(&asked, vec![VaultAction::FolderList]).await })
+        };
+        let first = parked_batch(&mut rx).await;
+        assert!(first.needs_unlock);
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("the wrong password".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+        let failure = loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+                .await
+                .expect("the failure card re-parks")
+                .expect("the seat stream stays open");
+            if let VaultUpdate::BatchAskPending { draft, .. } = frame
+                && draft.id != first.id
+            {
+                break draft;
+            }
+        };
+        assert_eq!(failure.summary, "the master password was refused; type it again to retry");
+        approve(&workspace, &caller, failure.id);
+        let outcome = finish_without_new_cards(
+            &mut call,
+            &mut rx,
+            &[first.id, failure.id],
+            "the no-material retry approval returns without another card",
+        )
+        .await;
+        assert!(matches!(outcome, Err(VaultToolError::Locked)), "{outcome:?}");
+        assert!(session.is_locked(), "nothing unlocked the session");
+        assert!(workspace.asks.asks(&caller).is_empty(), "no further card parks");
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 2, "refusal then locked without material: {}", audit_text(&dir));
+        assert_eq!(lines[0]["result"], "failed: login_refused");
+        assert_eq!(
+            lines[1]["result"],
+            "failed: a locked session was approved without the master password"
+        );
+    }
+
     /// **The unlock-phase approval writes both audit lines.** The unlock
     /// lifecycle line stays and the operation's per-action line is written
     /// once, with `ok`.
