@@ -401,8 +401,8 @@ export interface Connection {
  * `reply_to` for one of them has no second way to learn what happened.
  *
  * **One list for every client.** Every client dispatches through this set
- * rather than keeping a copy: the desktop bridge's second copy once drifted
- * and left the vault's three commands reply-less on every native client.
+ * rather than keeping a copy: a second copy once drifted and left the vault's
+ * three commands reply-less on every native client.
  */
 export const ANSWERS_THROUGH_A_REPLY: ReadonlySet<string> = new Set([
   'spawn_thread',
@@ -658,8 +658,7 @@ export interface BrowserFrame {
  * **These are not core commands.** `browser_view` and `browser_tabs` answer
  * through replies of their own, and the rest are fire-and-forget assertions
  * about what this viewer is doing. Every client's connection carries them:
- * the page owns the viewer on every platform, and the desktop bridge whose
- * shell drove the browser through a native overlay is gone.
+ * the page owns the viewer on every platform.
  */
 export interface BrowserWire {
   /**

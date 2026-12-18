@@ -1706,13 +1706,13 @@ details[open] > summary .arw { transform: rotate(90deg); }
    overflow:hidden eats it. */
 main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
 
-/* The browser takeover: the page fills the screen under the bar. The native
-   layer is drawn over the page area at exactly its rect; the states before a
-   frame lands are drawn there too. */
+/* The browser takeover: the page fills the screen under the bar. The canvas
+   is drawn over the page area; the states before a frame lands are drawn
+   there too. */
 .takeover { position: fixed; left: 0; right: 0; bottom: 0; z-index: 50;
   background: var(--bg, #04050a); }
-/* **The takeover's bar, over the page.** Fixed so it stays above the native
-   layer, which is placed at the page area's rect below it. It is drawn by the
+/* **The takeover's bar, over the page.** Fixed so it stays above the picture,
+   which fills the page area below it. It is drawn by the
    composer outside `.surf`, whose container-type would otherwise contain it. */
 .takeover-bar { position: fixed; top: 0; left: 0; right: 0; z-index: 60;
   /* **The phone draws edge to edge**: the status band is part of the
@@ -1726,10 +1726,9 @@ main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; 
    the region is click-focusable (tabindex="-1"), and the mount focus on a
    client whose page has no second pane follows a pointer, so neither draws
    the ring. The ring marks a keyboard move only where the page's modality
-   agrees - on the shell the chord is consumed by the native overlay and
-   arrives as script focus, so the first one after a pointer open is
-   announced by the hint going, not by this ring. Inset, because the bar sits
-   on the viewport's top edge where the global offset ring is clipped. */
+   agrees; programmatic focus after a pointer open draws none. Inset, because
+   the bar sits on the viewport's top edge where the global offset ring is
+   clipped. */
 .takeover-bar:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .tb-row { display: flex; align-items: center; gap: 10px; padding: 6px 12px;
   min-height: 37px; }
@@ -1765,7 +1764,7 @@ main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; 
   .tb-acts { margin-left: 0; flex-basis: 100%; flex-wrap: wrap; justify-content: flex-end; }
 }
 /* The page's own history: two arrows beside back to chat. Disabled is the
-   shell's history event saying there is nowhere to go; the arrow keeps its
+   server's history push saying there is nowhere to go; the arrow keeps its
    space so the bar does not jump as the page moves. */
 .tb-nav { display: flex; align-items: center; gap: 4px; }
 .tb-btn.nav { display: inline-flex; align-items: center; justify-content: center;
@@ -1773,8 +1772,8 @@ main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; 
 .tb-btn:disabled { opacity: .45; }
 @media (pointer: coarse) { .tb-btn.nav { min-width: 44px; min-height: 44px; } }
 /* The parked ask's words, on the bar that answers it: the card carrying them
-   is behind the native page, so this row is where they are read. It scrolls
-   rather than taking the page's room. */
+   is behind the browser surface, so this row is where they are read. It
+   scrolls rather than taking the page's room. */
 .tb-ask { padding: 5px 12px 8px; border-top: 1px solid var(--line);
   background: var(--s2); color: var(--text); font-size: var(--fs-data);
   white-space: pre-wrap; max-height: 6.5em; overflow-y: auto; }
@@ -1791,8 +1790,8 @@ main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; 
   border: 1px solid var(--ctl); border-radius: 8px; background: var(--s1); color: var(--text); }
 .takeover-page { position: absolute; inset: 0; display: flex;
   flex-direction: column; align-items: center; justify-content: center; gap: 12px; }
-/* The phone's picture: the server's frames painted where the native layer
-   sits on the desktop. `touch-action: none` keeps the page's own gestures
+/* The picture: the server's frames painted on the page's canvas on every
+   client. `touch-action: none` keeps the page's own gestures
    from becoming scrolls, so every one reaches the browser. */
 /* **The picture keeps its own shape.** A wide page in a portrait phone was
    stretched to fill the box; the canvas now scales to fit and letterboxes on

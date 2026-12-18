@@ -134,8 +134,7 @@ async function stubServer(
   /**
    * Every message the page sent, in the order it landed: a seat subscribe's
    * key, or a showing's seat. **The seam a switch's order is read at**: the
-   * shell's catch-up joins a seat's own ask only while that ask is out, which
-   * is this order and nothing else `client/src-tauri/src/bridge.rs` sees.
+   * order the page makes the calls in is the order that crosses its one socket.
    */
   const trail: string[] = [];
   const held: { socket: import('ws').WebSocket; before: string }[] = [];
@@ -983,16 +982,11 @@ describe('the session page over a socket', () => {
   /**
    * **A switch asks for its seat before it names it shown.**
    *
-   * The shell's catch-up, owed when a switch draws a seat the page has to
-   * open itself, joins that ask instead of reading the seat a second time
-   * (`client/src-tauri/src/bridge.rs`, its ask ledger). The join needs
-   * the ask still outstanding when the `showing` lands, and this case pins
-   * the page's own half of that order: its session page asks for the seat
-   * before its router names the seat shown. **Both transports share this
-   * page, so both make the calls in this order; what this case does not
-   * prove is how the desktop delivers them** - the two IPC invokes cross in
-   * the order they are made, and that is the shell's own behaviour, not
-   * anything this file can see.
+   * This case pins the order the page sends on its one socket: its session
+   * page asks for the seat before its router names the seat shown, so the
+   * subscribe crosses before the `showing`. The deleted ask ledger that once
+   * joined this order is gone, so the page's own call order is all that orders
+   * them.
    */
   it('asks for a seat on a switch before it names it shown', async () => {
     const W1: SessionSlot = { ...ORCHESTRATOR, label: 'w1' };

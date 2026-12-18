@@ -11,14 +11,15 @@ import type { BrowserTabList } from '../protocol';
 /**
  * The reason a rejected command carried, as a sentence.
  *
- * Exported for the strip's own reads: a failed read has the shell's own words
- * in its rejection, and a caller that drew anything else would be inventing a
- * reason.
+ * Exported for the strip's own reads: a failed read carries the refusal's own
+ * words in its rejection, and a caller that drew anything else would be
+ * inventing a reason.
  */
 export function whyText(why: unknown): string {
   if (typeof why === 'string' && why !== '') return why;
   // A socket refusal rejects with an Error carrying the server's sentence;
-  // the shell's invoke rejects with the sentence itself.
+  // a plain sentence is accepted too, for a link that refuses with its own
+  // words rather than an Error.
   if (why instanceof Error && why.message !== '') return why.message;
   return `the client's browser viewer failed: ${String(why)}`;
 }
@@ -33,12 +34,12 @@ export function bytesOf(base64: string): Uint8Array {
   return bytes;
 }
 
-/** The profile and tab an attach actually took, or the shell's reason. */
+/** The profile and tab an attach actually took, or the reason it failed. */
 export type OpenAnswer = { profile: string; tab: number } | string;
 
 /**
  * What a lower answered: `true` when the page the person sees is down, or
- * the shell's own sentence for why it is not.
+ * the refusal's own sentence for why it is not.
  */
 export type HideAnswer = true | string;
 

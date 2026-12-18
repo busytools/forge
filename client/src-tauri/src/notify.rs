@@ -1,11 +1,12 @@
 //! Asks a person cannot see: one OS notification per arriving ask, and the
 //! seat a click on it opens.
 //!
-//! **The bridge decides which asks to raise** (`crate::asks`), because a
-//! parked page runs no timer; this half is the platform's delivery - the
-//! plugin on the desktop and the phone, a channel and the runtime permission
-//! on Android, and the click that brings the window forward and names the
-//! seat back to the page.
+//! **The page decides which asks to raise** (`client/src/notify.ts`), on
+//! every client and through the platform seam; this half is the platform's
+//! delivery - the plugin on the desktop and the phone, a channel and the
+//! runtime permission on Android, and the click that brings the window forward
+//! and names the seat back to the page. The page reaches it through
+//! `client_notify`.
 //!
 //! **Every plugin call runs on one worker thread.** On Android and iOS each
 //! notification call is a blocking `run_mobile_plugin` whose answer the main
@@ -169,7 +170,7 @@ impl Notice {
 
 /// One piece of work for the notification thread.
 enum Job {
-    /// One notice the bridge decided is news.
+    /// One notice the page decided is news.
     Raise(SessionSlot, Notice),
     /// The person may have come back to the app: ask a held prompt, or show
     /// what waited for one.
@@ -530,8 +531,8 @@ fn enqueue(app: &AppHandle, seat: SessionSlot, notice: Notice) {
     enqueue_on(jobs(app), seat, notice);
 }
 
-/// The one queueing path both the page's command and the shell's own raise
-/// take, split out so a test can read the job without starting the worker.
+/// The one queueing path `client_notify` takes, split out so a test can read
+/// the job without starting the worker.
 fn enqueue_on(jobs: &mpsc::Sender<Job>, seat: SessionSlot, notice: Notice) {
     let _ = jobs.send(Job::Raise(seat, notice));
 }
@@ -782,9 +783,9 @@ mod tests {
         assert_eq!(seat_of(&action), None);
     }
 
-    /// **The command's payload becomes the same job the bridge raised**:
-    /// `client_notify` feeds the one queueing path the bridge's raise used,
-    /// and the page's wire words deserialize to the same `Notice`.
+    /// **The command's payload becomes a job the worker raises**:
+    /// `client_notify` feeds the one queueing path `enqueue_on`, and the
+    /// page's wire words deserialize to the same `Notice`.
     #[test]
     fn a_client_notify_command_enqueues_the_same_job_a_bridge_raise_did() {
         fn raise_of(rx: &mpsc::Receiver<Job>) -> (SessionSlot, Notice) {

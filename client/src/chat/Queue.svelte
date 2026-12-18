@@ -283,10 +283,10 @@
         slot,
       );
       // **The crossing settles the card, exactly as the composer's send
-      // does.** A desktop shell answers a reply-less dispatch only once the
-      // frame is on the wire, and refuses it by name when the write or the
-      // link fails; a retry that dropped that answer left its card on
-      // `no word yet` for the page's life, with the words gone.
+      // does.** A reply-less dispatch answers only once the frame is on the
+      // wire, and refuses it by name when the write or the link fails; a
+      // retry that dropped that answer left its card on `no word yet` for
+      // the page's life, with the words gone.
       void crossing.then(
         () => echoes.accept(seat, uuid, Date.now()),
         (why: unknown) =>

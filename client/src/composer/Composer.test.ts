@@ -10816,7 +10816,7 @@ describe('the dock', () => {
   });
 
   /** **A key inside the raised takeover is the page's, not the dock's.** The
-   *  native overlay holds the keyboard while the surface is up, and a key the
+   *  raised takeover holds the keyboard while the surface is up, and a key the
    *  bar itself receives must not reach the dock's refusal - Escape in a
    *  raised takeover declining the hand-off was the first suspect in the live
    *  incident, and this is the property that rules it out. */

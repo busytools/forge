@@ -222,10 +222,10 @@ impl std::fmt::Debug for ForgeToml {
 pub const DEFAULT_DOCUMENT_MAX_MIB: u64 = 10;
 
 /// The highest `[documents] max_size_mib` forge accepts, in MiB. A document
-/// crosses the socket base64-encoded, a third larger, and the desktop
-/// client's frame cap is 256 MiB (`client/src-tauri`'s `MAX_FRAME_BYTES`):
-/// 190 MiB raw lands at ~253.3 MiB, inside the cap with room for the
-/// answer's other fields.
+/// crosses the socket base64-encoded, a third larger, and the page's socket
+/// refuses a compressed frame inflated past 256 MiB (`MAX_INFLATED_BYTES` in
+/// `client/src/socket.ts`): 190 MiB raw lands at ~253.3 MiB, inside that
+/// bound with room for the answer's other fields.
 pub const DOCUMENT_MAX_MIB_LIMIT: u64 = 190;
 
 /// The interval the background usage poller refreshes on when the
@@ -2382,10 +2382,10 @@ max_size_mib = 0
 
     /// **A ceiling past what the wire can carry is refused at load, with
     /// the reason in the error.** A document crosses the socket
-    /// base64-encoded and the desktop client's frame cap is 256 MiB, so a
-    /// ceiling above [`DOCUMENT_MAX_MIB_LIMIT`] would read, raise, and then
-    /// die at the client - after a full read the reader never sees. The
-    /// limit itself is usable.
+    /// base64-encoded and the page's socket refuses a compressed frame
+    /// inflated past 256 MiB, so a ceiling above [`DOCUMENT_MAX_MIB_LIMIT`]
+    /// would read, raise, and then die at the client - after a full read the
+    /// reader never sees. The limit itself is usable.
     #[test]
     fn a_document_ceiling_past_the_wire_cap_is_refused_at_load() {
         assert_eq!(

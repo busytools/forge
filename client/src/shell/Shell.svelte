@@ -441,14 +441,12 @@
   /**
    * How long the link has been open with nothing arriving, or `null`.
    *
-   * **A healthy link is never quiet for this long.** The transports report
-   * what they hear: a browser page's probe is answered every 15 s of quiet,
-   * the desktop shell's byte-counted beat says `client://alive` on the same
-   * cadence, and either one moves the stamp. A number here means the shell's
-   * own loop has stopped reporting - the measured case is the 8 November
-   * server wedge, where the process stayed up and the page heard nothing;
-   * whether the shell's beat fired then is not settled - and the page's own
-   * clock is the only thing left that can say so.
+   * **A healthy link is never quiet for this long.** The page's own probe is
+   * answered every 15 s of quiet, and every inbound frame moves the stamp. A
+   * number here means the link's own loop has stopped reporting - the
+   * measured case is the 8 November server wedge, where the process stayed up
+   * and the page heard nothing - and the page's own clock is the only thing
+   * left that can say so.
    */
   const quietMs = $derived(
     connection === null
@@ -599,13 +597,11 @@
     const search = movedParameter(location.search, connected.address);
     if (search !== null) history.replaceState(null, '', `${location.pathname}${search}`);
     connection = connected.connection;
-    // **The browser follows the connection it draws through**: a shell hands
-    // its overlay to this connection, and a page drives the server's browser
-    // over this socket.
+    // **The browser follows the connection it draws through**: the page
+    // drives the server's browser over this socket, on every client.
     installBrowser(connected.connection);
     // **The terminal follows the connection it draws through**: its attach,
-    // its frames and its state pushes all ride this socket (or the shell's
-    // own, when the page does not hold one).
+    // its frames and its state pushes all ride this socket.
     stopTerminal?.();
     stopTerminal = installTerminalSurface(connected.connection);
     // **The web build's perf records ride this socket.** The shell writes its

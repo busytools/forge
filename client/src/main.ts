@@ -11,9 +11,9 @@ if (!target) {
 }
 
 // The frame probe, before the mount so the boot's own frames are measured
-// too. **Every build starts one**: the shell writes its records through its
-// own invoke, and a page with no shell sends the same batches over its
-// socket once the connection is taken (`perf.ts` holds the run's opening
+// too. **Every build starts one**: the Tauri platform writes its records
+// through `client_perf`, and the web platform sends the same batches over
+// its socket once the connection is taken (`perf.ts` holds the run's opening
 // line until then).
 startPerfProbe();
 

@@ -5,7 +5,7 @@
    *
    * **Drawn by the composer, outside its own container** (`.surf` is a
    * `container-type`, which makes it the containing block for fixed children),
-   * so the bar sits at the window's top above the native page layer. **The ask
+   * so the bar sits at the window's top above the page surface. **The ask
    * rides the bar** because its card is drawn in the chat behind the page: the
    * words are here whenever the answers are. The note line is the dock's own
    * words row - the same Field, TakeCard and mic - so dictation here is the
@@ -81,7 +81,7 @@
       elapsedMs: number;
     } | null;
     silent?: string | null;
-    /** What the page's own history allows; the shell pushes it as it moves. */
+    /** What the page's own history allows; the server pushes it as it moves. */
     nav?: NavState;
     onabandon?: () => void;
     /** The bar's mic was pressed, which the composer reads to clear the box a
@@ -156,7 +156,7 @@
 
   /**
    * **The bar owns the keyboard while it has it**, so Tab wraps at both ends
-   * rather than walking into the chat the native layer is covering.
+   * rather than walking into the chat the takeover is covering.
    */
   function trap(event: KeyboardEvent): void {
     if (event.key !== 'Tab') return;
@@ -189,10 +189,12 @@
   }
 
   /**
-   * **The bar and the native page are two panes with one keyboard between
-   * them.** Handing it back needs a page to take it: a failed surface has no
-   * picture and a page with no shell has nowhere to put it, so both keep the
-   * keyboard here rather than dropping the focus on the body.
+   * **The bar and a native page are two panes with one keyboard between
+   * them**; today's wire link draws its canvas in this document, where
+   * `pageHoldsKeyboard` is false, so this never runs. Handing it back needs a
+   * page to take it: a failed surface has no picture and a link with no
+   * native page has nowhere to put it, so both keep the keyboard here rather
+   * than dropping the focus on the body.
    */
   function handToPage(): void {
     if (!pagePaneUp()) return;
@@ -215,11 +217,12 @@
     trap(event);
   }
 
-  /** Whether the native page is a pane right now. **While it opens or is
-   *  live it holds the keys**, so the DOM bar takes nothing and its focus
-   *  would only be a ring the keyboard cannot reach; a failed page has no
-   *  picture and no other pane to move to, so neither the chords nor their
-   *  hint exist there. */
+  /** Whether a link's native page is a pane right now. **On a link whose
+   *  native page holds the keys**, while it opens or is live it holds them, so
+   *  the DOM bar takes nothing and its focus would only be a ring the keyboard
+   *  cannot reach; a failed page has no picture and no other pane to move to,
+   *  so neither the chords nor their hint exist there. Today's wire link keeps
+   *  the keys in this document and never reports a pane. */
   function pagePaneUp(): boolean {
     return pageHoldsKeyboard() && (surface.phase === 'opening' || surface.phase === 'live');
   }
@@ -232,10 +235,11 @@
     // handler ends the event before it bubbles to this bar, so a Tab pressed
     // in the last stop would leave the surface.
     bar?.addEventListener('keydown', keys, true);
-    // **A focus inside the bar is the keyboard's too.** A take's landing and
-    // the push-to-talk key both put the caret in the note field while the
-    // picture still holds AppKit's first responder, so the shell is asked to
-    // hand it over rather than leaving a caret no key can reach.
+    // **A focus inside the bar is the keyboard's too.** On a link that wraps
+    // a native page, a take's landing and the push-to-talk key can put the
+    // caret in the note field while AppKit's first responder still holds the
+    // keys, so the shell is asked to hand it over; on today's canvas link the
+    // keys are already in this document and no ask is made.
     const keepKeyboard = (): void => {
       barFocused = true;
       if (!pageHoldsKeyboard()) return;
@@ -299,10 +303,9 @@
   });
 
   /**
-   * **A failed page holds no keyboard, so the bar takes it.** The native
-   * picture is taken down with the failure and the failure sentence has no
-   * control of its own, so the bar's answers are what the keyboard has left
-   * to act on.
+   * **A failed page holds no keyboard, so the bar takes it.** The picture is
+   * taken down with the failure and the failure sentence has no control of
+   * its own, so the bar's answers are what the keyboard has left to act on.
    */
   $effect(() => {
     if (surface.phase !== 'failed') return;
@@ -314,7 +317,7 @@
   });
 
   // The page area starts under the bar; a row the bar grows by (a take's card)
-  // would otherwise be drawn underneath the native picture.
+  // would otherwise be drawn underneath the picture.
   $effect(() => {
     const bar = barEl;
     if (bar === null) return;
@@ -464,8 +467,9 @@
   </div>
   {#if askWords !== null}
     <!-- **The ask, on the bar that answers it.** The card carrying these
-         words is drawn in the chat behind the native page, so with the page up
-         this is the only place the person can read what is asked. -->
+         words is drawn in the chat behind the browser surface, so with the
+         takeover up this is the only place the person can read what is
+         asked. -->
     <div class="tb-ask">{askWords}</div>
   {/if}
   {#if onfeedback !== null}

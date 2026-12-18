@@ -1264,12 +1264,11 @@
   /**
    * Send one vault answer, and say what became of the crossing.
    *
-   * **The promise is not voided here.** The browser transport writes
-   * synchronously and answers at once, and the shell's transport answers
-   * once its writer has put the frame on the socket - so the crossing is
-   * exactly what earns the answered mark, and a rejection (a link that went
-   * between the page's status and the write) has to reach the card rather
-   * than vanish into a dropped promise.
+   * **The promise is not voided here.** A reply-less dispatch is written
+   * synchronously on the page socket and resolves once the frame is on the
+   * wire, so the crossing is exactly what earns the answered mark, and a
+   * rejection (a link that went between the page's status and the write) has
+   * to reach the card rather than vanish into a dropped promise.
    *
    * **The crossing is bounded.** A wedged writer accepts a dispatch and
    * never answers it; without the bound the card would wait behind its

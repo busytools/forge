@@ -68,23 +68,17 @@ reading; it does not prove the peer will ever hear a close. A half-open
 socket - a locked phone, a network that went away - never delivers one, so a
 client that only answers would sit `open` for ever and draw pre-drop data as
 though it were live. Every client sends `ping` after 15 seconds of quiet, and
-the expiry closes the socket so the ordinary reconnect runs. **The detection
-bound differs by transport, because what each can see differs.** The shell's
-transport (desktop and phone) counts bytes under the socket, so a slow frame
-is progress; it measures the quiet at beats, and a beat that only just saw
-traffic restarts it from itself - the worst case from the last byte is about
-40 seconds. A browser is handed whole messages only, so its quiet restarts on
-every frame and its worst case from the last one is 15 seconds plus its
-deadline: about 80 seconds.
-**The answer is a byte, and the deadlines differ by what each side can see.**
-The shell's transport counts bytes under the socket and calls the link dead 10
-seconds after a probe that drew none. A
-browser is handed whole messages only, so its deadline is the 60 s write
-bound plus a margin (65 seconds). **The connection is one task reading and
-one writing**: a read half that serves what the client asks, and a write half
-that owns the socket. So a probe is read and answered while a frame is being
-written - but **the pong is a frame like any other**, and it queues behind
-the frame in flight. The browser's margin still covers the write bound.
+the expiry closes the socket so the ordinary reconnect runs. **The page is
+handed whole messages only**, so its quiet restarts on every frame and its
+worst case from the last one is 15 seconds plus its deadline: about 80
+seconds. **The deadline is the server's write bound plus a margin**: a page has
+no byte-level event to count, so it waits out a whole frame rather than probing
+mid-write, and its 65-second deadline sits above the 60 s write bound below.
+**The connection is one task reading and one writing**: a read half that
+serves what the client asks, and a write half that owns the socket. So a probe
+is read and answered while a frame is being written - but **the pong is a frame
+like any other**, and it queues behind the frame in flight. The margin still
+covers the write bound.
 
 **The frame is application-level rather than a WebSocket control frame**,
 because a browser page cannot send a Ping through its WebSocket API - one
@@ -477,17 +471,16 @@ cross as the name alone - `"catalog_loaded"`, `"cli_version_changed"` and
 
 ## What a client sends
 
-**`ping`** - a liveness probe with no fields. A client sends it after 15
-seconds of quiet, and a page sends one on a return from the background so a
-dead socket is caught by the deadline rather than up to a quiet spell later.
-**A probe already out is neither asked again nor re-armed**: a return while
-one is unanswered leaves its deadline standing, or a person returning every
-few seconds would keep a dead link open for ever. **Any inbound traffic
-answers it** - a byte to the shell's transport, a whole frame to a page - and
-the `pong` exists so a quiet peer is always asked something. The answer's
-value is the transport's: it closes the socket on its own deadline (10
-seconds on the shell's transport, 65 in a browser; worst-case detection is
-about 40 seconds and about 80 respectively) and lets the ordinary reconnect
+**`ping`** - a liveness probe with no fields. Every client is a page that
+sends it after 15 seconds of quiet, and sends one on a return from the
+background so a dead socket is caught by the deadline rather than up to a
+quiet spell later. **A probe already out is neither asked again nor
+re-armed**: a return while one is unanswered leaves its deadline standing, or
+a person returning every few seconds would keep a dead link open for ever.
+**Any inbound traffic answers it** - a single frame, whole as the page
+receives it - and the `pong` exists so a quiet peer is always asked something.
+The page closes the socket on its own deadline (65 seconds; worst-case
+detection is about 80) and lets the ordinary reconnect
 run. The server clears its own keepalive on it like any other frame and
 answers with `pong`. **A server older than the protocol that added the pair
 is never asked**: its answer is a `client_message` error, which a client
@@ -497,9 +490,8 @@ is.
 **`subscribe {what, answering, review, ask}`** - answered with a `snapshot` of the
 whole subject and the `version` it is at. `ask` is the client's own id for
 this read: unique among the asks the client mints and strictly increasing. A
-fresh client and a fresh web connection object start at 1; the web connection
-keeps one counter across its automatic redials, and the desktop shell keeps one
-bridge-wide counter across its reconnects. The server treats the id opaquely
+fresh connection starts at 1 and keeps one counter across its automatic
+redials. The server treats the id opaquely
 and echoes it. The `snapshot` answering it carries the same `ask`, and every
 error answering it (a refusal, a bound refusal and a `RELEASED_BEFORE_ANSWER`
 alike) echoes it in the error's `ask`, so a client matches each answer to the
@@ -630,8 +622,8 @@ to one viewer's surface: device pixels and the ratio they draw at. **A held
 role owns the layout**: while a controller holds the tab only its size
 applies, so a watcher's window never moves the page under the person driving
 it. With nobody holding the role the layout belongs to the tab's
-longest-watching viewer, never to whoever asks - which is what lets a client
-with no shell lay out its view without taking control, while a second
+longest-watching viewer, never to whoever asks - which is what lets a page
+lay out its view without taking control, while a second
 watcher cannot move the page under the first. A size the page already has
 asks nothing, so a re-attach or a re-measure does not move it. The host
 adopts the size on its next pump and the next frame is a key frame at it.
@@ -687,12 +679,12 @@ dismiss. The size is a chosen bound, not the wire's: 8 MiB of bytes encodes
 to about 10.7 MiB of base64, comfortably inside the 16 MiB inbound bound, so
 the cap is there to keep one answer from spending the socket.
 
-**`client_perf {records}`** - one page's own perf records, for a client with
-no shell to write them. The records cross as the page serialised them and
+**`client_perf {records}`** - one page's own perf records on the web platform.
+The records cross as the page serialised them and
 are written to `forge-perf-web.log` beside the server's own `forge.log`,
-with one rolled copy; nothing answers the batch. A page with a shell writes
-the same records through its own invoke instead, so this is the web build's
-path only.
+with one rolled copy; nothing answers the batch. The Tauri platform writes
+the same records through its own `client_perf` command instead, so this is the
+web platform's path only.
 
 **`browser_tabs {seat, reply_to}`** - the strip's rows for one seat: the tabs
 of the profile its org and project resolve to. **The answer rides the
@@ -817,11 +809,10 @@ schedule registered without one. The same field rides the session snapshot's
 **`seat_range {slot, epoch, from, to, ask}`** - the frames a seat's stream emitted
 between two numbers, for a client that read a gap in them. `ask` is the
 client's id for this read, from the same counter as `subscribe`'s - unique
-among the asks the client mints and strictly increasing. A fresh client and a
-fresh web connection object start at 1; the web connection keeps one counter
-across its automatic redials, and the desktop shell keeps one bridge-wide
-counter across its reconnects. The server treats the id opaquely and echoes
-it: the `seat_frames` answer echoes it, and so does a `seat_range` error.
+among the asks the client mints and strictly increasing. A fresh connection
+starts at 1 and keeps one counter across its automatic redials. The server
+treats the id opaquely and echoes it: the `seat_frames` answer echoes it, and
+so does a `seat_range` error.
 Every numbered frame the workspace emits for a seat is numbered on that
 seat's own counter (the unsequenced seat-bearing frames the workspace fanout
 emits are the `voice_audio` clip and the five take frames - `dictate_started`,
@@ -1116,9 +1107,9 @@ never asked never meets a frame it cannot read.
 | 1     | kind  | `3` = one gzipped `ServerMessage`                     |
 | rest  | body  | gzip of the frame's JSON text                         |
 
-**Order is the socket's.** Each transport inflates the frame in its own read
-path before the frames behind it are delivered, so a compressed snapshot and
-the updates that follow it keep the sequence the server wrote.
+**Order is the socket's.** The page inflates the frame in its own read path
+before the frames behind it are delivered, so a compressed snapshot and the
+updates that follow it keep the sequence the server wrote.
 
 **A binary frame from a client is audio, a terminal's keystrokes or a file
 chunk, or it is not a frame this server takes.** The browser frames and the
@@ -1515,23 +1506,23 @@ content_hash, threads, reviews}`** - in answer to `document_read`: the
   until a park or resolve announce, the shell's exit, or a whole-record
   read.
 - **`browser_file_dialog {id, tab, multiple}`** - a page asked for a file.
-  The shell opens this machine's picker and answers `browser_file_answer`
-  under the same id; `multiple` is whether the page accepts more than one
-  file and `tab` is the tab that asked. **Only the controller of that tab
-  is asked** - a watcher, or a viewer on another tab, is sent nothing and
-  does not cancel it. With no controller the chooser waits for the agent's
-  own `browser_file_upload`; CEF's own dialog is the fallback when no
-  driver is attached.
+  The client platform opens this machine's picker and answers
+  `browser_file_answer` under the same id; `multiple` is whether the page
+  accepts more than one file and `tab` is the tab that asked. **Only the
+  controller of that tab is asked** - a watcher, or a viewer on another tab,
+  is sent nothing and does not cancel it. With no controller the chooser waits
+  for the agent's own `browser_file_upload`; CEF's own dialog is the fallback
+  when no driver is attached.
 - **`browser_download {tab, name, data, error, dropped, lost}`** - a page's
-  download finished on the server. The shell opens this machine's save door
-  and writes `data` (base64), or says `error` and writes nothing; a file past
-  32 MiB is refused in words rather than handed over. `dropped` is true when
-  the offer was lost before this viewer read it (the backlog's ceiling), so
-  the shell titles the notice as a loss rather than a save that failed; it is
-  false, and absent from an older server, for every download the host
-  actually finished. **A lost offer is the profile's, not a tab's**: that
-  notice carries no `tab`, and `lost` says how many were dropped, so the
-  shell reads one loss or many from it. **Only a controller is sent one** -
+  download finished on the server. The client platform opens this machine's
+  save door and writes `data` (base64), or says `error` and writes nothing; a
+  file past 32 MiB is refused in words rather than handed over. `dropped` is
+  true when the offer was lost before this viewer read it (the backlog's
+  ceiling), so the platform titles the notice as a loss rather than a save
+  that failed; it is false, and absent from an older server, for every
+  download the host actually finished. **A lost offer is the profile's, not a
+  tab's**: that notice carries no `tab`, and `lost` says how many were
+  dropped, so the platform reads one loss or many from it. **Only a controller is sent one** -
   the controller of `tab` for a save, and of its own tab for a profile-level
   notice - and the server's own copy is removed once it has crossed, whether
   or not a viewer took it.

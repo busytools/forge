@@ -44,12 +44,12 @@ history is the record.
 ## The loop
 
 1. **Plan the feature and pick its label** (the label names the thread, its
-   task row and the stack directory). **A client cut's plan names both
-   transports** - the browser's socket (`client/src/socket.ts`) and the
-   desktop's, which the page reaches through `client/src/connect/rust.ts`
-   and the shell holds in Rust (`client/src-tauri/src/socket.rs`, behind the
-   commands in `lib.rs`) - **and every transition the cut touches** (seat
-   switch, Home, unmount, resume), with a test listed for each.
+   task row and the stack directory). **A client cut's plan names the one
+   page socket** (`client/src/socket.ts`, held by the page on every client),
+   **the `Platform` seam** (`client/src/platform/`, with the thin Tauri shell
+   under `client/src-tauri/` as the OS host beside the web platform) for any
+   capability that differs by client, **and every transition the cut touches**
+   (seat switch, Home, unmount, resume), with a test listed for each.
 2. **Spawn the thread with worktree isolation** (the recipe builds and boots
    from that worktree, never the main checkout). Its charter is this skill's
    loop; kick it. **The
@@ -66,10 +66,11 @@ history is the record.
    behavior at a time, against the stack (deep) or the dev client (shallow).
    **A seat cut's look drives a real page**: leave to Home and return, and
    one suspend/resume, with a frame recorder running and the click-to-row
-   numbers reported. The recorder is the app shell's - the client's perf log
-   (`client/src/perf.ts` into `client/src-tauri/src/perf.rs`) writes only
-   inside Tauri - so a seat cut's look runs in the app shell, not a browser
-   tab. A checklist of clicks is not a look.
+   numbers reported. The desktop recorder is the app shell's - the client's
+   perf log (`client/src/perf.ts` into `client/src-tauri/src/perf.rs`) writes
+   `forge-perf.log` only inside Tauri, while a browser tab's records go to
+   the server's `forge-perf-web.log` - so a seat cut's look runs in the app
+   shell, not a browser tab. A checklist of clicks is not a look.
 5. **The thread's review loop, then the PR.** Fixes land on the branch; the
    stack rebuilds and restarts from it; the loop runs on the local head, and
    under the project's push policy only the reviewed SHA is pushed and its PR
@@ -166,10 +167,8 @@ history is the record.
    `[server] allowed_origins` already lists `http://localhost:1420`. **Read
    the live config to check; never edit it or restart the live forge to make
    the shallow path work. When the tab's origin is not admitted, take the
-   look in the desktop dev window (`just client-dev`) - except on a cut that
-   changes the browser socket itself (`client/src/socket.ts`), which the
-   window never runs: that cut takes the stack, whose debug server admits
-   the dev origin.**
+   look in the desktop dev window (`just client-dev`): the window holds the
+   same page socket, so every client cut can be looked at there.**
    The cost, named: the dev client is another answering client on the
    live forge, so a turn can park on it. Anything
    that touches server behaviour runs DEEP - the full stack - with the client
@@ -179,14 +178,15 @@ history is the record.
      own connect screen: type `127.0.0.1:8791` (a bare `host:port`; the field opens on the
      live forge's address, so the scratch one is a deliberate edit). The client
      keeps the last address a connection was KEPT on (`localStorage
-     forge.address`, written by the shell when it takes a connection) and
+     forge.address`, written by the page when it takes a connection) and
      attempts it next open: stack
      up, straight to the home; stack dead, the door opens with the address
      preset and the failure drawn; a dead address reports in about 5 seconds
      (the greeting deadline), not a hang. Point it back at `127.0.0.1:8790`
      when the stack dies.
-   - App shell (when the feature needs one - browser hosting, dictation
-     capture): the Tauri shell from the worktree, same connect screen, same
+   - App shell (when the feature needs an OS capability the browser lacks -
+     the native picker and save dialog, the updater, Android share intake):
+     the Tauri shell from the worktree, same connect screen, same
      address - a debug build is fine unless the look includes the browser,
      which takes the release build below. **A scratch shell is a rebuilt BUNDLE with its own
      identifier** (the browser E2E rebuilt under `dev.vedhavyas.forge.e2ebrowser`)
@@ -230,9 +230,9 @@ history is the record.
      build`, the same `--config` override; never `tauri dev`). Then restart
      the scratch server so its host processes are replaced: a running debug
      host outlives a rebuild. A debug host encodes a 1440x900 frame in about
-     2 s and a debug shell decodes one in about 68 ms, which reads as broken
-     typing rather than a slow build. The debug host is for tests, never for
-     a look.
+     2 s and a debug client build decodes one in about 68 ms, which reads as
+     broken typing rather than a slow build. The debug host is for tests, never
+     for a look.
    - The stack takes browser WebSockets as they come - a raw handshake with an
      Origin header answers 101 plus the greeting; no CORS step exists.
 6. **Drive headlessly when useful**: `forge-protocol-client --url

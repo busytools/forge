@@ -560,16 +560,14 @@ pub mod wire;
 ///
 /// **v56 is explicit ask identity.** `subscribe` and `seat_range` carry a
 /// client-minted `ask` id: unique among the asks the client mints and
-/// strictly increasing. A fresh client and a fresh web connection object
-/// start at 1; the web connection keeps one counter across its automatic
-/// redials, and the desktop shell keeps one bridge-wide counter across its
-/// reconnects. The server treats the id opaquely and echoes it: the
-/// `snapshot` and `seat_frames` answers carry it, and an `error` echoes it
-/// (`ask`) for a subscribe or `seat_range` refusal - beside the `epoch` a
-/// `seat_range` ask named. A v55 or older client carries no `ask` and no
-/// longer decodes; it is answered as a `client_message` refusal and the skew
-/// notice names the halves. `baselines/socket/56/` is the record a v56
-/// server emits.
+/// strictly increasing. A fresh connection starts at 1 and keeps one counter
+/// across its automatic redials. The server treats the id opaquely and echoes
+/// it: the `snapshot` and `seat_frames` answers carry it, and an `error`
+/// echoes it (`ask`) for a subscribe or `seat_range` refusal - beside the
+/// `epoch` a `seat_range` ask named. A v55 or older client carries no `ask`
+/// and no longer decodes; it is answered as a `client_message` refusal and
+/// the skew notice names the halves. `baselines/socket/56/` is the record a
+/// v56 server emits.
 ///
 /// **v57 marks a pushed whole record and adds call-output watches.** A
 /// `snapshot` carries exactly one of `ask` and `push`: `ask` answers a

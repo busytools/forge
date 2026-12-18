@@ -1,6 +1,5 @@
 /**
- * The browser through the page's own socket: the only link a client with no
- * shell has.
+ * The browser through the page's own socket: the one link on every client.
  *
  * **The wire already carries all of it.** An attach is a `browser_view` whose
  * reply names the profile and tab it took; the tabs are a `browser_tabs` whose
@@ -21,7 +20,7 @@ function wireLink(connection: Connection & BrowserWire): BrowserLink {
    * The newest frame the socket relayed.
    *
    * **An attach's key frame can land before the canvas mounts**, and a still
-   * page never repaints; the shell keeps its newest one for the same reason.
+   * page never repaints; the link keeps its newest one for the same reason.
    * The server relays only the viewed tab's frames to a viewer, so the newest
    * is this surface's.
    */

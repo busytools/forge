@@ -8,10 +8,10 @@ const OPEN = { status: 'open' as const, protocol: 20, heardAt: 1_000 };
 
 describe('a link that is open but has gone quiet', () => {
   /**
-   * **Below the transports' own window is a reconnect, not a silence.** A
-   * browser page's probe goes out after 15 s quiet and reaps at 65 s; the
-   * shell's byte-counted beat reaps sooner. Both report a status the strip
-   * already draws, so this line must not pre-empt them.
+   * **Below the transport's own window is a reconnect, not a silence.** The
+   * page's probe goes out after 15 s quiet and reaps at 65 s, and the status
+   * it reports is one the strip already draws, so this line must not
+   * pre-empt it.
    */
   it('says nothing inside the transport own detect window', () => {
     expect(silenceOf({ ...OPEN, now: 1_000 + SILENCE_MS - 1 })).toBeNull();
@@ -22,23 +22,21 @@ describe('a link that is open but has gone quiet', () => {
     expect(silenceOf({ ...OPEN, now: 1_000 + SILENCE_MS * 90 })).toBe(SILENCE_MS * 90);
   });
 
-  it('sits past the browser transport own detect bound', () => {
+  it('sits past the page transport own detect bound', () => {
     expect(SILENCE_MS).toBeGreaterThan(LIVENESS_EVERY_MS + LIVENESS_DEAD_MS);
   });
 
   /**
-   * **The desktop's cadence is the shell's own beat.** `socket.rs`'s
-   * byte-counted loop wakes every 15 s and reports `client://alive` when
-   * bytes moved; an idle link's bytes are the server's control pings, which
-   * never reach the page as frames. The bound must tolerate several missed
-   * beats, or a healthy idle desktop link would be called quiet.
+   * **The silence line sits well past the probe cadence.** Every page sends
+   * its probe after 15 s of quiet, and the bound must tolerate several missed
+   * beats, or a healthy idle link would be called quiet.
    */
-  it('sits several shell beats past the desktop cadence', () => {
-    // `client/src-tauri/src/socket.rs`'s LIVENESS_EVERY, spelled out here so
-    // this test states the cadence the page relies on rather than reading it
-    // back off the one constant it shares.
-    const SHELL_BEAT_MS = 15_000;
-    expect(SILENCE_MS).toBeGreaterThanOrEqual(SHELL_BEAT_MS * 4);
+  it('sits several beats past the probe cadence', () => {
+    // `socket.ts`'s LIVENESS_EVERY, spelled out here so this test states the
+    // cadence the page relies on rather than reading it back off the one
+    // constant it shares.
+    const BEAT_MS = 15_000;
+    expect(SILENCE_MS).toBeGreaterThanOrEqual(BEAT_MS * 4);
   });
 
   it('leaves a link the status already calls gone to the reconnect line', () => {

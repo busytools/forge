@@ -6693,8 +6693,8 @@ mod vault_claim_tests {
 /// by the ceilings a seat keeps it in (frames and bytes, the module beside
 /// the task), and those are a seat's own business: what a live 2.5GiB seat's
 /// resume did to a connection (#2150) was ride one `Connected` as a single
-/// 2.46GiB frame, refused at the 256MiB one the client's socket carries
-/// (`MAX_FRAME_BYTES`, client/src-tauri/socket.rs). What a client reads
+/// 2.46GiB frame, refused at the 256MiB bound the page's socket applies
+/// (`MAX_INFLATED_BYTES`, client/src/socket.ts). What a client reads
 /// instead is a page, and a page is bounded by turns on top of whatever the
 /// window holds (twenty a subscribe, twenty a `more`), so its size leans on
 /// that frame cap rather than sitting orders under it. A frame whose size

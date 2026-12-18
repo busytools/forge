@@ -4,10 +4,11 @@
  * The view this client replaced wrote a sidecar frame log, and with that view
  * gone the instrument moves to the layer that actually stutters: the page. The
  * page MEASURES - rAF cadence and the long tasks the browser itself reports
- * are page facts - and hands finished records to the shell over `invoke`,
- * which is where the file lives. That is the client's own split (the maintainer,
- * 2026-10-12): measuring stays in the page, and only the write needs the OS
- * side.
+ * are page facts - and hands finished records through the active platform:
+ * `client_perf` in the shell, where the file lives, and the page socket on the
+ * web, where the server writes them. That is the client's own split (the
+ * maintainer, 2026-10-12): measuring stays in the page, and only the write
+ * needs the OS side.
  *
  * **The slow-frame rule from the view this client replaced is kept.** Only a
  * frame at or above [`SLOW_FRAME_MS`] is written; one record per frame would
@@ -16,11 +17,11 @@
  * cadence behaved - and long tasks carry their own name, so a record says
  * WHICH work blocked, not merely that something did.
  *
- * **Where a record is written is the platform's one difference**: the shell's
- * invoke writes it beside the shell's own log, and a page with no shell sends
- * the same batch over its socket. Nothing here may break the app: a refused
- * write or a batch with no live connection is silence, never an error thrown
- * into a render path.
+ * **Where a record is written is the platform's one difference**: the Tauri
+ * platform's `client_perf` invoke writes it beside the shell's own log, and
+ * the web platform sends the same batch over the page socket. Nothing here
+ * may break the app: a refused write or a batch with no live connection is
+ * silence, never an error thrown into a render path.
  */
 
 import { observeAttention, pageWatched } from './attention';
@@ -33,7 +34,7 @@ import type { Route } from './routes';
 import { mintPromptId } from './wire/ids';
 import type { SessionSlot } from './wire/types';
 
-/** The record schema, shared with the log the shell writes. */
+/** The record schema, shared with the shell's `client_perf` log writer. */
 const SCHEMA = 'forge-perf/v1';
 
 /**
@@ -147,7 +148,8 @@ export type WalkStop =
  * walk toward a turn no page could carry fetched 96 budget-capped pages in
  * 4.3 s, and the trim cutting them off at the foot made the client half of
  * the loop invisible in a log that only had the server's page pattern. The
- * fields are the ones that loop is read from, named so the shell writes them.
+ * fields are the ones that loop is read from, named so `client_perf` keeps
+ * them.
  */
 export interface ChatMove {
   /** Which machinery this line records: a window trim or a walk step. */
@@ -177,17 +179,13 @@ export interface ChatMove {
  * **The ask is what a snapshot record was missing** (row aa9ff6bf): a window
  * that parsed 71 whole seat records in 70 minutes, with no subscribe seen in
  * the seconds of their arrival, could say how big each was and nothing about
- * who asked. One vocabulary for every transport:
+ * who asked. One vocabulary for the page socket:
  *
  * - `open`: a subject's first subscription, or a stronger role on one held.
  * - `read`: a store re-asking after its stream skipped a version.
  * - `refresh`: a bound or retry re-asking for a subject already held.
  * - `reread`: a seat's record asked again because a frame said it moved.
- * - `resubscribe`: a transport re-asking what it held after a reconnect.
- * - `shell`: a whole read the desktop shell asked on its own - a park's
- *   catch-up read or its internal reconnect re-ask - which no page call made.
- *   Without it those answers read `unsolicited`, indistinguishable from a
- *   server push, which is the question this field exists to settle.
+ * - `resubscribe`: a connection re-asking what it held after a reconnect.
  * - `more`: a `page` frame - a conversation's history answer. The server
  *   only builds `Page` for a `more` ask, so the record names it without a
  *   queued ask and spends none.
@@ -197,9 +195,9 @@ export interface ChatMove {
  *   not an ask and spends no queued ask.
  */
 export type Ask =
-  'open' | 'read' | 'refresh' | 'reread' | 'resubscribe' | 'shell' | 'more' | 'settled' | 'push';
+  'open' | 'read' | 'refresh' | 'reread' | 'resubscribe' | 'more' | 'settled' | 'push';
 
-/** One line of the perf log, as the shell writes it. */
+/** One line of the perf log, as the client writes it. */
 export interface PerfRecord {
   schema: string;
   kind:
@@ -330,9 +328,10 @@ export interface PerfRecord {
   auto?: boolean;
   /** A `subscribe`: the declare flag the frame carried. */
   declare?: boolean;
-  /** A `subscribe` on the desktop: how long the shell half held it (its
-   *  queue plus the socket write) before it went (#2513). Absent on the web
-   *  build, where the page writes the frame itself. */
+  /** A `subscribe`: how long the former desktop shell held it (its queue
+   *  plus the socket write) before it went (#2513). Every client's page
+   *  writes its own frames now, so nothing sets this; the field stays in the
+   *  shared schema and `ClientPerfRecord`. */
   write_waited_ms?: number;
   /** A `subscribe`: ms since the click that preceded it; absent when no
    *  click did, so a reconnect never invents one. */
@@ -357,16 +356,16 @@ export interface PerfRecord {
    * A `subscribe` or `snapshot`: why the read went out or what pushed the
    * frame, from [`Ask`].
    *
-   * A `subscribe` always names one - `shell` where the desktop shell asked on
-   * its own - so `unsolicited` appears only on a `snapshot`: a frame that
-   * landed with no ask outstanding, the case no transport's bookkeeping
-   * explains.
+   * A `subscribe` always names one, so `unsolicited` appears only on a
+   * `snapshot`: a frame that landed with no ask outstanding, the case no
+   * transport's bookkeeping explains.
    */
   ask?: Ask | 'unsolicited';
   /**
-   * A `snapshot`: whether the frame came over the wire, or was the desktop
-   * shell's stored-record hand-off, whose parse the shell never took - which
-   * is exactly the frame whose `parse_ms` is zero.
+   * A `snapshot`: `wire` for a frame this page parsed from the socket, or
+   * `handoff` for the former desktop shell's stored-record hand-off, whose
+   * parse the shell never took - the zero-parse shape the default keeps for
+   * a caller that passes no origin.
    */
   via?: 'wire' | 'handoff';
   /**
@@ -417,8 +416,8 @@ export interface PerfRecord {
    * step, and on its closing line why it stopped; `what: 'trim'` carries the
    * held bytes before the trim, how many rows it dropped, and whether THIS
    * trim cut inside the newest page. **Every one of these has
-   * to be named in the shell's `ClientPerfRecord`**, or the desktop write
-   * parses it away.
+   * to be named in the shell's `ClientPerfRecord`**, or the shell's
+   * `client_perf` write parses it away.
    */
   what?: ChatMove['what'];
   target?: string;
@@ -488,8 +487,9 @@ interface PerfProbe {
   /** A click on a seat, at the handler that takes it (#2513). */
   noteSeatClick(seat: string): void;
   /** A subscribe written to the socket, with the seat its subject names when
-   *  it names one (#2513). `write_waited_ms` is the desktop shell's own
-   *  queue-and-write time, absent where the page wrote the frame itself. */
+   *  it names one (#2513). `write_waited_ms` is the former desktop shell's
+   *  queue-and-write time; every client writes its own frames now and passes
+   *  none. */
   noteSubscribe(
     seat: string | null,
     declare: boolean,
@@ -559,7 +559,7 @@ interface ProbeOptions {
    *  where the page has no shell. Android's only arm: it reports neither
    *  focus nor reliably a visibility change on return. */
   observeForeground?: (cb: () => void) => (() => void) | null;
-  /** Where finished records go; the shell write by default. */
+  /** Where finished records go; the active platform's writer by default. */
   sink?: (records: PerfRecord[]) => void;
   version?: string;
   /**
@@ -1556,9 +1556,9 @@ export function perfProbe(options: ProbeOptions = {}): PerfProbe {
 let running: PerfProbe | null = null;
 
 /**
- * Start the probe, once. **Every client measures**: the shell writes its
- * records through its own invoke, and a page with no shell sends the same
- * batches over the socket, where the server writes them beside its own log.
+ * Start the probe, once. **Every client measures**: the Tauri platform writes
+ * its records through `client_perf`, and the web platform sends the same
+ * batches over its socket, where the server writes them beside its own log.
  */
 export function startPerfProbe(options: ProbeOptions = {}): PerfProbe | null {
   if (running !== null) return running;
@@ -1642,7 +1642,7 @@ export function noteChatMove(slot: SessionSlot, move: ChatMove): void {
   running?.noteChatMove(seatLabel(slot), move);
 }
 
-/** A click landed on `slot`, in the shell's delegated handler (#2513). */
+/** A click landed on `slot`, in `Shell.svelte`'s delegated handler (#2513). */
 export function noteSeatClick(slot: SessionSlot): void {
   running?.noteSeatClick(seatLabel(slot));
 }
@@ -1656,15 +1656,13 @@ export function noteSeatClick(slot: SessionSlot): void {
  * page did not ask for - the `unsolicited` case (#75b4fedf, row aa9ff6bf).
  *
  * **A queue rather than one slot**: an escalated seat is two server
- * subscriptions by the shell's own count, and each answer is a whole read
- * the page asked for - one slot would label the second `unsolicited`. The
- * bound is the log's tolerance, not the protocol's: reads cannot arrive
- * faster than they were asked for, so a queue that long is entries no answer
- * is coming for.
+ * subscriptions, and each answer is a whole read the page asked for - one
+ * slot would label the second `unsolicited`. The bound is the log's
+ * tolerance, not the protocol's: reads cannot arrive faster than they were
+ * asked for, so a queue that long is entries no answer is coming for.
  *
  * Addresses are [`subjectKey`]'s, so a seat and a named subject never share
- * one, and the desktop shell's own subject key is the same string
- * (`records::slot_key`), so a frame it forwards pairs with the page's ask.
+ * one.
  */
 const asks = new Map<string, Ask[]>();
 
@@ -1674,9 +1672,9 @@ const ASKS_PER_SUBJECT = 8;
 /**
  * The address a typed subject or a wire subject value is keyed by.
  *
- * **One reader for both shapes**: the browser's transport sees the page's
- * typed [`Subject`], the desktop's sees the raw value the frame carried, and
- * the ask set before one must be found by the other.
+ * **One reader for both shapes**: the page's transport keys typed
+ * [`Subject`]s, while a raw wire subject value keys to the same address, so
+ * an ask set from one shape is found by the other.
  */
 export function perfSubjectKey(value: unknown): string {
   if (typeof value === 'string') return value;
@@ -1759,31 +1757,8 @@ export function noteSubscribe(subject: Subject, declare: boolean): void {
 }
 
 /**
- * One subscribe the DESKTOP's shell half wrote (#2513): the seat comes from
- * the shell's own subject key, and `waitedMs` is how long that half held the
- * frame between the page's command and the socket.
+ * One snapshot frame was parsed, with its length and parse time (#2513).
  */
-export function noteSubscribeWritten(
-  seat: string | null,
-  key: string,
-  declare: boolean,
-  waitedMs: number,
-): void {
-  // **The key the shell read is the subject**, so a home or board subscribe
-  // from the desktop names itself the way the browser's does (#3063): a
-  // `session:...` key is the seat this record's `session` field already names,
-  // and a `board:...` key is a project's board.
-  const subject = key.startsWith('session:') ? 'session' : key.startsWith('board:') ? 'board' : key;
-  // **A write with no page ask behind it is the shell's own read** - a
-  // park's catch-up or its internal reconnect re-ask (#aa9ff6bf). Naming it
-  // keeps its answer out of `unsolicited`, which is reserved for a frame no
-  // transport asked for; the ask stays recorded so the answer pairs with it.
-  const ask = peekAsk(key);
-  if (ask === undefined) noteAsk(key, 'shell');
-  running?.noteSubscribe(seat, declare, waitedMs, subject, ask ?? 'shell');
-}
-
-/** One snapshot frame was parsed, with its length and parse time (#2513). */
 export function noteSnapshot(
   subject: Subject,
   chars: number,
@@ -1796,10 +1771,11 @@ export function noteSnapshot(
   // A pushed whole record always crossed the wire, whatever the parse clock
   // says; only a non-push snapshot falls back on the zero-parse handoff rule.
   const origin = pushed ? (via ?? 'wire') : (via ?? (parseMs === 0 ? 'handoff' : 'wire'));
-  // **A hand-off spends nothing.** The shell hands its stored record over
-  // whether or not a page read is in flight, so it must not take the ask the
-  // wire answer owns - that answer would then read `unsolicited` and the pair
-  // would misstate itself (#aa9ff6bf). A wire answer is the one that spends.
+  // **A hand-off spends nothing.** The former desktop shell handed its stored
+  // record over whether or not a page read was in flight, so it must not take
+  // the ask the wire answer owns - that answer would then read `unsolicited`
+  // and the pair would misstate itself (#aa9ff6bf). A wire answer is the one
+  // that spends.
   // **A pushed whole record spends nothing either**: the server pushed it on
   // a live subscription, so any outstanding ask still owns its own answer.
   // **A page frame is a `more` answer, not a whole read**: the server only
@@ -1834,7 +1810,7 @@ export function noteClockTick(slot: SessionSlot): void {
   running?.noteClockTick(seatLabel(slot));
 }
 
-/** One gesture on its way to the browser, as the page's or the shell's path sends it (#2645). */
+/** One gesture on its way to the browser, as the page sends it (#2645). */
 export function noteBrowserInput(kind: string, tab: number, profile: string | null): void {
   running?.noteBrowserInput(kind, tab, profile);
 }

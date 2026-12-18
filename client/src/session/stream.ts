@@ -63,9 +63,9 @@ const HELD_DEADLINE_MS = 5000;
  * frames rather than answered on the wire.
  *
  * Wire ask ids are always >= 1 (the non-zero property this depends on): a
- * fresh client starts at 1 and the desktop shell continues its counter
- * across reconnects, so no wire ask mints 0; the synthetic frame carries it
- * so its id can never match a real `rangeAsks` entry.
+ * fresh connection starts at 1 and keeps one counter across its automatic
+ * redials, so no wire ask mints 0; the synthetic frame carries it so its id
+ * can never match a real `rangeAsks` entry.
  */
 const SYNTHETIC_ASK = 0;
 

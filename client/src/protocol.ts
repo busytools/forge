@@ -423,10 +423,9 @@ export type ClientMessage =
       review: boolean;
       /**
        * Client-minted ask id: unique among the asks the client mints and
-       * strictly increasing. A fresh client and a fresh web connection object
-       * start at 1; the web connection keeps one counter across its automatic
-       * redials, and the desktop shell keeps one bridge-wide counter across
-       * its reconnects. The server treats the id opaquely and echoes it.
+       * strictly increasing. A fresh connection starts at 1 and keeps one
+       * counter across its automatic redials. The server treats the id
+       * opaquely and echoes it.
        */
       ask: number;
     }

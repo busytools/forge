@@ -13,7 +13,7 @@ const UPDATE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The page's wake route: the shell says the screen is back, and the page
 /// takes the microphone hold up from its own pick. Kept in step with
-/// `MIC_AWAKE` in `client/src/composer/mic-shell.ts`.
+/// `MIC_AWAKE` in `client/src/platform/mic-tauri.ts`.
 ///
 /// macOS only, with the screen watcher that raises it: no other platform
 /// reads the screen, so no other one has a wake to announce.
