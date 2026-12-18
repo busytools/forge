@@ -326,8 +326,10 @@ holds (meaning the account rotated its keys), a manual lock, or an operation's
 completion that finds the session locked - while a failed refresh during
 prepare or a post-unlock refill locks without restamping parked cards, and
 the client follows that lock through `vault_lock_changed`.
-`vault_ask_resolved` names the ending (`approved`, `sent_back` or
-`declined`), and `vault_ask_abandoned` names an abandoned card. **The
+the wire update `vault_ask_resolved` names the ending (`approved`,
+`sent_back`, `declined` or `abandoned`) and clears the card;
+`vault_ask_resolved` and `vault_ask_abandoned` are the tracing-log event
+names, the latter for an abandoned card. **The
 answer is a local channel**: it travels the same connection the card came
 over, and the password's privacy is the socket's - `[server] bind` is the
 boundary, so a vault answer is only meaningful over loopback or the private
@@ -369,9 +371,11 @@ no secret value. In the seat's `pending_asks` the ask's kind is `vault_batch`;
 its needs-you kind - the seat row's `pending` field, a
 `PendingInteractionKind` - stays `vault`. The blocked tool call waits for
 `respond_vault_ask { key, id, answer }` with the batch's id and the same
-answer shape as a single call, and `vault_ask_resolved` names the ending by
-that id, clearing a parked batch as it clears a single call
-(`vault_ask_abandoned` names an abandoned one). **The unlock is the single
+answer shape as a single call, and the wire update `vault_ask_resolved`
+names the ending by that id (`approved`, `sent_back`, `declined` or
+`abandoned`), clearing a parked batch as it clears a single call; the
+tracing-log events are `vault_ask_resolved` and `vault_ask_abandoned` (the
+latter for an abandoned card). **The unlock is the single
 gate's, once for the whole batch**: a locked batch card's approval unlocks
 the shared session and runs the actions in the agent's order, with no second
 batch card; the locked card's rows carry only what needs no keys (each fill
