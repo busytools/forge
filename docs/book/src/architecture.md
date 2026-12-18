@@ -60,8 +60,9 @@ browser, `platform/tauri.ts` in the Tauri host). **Every member is required
 and both clients implement each explicitly; there is no base implementation
 and no default method**, and a source sweep
 (`client/src/platform-boundary.test.ts`) forbids `@tauri-apps`,
-`__TAURI_INTERNALS__`, `isTauri` and `canHost(` anywhere under `client/src/`
-outside `client/src/platform/`. The thin Tauri shell under
+`__TAURI_INTERNALS__`, `isTauri` and `canHost(` in non-test `.ts` and
+`.svelte` sources under `client/src/` outside `client/src/platform/` (test
+files are skipped). The thin Tauri shell under
 `client/src-tauri/` is the OS host: it carries the native picker and save
 dialog, notifications, share intake, microphone capture, clipboard,
 biometrics and updates, and none of the socket, the records or the page's

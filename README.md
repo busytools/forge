@@ -81,8 +81,10 @@ holds the socket on every client, inside a thin Tauri shell (`client/src-tauri/`
 as the OS host, with a no-defaults `Platform` seam (`client/src/platform/index.ts`)
 between its web and Tauri implementations: every member is required and
 implemented explicitly in both, with no base implementation and no default
-method, and a source sweep forbids `@tauri-apps`, `__TAURI_INTERNALS__`,
-`isTauri` and `canHost(` outside `client/src/platform/`. The client part of
+method, and a source sweep (`client/src/platform-boundary.test.ts`) forbids
+`@tauri-apps`, `__TAURI_INTERNALS__`, `isTauri` and `canHost(` in non-test
+`.ts` and `.svelte` sources under `client/src/` outside
+`client/src/platform/` (test files are skipped). The client part of
 [the book](https://busytools.github.io/forge/) is the visual map of every
 surface it can draw.
 

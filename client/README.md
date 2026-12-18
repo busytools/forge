@@ -42,9 +42,11 @@ TypeScript core, with the capabilities that differ by client behind the
 no-defaults `Platform` seam (`src/platform/index.ts`, `src/platform/web.ts`
 in a browser, `src/platform/tauri.ts` in the Tauri shell): every member is
 required and both clients implement each explicitly, with no base
-implementation and no default method; a source sweep forbids `@tauri-apps`,
-`__TAURI_INTERNALS__`, `isTauri` and `canHost(` outside `src/platform/`.
-The Tauri shell carries the native picker and save dialog,
+implementation and no default method; a source sweep
+(`src/platform-boundary.test.ts`) forbids `@tauri-apps`,
+`__TAURI_INTERNALS__`, `isTauri` and `canHost(` in non-test `.ts` and
+`.svelte` sources under `src/` outside `src/platform/` (test files are
+skipped). The Tauri shell carries the native picker and save dialog,
 notifications, share intake, microphone capture, clipboard, biometrics,
 updates and the perf sink, and none of the socket, the records or the
 browser. The crate is its own cargo workspace
