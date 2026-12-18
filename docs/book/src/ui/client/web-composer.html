@@ -63,8 +63,8 @@
   /* ---------- the card ---------- */
   /* One bar: a live row of what this seat is doing, and one body slot holding
      exactly one of the field, an ask, a take's card or a blocked line. On the
-     session page the composer sits in the chat's grid cell over the column's
-     foot, so only the card takes the pointer. */
+     session page the composer is an absolutely positioned overlay over the
+     column's foot, so only the card takes the pointer. */
   .comp { position: relative; display: flex; flex-direction: column; gap: 2px;
     pointer-events: auto; }
   .surf { position: relative; container-type: inline-size;

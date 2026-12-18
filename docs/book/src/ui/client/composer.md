@@ -7,12 +7,14 @@ queue](./queue.md)'s page. The drawing it is held against is
 [web-composer.html](./web-composer.html), beside this page.
 
 **The surface is anchored at the column's foot and grows upward over the
-conversation.** On the session page the composer and the conversation share
-one grid cell, so the composer's height never resizes the conversation's
-viewport: the conversation reserves only the resting row - the live row and
-the field line, with the surface's border and foot padding - as bottom
-padding, and every transient state (an ask's dock, a take's card, a notice,
-pasted images, the queue pile) overlays the column above it. The composer's
+conversation.** On the session page the composer is an absolutely positioned
+overlay inside the chat column, anchored to the foot of the column's
+`<main class="chat">` element, so the composer's height never resizes the
+conversation's viewport: the conversation reserves only the resting row -
+the live row and the field line, with the surface's border and foot
+padding - as bottom padding, and every transient state (an ask's dock, a
+take's card, a notice, pasted images, the queue pile) overlays the column
+above it. The composer's
 wrapper leaves the scrollbar's 8px gutter clear with its right padding, so
 the overlay never covers or intercepts the column's scrollbar. The composer
 is its own stacking context above the conversation column's, so the

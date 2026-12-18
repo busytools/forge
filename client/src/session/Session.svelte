@@ -66,9 +66,10 @@
   import type { SessionRecord } from './wire';
 
   /**
-   * The session page: three columns over one sheet, and the box beneath them.
+   * The session page: the projects rail beside the chat column over one
+   * sheet, with the composer overlaid at the chat column's foot.
    *
-   * **The page owns the subscriptions and hands the other two columns their
+   * **The page owns the subscriptions and hands the other columns their
    * data.** The conversation and the composer are their own tasks' trees, so
    * they arrive as snippets rather than as imports: a page that imported them
    * would not build until both had landed, and this branch has to stand on its
@@ -707,11 +708,14 @@
     <!-- The browser's own surface, over the whole window: the page under
          it measures the box and draws the states; the shell draws the
          frames at exactly this rect (on the phone this page paints them on
-         a canvas instead). **A sibling of the chat column, not a child**:
-         the takeover bar gates every sibling on its own path inert, and a
-         picture inside `main.chat` would be gated with the chat - the
-         canvas and its keyboard field unreachable on every client that
-         paints them (#2726). -->
+         a canvas instead). **A sibling of the chat column, not a child**
+         (#2726): the takeover bar renders in the composer inside
+         `main.chat`, and its inert walk gates the composer's siblings
+         (`.sess`, `.conv-body`) and the page-level siblings (rail, scrim,
+         terminal surface), never `main.chat` itself, skipping any
+         `.takeover` sibling by class. At page level the picture also stays
+         clear of the composer's `pointer-events: none` wrapper and the
+         gated chat subtree. -->
     <BrowserSurface {connection} />
   {/if}
 
@@ -954,28 +958,28 @@
         </div>
       {/if}
     </div>
-  </main>
 
-  <!-- The box draws the moment the seat is shown, not after its first read:
-       the absent box was a read round-trip long (measured 128 ms on a cold
-       open, 2026-10-09), and an empty record draws the idle box. It fills in
-       when the seat's own record lands, which is where the turn's own state
-       comes from - the stub claims none, so nothing here reads the connection
-       (a server render reaches nothing). Writes carry the shown seat, so one
-       made in the gap goes to the right place. -->
-  {#if composer !== null}
-    <div class="composer">
-      {@render composer({
-        record: record ?? emptyComposer(slot),
-        slot,
-        seat,
-        refused: read.refused,
-        connection,
-        voice: wire.voice.enabled,
-        reading,
-      })}
-    </div>
-  {/if}
+    <!-- The box draws the moment the seat is shown, not after its first read:
+         the absent box was a read round-trip long (measured 128 ms on a cold
+         open, 2026-10-09), and an empty record draws the idle box. It fills in
+         when the seat's own record lands, which is where the turn's own state
+         comes from - the stub claims none, so nothing here reads the connection
+         (a server render reaches nothing). Writes carry the shown seat, so one
+         made in the gap goes to the right place. -->
+    {#if composer !== null}
+      <div class="composer">
+        {@render composer({
+          record: record ?? emptyComposer(slot),
+          slot,
+          seat,
+          refused: read.refused,
+          connection,
+          voice: wire.voice.enabled,
+          reading,
+        })}
+      </div>
+    {/if}
+  </main>
 </div>
 
 <!-- The waiting prompts. The page owns the data; the chat column owns the

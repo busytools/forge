@@ -837,10 +837,10 @@ describe('the box', () => {
   });
 
   it('hands an empty box up to the pile, and only an empty one', () => {
-    // The page's own shape: the queue rides the chat column and the box sits
-    // in the composer bar, both under the page root - the container the
-    // up-entry reaches across. The pile is the minimal thing the query finds
-    // - what the walk does once it has the keyboard is Queue's own test.
+    // The page's own shape: the queue and the composer bar both sit inside
+    // the chat column under the page root - the container the up-entry
+    // reaches across. The pile is the minimal thing the query finds - what
+    // the walk does once it has the keyboard is Queue's own test.
     const shell = document.createElement('div');
     shell.className = 'session-page';
     const column = document.createElement('div');
@@ -857,7 +857,7 @@ describe('the box', () => {
     bar.className = 'composer';
     const target = document.createElement('div');
     bar.append(target);
-    shell.append(bar);
+    column.append(bar);
     document.body.append(shell);
     app = mount(Harness, { target, props: { wire: wire(), initial: {}, dictation: false } });
     flushSync();
