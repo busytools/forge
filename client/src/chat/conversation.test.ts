@@ -18,6 +18,7 @@ import {
   HISTORY_WINDOW_BYTES,
   WALK_PAGES,
   beingWritten,
+  floorWaiting,
   headMoved,
   inFlight,
   inPlayRow,
@@ -13911,6 +13912,88 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     chat.showing();
     expect(chat.older(), 'the stopped floor asks nothing more').toBe(false);
     expect(server.more(), 'and no second ask went out').toHaveLength(1);
+    stop();
+  });
+
+  it('ends the floor when a cancelled prompt empties a window whose cursor was already asked and repeated', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([turn('p1', 'first queued')], 'c0'));
+    expect(server.more(), 'precondition: the fresh fill asks above the page').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: 'c0', turns: MORE_TURNS },
+    ]);
+    server.update({
+      prompt_queued: {
+        key: ORCHESTRATOR,
+        uuid: 'u-first queued',
+        source: 'you',
+        text: 'first queued',
+      },
+    });
+    // The in-flight fill read repeats the cursor it was asked with.
+    server.send(page([], 'c0'));
+    const waiting = get(chat.value);
+    expect(
+      waiting.turns.map((row) => row.key),
+      'precondition: the held row stays until the cancel',
+    ).toEqual(['p1']);
+    expect(waiting.cursor, 'precondition: the repeated cursor stays held on the rows window').toBe(
+      'c0',
+    );
+    expect(waiting.askedFor, 'precondition: the cursor was asked and repeated').toBe('c0');
+    expect(server.more(), 'precondition: the repeated cursor sent no further ask').toHaveLength(1);
+
+    server.update({
+      prompt_cancel_resolved: { key: ORCHESTRATOR, uuid: 'u-first queued', cancelled: true },
+    });
+    const ended = get(chat.value);
+    expect(ended.turns, 'nothing to draw').toEqual([]);
+    expect(ended.cursor, 'the repeated cursor ends the floor').toBeNull();
+    expect(ended.askedFor, 'and its ask mark clears').toBeNull();
+    expect(ended.reaskAt, 'with no retry beat armed').toBeNull();
+    expect(floorWaiting(ended), 'the empty copy is reachable').toBe(false);
+    expect(server.more(), 'and no further ask goes out').toHaveLength(1);
+    stop();
+  });
+
+  it('walks the floor cursor on return when a hidden drop cleared the rows window beat', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([turn('t1', 'first'), turn('t2', 'second')], 'c0'));
+    expect(server.more(), 'precondition: two rows ask nothing on the first landing').toEqual([]);
+
+    expect(chat.older(), 'precondition: the failed read is asked').toBe(true);
+    server.send(page([], null));
+    const failed = get(chat.value);
+    expect(failed.reaskAt, 'precondition: the empty read armed the retry beat').not.toBeNull();
+    expect(failed.cursor, 'precondition: the rows window kept its cursor').toBe('c0');
+
+    server.update({
+      prompt_queued: { key: ORCHESTRATOR, uuid: 'u-first', source: 'you', text: 'first' },
+    });
+    server.update({
+      prompt_queued: { key: ORCHESTRATOR, uuid: 'u-second', source: 'you', text: 'second' },
+    });
+    chat.leaving();
+    server.update({
+      prompt_cancel_resolved: { key: ORCHESTRATOR, uuid: 'u-first', cancelled: true },
+    });
+    server.update({
+      prompt_cancel_resolved: { key: ORCHESTRATOR, uuid: 'u-second', cancelled: true },
+    });
+    const dropped = get(chat.value);
+    expect(dropped.turns, 'precondition: the cancelled rows left no turns').toEqual([]);
+    expect(dropped.cursor, 'precondition: the window is floor-waiting').toBe('c0');
+    expect(dropped.reaskAt, 'the rows window beat is cleared with the rows').toBeNull();
+    expect(server.more(), 'precondition: the hidden seat asked nothing').toHaveLength(1);
+
+    chat.showing();
+    expect(server.more(), 'the return walks the floor cursor immediately').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: 'c0', turns: MORE_TURNS },
+      { kind: 'more', conversation: ORCHESTRATOR, before: 'c0', turns: MORE_TURNS },
+    ]);
     stop();
   });
 

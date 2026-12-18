@@ -6042,27 +6042,39 @@ export class Chat {
       );
       if (at < 0) return held;
       const turns = [...held.turns.slice(0, at), ...held.turns.slice(at + 1)];
-      return { ...held, turns, bytes: this.heldBytes(turns) };
+      return {
+        ...held,
+        turns,
+        bytes: this.heldBytes(turns),
+        ...(turns.length === 0 ? { reaskAt: null } : {}),
+      };
     });
     this.wakeFloorWalk();
   }
 
   /**
-   * Start the below-floor read when a fold outside `takePage` leaves a shown
-   * floor-waiting window with no ask in flight.
+   * Settle a zero-turn window a fold outside `takePage` left behind.
    *
    * A prompt cancel or `not_sent` can drop the last held rows of a loaded
-   * window through `dropEmptied`, leaving a zero-turn window above the cursor
-   * a prior landing planted. That is the floor-waiting state `takePage` walks
-   * on a landing, so this takes the same `older()` path; the empty-page beat
-   * paced a window with rows and does not hold the floor read back.
+   * window through `dropEmptied`. The empty-page beat belonged to the rows
+   * window and is cleared with them, whatever the seat's visibility or an ask
+   * in flight. If the floor cursor was already asked and came back unchanged
+   * (`askedFor`), the floor ends here the way a repeated-cursor landing ends
+   * it: the cursor and ask mark clear and no beat is armed, so the empty copy
+   * draws. Otherwise a shown seat with no ask in flight starts the below-floor
+   * read `takePage` walks on a landing.
    */
   private wakeFloorWalk(): void {
-    if (!this.shown || this.inFlight !== null || !floorWaiting(this.held)) return;
-    if (this.held.askedFor === this.held.cursor) return;
-    this.emptyAt = 0;
-    this.emptyBeats = 0;
-    this.older();
+    if (this.held.turns.length === 0) {
+      this.emptyAt = 0;
+      this.emptyBeats = 0;
+    }
+    if (this.inFlight !== null || !floorWaiting(this.held)) return;
+    if (this.held.askedFor === this.held.cursor) {
+      this.fold((held) => ({ ...held, cursor: null, askedFor: null, reaskAt: null }));
+      return;
+    }
+    if (this.shown) this.older();
   }
 
   /**
