@@ -17,7 +17,10 @@ describe('latestPublished', () => {
     });
 
     await expect(latestPublished()).resolves.toBe('1.0.117');
-    expect(mockFetch).toHaveBeenCalledWith('/latest.json');
+    expect(mockFetch).toHaveBeenCalledWith(
+      '/latest.json',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
     // Rooted, not relative: `./latest.json` from a session deep link would
     // resolve under the session's path, where the app's own fallback answers
     // 200 with the page - a silent null rather than an answer.
@@ -44,5 +47,33 @@ describe('latestPublished', () => {
     mockFetch.mockResolvedValue({ ok: true, json: () => Promise.resolve({ platforms: {} }) });
 
     await expect(latestPublished()).resolves.toBeNull();
+  });
+
+  it('answers null when the manifest fetch stalls past the bound', async () => {
+    vi.useFakeTimers();
+    try {
+      let aborted = false;
+      mockFetch.mockImplementation(
+        (_url: string, options?: { signal?: AbortSignal }) =>
+          new Promise((_, reject) => {
+            options?.signal?.addEventListener('abort', () => {
+              aborted = true;
+              reject(new Error('aborted'));
+            });
+          }),
+      );
+      let outcome: string | null | undefined;
+      const pending = latestPublished().then((version) => {
+        outcome = version;
+      });
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(outcome, 'under the bound').toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      await pending;
+      expect(aborted, 'the stalled fetch was not aborted at the deadline').toBe(true);
+      expect(outcome, 'the stalled manifest answered a version').toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
