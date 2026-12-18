@@ -207,12 +207,20 @@ describe('the stream gate', () => {
     expect((first[1] as { seq: number }).seq, 'the held successor follows its repair').toBe(3);
 
     const second = gate.inbound(repaired(3, 4, 5));
-    expect(second.map((m) => (m as { kind: string }).kind)).toEqual(['seat_frames', 'update']);
-    const repairedSeqs = (second[0] as { frames: { seq: number }[] }).frames.map(
+    expect(second.map((m) => (m as { kind: string }).kind)).toEqual([
+      'seat_frames',
+      'seat_frames',
+      'update',
+    ]);
+    expect(
+      (second[0] as { frames: { seq: number }[] }).frames.map((frame) => frame.seq),
+      'the already-drawn number is handed straight through',
+    ).toEqual([3]);
+    const repairedSeqs = (second[1] as { frames: { seq: number }[] }).frames.map(
       (frame) => frame.seq,
     );
     expect(repairedSeqs, 'the repaired stretch lands in sequence').toEqual([4, 5]);
-    expect((second[1] as { seq: number }).seq, 'and the held frame follows it').toBe(6);
+    expect((second[2] as { seq: number }).seq, 'and the held frame follows it').toBe(6);
   });
 
   it('frames that filled a hole leave nothing missing behind them', () => {
@@ -239,14 +247,17 @@ describe('the stream gate', () => {
     const first = gate.inbound(repaired(2));
     expect((first[0] as { kind: string }).kind).toBe('seat_frames');
     const again = gate.inbound(repaired(2)); // the range answered twice
-    expect(again, 'the duplicate repair has nothing to drain').toHaveLength(0);
+    expect(again, 'the duplicate repair is handed straight through, not queued').toHaveLength(1);
+    expect((again[0] as { kind: string }).kind).toBe('seat_frames');
     vi.advanceTimersByTime(5001);
     for (const batch of emitted) {
       for (const message of batch) {
-        expect(
-          (message as { seq?: number }).seq,
-          'the duplicate repair was never handed out',
-        ).not.toBe(2);
+        const frames = (message as { frames?: { seq: number }[] }).frames ?? [];
+        const seqs =
+          (message as { kind?: string }).kind === 'seat_frames'
+            ? frames.map((frame) => frame.seq)
+            : [(message as { seq?: number }).seq];
+        expect(seqs, 'the duplicate repair was queued or released again').not.toContain(2);
       }
     }
     vi.useRealTimers();
@@ -804,6 +815,43 @@ describe('the stream gate', () => {
     ]);
     expect(asked, 'the old numbers opened a repair ask').toEqual([]);
     expect(gate.inbound(update(10)), 'the settled count still stands').toHaveLength(1);
+  });
+
+  /**
+   * **A non-settled gate still passes a seat_frames answer's already-drawn
+   * numbers through.** The seat store's reconnect missed-range replay reads a
+   * fresh answer's stretch back: those numbers sit below the gate's
+   * `expecting` (the fresh record covers them) while a live frame's hole keeps
+   * the gate unsettled, and dropping them there starves the replay.
+   */
+  it('a non-settled gate passes a seat_frames answer with already-drawn numbers through', () => {
+    const { gate, asked } = aGate();
+    gate.inbound(snap('occ', 10));
+    gate.inbound(update(10));
+    // A live frame above the hole leaves the gate holding it.
+    expect(gate.inbound(update(13)), 'the frame above the hole waits').toHaveLength(0);
+    expect(asked, 'precondition: the hole is asked for').toEqual([{ from: 11, to: 12 }]);
+
+    const frames = repaired(5, 6);
+    const out = gate.inbound(frames);
+    const forwarded = out.find((message) => (message as { kind: string }).kind === 'seat_frames');
+    expect(forwarded, 'the answer was dropped instead of reaching the readers').toBeDefined();
+    expect(
+      (forwarded as { frames: { seq: number }[] }).frames.map((frame) => frame.seq),
+      'the already-drawn numbers lost their order',
+    ).toEqual([5, 6]);
+    expect(
+      out.some((message) => (message as { seq?: number }).seq === 13),
+      'the held successor was released before its hole filled',
+    ).toBe(false);
+
+    // The answer to the hole still drains its repair and the held successor.
+    const filled = gate.inbound(repaired(11, 12));
+    expect(filled.map((message) => (message as { kind: string }).kind)).toEqual([
+      'seat_frames',
+      'update',
+    ]);
+    expect((filled[1] as { seq: number }).seq).toBe(13);
   });
 
   it('the generation is 0 for an unseen seat', () => {

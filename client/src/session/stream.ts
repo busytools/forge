@@ -537,20 +537,32 @@ export class StreamGate {
           return [message];
         }
         state.origin = { slot, epoch: message.epoch ?? null };
+        const below: { seq: number; update: SessionUpdate }[] = [];
         for (const frame of message.frames) {
           const carried = frame as { seq: number; span?: unknown };
           const span = typeof carried.span === 'number' && carried.span > 0 ? carried.span : 1;
           filled(state.missing, frame.seq, frame.seq + span - 1);
           // A repair for numbers already delivered - a range answered twice,
           // which the gate and the store can both ask for - has nowhere to
-          // land; keeping it would hand the readers the same frame again on
-          // release.
-          if (frame.seq + span - 1 < state.expecting) continue;
+          // land in the sequence; keeping it would hand the readers the same
+          // frame again on release.
+          if (frame.seq + span - 1 < state.expecting) {
+            // **But the readers still see it.** The seat store's reconnect
+            // missed-range replay reads numbers the fresh record already
+            // passed, and drops record-backed repeats itself; a live frame
+            // holding a hole can leave the gate unsettled while that answer
+            // lands.
+            below.push(frame);
+            continue;
+          }
           state.framesSeen += 1;
           state.repairs.push({ seq: frame.seq, span, update: frame.update });
         }
         const out = this.drain(state);
         this.drainDeltas(state, out);
+        if (below.length > 0) {
+          out.unshift({ ...message, frames: below } as ServerMessage);
+        }
         this.arm(state);
         return out;
       }
