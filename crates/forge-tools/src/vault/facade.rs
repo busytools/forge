@@ -18490,6 +18490,461 @@ mod tests {
         assert!(workspace.asks.asks(&caller).is_empty(), "nothing stays parked");
     }
 
+    /// **A `[vault]` reload during the refill after a successful unlock runs
+    /// nothing.** The refill read is held, the session is swapped, and the
+    /// post-refill liveness check returns `SESSION_CHANGED` and audits the
+    /// configuration change.
+    #[tokio::test]
+    async fn a_reload_during_the_refill_after_unlock_runs_nothing() {
+        use crate::vault::crypto::encrypt_str;
+        use forge_primitives::AskSource;
+
+        let unlock = unlockable();
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &unlock.user_key).expect("the name"),
+            "login": {
+                "password": encrypt_str("hunter2", &unlock.user_key).expect("the password"),
+            },
+        })
+        .to_string();
+        let (seen, seen_rx) = tokio::sync::oneshot::channel();
+        let (release, release_rx) = tokio::sync::oneshot::channel();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let address = serve_steps(vec![
+            step("/identity/accounts/prelogin", Reply::Json(unlock.prelogin.clone())),
+            step("/identity/connect/token", Reply::Json(unlock.token.clone())),
+            step("/api/sync", Reply::Json(unlock.sync.clone())),
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher),
+                pause: Some((seen, release_rx)),
+            },
+        ])
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, facade, caller, _session, mut rx) =
+            locked_unlockable_workspace(address, dir.path());
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(
+                async move { facade.get(&asked, "item-1", &["password".to_owned()]).await },
+            )
+        };
+        let first = parked_draft(&mut rx).await;
+        assert!(first.needs_unlock);
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+        seen_rx.await.expect("the refill reached the server");
+        let next = VaultConfig {
+            url: "http://127.0.0.1:1".to_owned(),
+            email: "other@example.com".to_owned(),
+            idle_minutes: None,
+        };
+        *workspace.vault.write() = Some(Arc::new(
+            test_session(&next, Some(dir.path()), "store").expect("the new session"),
+        ));
+        release.send(()).expect("the server answers");
+        let result = call.await.expect("the call finishes");
+        assert!(
+            matches!(&result, Err(VaultToolError::Message(message)) if message.contains("configuration changed")),
+            "{result:?}",
+        );
+        while let Ok(frame) = rx.try_recv() {
+            assert!(
+                !matches!(
+                    frame,
+                    VaultUpdate::AskPending { .. } | VaultUpdate::BatchAskPending { .. }
+                ),
+                "no card parks after the reload: {frame:?}",
+            );
+        }
+        assert!(workspace.asks.asks(&caller).is_empty(), "nothing stays parked");
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "one line for the lost run: {}", audit_text(&dir));
+        assert_eq!(lines[0]["tool"], "vault__get");
+        assert_eq!(lines[0]["decision"], "approve");
+        assert_eq!(lines[0]["result"], "failed: the vault configuration changed");
+    }
+
+    /// **A seat teardown during the refill after a successful unlock abandons
+    /// without parking.** The refill read is held, the seat's intents are
+    /// swept, and the post-refill liveness check returns `Abandoned` with the
+    /// lost-run audit and no card.
+    #[tokio::test]
+    async fn a_seat_teardown_during_the_refill_after_unlock_abandons_without_parking() {
+        use crate::vault::crypto::encrypt_str;
+        use forge_primitives::AskSource;
+
+        let unlock = unlockable();
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &unlock.user_key).expect("the name"),
+            "login": {
+                "password": encrypt_str("hunter2", &unlock.user_key).expect("the password"),
+            },
+        })
+        .to_string();
+        let (seen, seen_rx) = tokio::sync::oneshot::channel();
+        let (release, release_rx) = tokio::sync::oneshot::channel();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let address = serve_steps(vec![
+            step("/identity/accounts/prelogin", Reply::Json(unlock.prelogin.clone())),
+            step("/identity/connect/token", Reply::Json(unlock.token.clone())),
+            step("/api/sync", Reply::Json(unlock.sync.clone())),
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher),
+                pause: Some((seen, release_rx)),
+            },
+        ])
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, facade, caller, _session, mut rx) =
+            locked_unlockable_workspace(address, dir.path());
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(
+                async move { facade.get(&asked, "item-1", &["password".to_owned()]).await },
+            )
+        };
+        let first = parked_draft(&mut rx).await;
+        assert!(first.needs_unlock);
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+        seen_rx.await.expect("the refill reached the server");
+        workspace.asks.abandon(&caller);
+        release.send(()).expect("the server answers");
+        let result = call.await.expect("the call finishes");
+        assert!(matches!(result, Err(VaultToolError::Abandoned)), "{result:?}");
+        while let Ok(frame) = rx.try_recv() {
+            assert!(
+                !matches!(
+                    frame,
+                    VaultUpdate::AskPending { .. } | VaultUpdate::BatchAskPending { .. }
+                ),
+                "no card parks after the teardown: {frame:?}",
+            );
+        }
+        assert!(workspace.asks.asks(&caller).is_empty(), "nothing stays parked");
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "one line for the lost run: {}", audit_text(&dir));
+        assert_eq!(lines[0]["tool"], "vault__get");
+        assert_eq!(lines[0]["decision"], "approve");
+        assert_eq!(lines[0]["result"], "failed: the session went away before the operation ran");
+    }
+
+    /// **A `[vault]` reload during the refill after the relock retry runs
+    /// nothing.** The first refill loses the door, the retry card opens it,
+    /// and the session swaps during the retry's refill: the call returns
+    /// `SESSION_CHANGED` and audits the lost door and the reload.
+    #[tokio::test]
+    async fn a_reload_during_the_retry_refill_after_a_relock_runs_nothing() {
+        use crate::vault::crypto::encrypt_str;
+        use forge_primitives::AskSource;
+
+        let unlock = unlockable();
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &unlock.user_key).expect("the name"),
+            "login": {
+                "password": encrypt_str("hunter2", &unlock.user_key).expect("the password"),
+            },
+        })
+        .to_string();
+        let (seen1, seen1_rx) = tokio::sync::oneshot::channel();
+        let (release1, release1_rx) = tokio::sync::oneshot::channel();
+        let (seen2, seen2_rx) = tokio::sync::oneshot::channel();
+        let (release2, release2_rx) = tokio::sync::oneshot::channel();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let address = serve_steps(vec![
+            step("/identity/accounts/prelogin", Reply::Json(unlock.prelogin.clone())),
+            step("/identity/connect/token", Reply::Json(unlock.token.clone())),
+            step("/api/sync", Reply::Json(unlock.sync.clone())),
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher.clone()),
+                pause: Some((seen1, release1_rx)),
+            },
+            step("/identity/accounts/prelogin", Reply::Json(unlock.prelogin.clone())),
+            step("/identity/connect/token", Reply::Json(unlock.token.clone())),
+            step("/api/sync", Reply::Json(unlock.sync.clone())),
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher),
+                pause: Some((seen2, release2_rx)),
+            },
+        ])
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, facade, caller, session, mut rx) =
+            locked_unlockable_workspace(address, dir.path());
+        let asked = caller.clone();
+        let call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(
+                async move { facade.get(&asked, "item-1", &["password".to_owned()]).await },
+            )
+        };
+        let first = parked_draft(&mut rx).await;
+        assert!(first.needs_unlock);
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+        seen1_rx.await.expect("the refill reached the server");
+        session.lock();
+        release1.send(()).expect("the server answers");
+        let retry = loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+                .await
+                .expect("the retry card re-parks")
+                .expect("the seat stream stays open");
+            if let VaultUpdate::AskPending { draft, .. } = frame
+                && draft.id != first.id
+            {
+                break draft;
+            }
+        };
+        assert_eq!(
+            retry.summary,
+            "the vault locked while the card waited; unlock it again to retry"
+        );
+        workspace.asks.resolve(
+            retry.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+        seen2_rx.await.expect("the retry refill reached the server");
+        let next = VaultConfig {
+            url: "http://127.0.0.1:1".to_owned(),
+            email: "other@example.com".to_owned(),
+            idle_minutes: None,
+        };
+        *workspace.vault.write() = Some(Arc::new(
+            test_session(&next, Some(dir.path()), "store").expect("the new session"),
+        ));
+        release2.send(()).expect("the server answers");
+        let result = call.await.expect("the call finishes");
+        assert!(
+            matches!(&result, Err(VaultToolError::Message(message)) if message.contains("configuration changed")),
+            "{result:?}",
+        );
+        while let Ok(frame) = rx.try_recv() {
+            assert!(
+                !matches!(
+                    frame,
+                    VaultUpdate::AskPending { .. } | VaultUpdate::BatchAskPending { .. }
+                ),
+                "no card parks after the reload: {frame:?}",
+            );
+        }
+        assert!(workspace.asks.asks(&caller).is_empty(), "nothing stays parked");
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 2, "the lost door then the reload: {}", audit_text(&dir));
+        assert_eq!(
+            lines[0]["result"],
+            "failed: the session locked after the operation was approved; the door was lost"
+        );
+        assert_eq!(lines[1]["tool"], "vault__get");
+        assert_eq!(lines[1]["decision"], "approve");
+        assert_eq!(lines[1]["result"], "failed: the vault configuration changed");
+    }
+
+    /// **A `[vault]` reload during the batch relock retry's refill runs
+    /// nothing.** The locked batch loses its door on the first refill, the
+    /// retry card opens it, and the session swaps during the retry's refill:
+    /// the post-refresh liveness check returns `SESSION_CHANGED` and audits
+    /// the lost door and the reload per action.
+    #[tokio::test]
+    async fn a_batch_reload_during_the_retry_refill_after_a_relock_runs_nothing() {
+        use crate::vault::crypto::encrypt_str;
+        use forge_primitives::AskSource;
+
+        let unlock = unlockable();
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &unlock.user_key).expect("the name"),
+            "login": {
+                "password": encrypt_str("hunter2", &unlock.user_key).expect("the password"),
+            },
+        })
+        .to_string();
+        let (seen1, seen1_rx) = tokio::sync::oneshot::channel();
+        let (release1, release1_rx) = tokio::sync::oneshot::channel();
+        let (seen2, seen2_rx) = tokio::sync::oneshot::channel();
+        let (release2, release2_rx) = tokio::sync::oneshot::channel();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let address = serve_steps(vec![
+            step("/identity/accounts/prelogin", Reply::Json(unlock.prelogin.clone())),
+            step("/identity/connect/token", Reply::Json(unlock.token.clone())),
+            step("/api/sync", Reply::Json(unlock.sync.clone())),
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher.clone()),
+                pause: Some((seen1, release1_rx)),
+            },
+            step("/identity/accounts/prelogin", Reply::Json(unlock.prelogin.clone())),
+            step("/identity/connect/token", Reply::Json(unlock.token.clone())),
+            step("/api/sync", Reply::Json(unlock.sync.clone())),
+            Step {
+                path: "/api/ciphers/item-1",
+                reply: Reply::Json(cipher),
+                pause: Some((seen2, release2_rx)),
+            },
+        ])
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, facade, caller, session, mut rx) =
+            locked_unlockable_workspace(address, dir.path());
+        let asked = caller.clone();
+        let mut call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade
+                    .batch(
+                        &asked,
+                        vec![VaultAction::Get {
+                            id: "item-1".to_owned(),
+                            fields: vec!["password".to_owned()],
+                        }],
+                    )
+                    .await
+            })
+        };
+        let first = parked_batch(&mut rx).await;
+        assert!(first.needs_unlock);
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+        seen1_rx.await.expect("the refill reached the server");
+        session.lock();
+        release1.send(()).expect("the server answers");
+        let retry = loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+                .await
+                .expect("the retry card re-parks")
+                .expect("the seat stream stays open");
+            if let VaultUpdate::BatchAskPending { draft, .. } = frame
+                && draft.id != first.id
+            {
+                break draft;
+            }
+        };
+        assert_eq!(
+            retry.summary,
+            "the vault locked while the card waited; unlock it again to retry"
+        );
+        assert!(retry.needs_unlock);
+        workspace.asks.resolve(
+            retry.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+        seen2_rx.await.expect("the retry refill reached the server");
+        let next = VaultConfig {
+            url: "http://127.0.0.1:1".to_owned(),
+            email: "other@example.com".to_owned(),
+            idle_minutes: None,
+        };
+        *workspace.vault.write() = Some(Arc::new(
+            test_session(&next, Some(dir.path()), "store").expect("the new session"),
+        ));
+        release2.send(()).expect("the server answers");
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                tokio::select! {
+                    finished = &mut call => {
+                        break finished.expect("the call finishes");
+                    }
+                    frame = rx.recv() => {
+                        match frame {
+                            Some(VaultUpdate::BatchAskPending { draft, .. }) => {
+                                assert!(
+                                    draft.id == first.id || draft.id == retry.id,
+                                    "no further batch card parks: {}",
+                                    draft.id,
+                                );
+                            }
+                            Some(_) => {}
+                            None => panic!("the seat stream stays open"),
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("the reload stops the batch");
+        assert!(
+            matches!(&outcome, Err(VaultToolError::Message(message)) if message.contains("configuration changed")),
+            "{outcome:?}",
+        );
+        while let Ok(frame) = rx.try_recv() {
+            assert!(
+                !matches!(
+                    frame,
+                    VaultUpdate::AskPending { .. } | VaultUpdate::BatchAskPending { .. }
+                ),
+                "no card parks after the reload: {frame:?}",
+            );
+        }
+        assert!(workspace.asks.asks(&caller).is_empty(), "nothing stays parked");
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 2, "the lost door then the reload: {}", audit_text(&dir));
+        assert_eq!(
+            lines[0]["result"],
+            "failed: the session locked after the operation was approved; the door was lost"
+        );
+        assert_eq!(lines[1]["tool"], "vault__get");
+        assert_eq!(lines[1]["decision"], "approve");
+        assert_eq!(lines[1]["result"], "failed: the vault configuration changed");
+    }
+
     /// **The unlock is the approval.** Approving a locked card with the master
     /// password unlocks the shared session and runs the call in one step: no
     /// second card parks under a fresh id.
