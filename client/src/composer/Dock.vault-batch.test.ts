@@ -528,10 +528,9 @@ describe('the locked vault batch card', () => {
     expect(drawn(), 'the locked update summary lists the fields its diff masks').toContain(
       "change password, notes on 'cipher-bank'",
     );
-    expect(
-      drawn(),
-      'the locked attachment row names the replaced attachment by its id',
-    ).toContain("replace 'att-recovery' on 'cipher-bank' with 'codes.txt'");
+    expect(drawn(), 'the locked attachment row names the replaced attachment by its id').toContain(
+      "replace 'att-recovery' on 'cipher-bank' with 'codes.txt'",
+    );
     expect(drawn(), 'and never its decrypted file name').not.toContain('recovery.txt');
     expect(drawn(), 'and names the ids the core sent').toContain('id: cipher-bank');
     expect(drawn()).toContain('id: cipher-notes');

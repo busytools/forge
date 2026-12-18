@@ -323,10 +323,9 @@ describe('axe over the rendered pages', () => {
     ).toEqual([]);
     const lockedBatch = draw(record({ pending_asks: [vaultBatchAsk({ needs_unlock: true })] }));
     expect(await idsOf(lockedBatch), 'a locked vault batch with its unlock fields').toEqual([]);
-    expect(
-      lockedBatch,
-      'the locked batch names the caller-supplied folder-create name',
-    ).toContain('item: Finance');
+    expect(lockedBatch, 'the locked batch names the caller-supplied folder-create name').toContain(
+      'item: Finance',
+    );
     expect(
       lockedBatch.replaceAll('cipher-bank', ''),
       'nor any decrypted item name beyond its cipher id',
