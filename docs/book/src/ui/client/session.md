@@ -528,9 +528,10 @@ may show rows a moment later than a held seat, and scrolling pages the history
 above. Its saved place is kept while a read that may carry its row is in
 flight or owed, while a refused read still stands (reopening the seat re-asks
 it when nothing is in flight, a zero-turn refused conversation draws a retry
-control that re-asks, and the reader's next scroll or pull or a reconnect
-asks again - never a timed retry), or while older pages remain loadable, and
-restored once the pages carrying its row land; a later entry whose
+control that re-asks it, the reader's next scroll or pull asks again only
+while it holds an older cursor, and a reconnect asks again - never a timed
+retry), or while older pages remain loadable, and restored once the pages
+carrying its row land; a later entry whose
 window carries the row restores the place and clears any give-up mark. It is
 forgotten once a complete landed window
 with nothing older to load and no read owed still lacks the row. A new
@@ -826,9 +827,20 @@ re-asks it.
   words are drawn. A seat read gets its one answer or its refusal; no client
   re-ask follows a slow answer or a quiet link. A refused conversation is
   re-asked by reopening the seat when nothing is in flight, by a retry control
-  drawn when it has no turns yet, by the reader's next scroll or pull, or by
-  a reconnect - never by a timer. A dropped connection reconnects and
-  re-subscribes the shown seat itself.
+  drawn when it has no turns, by the reader's next scroll or pull only while
+  it holds an older cursor, or by a reconnect - never by a timer. A dropped
+  connection reconnects and re-subscribes the shown seat itself.
+- **A zero-turn refused conversation**: a conversation with no turns yet and a
+  standing refusal draws the refusal line `This forge would not answer for
+  this conversation: <why>` at the column's foot with a **Retry** control
+  beside it, rather than an empty list. The control asks the newest page
+  again; while that ask is in flight the button is disabled and the line gives
+  way to a working status line (`Retrying...`, `role="status"`), so the
+  standing refusal clears as the ask goes out and a repeated refusal lands as
+  a new answer rather than reading as unchanged. Reopening the seat when
+  nothing is in flight asks again too, and a reconnect re-subscribes the shown
+  seat itself. The control keeps the 44px touch target on a coarse pointer
+  like every other control.
 - **A connection that dropped, or one that stopped answering**: the Svelte
   app shell (`client/src/shell/Shell.svelte`) computes the line from the page
   socket's status and hands it to this page's rail footer, where the build
