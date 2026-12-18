@@ -14295,10 +14295,10 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
 
     server.reach('closed');
     server.reach('open');
-    expect(server.more().at(-1), 'the reconnect asks the newest page').toEqual({
+    expect(server.more().at(-1), 'the reconnect walks the adopted floor cursor').toEqual({
       kind: 'more',
       conversation: ORCHESTRATOR,
-      before: null,
+      before: '1',
       turns: MORE_TURNS,
     });
     server.send(page([], '1'));
@@ -14503,6 +14503,284 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
       turns: MORE_TURNS,
     });
     stop();
+  });
+
+  it('walks the adopted floor cursor when a newest ask in flight at the return settles', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    const keys = turnRange(0, 24).map((row) => row.key);
+    server.send(page(turnRange(0, 24), null));
+    expect(server.more(), 'precondition: the complete short window asks nothing').toEqual([]);
+
+    chat.leaving();
+    expect(chat.refresh(), 'precondition: a newest read goes out while hidden').toBe(true);
+    server.send(page([], '1'));
+    const hidden = get(chat.value);
+    expect(hidden.cursor, 'precondition: the hidden empty tail adopts its floor cursor').toBe('1');
+    expect(server.more(), 'precondition: the hidden seat asks nothing for the empty tail').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+
+    expect(chat.refresh(), 'precondition: a newest ask is in flight at the return').toBe(true);
+    chat.showing();
+    expect(server.more(), 'the return sends nothing beside the in-flight ask').toHaveLength(2);
+
+    server.send(page([], '1'));
+    expect(server.more(), 'the settling newest landing walks the adopted floor cursor').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+    ]);
+
+    server.send(page(turnRange(5, 24), '2'));
+    const landed = get(chat.value);
+    expect(
+      landed.turns.map((row) => row.key),
+      'the below-floor page lands in the held order',
+    ).toEqual(keys);
+    expect(landed.cursor, 'and carries the next handle').toBe('2');
+    expect(server.more(), 'the landing arms no further ask').toHaveLength(3);
+    stop();
+  });
+
+  it('holds the adopted floor return want through the empty-page beat and clears it after the landing', () => {
+    vi.useFakeTimers();
+    try {
+      const server = fakeConnection();
+      const chat = new Chat(server.connection, ORCHESTRATOR);
+      const stop = chat.start();
+      const keys = turnRange(0, 24).map((row) => row.key);
+      server.send(page(turnRange(0, 24), null));
+      expect(server.more(), 'precondition: the complete short window asks nothing').toEqual([]);
+
+      chat.leaving();
+      server.send(page([], '1'));
+      expect(
+        get(chat.value).cursor,
+        'precondition: the hidden empty tail adopts its floor cursor',
+      ).toBe('1');
+
+      expect(chat.refresh(), 'precondition: a hidden newest read is asked').toBe(true);
+      server.send(page([], null));
+      const failed = get(chat.value);
+      expect(failed.cursor, 'precondition: the failed empty answer keeps the adopted cursor').toBe(
+        '1',
+      );
+      expect(
+        failed.reaskAt,
+        'precondition: the failed empty answer arms the retry beat',
+      ).not.toBeNull();
+      expect(server.more(), 'precondition: a hidden seat asks nothing').toHaveLength(1);
+
+      chat.showing();
+      expect(server.more(), 'the return inside the beat sends nothing').toHaveLength(1);
+
+      vi.advanceTimersByTime(2_000);
+      expect(chat.older(), 'the reader pulls the page below the floor after the beat').toBe(true);
+      expect(server.more().at(-1), 'the pull walks the adopted floor cursor').toEqual({
+        kind: 'more',
+        conversation: ORCHESTRATOR,
+        before: '1',
+        turns: MORE_TURNS,
+      });
+
+      server.send(page(turnRange(5, 24), '2'));
+      const landed = get(chat.value);
+      expect(
+        landed.turns.map((row) => row.key),
+        'the adopted-floor page lands in the held order',
+      ).toEqual(keys);
+      expect(landed.cursor, 'and carries the next handle').toBe('2');
+      expect(newestReads(server), 'the landing sends no spurious newest read').toBe(1);
+      expect(server.more(), 'and no further ask goes out').toHaveLength(2);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('walks the adopted floor cursor on a reconnect instead of asking the newest page', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    const keys = turnRange(0, 24).map((row) => row.key);
+    server.send(page(turnRange(0, 24), null));
+
+    chat.leaving();
+    expect(chat.refresh(), 'precondition: a newest read goes out while hidden').toBe(true);
+    server.send(page([], '1'));
+    expect(
+      get(chat.value).cursor,
+      'precondition: the hidden empty tail adopts its floor cursor',
+    ).toBe('1');
+    expect(server.more(), 'precondition: the hidden seat asks nothing for the empty tail').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+
+    server.reach('closed');
+    server.reach('open');
+    expect(server.more().at(-1), 'the reconnect walks the adopted floor cursor').toEqual({
+      kind: 'more',
+      conversation: ORCHESTRATOR,
+      before: '1',
+      turns: MORE_TURNS,
+    });
+    expect(newestReads(server), 'with no newest-page ask on the reconnect').toBe(1);
+
+    server.send(page(turnRange(5, 24), '2'));
+    const landed = get(chat.value);
+    expect(
+      landed.turns.map((row) => row.key),
+      'the below-floor page lands in the held order',
+    ).toEqual(keys);
+    expect(landed.cursor, 'and carries the next handle').toBe('2');
+    stop();
+  });
+
+  it('walks the adopted floor cursor on a reconnect after a closed-socket return want', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    const keys = turnRange(0, 24).map((row) => row.key);
+    server.send(page(turnRange(0, 24), null));
+
+    chat.leaving();
+    expect(chat.refresh(), 'precondition: a newest read goes out while hidden').toBe(true);
+    server.send(page([], '1'));
+    expect(
+      get(chat.value).cursor,
+      'precondition: the hidden empty tail adopts its floor cursor',
+    ).toBe('1');
+
+    // The socket drops and the seat returns while it is still closed: the
+    // below-floor read cannot go out, so the return holds a floor want.
+    server.reach('closed');
+    server.refuseAsks();
+    chat.showing();
+    expect(server.more(), 'precondition: the closed socket sends nothing on the return').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+
+    // The socket reopens: the reconnect walks the adopted floor cursor rather
+    // than asking newest, and the empty tail answer spends the want without a
+    // newest-page read.
+    server.allowAsks();
+    server.reach('open');
+    expect(server.more().at(-1), 'the reconnect walks the adopted floor cursor').toEqual({
+      kind: 'more',
+      conversation: ORCHESTRATOR,
+      before: '1',
+      turns: MORE_TURNS,
+    });
+    server.send(page([], '1'));
+    expect(
+      server.more(),
+      'the empty tail landing spends the want without a newest-page ask',
+    ).toHaveLength(2);
+    expect(newestReads(server), 'only the hidden newest read went out').toBe(1);
+    expect(get(chat.value).cursor, 'the below-floor answer keeps the floor cursor').toBe('1');
+
+    expect(chat.older(), 'the reader pulls the page below the floor').toBe(true);
+    server.send(page(turnRange(5, 24), '2'));
+    const landed = get(chat.value);
+    expect(
+      landed.turns.map((row) => row.key),
+      'the below-floor page lands in the held order',
+    ).toEqual(keys);
+    expect(landed.cursor, 'and carries the next handle').toBe('2');
+    stop();
+  });
+
+  it('spends a floor return want on the ended floor without asking the newest page', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    chat.leaving();
+    server.send(record([], '1'));
+    expect(server.more(), 'precondition: a hidden floor-waiting seat asks nothing').toEqual([]);
+
+    server.reach('closed');
+    server.refuseAsks();
+    chat.showing();
+    expect(server.more(), 'precondition: the closed socket sends nothing on the return').toEqual(
+      [],
+    );
+
+    server.allowAsks();
+    server.reach('open');
+    expect(server.more().at(-1), 'the reconnect walks the floor cursor').toEqual({
+      kind: 'more',
+      conversation: ORCHESTRATOR,
+      before: '1',
+      turns: MORE_TURNS,
+    });
+    server.send(page([], '1'));
+    const ended = get(chat.value);
+    expect(ended.cursor, 'the repeated cursor ends the floor').toBeNull();
+    expect(floorWaiting(ended), 'the empty copy is reachable').toBe(false);
+    expect(
+      server.more(),
+      'the ended floor sends no newest-page read for the held want',
+    ).toHaveLength(1);
+    expect(newestReads(server), 'no newest-page read went out').toBe(0);
+    stop();
+  });
+
+  it('keeps a non-floor return want on the floor read while the adopted-floor beat holds', () => {
+    vi.useFakeTimers();
+    try {
+      const server = fakeConnection();
+      const chat = new Chat(server.connection, ORCHESTRATOR);
+      const stop = chat.start();
+      const keys = turnRange(0, 24).map((row) => row.key);
+      server.send(page(turnRange(0, 24), null));
+
+      chat.leaving();
+      server.send(page([], '1'));
+      expect(
+        get(chat.value).cursor,
+        'precondition: the hidden empty tail adopts its floor cursor',
+      ).toBe('1');
+
+      // A newest ask is in flight when the seat returns, and a reread arrives:
+      // the newest reread read is swallowed and held as a return want.
+      expect(chat.refresh(), 'precondition: a newest read goes out while hidden').toBe(true);
+      chat.showing();
+      expect(server.more(), 'the return sends nothing beside the in-flight ask').toEqual([
+        { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+      ]);
+      server.send(rereadFrame());
+      expect(server.more(), 'the reread waits behind the in-flight ask').toHaveLength(1);
+
+      // The in-flight newest ask settles with an empty failed page: the beat
+      // is re-armed, the adopted floor cursor stays held, and the held want
+      // stays on the floor cursor behind the beat rather than asking newest.
+      server.send(page([], null));
+      const failed = get(chat.value);
+      expect(failed.cursor, 'precondition: the failed empty answer keeps the adopted cursor').toBe(
+        '1',
+      );
+      expect(failed.reaskAt, 'precondition: the failed answer arms the beat').not.toBeNull();
+      expect(
+        newestReads(server),
+        'the held want sends no newest-page read while the beat holds',
+      ).toBe(1);
+      expect(server.more(), 'and no ask goes out inside the beat').toHaveLength(1);
+
+      vi.advanceTimersByTime(2_000);
+      expect(chat.older(), 'the reader pulls the page below the floor after the beat').toBe(true);
+      server.send(page(turnRange(5, 24), '2'));
+      const landed = get(chat.value);
+      expect(
+        landed.turns.map((row) => row.key),
+        'the below-floor page lands in the held order',
+      ).toEqual(keys);
+      expect(newestReads(server), 'no spurious newest read followed').toBe(1);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('arms no cursor walk for an empty snapshot with a live turn held, and asks the newest page once', () => {
