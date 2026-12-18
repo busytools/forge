@@ -513,9 +513,10 @@
      circle's 14px clearance - clamped 14px inside the room's top edge:
      when the pile's top reaches the top 72px of that room (the 44px circle
      plus two 14px gaps) the circle sits 14px under its top edge, or 14px
-     above the foot for a room under 72px tall; a measured room under 63px
-     (the 44px circle, its 14px foot gap and the 5px badge overhang) hides the
-     circle, while a zero-layout reading leaves it. Once a short room clamps
+     above the foot for a room under 72px tall; a laid-out box leaving a room
+     under 63px (the 44px circle, its 14px foot gap and the 5px badge overhang)
+     hides the circle, including a room collapsed to zero or negative by status
+     lines, while a box reporting no layout leaves it. Once a short room clamps
      it, the pile can cover the circle since the pile paints over it. */
   .queue-pile { position: relative; flex: 0 1 auto; min-height: 0;
     max-height: 50%; overflow: hidden; display: flex; flex-direction: column;
@@ -2499,7 +2500,8 @@ stands above it; the order the states are read in is the one a reader has to be 
       the top 72px of that room the circle sits 14px under its top edge, or
       14px above the foot for a room under 72px tall; a measured room under
       63px (the 44px circle, its 14px foot gap and the 5px badge overhang) hides
-      the circle, while a zero-layout reading leaves it. Once a short room
+      the circle, including a room collapsed to zero or negative by status
+      lines, while a box reporting no layout leaves it. Once a short room
       clamps it, the pile can cover the circle since the pile paints over it
       (z-index 7 over 6); the composer paints over both.</p>
     </div>

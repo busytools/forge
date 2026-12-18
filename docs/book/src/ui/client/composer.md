@@ -44,8 +44,10 @@ clearance - clamped 14px inside the conversation's top edge below any status
 banner: when the pile's
 top reaches the top 72px of that room (the 44px circle plus two 14px gaps) the
 circle sits 14px under its top edge, or 14px above the foot for a room under
-72px tall. A measured room under 63px (the 44px circle, its 14px foot gap and
-the 5px badge overhang) hides the circle; a zero-layout reading does not. The pile
+72px tall. A laid-out box leaving a room under 63px (the 44px circle, its 14px
+foot gap and the 5px badge overhang), including a room collapsed to zero or
+negative by status lines, hides the circle; a box reporting no layout (height
+0, as in a test harness) leaves it drawn. The pile
 paints over the circle (z-index 7 over 6), so a short clamped room
 lets the pile cover it. So composer chrome moves the conversation's viewport: at the bottom the
 column follows the foot, and scrolled up it stays on its row.

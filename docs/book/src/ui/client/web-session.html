@@ -201,9 +201,10 @@
      when the pile's top
      reaches the top 72px of that room (the 44px circle plus two 14px gaps) the
      button sits 14px under its top edge, or 14px above the foot for a room
-     under 72px tall; a measured room under 63px (the 44px circle, its 14px
-     foot gap and the 5px badge overhang) hides the button, while a zero-layout
-     reading leaves it. */
+     under 72px tall; a laid-out box leaving a room under 63px (the 44px
+     circle, its 14px foot gap and the 5px badge overhang) hides the button,
+     including a room collapsed to zero or negative by status lines, while a
+     box reporting no layout leaves it. */
   .session-page { display: grid; grid-template-columns: minmax(0,1fr);
     grid-template-rows: minmax(0, 1fr);
     gap: var(--ins);
@@ -599,8 +600,9 @@
      clamped 14px inside the room's top edge: when the pile's top reaches the
      top 72px of that room (the 44px circle plus two 14px gaps) the circle
      sits 14px under its top edge, or 14px above the foot for a room under
-     72px tall; a measured room under 63px hides the circle, while a
-     zero-layout reading leaves it. */
+     72px tall; a laid-out box leaving a room under 63px hides the circle,
+     including a room collapsed to zero or negative by status lines, while a
+     box reporting no layout leaves it. */
   .follow { position: absolute; right: 18px; bottom: 14px; z-index: 6;
     width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center;
     background: var(--s2); border: 1px solid var(--ctl); color: var(--muted);
