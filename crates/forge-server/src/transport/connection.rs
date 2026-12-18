@@ -1516,6 +1516,7 @@ where
     // The browser tab this connection is viewing (and the seat's tab rows it
     // follows) and the terminal it is attached to, each once the client asks.
     let mut viewers = Viewers::default();
+    let mut watches = CallOutputWatches::default();
     // The one subscribe read in flight off this loop, and the subscribes that
     // arrived behind it. **Every subscribe is served this way, not only a
     // review's**, and a subscribe is answered in the order it was asked,
@@ -1541,6 +1542,7 @@ where
         &mut updates,
         &mut life.dictate,
         &mut viewers,
+        &mut watches,
         AnswerLanes { reads: &mut reads, answers: &mut answers },
         SettingsPush { receiver: settings, sent: sent_settings },
         caller,
@@ -1725,6 +1727,10 @@ enum Answer {
     /// A settling subscribe's copy waiter woke: ready to re-read, or out of
     /// time.
     CopyWait { ask: u64, ready: bool },
+    /// One call-output watch's tail, ready to push.
+    WatchOutput { key: SessionSlot, call_id: String, output: forge_primitives::CallOutput },
+    /// A call-output watch stopped because the call settled.
+    WatchEnded { key: SessionSlot, call_id: String },
     /// An answer to one of the client's id-less reads, held until every
     /// earlier such ask has been written.
     ///
@@ -2357,6 +2363,11 @@ impl AbortOnDrop {
     /// Stop the task now; its guard answers nothing when not panicking.
     fn abort(&self) {
         self.0.abort();
+    }
+
+    /// Whether the task has already finished.
+    fn is_finished(&self) -> bool {
+        self.0.is_finished()
     }
 }
 
@@ -3030,6 +3041,7 @@ async fn run_connection<S>(
     updates: &mut Option<(mpsc::UnboundedReceiver<SeatUpdate>, bool)>,
     dictate: &mut Streaming,
     viewers: &mut Viewers,
+    watches: &mut CallOutputWatches,
     lanes: AnswerLanes<'_>,
     settings_push: SettingsPush,
     caller: Caller,
@@ -3118,6 +3130,7 @@ where
                     updates,
                     dictate,
                     viewers,
+                    watches,
                     reads,
                     ForwardLane { held: &mut held, seal_pending: &mut seal_pending, settles: &mut settles },
                     arrival,
@@ -3140,6 +3153,7 @@ where
                                 updates,
                                 dictate,
                                 viewers,
+                                watches,
                                 reads,
                                 ForwardLane { held: &mut held, seal_pending: &mut seal_pending, settles: &mut settles },
                                 Arrival { caller, at },
@@ -3208,6 +3222,7 @@ where
                                         updates,
                                         dictate,
                                         viewers,
+                                        watches,
                                         reads,
                                         ForwardLane { held: &mut held, seal_pending: &mut seal_pending, settles: &mut settles },
                                         Arrival { caller, at },
@@ -3254,6 +3269,23 @@ where
                             *push,
                         )
                         .await?;
+                    }
+                    Answer::WatchOutput { key, call_id, output } => {
+                        send(
+                            socket,
+                            ServerMessage::Update {
+                                update: Box::new(SessionUpdate::CallOutput {
+                                    key,
+                                    call_id,
+                                    output,
+                                }),
+                                seq: None,
+                                span: 1,
+                            },
+                        )?;
+                    }
+                    Answer::WatchEnded { key, call_id } => {
+                        watches.ended(&key, &call_id);
                     }
                 }
             }
@@ -4908,6 +4940,7 @@ async fn handle_client<S>(
     updates: &mut Option<(mpsc::UnboundedReceiver<SeatUpdate>, bool)>,
     dictate: &mut Streaming,
     viewers: &mut Viewers,
+    watches: &mut CallOutputWatches,
     reads: &mut Reads,
     lane: ForwardLane<'_>,
     arrival: Arrival,
@@ -5015,7 +5048,8 @@ where
         );
     };
     handle_message(
-        socket, state, watching, holds, updates, dictate, viewers, reads, lane, arrival, client,
+        socket, state, watching, holds, updates, dictate, viewers, watches, reads, lane, arrival,
+        client,
     )
     .await
 }
@@ -5260,6 +5294,7 @@ async fn handle_message<S>(
     updates: &mut Option<(mpsc::UnboundedReceiver<SeatUpdate>, bool)>,
     dictate: &mut Streaming,
     viewers: &mut Viewers,
+    watches: &mut CallOutputWatches,
     reads: &mut Reads,
     lane: ForwardLane<'_>,
     arrival: Arrival,
@@ -6347,7 +6382,28 @@ where
             Ok(())
         }
         // **A call-output watch is a state assertion; nothing answers it.**
-        ClientMessage::CallOutputWatch { .. } => Ok(()),
+        ClientMessage::CallOutputWatch { session, call_id, watch } => {
+            if watch {
+                // **A watch rides a subscription this connection holds**: the
+                // tail is resolved from that seat's held copy and its ending
+                // frame settles the watch, so a seat this connection does not
+                // watch has nothing to tail. Ignored, with a line.
+                let subject = Subject::Session(session.clone());
+                if !watching.subjects.iter().any(|held| held == &subject) {
+                    tracing::debug!(
+                        event_name = "call_output_watch_unwatched",
+                        slot = %session.display(),
+                        call_id = %call_id,
+                        "a call-output watch named a seat this connection does not watch",
+                    );
+                    return Ok(());
+                }
+                watches.watch(Arc::clone(state), reads.reply.clone(), session, call_id);
+            } else {
+                watches.unwatch(&session, &call_id);
+            }
+            Ok(())
+        }
         // **The peer's own liveness probe, answered here rather than by the
         // core.** Any inbound frame is proof the peer is reading, so this
         // costs the workspace nothing; the reply is what lets a client with
@@ -9869,6 +9925,133 @@ async fn more_page(
     ServerMessage::Page { conversation, turns: page.turns, cursor: page.cursor }
 }
 
+/// The most tail watches one connection may hold at once.
+///
+/// **One per open running row is the normal case**; the cap bounds a client
+/// that watches arbitrary keys, each of which is a task and a seat-wake read
+/// on the blocking pool. A watch past the cap is ignored with a debug line
+/// and no reply (the frame has none).
+const MAX_CALL_OUTPUT_WATCHES: usize = 32;
+
+/// The call-output tail watches this connection holds, one task per
+/// `(seat, call id)`, started by `call_output_watch { watch: true }`.
+#[derive(Default)]
+struct CallOutputWatches {
+    active: HashMap<(SessionSlot, String), AbortOnDrop>,
+}
+
+impl CallOutputWatches {
+    /// Start one watch for `key`, unless a live watch for it is already
+    /// running (duplicate `true` adds nothing) or the connection is at
+    /// [`MAX_CALL_OUTPUT_WATCHES`] (ignored, with a debug line).
+    fn watch(
+        &mut self,
+        state: Arc<TransportState>,
+        reply: mpsc::UnboundedSender<Answer>,
+        key: SessionSlot,
+        call_id: String,
+    ) {
+        let slot = (key.clone(), call_id.clone());
+        if let Some(task) = self.active.get(&slot) {
+            if !task.is_finished() {
+                return;
+            }
+            self.active.remove(&slot);
+        }
+        if self.active.len() >= MAX_CALL_OUTPUT_WATCHES {
+            tracing::debug!(
+                event_name = "call_output_watch_capped",
+                slot = %key.display(),
+                call_id = %call_id,
+                cap = MAX_CALL_OUTPUT_WATCHES,
+                "a call-output watch arrived at the connection's watch cap and was ignored",
+            );
+            return;
+        }
+        let task = spawn_call_output_watch(state, key.clone(), call_id.clone(), reply);
+        self.active.insert((key, call_id), task);
+    }
+
+    /// Stop the watch for `key`; an unknown key is a no-op.
+    fn unwatch(&mut self, key: &SessionSlot, call_id: &str) {
+        self.active.remove(&(key.clone(), call_id.to_owned()));
+    }
+
+    /// Forget a watch whose task reported its call settled.
+    fn ended(&mut self, key: &SessionSlot, call_id: &str) {
+        self.active.remove(&(key.clone(), call_id.to_owned()));
+    }
+}
+
+/// One tail read for a watch: the output to show and whether the call's
+/// ending frame is in the held copy now.
+struct CallOutputRead {
+    output: forge_primitives::CallOutput,
+    settled: bool,
+}
+
+/// Tail one call's output while its row is open: push the current tail, then
+/// each change, then one final tail when the call's ending frame is folded,
+/// and stop.
+///
+/// **Notifications are enabled before each read**, so a frame the fold
+/// consumes while the read runs is still seen. The read joins the blocking
+/// pool and takes the conversation lock only for the target (Task 8
+/// reuses [`call_output_read`]'s lock discipline).
+fn spawn_call_output_watch(
+    state: Arc<TransportState>,
+    key: SessionSlot,
+    call_id: String,
+    reply: mpsc::UnboundedSender<Answer>,
+) -> AbortOnDrop {
+    AbortOnDrop(tokio::spawn(async move {
+        let mut last: Option<forge_primitives::CallOutput> = None;
+        loop {
+            let seeded = state.conversations.seeded_notice();
+            tokio::pin!(seeded);
+            seeded.as_mut().enable();
+            let mut consumed = state.conversations.consumed_watch(&key);
+            let epoch_before = state.conversations.copy_stream_epoch(&key);
+            let present_before = state.conversations.get(&key).is_some();
+            let read = call_output_read(&state, &key, &call_id).await;
+            if last.as_ref() != Some(&read.output) || read.settled {
+                last = Some(read.output.clone());
+                if reply
+                    .send(Answer::WatchOutput {
+                        key: key.clone(),
+                        call_id: call_id.clone(),
+                        output: read.output,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            if read.settled {
+                let _ = reply.send(Answer::WatchEnded { key, call_id });
+                return;
+            }
+            // Wait for this seat's own news: a frame folded into its copy
+            // (the consumed mark moves) or its copy being inserted, reseeded
+            // or evicted. A seed notice for another seat is not this watch's.
+            loop {
+                let seeded = state.conversations.seeded_notice();
+                tokio::pin!(seeded);
+                seeded.as_mut().enable();
+                if state.conversations.copy_stream_epoch(&key) != epoch_before
+                    || state.conversations.get(&key).is_some() != present_before
+                {
+                    break;
+                }
+                tokio::select! {
+                    _ = consumed.changed() => break,
+                    () = seeded.as_mut() => {}
+                }
+            }
+        }
+    }))
+}
+
 /// A call's own output, read from the transport's held copy of its seat.
 ///
 /// The frame that names the file is a `ChatAppended` row the fold has already
@@ -9885,6 +10068,17 @@ async fn call_output(
     key: &SessionSlot,
     call_id: &str,
 ) -> forge_primitives::CallOutput {
+    call_output_read(state, key, call_id).await.output
+}
+
+/// One call-output read: the tail and whether the call's ending frame is in
+/// the held copy. The copy's lock is taken only to read the target and the
+/// settle fact, then dropped before the path is composed and the file read.
+async fn call_output_read(
+    state: &TransportState,
+    key: &SessionSlot,
+    call_id: &str,
+) -> CallOutputRead {
     use forge_primitives::CallOutput;
     let conversations = Arc::clone(&state.conversations);
     let surface = Arc::clone(&state.surface);
@@ -9897,15 +10091,21 @@ async fn call_output(
         // for the target.** The target is taken out under it and the guard
         // dropped before any filesystem I/O, so a poll cannot park the
         // single stream fold on this seat (row d9f20f1d).
-        let target = {
+        let (target, settled) = {
             let Some(held) = conversations.get(&key) else {
-                return CallOutput::NoPath;
+                return (CallOutput::NoPath, false);
             };
             let conversation = held.lock();
-            forge_workspace::output_tail::call_output_target(conversation.messages(), &call_id)
+            let settled = forge_workspace::output_tail::call_output_settled(
+                conversation.messages(),
+                &call_id,
+            );
+            let target =
+                forge_workspace::output_tail::call_output_target(conversation.messages(), &call_id);
+            (target, settled)
         };
         let Some(target) = target else {
-            return CallOutput::NoPath;
+            return (CallOutput::NoPath, settled);
         };
         #[cfg(test)]
         call_output_hold::park_after_target(&key, &call_id);
@@ -9918,19 +10118,20 @@ async fn call_output(
         let Some(path) =
             forge_workspace::output_tail::resolve_call_output_path(&target, cwd.as_deref())
         else {
-            return CallOutput::NoPath;
+            return (CallOutput::NoPath, settled);
         };
-        match forge_workspace::output_tail::read_output_file_tail(
+        let output = match forge_workspace::output_tail::read_output_file_tail(
             &path,
             forge_workspace::output_tail::CALL_OUTPUT_MAX_LINES,
         ) {
             None => CallOutput::FileGone,
             Some(lines) => CallOutput::Lines(lines),
-        }
+        };
+        (output, settled)
     })
     .await;
     match read {
-        Ok(output) => output,
+        Ok((output, settled)) => CallOutputRead { output, settled },
         Err(error) => {
             // A panicked task is forge's own problem, not "the call named no
             // file": the two read the same to a client and differently to a
@@ -9942,7 +10143,7 @@ async fn call_output(
                 %error,
                 "the call-output read did not finish; the request is answered as no-path",
             );
-            CallOutput::NoPath
+            CallOutputRead { output: CallOutput::NoPath, settled: false }
         }
     }
 }
@@ -10790,6 +10991,272 @@ mod tests {
             forge_primitives::CallOutput::NoPath,
             "a call with no frame is no-path",
         );
+    }
+
+    /// **A call-output watch pushes the initial tail, each change, one final
+    /// tail at settle, and stops**; duplicate `true` is idempotent, `false`
+    /// stops it, a ping is answered while it runs, and the connection ending
+    /// drops it.
+    #[tokio::test]
+    async fn a_call_output_watch_pushes_until_the_call_settles_or_unwatches() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fleet = crate::testing::Fleet::in_dir(dir.path(), &[("TestOrg", &["proj"])])
+            .expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+
+        // The running task's output file is composed from task_started under
+        // the seat's cwd's slug; plant it off a base of this test's own.
+        let base = tempfile::tempdir().expect("the task output base");
+        forge_workspace::output_tail::set_task_output_base(Some(base.path().to_path_buf()));
+        let _base_reset = TaskOutputBaseReset;
+        let cwd = state.surface.cwd_for_session(&seat).expect("the seat's cwd resolves");
+        let slug = forge_workspace::userdata::catalog::scan::project_key_for_directory(Some(
+            &cwd.to_string_lossy(),
+        ));
+        let uid = std::fs::metadata(base.path()).expect("the base metadata").uid();
+        let tasks =
+            base.path().join(format!("claude-{uid}")).join(slug).join("sess-run").join("tasks");
+        std::fs::create_dir_all(&tasks).expect("create the planted tasks tree");
+        let output_file = tasks.join("t-run.output");
+        std::fs::write(&output_file, "one\n").expect("plant the output file");
+
+        let started: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": "t-run",
+            "description": "watch",
+            "uuid": "u-run",
+            "session_id": "sess-run",
+            "tool_use_id": "tu-run",
+        }))
+        .expect("a task_started frame");
+        state.conversations.apply(
+            &SessionUpdate::ChatAppended { key: seat.clone(), msg: started, source: None },
+            Some(1),
+        );
+
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed(&to_server, &seat);
+        until(|| seat_snapshot_in(&written, &seat), "the seat's subscription answered").await;
+        let watch = |watch: bool| {
+            Message::Text(
+                serde_json::to_string(&ClientMessage::CallOutputWatch {
+                    session: seat.clone(),
+                    call_id: "tu-run".to_owned(),
+                    watch,
+                })
+                .expect("the watch encodes")
+                .into(),
+            )
+        };
+        let pushed_lines = |written: &Arc<Mutex<Vec<ServerMessage>>>| -> Vec<Vec<String>> {
+            written
+                .lock()
+                .expect("the frame log")
+                .iter()
+                .filter_map(|frame| match frame {
+                    ServerMessage::Update { update, .. } => match &**update {
+                        SessionUpdate::CallOutput { key, call_id, output }
+                            if key == &seat && call_id == "tu-run" =>
+                        {
+                            match output {
+                                forge_primitives::CallOutput::Lines(lines) => Some(lines.clone()),
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect()
+        };
+        to_server.send(watch(true)).expect("the watch goes");
+        until(|| pushed_lines(&written) == vec![vec!["one".to_owned()]], "the initial tail pushed")
+            .await;
+        // Duplicate true is idempotent: no second push is started.
+        to_server.send(watch(true)).expect("the duplicate watch goes");
+        // A ping is answered while the watch runs.
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the ping goes");
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .any(|frame| matches!(frame, ServerMessage::Pong))
+            },
+            "the ping was answered while the watch ran",
+        )
+        .await;
+        // The file grows; the fold's consumed mark wakes the watch.
+        std::fs::write(&output_file, "one\ntwo\n").expect("append the output");
+        state.conversations.consumed(&seat, 2);
+        until(
+            || {
+                pushed_lines(&written)
+                    == vec![vec!["one".to_owned()], vec!["one".to_owned(), "two".to_owned()]]
+            },
+            "the changed tail pushed",
+        )
+        .await;
+        // watch: false stops it.
+        to_server.send(watch(false)).expect("the unwatch goes");
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        std::fs::write(&output_file, "one\ntwo\nthree\n").expect("append after unwatch");
+        state.conversations.consumed(&seat, 3);
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(pushed_lines(&written).len(), 2, "nothing pushed after watch false",);
+        // A fresh watch starts with the current tail, then settles with one
+        // final tail and stops.
+        to_server.send(watch(true)).expect("the second watch goes");
+        until(
+            || {
+                pushed_lines(&written).len() == 3
+                    && pushed_lines(&written)[2]
+                        == vec!["one".to_owned(), "two".to_owned(), "three".to_owned()]
+            },
+            "the second watch's initial tail pushed",
+        )
+        .await;
+        let notification: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_notification",
+            "task_id": "t-run",
+            "tool_use_id": "tu-run",
+            "status": "completed",
+            "output_file": output_file.display().to_string(),
+            "summary": "done",
+            "session_id": "sess-run",
+            "uuid": "u-end",
+        }))
+        .expect("a task notification frame");
+        state.conversations.apply(
+            &SessionUpdate::ChatAppended { key: seat.clone(), msg: notification, source: None },
+            Some(4),
+        );
+        state.conversations.consumed(&seat, 4);
+        until(
+            || {
+                pushed_lines(&written).len() == 4
+                    && pushed_lines(&written)[3]
+                        == vec!["one".to_owned(), "two".to_owned(), "three".to_owned()]
+            },
+            "the final tail pushed at settle",
+        )
+        .await;
+        // Stopped after settle: a later change pushes nothing.
+        std::fs::write(&output_file, "one\ntwo\nthree\nfour\n").expect("append after settle");
+        state.conversations.consumed(&seat, 5);
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(pushed_lines(&written).len(), 4, "a settled watch stops after its final tail",);
+        assert_eq!(
+            written
+                .lock()
+                .expect("the frame log")
+                .iter()
+                .filter(|frame| matches!(frame, ServerMessage::Pong))
+                .count(),
+            1,
+            "one ping answered, no watch frame invented a pong",
+        );
+        // Connection end drops a running watch.
+        to_server.send(watch(true)).expect("the third watch goes");
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        drop(to_server);
+        let _ = tokio::time::timeout(Duration::from_secs(5), driven)
+            .await
+            .expect("the connection ended with its watch")
+            .expect("the connection task finished");
+    }
+
+    /// **A watch beyond the connection's cap is ignored, and a seat this
+    /// connection does not subscribe pushes nothing.**
+    #[tokio::test]
+    async fn a_call_output_watch_beyond_the_cap_is_ignored_and_an_unwatched_seat_pushes_nothing() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        let (reply, _answers) = mpsc::unbounded_channel::<Answer>();
+        let mut watches = CallOutputWatches::default();
+        for n in 0..MAX_CALL_OUTPUT_WATCHES {
+            watches.watch(Arc::clone(&state), reply.clone(), seat.clone(), format!("cap-{n}"));
+        }
+        assert_eq!(watches.active.len(), MAX_CALL_OUTPUT_WATCHES, "the watches fill the cap",);
+        watches.watch(Arc::clone(&state), reply.clone(), seat.clone(), "one-more".to_owned());
+        assert_eq!(
+            watches.active.len(),
+            MAX_CALL_OUTPUT_WATCHES,
+            "the overflowing watch was ignored",
+        );
+        assert!(
+            !watches.active.contains_key(&(seat.clone(), "one-more".to_owned())),
+            "the overflowing watch added no entry",
+        );
+        drop(watches);
+
+        let (captured, _guard) = catch_records();
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::CallOutputWatch {
+                    session: seat.clone(),
+                    call_id: "unwatched".to_owned(),
+                    watch: true,
+                })
+                .expect("the watch encodes")
+                .into(),
+            ))
+            .expect("the watch goes");
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the fence ping goes");
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .any(|frame| matches!(frame, ServerMessage::Pong))
+            },
+            "the connection processed the unwatched watch",
+        )
+        .await;
+        assert!(
+            !written.lock().expect("the frame log").iter().any(|frame| matches!(
+                frame,
+                ServerMessage::Update { update, .. }
+                    if matches!(&**update, SessionUpdate::CallOutput { .. })
+            )),
+            "a watch for an unwatched seat pushes nothing",
+        );
+        let logged = records(&captured, "call_output_watch_unwatched");
+        assert!(
+            logged.iter().any(|line| line["call_id"] == "unwatched"),
+            "the ignored watch is logged: {logged:?}",
+        );
+        drop(to_server);
+        let _ = driven.await;
     }
 
     /// **A running call's output read keeps the conversation lock free across

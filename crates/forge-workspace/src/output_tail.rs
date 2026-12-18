@@ -310,6 +310,20 @@ pub fn call_output_target(
     started.map(|(session_id, task_id)| CallOutputTarget::Task { session_id, task_id })
 }
 
+/// Whether `call_id`'s ending frame is in `history`: the `task_notification`
+/// naming the call's `tool_use_id`. A backgrounded task's output stops
+/// growing once that frame is folded, so a tail watch pushes its final tail
+/// and stops.
+pub fn call_output_settled(history: &[forge_primitives::Message], call_id: &str) -> bool {
+    history.iter().rev().any(|message| {
+        matches!(
+            message,
+            forge_primitives::Message::TaskNotification { tool_use_id: Some(id), .. }
+                if id == call_id
+        )
+    })
+}
+
 /// Resolve an already-extracted [`CallOutputTarget`] to the file a call's
 /// output went to, against the task output base and a seat's own cwd. The
 /// frames are read by [`call_output_target`].
@@ -385,6 +399,27 @@ mod tests {
             task_id,
             contents,
         );
+    }
+
+    /// **A call settles when its own `task_notification` is in the copy**,
+    /// and another call's ending frame does not settle it.
+    #[test]
+    fn a_task_notification_settles_only_its_call() {
+        let notification: forge_primitives::Message = serde_json::from_value(serde_json::json!({
+            "type": "system",
+            "subtype": "task_notification",
+            "task_id": "t-1",
+            "tool_use_id": "tu-1",
+            "status": "completed",
+            "output_file": "/tmp/out",
+            "summary": "done",
+            "session_id": "s",
+            "uuid": "u-1",
+        }))
+        .expect("a task notification frame");
+        assert!(call_output_settled(&[notification.clone()], "tu-1"));
+        assert!(!call_output_settled(&[notification], "tu-2"));
+        assert!(!call_output_settled(&[], "tu-1"));
     }
 
     /// A `task_started` frame naming `call` as the launch of `task_id`.
