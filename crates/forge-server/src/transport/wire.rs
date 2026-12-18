@@ -3425,6 +3425,22 @@ pub(crate) async fn encode_subject_timed(
     subject: &Subject,
     review: bool,
 ) -> Result<(Value, OpenTimings), ReadFailure> {
+    encode_subject_timed_at(state, subject, review, None).await
+}
+
+/// [`encode_subject_timed`] with the seat's next-seq cut handed in for a
+/// pushed snapshot.
+///
+/// **A push's cut is taken on the connection loop before its capture opens**,
+/// so every frame the push captures is numbered at or above `header.seq` and
+/// replays as live news rather than being discarded as already drawn. A
+/// subscribe read passes `None` and reads the counter itself.
+pub(crate) async fn encode_subject_timed_at(
+    state: &TransportState,
+    subject: &Subject,
+    review: bool,
+    seq_cut: Option<u64>,
+) -> Result<(Value, OpenTimings), ReadFailure> {
     #[cfg(any(test, feature = "testing"))]
     state.conversations.pass_the_read_hold().await;
     let surface = &state.surface;
@@ -3463,7 +3479,7 @@ pub(crate) async fn encode_subject_timed(
             request_context_usage_if_unreported(surface, slot);
             request_mcp_snapshot_if_unreported(surface, slot);
             timings.prologue_ms = slice_ms(at);
-            let wire = session(state, surface, slot, &cwd, &mut timings, review).await?;
+            let wire = session(state, surface, slot, &cwd, &mut timings, review, seq_cut).await?;
             // The record's own serialisation, and nothing else: what the
             // measurement pass timed as the encode, so the numbers line up.
             let at = std::time::Instant::now();
@@ -4779,6 +4795,7 @@ async fn session(
     cwd: &Path,
     timings: &mut OpenTimings,
     review: bool,
+    seq_cut: Option<u64>,
 ) -> Result<SessionWire, ReadFailure> {
     let at = std::time::Instant::now();
     let header = surface.header(slot);
@@ -4787,8 +4804,11 @@ async fn session(
     // before this read is one the read below must carry; anything minted after
     // it carries a number at or above `seq`, which a client applies live rather
     // than skipping as already drawn. Read after the read, a frame minted in
-    // between is in neither - a silently lost row on the reconnect path.
-    let seq = surface.seat_next_seq(slot);
+    // between is in neither - a silently lost row on the reconnect path. **A
+    // pushed snapshot hands its cut in**, taken on the loop before the push's
+    // capture opened, so a frame captured while the encode ran cannot replay
+    // below the header it was already counted in.
+    let seq = seq_cut.unwrap_or_else(|| surface.seat_next_seq(slot));
     // **The budget is held off this seat while the read walks to its copy.**
     // A catch-up can rebuild a copy the record is about to be built from, and
     // an eviction landing between the two would drop what the read just built.

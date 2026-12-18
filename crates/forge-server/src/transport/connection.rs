@@ -39,6 +39,7 @@ use super::wire::{
     CopyEpoch, FileContentWire, NotReady, OpenTimings, ReadFailure, ReviewedThreadWire,
     SettledRead, SettledSnapshot, StreamVersion, cap_message_record, cap_tool_records, catch_up,
     copy_epoch_state, copy_looks_current, encode_seat_patch, encode_subject, encode_subject_timed,
+    encode_subject_timed_at,
     floor_cursor, page_conversation, page_within, patch_for_record, patch_projection,
     placement_wire, project_patch, wait_for_copy_current,
 };
@@ -2627,13 +2628,14 @@ async fn push_record(
     subject: Subject,
     slot: SessionSlot,
     deadline: tokio::time::Instant,
+    cut: u64,
 ) -> Result<(serde_json::Value, OpenTimings), ReadFailure> {
     loop {
         let seeded = state.conversations.seeded_notice();
         tokio::pin!(seeded);
         seeded.as_mut().enable();
         let mut consumed = state.conversations.consumed_watch(&slot);
-        match encode_subject_timed(&state, &subject, false).await {
+        match encode_subject_timed_at(&state, &subject, false, Some(cut)).await {
             Ok(record) => return Ok(record),
             Err(ReadFailure::UnsettledCopy { .. }) => {
                 if copy_looks_current(&state, &slot) {
@@ -2757,6 +2759,12 @@ fn start_push(
     let cause = push.cause;
     let deadline = push.deadline;
     let bound = deadline.saturating_duration_since(tokio::time::Instant::now());
+    // **The push's seq cut is taken on the loop before its capture opens.**
+    // A frame emitted after this cut carries a number at or above it, so the
+    // replay after the snapshot is applied live; reading the counter off-loop
+    // could mint a frame below `header.seq` that the client then drops.
+    let cut = state.surface.seat_next_seq(slot);
+    watching.begin_encode(subject, generation);
     let encode_state = Arc::clone(state);
     let encode_subject = subject.clone();
     let encode_slot = slot.clone();
@@ -2770,9 +2778,8 @@ fn start_push(
             bound,
             answered: false,
         },
-        push_record(encode_state, encode_subject, encode_slot, deadline),
+        push_record(encode_state, encode_subject, encode_slot, deadline, cut),
     );
-    watching.begin_encode(subject, generation);
     if let Some(push) = watching.pushes.get_mut(slot) {
         push.inflight = Some(generation);
         push.task = Some(task);
@@ -17651,6 +17658,165 @@ mod tests {
                 .expect("the push crossed");
             assert!(answer_at < seal_at, "the seal replay follows the subscribe answer");
             assert!(seal_at < push_at, "the replacement push follows the replayed seal");
+        }
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A pushed snapshot's seq cut is taken before its capture opens**, so
+    /// a numbered frame emitted while the push encodes is replayed with a
+    /// number at or above `header.seq` rather than skipped as already drawn.
+    #[tokio::test]
+    async fn a_frame_during_a_parked_push_encode_replays_at_or_above_the_header_cut() {
+        let fleet = crate::testing::Fleet::new(&[("TestOrg", &["proj", "proj2"])])
+            .expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        let other = SessionSlot::orchestrator("TestOrg", "proj2");
+        let occupant = "6c2d3e4f-5a60-4b71-c829-0d1e2f3a4b5c";
+        fleet.workspace().register_domain_session(seat.clone(), None);
+        fleet
+            .workspace()
+            .set_session_id_in_domain(&seat, Some(forge_primitives::SessionId::from(occupant)));
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+        state
+            .conversations
+            .insert(&other, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed(&to_server, &seat);
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Session(other.clone()),
+                    answering: false,
+                    review: false,
+                    ask: 2,
+                })
+                .expect("the other subscribe encodes")
+                .into(),
+            ))
+            .expect("the other subscribe goes");
+        until(
+            || seat_snapshot_in(&written, &seat) && seat_snapshot_in(&written, &other),
+            "both subscribe answers crossed",
+        )
+        .await;
+
+        let hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_reads(Arc::clone(&hold));
+        let seal = a_session_replaced(&seat, occupant);
+        fleet.emit(seal.clone());
+        tokio::time::timeout(Duration::from_secs(10), hold.entered.notified())
+            .await
+            .expect("the push encode reached its read hold");
+        // Fence the loop: the ping is answered only after handle_seal has
+        // opened the push's capture and returned to the select.
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the fence ping goes");
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .any(|frame| matches!(frame, ServerMessage::Pong))
+            },
+            "the push's capture opened before the fence ping",
+        )
+        .await;
+        // A numbered frame emitted while the push encodes is captured.
+        let chat = a_chat_update(&seat, a_said_row("during-push", "captured while parked"));
+        fleet.emit(chat.clone());
+        // Fence the update lane with a frame on the other seat, so this
+        // seat's frame is known to be captured before the encode releases.
+        fleet.emit(a_chat_update(&other, a_said_row("other-fence", "fence")));
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Update { update, .. }
+                        if matches!(&**update, SessionUpdate::ChatAppended { msg, .. }
+                            if serde_json::to_value(msg).is_ok_and(|value| value["uuid"] == "other-fence"))
+                ))
+            },
+            "the update lane drained past the captured frame",
+        )
+        .await;
+        // Drive the copy as the fold would so the header's watermark clamp
+        // covers the captured frame and the cut, not a lower empty value.
+        let last = state.surface.seat_next_seq(&seat).saturating_sub(1);
+        state.conversations.apply_at(&seal, Some(1), Some(1));
+        state.conversations.apply_at(&chat, Some(last), Some(1));
+        state.conversations.consumed(&seat, last);
+        hold.release.add_permits(4);
+        until(
+            || {
+                let frames = written.lock().expect("the frame log");
+                let push = frames.iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Snapshot {
+                        subject: Subject::Session(slot),
+                        ask: None,
+                        push: Some(SnapshotPush::Replacement),
+                        ..
+                    } if slot == &seat
+                ));
+                let replayed = frames.iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Update { update, .. }
+                        if matches!(&**update, SessionUpdate::ChatAppended { msg, .. }
+                            if serde_json::to_value(msg).is_ok_and(|value| value["uuid"] == "during-push"))
+                ));
+                push && replayed
+            },
+            "the push and its replayed frame crossed",
+        )
+        .await;
+        {
+            let frames = written.lock().expect("the frame log");
+            let push_at = frames
+                .iter()
+                .position(|frame| matches!(
+                    frame,
+                    ServerMessage::Snapshot {
+                        subject: Subject::Session(slot),
+                        ask: None,
+                        push: Some(SnapshotPush::Replacement),
+                        ..
+                    } if slot == &seat
+                ))
+                .expect("the replacement push crossed");
+            let (chat_at, chat_seq) = frames
+                .iter()
+                .enumerate()
+                .find_map(|(at, frame)| match frame {
+                    ServerMessage::Update { update, seq, .. }
+                        if matches!(&**update, SessionUpdate::ChatAppended { msg, .. }
+                            if serde_json::to_value(msg).is_ok_and(|value| value["uuid"] == "during-push")) =>
+                    {
+                        Some((at, *seq))
+                    }
+                    _ => None,
+                })
+                .expect("the captured frame replayed");
+            let ServerMessage::Snapshot { data, .. } = &frames[push_at] else {
+                unreachable!("filtered to snapshots")
+            };
+            let cut = data
+                .pointer("/header/seq")
+                .and_then(serde_json::Value::as_u64)
+                .expect("the snapshot carries its header seq");
+            assert!(push_at < chat_at, "the snapshot crosses before the replayed frame");
+            let chat_seq = chat_seq.expect("the replayed frame is numbered");
+            assert!(
+                chat_seq >= cut,
+                "the replayed frame's seq {chat_seq} is at or above the header cut {cut}",
+            );
         }
         drop(to_server);
         let _ = driven.await;
