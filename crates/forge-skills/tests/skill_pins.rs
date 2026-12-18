@@ -570,8 +570,19 @@ fn the_review_loop_skill_names_only_shipped_agents_and_no_local_environment() {
 /// lengths are not prose, so the token guard and the 500-line bound do
 /// not apply to them; the no-local-environment check still covers every
 /// shipped file.
+fn has_extension(file: &str, extension: &str) -> bool {
+    Path::new(file)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+}
+
 fn is_prose_asset(file: &str) -> bool {
-    file.ends_with(".md") || file.ends_with(".sh")
+    has_extension(file, "md") || has_extension(file, "sh")
+}
+
+fn is_markdown_asset(file: &str) -> bool {
+    has_extension(file, "md")
 }
 
 /// **The guard is a shipped-surface rule, not a review-loop rule.** Every
@@ -705,7 +716,7 @@ fn every_new_shipped_skill_has_a_description_and_neighbours() {
             skill.name,
         );
         for (file, contents) in skill.files {
-            if file.ends_with(".md") {
+            if is_markdown_asset(file) {
                 assert!(
                     !contents.contains("http://") && !contents.contains("https://"),
                     "{}/{} carries a URL",
@@ -1437,8 +1448,6 @@ fn every_shipped_skill_file_path_is_safe() {
 /// under `src/assets/office` and are listed in all three Office skills).
 #[test]
 fn every_shipped_skill_lists_every_file_in_its_directory() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let office = root.join("assets/office");
     fn walk(dir: &Path, base: &Path, out: &mut Vec<String>) {
         for entry in std::fs::read_dir(dir).expect("readable skill dir") {
             let entry = entry.expect("readable entry");
@@ -1450,6 +1459,8 @@ fn every_shipped_skill_lists_every_file_in_its_directory() {
             }
         }
     }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let office = root.join("assets/office");
     let mut office_files = Vec::new();
     walk(&office, &office, &mut office_files);
     for file in shipped_skills() {
@@ -1461,7 +1472,7 @@ fn every_shipped_skill_lists_every_file_in_its_directory() {
         walk(&dir, &dir, &mut on_disk);
         let listed: Vec<&str> = file.files.iter().map(|(name, _)| *name).collect();
         for rel in &on_disk {
-            assert!(listed.contains(&rel.as_str()), "{} lists not its file {rel}", file.name,);
+            assert!(listed.contains(&rel.as_str()), "{} lists not its file {rel}", file.name);
         }
         for name in &listed {
             let on_disk_path = if let Some(rel) = name.strip_prefix("scripts/office/") {
@@ -1475,7 +1486,7 @@ fn every_shipped_skill_lists_every_file_in_its_directory() {
             for rel in &office_files {
                 let expected = format!("scripts/office/{rel}");
                 assert!(
-                    listed.iter().any(|name| *name == expected.as_str()),
+                    listed.contains(&expected.as_str()),
                     "{} misses shared office file {rel}",
                     file.name,
                 );
