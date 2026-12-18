@@ -3363,6 +3363,8 @@ pub(crate) async fn encode_subject_timed(
             let at = std::time::Instant::now();
             let roster = surface.roster();
             let Some(cwd) = roster.cwd_for(slot) else {
+                #[cfg(any(test, feature = "testing"))]
+                state.conversations.pass_the_sessionless_hold().await;
                 return Err(ReadFailure::Sessionless(slot.clone()));
             };
             // The record's reads ARE the seat's first read: the connection

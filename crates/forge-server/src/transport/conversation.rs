@@ -1275,6 +1275,11 @@ pub struct Conversations {
     /// answering. One-shot: the read that finds it takes it.
     #[cfg(any(test, feature = "testing"))]
     read_hold: Mutex<Option<Arc<PageHold>>>,
+    /// A test's hold on the next sessionless subscribe's failure before its
+    /// answer, so a session can be made to start while the read is in flight.
+    /// One-shot: the read that finds it takes it.
+    #[cfg(any(test, feature = "testing"))]
+    sessionless_hold: Mutex<Option<Arc<PageHold>>>,
     /// A test's hold on the next record encode, so a patch cycle's encode can
     /// be parked after its record is read. One-shot, keyed by the subject it
     /// was armed for: another subject's encode passes through it.
@@ -1897,6 +1902,24 @@ impl Conversations {
     #[cfg(any(test, feature = "testing"))]
     pub async fn pass_the_read_hold(&self) {
         let hold = self.read_hold.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(hold) = hold {
+            hold.entered.notify_one();
+            let _release = hold.release.acquire().await;
+        }
+    }
+
+    /// Hold the next sessionless subscribe's failure before its answer, so a
+    /// test can let the session appear while the read is still in flight.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn hold_sessionless(&self, hold: Arc<PageHold>) {
+        *self.sessionless_hold.lock().unwrap_or_else(PoisonError::into_inner) = Some(hold);
+    }
+
+    /// Park at the sessionless hold when one is armed; one-shot, like
+    /// [`Self::pass_the_read_hold`].
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn pass_the_sessionless_hold(&self) {
+        let hold = self.sessionless_hold.lock().unwrap_or_else(PoisonError::into_inner).take();
         if let Some(hold) = hold {
             hold.entered.notify_one();
             let _release = hold.release.acquire().await;
