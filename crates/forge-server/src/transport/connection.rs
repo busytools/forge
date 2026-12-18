@@ -4488,7 +4488,30 @@ where
     }
     if keep_frames {
         for frame in capture.frames {
+            if let Some(subject) = watching.capture_subject(&frame.update)
+                && let Some(capture) = watching.captures.get_mut(&subject)
+            {
+                capture.frames.push(frame);
+                continue;
+            }
+            let seal = seal_occupant(&frame.update)
+                .filter(|_| frame.seq.is_some())
+                .map(|(slot, occupant)| (slot.clone(), occupant.clone()));
             pump_update(socket, state, watching, held, seal_pending, settles, frame).await?;
+            if let Some((slot, occupant)) = seal {
+                Box::pin(handle_seal(
+                    socket,
+                    state,
+                    watching,
+                    reads,
+                    held,
+                    seal_pending,
+                    settles,
+                    &slot,
+                    &occupant,
+                ))
+                .await?;
+            }
         }
     }
     Ok(())
@@ -4595,18 +4618,9 @@ where
                             epoch: None,
                         },
                     )?;
-                    deliver_capture(
-                        socket,
-                        state,
-                        watching,
-                        held,
-                        seal_pending,
-                        settles,
-                        reads,
-                        capture,
-                        true,
-                    )
-                    .await?;
+                    // The watch is live before its captured seal replays, so
+                    // the seal's handle_seal names the push `session` and
+                    // starts it only after the seal is written.
                     admit_pending(
                         watching,
                         &reads.who,
@@ -4623,12 +4637,18 @@ where
                             state: PendingState::Sessionless,
                         },
                     )?;
-                    if state.surface.roster().cwd_for(&slot).is_some() {
-                        // Queue if none is owed (flipping a queued seal's
-                        // cause to `session`), then start unconditionally.
-                        request_push(watching, &slot, None);
-                        start_push(watching, state, reads, settles, &done.subject);
-                    }
+                    deliver_capture(
+                        socket,
+                        state,
+                        watching,
+                        held,
+                        seal_pending,
+                        settles,
+                        reads,
+                        capture,
+                        true,
+                    )
+                    .await?;
                     Ok(())
                 }
                 ReadFailure::UnsettledCopy { .. } => {
@@ -14248,6 +14268,108 @@ mod tests {
             1,
             "duplicate watches share one session push",
         );
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A sessionless refusal's roster hit does not push ahead of a queued
+    /// seal.** Registration and the seal land while the read's answer is
+    /// queued: the connected frame crosses first, then one session push
+    /// carrying the post-registration record.
+    #[tokio::test]
+    async fn a_seal_queued_behind_the_sessionless_answer_crosses_before_the_push() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = SessionSlot::thread("TestOrg", "proj", "w-race");
+        let occupant = "7d3e4f5a-6b70-4c82-9d39-1e2f3a4b5c6d";
+        let hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_sessionless(Arc::clone(&hold));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Session(seat.clone()),
+                    answering: false,
+                    review: false,
+                    ask: 7,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the subscribe goes");
+        hold.entered.notified().await;
+        // Release the read and let its task queue the answer before the loop
+        // polls again; registration and the seal land behind it.
+        hold.release.add_permits(1);
+        tokio::task::yield_now().await;
+        fleet.add_worker("TestOrg", "proj", "w-race").expect("the worker registers");
+        fleet.workspace().set_session_id_in_domain(
+            &seat,
+            Some(forge_primitives::SessionId::from(occupant)),
+        );
+        fleet.emit(connected_seal(&seat, occupant, Vec::new()));
+        until(
+            || {
+                let frames = written.lock().expect("the frame log");
+                let refused = frames.iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Error { what, ask: Some(7), .. } if what == "subscribe"
+                ));
+                let connected = frames.iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Update { update, .. }
+                        if matches!(&**update, SessionUpdate::Connected { key, .. } if key == &seat)
+                ));
+                let pushed = frames.iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Snapshot {
+                        subject: Subject::Session(slot),
+                        ask: None,
+                        push: Some(SnapshotPush::Session),
+                        ..
+                    } if slot == &seat
+                ));
+                refused && connected && pushed
+            },
+            "the refusal, the seal and the one session push crossed",
+        )
+        .await;
+        {
+            let frames = written.lock().expect("the frame log");
+            let connected_at = frames
+                .iter()
+                .position(|frame| matches!(
+                    frame,
+                    ServerMessage::Update { update, .. }
+                        if matches!(&**update, SessionUpdate::Connected { key, .. } if key == &seat)
+                ))
+                .expect("the seal crossed");
+            let pushes: Vec<(usize, &ServerMessage)> = frames
+                .iter()
+                .enumerate()
+                .filter(|(_, frame)| matches!(
+                    frame,
+                    ServerMessage::Snapshot {
+                        subject: Subject::Session(slot),
+                        ask: None,
+                        push: Some(SnapshotPush::Session),
+                        ..
+                    } if slot == &seat
+                ))
+                .collect();
+            assert_eq!(pushes.len(), 1, "one session push");
+            let (push_at, push) = pushes[0];
+            assert!(connected_at < push_at, "the trigger seal crosses before the push");
+            let ServerMessage::Snapshot { data, .. } = push else {
+                unreachable!("filtered to snapshots")
+            };
+            assert_eq!(
+                data.pointer("/header/session_id").and_then(serde_json::Value::as_str),
+                Some(occupant),
+                "the push carries the post-registration occupant",
+            );
+        }
         drop(to_server);
         let _ = driven.await;
     }
