@@ -1035,7 +1035,7 @@ describe('the history above a column that fits', () => {
     await settleFrames();
     resized(100);
     await settleFrames();
-    expect(server.asks.length, 'a refusal is retried by its own beat, not the fill').toBe(before);
+    expect(server.asks.length, 'a refusal is not asked again by the fill or a timer').toBe(before);
   });
 
   it("waits an empty page's beat out and asks the same cursor again", async () => {
@@ -1073,7 +1073,7 @@ describe('the history above a column that fits', () => {
     }
   });
 
-  it('asks the cursor again when its retry heals the refusal', async () => {
+  it('makes no timed re-ask on a refused page, and a later landing fills again', async () => {
     vi.useFakeTimers();
     try {
       const server = stub();
@@ -1088,19 +1088,24 @@ describe('the history above a column that fits', () => {
 
       server.refuse();
       flushSync();
-      // The retry's beat, then the newest page that heals the refusal: the
-      // retry keeps the walk cursor, so the mark must not survive it (#2411).
-      await vi.advanceTimersByTimeAsync(2_100);
-      flushSync();
-      expect(server.asks[server.asks.length - 1], 'the retry asks the newest page').toEqual(
-        expect.objectContaining({ before: null }),
+      expect(document.body.textContent, 'the refusal is drawn beside the rows').toContain(
+        'the conversation is not held yet',
       );
 
+      // A refused page makes no timed re-ask: the reader's next pull or
+      // reopen asks it.
+      await vi.advanceTimersByTimeAsync(2_100);
+      flushSync();
+      expect(server.asks.length, 'a refused page makes no timed re-ask').toBe(1);
+
+      // A fresh landing heals the refusal, and the fill asks the walk's cursor
+      // again (#2411: the refusal cleared the mark the walk stopped on).
       server.page([turn('t1'), turn('t2')], '2');
       flushSync();
       resized(100);
       flushSync();
-      expect(server.asks[server.asks.length - 1], 'the healed conversation fills again').toEqual(
+      expect(server.asks.length, 'the healed conversation asks again').toBe(2);
+      expect(server.asks[server.asks.length - 1], 'from the walk cursor').toEqual(
         expect.objectContaining({ before: '2' }),
       );
     } finally {

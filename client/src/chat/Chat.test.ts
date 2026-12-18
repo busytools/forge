@@ -3221,20 +3221,42 @@ describe('the scroll record a pin writes', () => {
   it('stops pulling pages when the column leaves the route, and asks on the return', async () => {
     const server = stub();
     draw({}, server);
-    const before = server.asks.filter((ask) => ask.kind === 'more').length;
-
-    // Leaving the session route unmounts the column: the seat is no longer
-    // drawn, so a snapshot that carries no page asks nothing.
-    if (app !== null) await unmount(app);
-    app = null;
+    // An authoritative record loads the conversation without a read; the
+    // reread cue below is the read this test defers.
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
-      data: { header: {}, conversation: { turns: [], cursor: null } },
+      ask: 0,
+      data: {
+        header: { session_id: 's-1' },
+        conversation: {
+          turns: [
+            { key: 't-1a', messages: [saidWord('seed-1a')] },
+            { key: 't-1b', messages: [saidWord('seed-1b')] },
+          ],
+          cursor: 'c0',
+        },
+      },
+    });
+    await painted();
+    const before = server.asks.filter((ask) => ask.kind === 'more').length;
+    expect(before, 'the authoritative record asked no page').toBe(0);
+
+    // Leaving the session route unmounts the column: the seat is no longer
+    // drawn, so a reread cue that would ask its newest page while shown is
+    // deferred instead, and nothing is asked off screen.
+    if (app !== null) await unmount(app);
+    app = null;
+    server.send({
+      kind: 'settled_turns',
+      slot: ORCHESTRATOR,
+      turns: [],
+      seq: 1,
+      reread: true,
     });
     expect(
       server.asks.filter((ask) => ask.kind === 'more').length,
-      'a snapshot with no page asked while the seat was off screen',
+      'a hidden reread cue asked nothing while the seat was off screen',
     ).toBe(before);
 
     // The return spends the deferred ask: one read.
@@ -5363,7 +5385,8 @@ describe('the held conversation working set', () => {
     places.markGivenUp(key);
     const asksBefore = server.asks.filter((ask) => ask.kind === 'more').length;
 
-    // A replacement naming the same session id reloads the conversation.
+    // A replacement naming the same session id reloads the conversation; the
+    // server pushes the replacement record, and that push seeds the page.
     server.send({
       kind: 'update',
       update: { session_replaced: { key: ORCHESTRATOR, session_id: 's-1' } },
@@ -5371,25 +5394,25 @@ describe('the held conversation working set', () => {
     flushSync();
     await painted();
     server.send({
-      kind: 'page',
-      conversation: ORCHESTRATOR,
-      turns: [
-        { key: 't-1a', messages: [saidWord('seed-1a')] },
-        { key: 't-1b', messages: [saidWord('seed-1b')] },
-      ],
-      cursor: 'c0',
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      push: 'replacement',
+      data: {
+        header: { session_id: 's-1' },
+        conversation: {
+          turns: [
+            { key: 't-1a', messages: [saidWord('seed-1a')] },
+            { key: 't-1b', messages: [saidWord('seed-1b')] },
+          ],
+          cursor: 'c0',
+        },
+      },
     });
     await painted();
     await painted();
+    expect(drawn(), 'the pushed record seeded the reload').toContain('seed-1a');
     const asks = server.asks.filter((ask) => ask.kind === 'more').slice(asksBefore);
-    expect(
-      asks.some((ask) => (ask as { before?: string | null }).before === null),
-      'precondition: the reload asked its newest page',
-    ).toBe(true);
-    expect(
-      asks.filter((ask) => (ask as { before?: string | null }).before !== null),
-      'the given-up place does not reopen the older walk on reload',
-    ).toEqual([]);
+    expect(asks, 'the pushed record seeds the conversation and asks no page').toEqual([]);
     expect(places.of(key)?.givenUp, 'the given-up place is kept across the reload').toBe(true);
     places.forget(key);
   });
