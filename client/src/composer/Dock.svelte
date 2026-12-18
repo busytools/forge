@@ -2126,7 +2126,7 @@
           "Open terminal raises the seat's terminal, exactly as it stands; take control there to type. The session waits, with no timeout, for your answer, and cannot read or write the terminal while it does."}
       </div>
     {:else if ask.kind === 'vault'}
-      <div class="d-head">
+      <div class="d-head vault-head">
         <span class="tag warn">&#9888; needs you</span>
         <span class="q mono">vault &middot; {ask.request.tool}</span>
         {@render foldButton()}
@@ -2568,7 +2568,12 @@
             {#if ask.kind === 'vault_batch'}
               <span><kbd>Tab</kbd> through the list, its diffs and the verbs</span>
             {:else}
-              <span><kbd>Tab</kbd> to the password, the send-back or the decline</span>
+              <span
+                ><kbd>Tab</kbd>
+                {vaultSingleDiff
+                  ? 'through the diff, the password, the send-back or the decline'
+                  : 'to the password, the send-back or the decline'}</span
+              >
             {/if}
           {:else if ask.kind === 'vault_batch'}
             {#if vaultNeedsUnlock}

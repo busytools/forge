@@ -145,8 +145,9 @@ impl VaultTools {
                  file is written mode 0600, and the result carries no item name. The call is \
                  held; the card names the item, the attachment and its size when the call \
                  parks on an open session. On a locked card it draws only the item id, the \
-                 attachment id and the destination; the unlock names the item in the summary \
-                 and audit, while the attachment stays named by its id. \
+                 attachment id and the destination; the unlock records the item name in the \
+                 audit line (and a batch result row's summary), while the attachment stays \
+                 named by its id. \
                  The card is the approval for this call, so never \
                  pre-ask the same decision in chat first."
             }
@@ -265,10 +266,10 @@ impl VaultTools {
          the names or summaries the unlock refilled. A lock during the confirmation \
          card's wait that clears the root fails the batch with the Locked error \
          (the vault session is locked; the next call asks for the master password) \
-         before any action runs and never parks another confirmation card; the same \
-         Locked failure follows when the card's own unlock opens the session but \
-         the refreshed destination moved again, with the audit recording that the \
-         destination moved again and nothing ran. The locked \
+         before any action runs and never parks another confirmation card; when \
+         the card's own unlock opens the session but the refreshed destination \
+         moved again, the batch fails with `the reveal destination moved again; \
+         nothing ran`. The locked \
          card's rows carry only what needs no keys (each fill action still reads the \
          tab's origin), and after the \
          unlock the result rows' summary carries the refilled summary while each \

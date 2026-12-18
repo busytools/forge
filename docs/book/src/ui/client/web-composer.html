@@ -312,7 +312,12 @@
     .dock .dest { column-gap: 8px; }
     .dock .thr { flex-wrap: wrap; row-gap: 0; }
     .dock .thr .ex { flex: 1 1 100%; min-width: 0; }
-    .dock .d-head .q { font-size: var(--fs-label); } }
+    .dock .d-head .q { font-size: var(--fs-label); }
+    /* The single vault head keeps its badge on one line and its longer tool
+       names whole at a narrow width. */
+    .dock .d-head.vault-head { gap: 3px; }
+    .dock .d-head.vault-head .tag { flex: none; white-space: nowrap; }
+    .dock .d-head.vault-head .chevb { margin-left: 3px; } }
   .dock .reason { color: var(--warn); font-size: var(--fs-base); }
   .dock .desc { color: var(--dim); font-size: var(--fs-base); }
   /* Why the last press did not send, drawn for every vault card. */
@@ -986,7 +991,7 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head"><span class="tag warn">&#9888; needs you</span>
+          <div class="d-head vault-head"><span class="tag warn">&#9888; needs you</span>
             <span class="q mono">vault &middot; vault__update</span>
             <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
           <div class="d-q">change password on 'cipher-id'</div>
@@ -1039,7 +1044,7 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head"><span class="tag warn">&#9888; needs you</span>
+          <div class="d-head vault-head"><span class="tag warn">&#9888; needs you</span>
             <span class="q mono">vault &middot; vault__get</span>
             <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
           <div class="d-q">read password, totp for 'bank'</div>
@@ -1070,7 +1075,7 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head"><span class="tag warn">&#9888; needs you</span>
+          <div class="d-head vault-head"><span class="tag warn">&#9888; needs you</span>
             <span class="q mono">vault &middot; vault__get</span>
             <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
           <div class="d-q">the master password was refused; type it again to retry</div>
@@ -1125,7 +1130,7 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head"><span class="tag warn">&#9888; needs you</span>
+          <div class="d-head vault-head"><span class="tag warn">&#9888; needs you</span>
             <span class="q mono">vault &middot; vault__get</span>
             <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
           <div class="d-q">read password, totp for 'bank'</div>
@@ -1157,7 +1162,7 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head"><span class="tag warn">&#9888; needs you</span>
+          <div class="d-head vault-head"><span class="tag warn">&#9888; needs you</span>
             <span class="q mono">vault &middot; vault__get</span>
             <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
           <div class="d-q">read password, totp for 'bank'</div>
@@ -1190,7 +1195,7 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head"><span class="tag warn">&#9888; needs you</span>
+          <div class="d-head vault-head"><span class="tag warn">&#9888; needs you</span>
             <span class="q mono">vault &middot; vault__get</span>
             <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
           <div class="d-q">read password, totp for 'bank'</div>
@@ -1242,7 +1247,7 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head"><span class="tag warn">&#9888; needs you</span>
+          <div class="d-head vault-head"><span class="tag warn">&#9888; needs you</span>
             <span class="q mono">vault &middot; vault__update</span>
             <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
           <div class="d-q">change password on 'cipher-id'</div>
@@ -1257,7 +1262,7 @@ on the folded bar.</p>
           <div class="acts"><span class="btn">Send back with a note</span>
             <span class="btn d">Decline</span></div>
           <div class="keys"><span><span class="k">&#9166;</span> unlocks and approves with this device</span>
-            <span><span class="k">tab</span> to the password, the send-back or the decline</span>
+            <span><span class="k">tab</span> through the diff, the password, the send-back or the decline</span>
             <span><span class="k">esc</span> declines</span></div>
         </div></div></div>
       </div></div>
@@ -1286,7 +1291,7 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head"><span class="tag warn">&#9888; needs you</span>
+          <div class="d-head vault-head"><span class="tag warn">&#9888; needs you</span>
             <span class="q mono">vault &middot; vault__update</span>
             <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
           <div class="d-q">change password on 'cipher-id'</div>
@@ -1302,7 +1307,7 @@ on the folded bar.</p>
           <div class="acts"><span class="btn">Send back with a note</span>
             <span class="btn d">Decline</span></div>
           <div class="keys"><span><span class="k">&#9166;</span> unlocks and approves with this device</span>
-            <span><span class="k">tab</span> to the password, the send-back or the decline</span>
+            <span><span class="k">tab</span> through the diff, the password, the send-back or the decline</span>
             <span><span class="k">esc</span> declines</span></div>
         </div></div></div>
       </div></div>
@@ -1326,7 +1331,7 @@ on the folded bar.</p>
           <span class="live-more">+8</span>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
-          <div class="d-head"><span class="tag warn">&#9888; needs you</span>
+          <div class="d-head vault-head"><span class="tag warn">&#9888; needs you</span>
             <span class="q mono">vault &middot; vault__update</span>
             <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
           <div class="d-q">change password on 'cipher-id'</div>
@@ -1341,7 +1346,7 @@ on the folded bar.</p>
           <div class="acts"><span class="btn">Send back with a note</span>
             <span class="btn d">Decline</span></div>
           <div class="keys"><span><span class="k">&#9166;</span> unlocks and approves with this device</span>
-            <span><span class="k">tab</span> to the password, the send-back or the decline</span>
+            <span><span class="k">tab</span> through the diff, the password, the send-back or the decline</span>
             <span><span class="k">esc</span> declines</span></div>
         </div></div></div>
       </div></div>
@@ -1468,8 +1473,9 @@ on the folded bar.</p>
       audited not run); a retry card re-parks from the as-parked rows with the confirmed
       destinations and never refilled names or summaries; a lock during its wait that clears the
       root fails the batch as <span class="mono">Locked</span> before any action runs and never
-      parks another confirmation card, and the same failure follows when the card's own unlock
-      opens the session but the destination moved again. When no
+      parks another confirmation card; when the card's own unlock opens the session but the
+      destination moved again, the batch fails with the reveal destination moved again and
+      nothing ran. When no
       destination moved there is no second card.</p>
     </div>
     <div class="col vb-col">
@@ -1538,10 +1544,10 @@ on the folded bar.</p>
       destinations, never the names or summaries the unlock refilled. A lock during the
       confirmation card's wait that clears the root fails the batch with the <span
       class="mono">Locked</span> error (the vault session is locked; the next call asks for the
-      master password) before any action runs and never parks another confirmation card; the
-      same <span class="mono">Locked</span> failure follows when the card's own unlock opens
-      the session but the refreshed destination moved again, with the audit recording that the
-      destination moved again and nothing ran.
+      master password) before any action runs and never parks another confirmation card; when
+      the card's own unlock opens the session but the refreshed destination moved again, the
+      batch fails with <span class="mono">the reveal destination moved again; nothing ran</span>
+      and the audit records the same.
 
       The locked rows carry only what needs no keys: a row naming an existing item or folder
       draws the id in place of the decrypted name, each summary naming its item id; a create or

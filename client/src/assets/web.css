@@ -3848,6 +3848,11 @@ button.chip:hover { border-color: var(--ctl); color: var(--text); }
   .dock .thr { flex-wrap: wrap; row-gap: 0; }
   .dock .thr .ex { flex: 1 1 100%; min-width: 0; }
   .dock .d-head .q { font-size: var(--fs-label); }
+  /* The single vault head keeps its badge on one line and its longer tool
+     names whole at a narrow width. */
+  .dock .d-head.vault-head { gap: 3px; }
+  .dock .d-head.vault-head .tag { flex: none; white-space: nowrap; }
+  .dock .d-head.vault-head .chevb { margin-left: 3px; }
 }
 .dock .reason { color: var(--warn); font-size: var(--fs-base); }
 .dock .desc { color: var(--dim); font-size: var(--fs-base); }

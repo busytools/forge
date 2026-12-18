@@ -936,9 +936,9 @@ destinations, never the names or summaries the unlock refilled. A lock
 during the confirmation card's wait that clears the root fails the batch
 with the `Locked` error (`the vault session is locked; the next call asks
 for the master password`) before any action runs and never parks another
-confirmation card; the same `Locked` failure follows when the card's own
-unlock opens the session but the refreshed destination moved again, with the
-audit recording that the destination moved again and nothing ran. The locked card's rows
+confirmation card; when the card's own unlock opens the session but the
+refreshed destination moved again, the batch fails with `the reveal
+destination moved again; nothing ran` and the audit records the same. The locked card's rows
 carry only what needs no keys (an existing item or folder draws the id in
 place of the decrypted name; create and folder-create draw the
 caller-supplied name, folder-update the folder id and new name, a search

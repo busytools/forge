@@ -707,12 +707,22 @@ describe('the locked vault card without an enrolment', () => {
   });
 });
 
-/** The single-card ask wearing an update's masked diff, a Tab stop of its own. */
-function withDiff(ask: Ask): Ask {
-  if (ask.kind !== 'vault') throw new Error('a single vault ask');
+/** A single-card update draft as the core shapes one, so its masked diff is a Tab stop. */
+function withDiff(locked: boolean): Ask {
   return {
-    ...ask,
-    request: { ...ask.request, tool: 'vault__update', maskedDiff: 'password changed' },
+    kind: 'vault',
+    request: {
+      id: 'vault-1',
+      tool: 'vault__update',
+      summary: locked ? "change password on 'cipher-id'" : "change password on 'bank'",
+      itemId: 'cipher-id',
+      itemName: locked ? null : 'bank',
+      field: null,
+      destination: null,
+      maskedDiff: 'password changed',
+      attachment: null,
+      needsUnlock: locked,
+    },
   };
 }
 
@@ -723,7 +733,7 @@ describe('the single vault card with a masked diff', () => {
       biometric: false,
       reason: 'this platform has no biometric gate yet',
     }));
-    mountDock(withDiff(aVaultAsk(true)));
+    mountDock(withDiff(true));
     await settled();
     expect(drawn(), 'the locked hint names the diff, the fields and the verbs').toContain(
       'Tab through the diff, the fields and the verbs',
@@ -731,11 +741,19 @@ describe('the single vault card with a masked diff', () => {
   });
 
   it('names the diff stop in the unlocked card hint', async () => {
-    mountDock(withDiff(aVaultAsk(false)));
+    mountDock(withDiff(false));
     await settled();
     expect(drawn(), 'the unlocked hint names the diff and the verbs').toContain(
       'Tab through the diff and the verbs',
     );
     expect(drawn(), 'and does not promise a field stop').not.toContain("the card's verbs");
+  });
+
+  it('names the diff stop in the locked biometric card hint', async () => {
+    mountDock(withDiff(true));
+    await settled();
+    expect(drawn(), 'the biometric hint names the diff stop before the password').toContain(
+      'Tab through the diff, the password, the send-back or the decline',
+    );
   });
 });

@@ -1080,6 +1080,22 @@ impl ProdVaultFacade {
                 }
                 Some(Err(error)) => {
                     guard.armed = false;
+                    if self.reloaded(session) {
+                        // A reload that landed while this unlock was on the
+                        // network outranks the unlock outcome: nothing parks
+                        // and nothing runs for the old account.
+                        session.audit(
+                            caller,
+                            tool,
+                            prepared.draft.item_id.as_deref(),
+                            prepared.draft.item_name.as_deref(),
+                            prepared.draft.field.as_deref(),
+                            "approve",
+                            "failed: the vault configuration changed",
+                        );
+                        self.asks.settle(id, caller, VaultAskEnding::Approved);
+                        return Err(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+                    }
                     if matches!(error, VaultError::Locked) {
                         // A lock overtook this retry's own unlock work: the one
                         // retry already happened, so the second relock fails
@@ -1313,9 +1329,10 @@ impl ProdVaultFacade {
     /// parks under a fresh id on an unlocked session naming the moved
     /// destination, its decline or
     /// send-back runs nothing, its retry cards re-park from the as-parked
-    /// rows with the confirmed destinations, and a lock during its wait (or a
-    /// destination that moves again after its unlock) fails
-    /// the batch as `Locked` before any action runs.
+    /// rows with the confirmed destinations, a lock during its wait fails
+    /// the batch as `Locked` before any action runs, and a destination that
+    /// moves again after its unlock fails it with `the reveal destination
+    /// moved again; nothing ran`.
     async fn gate_batch(
         &self,
         caller: &SessionSlot,
@@ -1520,26 +1537,40 @@ impl ProdVaultFacade {
             .zip(parked_rows.iter())
             .any(|(item, parked)| item.draft.destination != parked.destination);
         if destination_changed {
-            if session.is_locked() {
-                // The lock already cleared the reveal root the refresh just
-                // prepared into, so the moved slot is dead and a confirmation
-                // card could never run: fail rather than park one.
-                Self::audit_batch(
-                    session,
-                    caller,
-                    items,
-                    "approve",
-                    "failed: the session locked after the operation was approved; the door was lost",
-                );
-                return Err(VaultToolError::Locked);
-            }
-            let confirmation = batch_confirmation(items, &parked_rows);
-            self.confirm_batch_destination(caller, intent, session, items, confirmation).await?;
+            self.confirm_moved_destination(caller, intent, session, items, &parked_rows).await?;
         }
         // Every path through the confirmation (or past it) still holds a live
         // intent and the same session before any action runs.
         self.run_still_live_batch(session, caller, intent, items)?;
         Self::batch_approved(session, caller, items)
+    }
+
+    /// Take the moved-destination confirmation path. A lock that landed
+    /// before the confirmation could park already cleared the reveal root the
+    /// refresh prepared into, so the moved slot is dead and a confirmation
+    /// card could never run: fail the batch as `Locked` with the door-lost
+    /// audit per action instead of parking one. Otherwise park the
+    /// confirmation card on the unlocked session.
+    async fn confirm_moved_destination(
+        &self,
+        caller: &SessionSlot,
+        intent: &CallIntent,
+        session: &Arc<VaultSession>,
+        items: &mut [PreparedAction],
+        parked_rows: &[VaultBatchItem],
+    ) -> Result<(), VaultToolError> {
+        if session.is_locked() {
+            Self::audit_batch(
+                session,
+                caller,
+                items,
+                "approve",
+                "failed: the session locked after the operation was approved; the door was lost",
+            );
+            return Err(VaultToolError::Locked);
+        }
+        let confirmation = batch_confirmation(items, parked_rows);
+        self.confirm_batch_destination(caller, intent, session, items, confirmation).await
     }
 
     /// Park the destination confirmation card for a batch `get` whose
@@ -1550,8 +1581,9 @@ impl ProdVaultFacade {
     /// re-parks retry cards from the as-parked rows with the confirmed
     /// destinations, never from the refilled rows; an approval without unlock
     /// material on this card re-parks the lock retry card; a lock during its
-    /// wait that moves the destination again fails the batch as `Locked`
-    /// before any action runs.
+    /// wait fails the batch as `Locked` before any action runs, and a
+    /// destination that moves again after its unlock fails it with `the
+    /// reveal destination moved again; nothing ran`.
     async fn confirm_batch_destination(
         &self,
         caller: &SessionSlot,
@@ -1679,9 +1711,10 @@ impl ProdVaultFacade {
         // refresh prepares a slot the card did not draw, so a lock fails the
         // batch as locked before any action runs. When the card's own material
         // opened the session, the same refresh moved the destination again
-        // under an unlocked session: that fails as locked too, with the audit
-        // naming the moved destination rather than a lost door. Never hand
-        // `batch_approved` a dead slot or an unnamed path.
+        // under an unlocked session: that fails with the moved-again message
+        // (not the locked error, which would claim the session is locked
+        // while it is open), with the audit naming the moved destination.
+        // Never hand `batch_approved` a dead slot or an unnamed path.
         if let Err(error) = Self::refresh_batch_slots(session, items) {
             Self::audit_batch(session, caller, items, "approve", &audit_outcome(&error));
             return Err(error);
@@ -1708,7 +1741,9 @@ impl ProdVaultFacade {
                 "approve",
                 "failed: the reveal destination moved again; nothing ran",
             );
-            return Err(VaultToolError::Locked);
+            return Err(VaultToolError::Message(
+                "the reveal destination moved again; nothing ran".to_owned(),
+            ));
         }
         Ok(())
     }
@@ -1818,6 +1853,20 @@ impl ProdVaultFacade {
                 }
                 Some(Err(error)) => {
                     guard.armed = false;
+                    if self.reloaded(session) {
+                        // A reload that landed while this unlock was on the
+                        // network outranks the unlock outcome: nothing parks
+                        // and nothing runs for the old account.
+                        Self::audit_batch(
+                            session,
+                            caller,
+                            items,
+                            "approve",
+                            "failed: the vault configuration changed",
+                        );
+                        self.asks.settle(id, caller, VaultAskEnding::Approved);
+                        return Err(VaultToolError::Message(SESSION_CHANGED.to_owned()));
+                    }
                     if matches!(error, VaultError::Locked) {
                         // A lock overtook this retry's own unlock work: the one
                         // retry already happened, so the second relock fails
@@ -18955,6 +19004,105 @@ mod tests {
         assert!(lines.iter().all(|line| line["result"] != "ok"), "nothing ran");
     }
 
+    /// **A reload during a retry unlock that is also overtaken by a relock
+    /// returns `SESSION_CHANGED`.** The reload outranks the unlock failure:
+    /// nothing runs, no card parks, and the refusal then the reload are
+    /// audited.
+    #[tokio::test]
+    async fn a_reload_and_relock_during_a_retry_unlock_return_session_changed() {
+        use forge_primitives::AskSource;
+
+        let unlock = unlockable();
+        let refused =
+            r#"{"error":"invalid_grant","error_description":"Username or password is incorrect"}"#
+                .to_owned();
+        let (seen, seen_rx) = tokio::sync::oneshot::channel();
+        let (release, release_rx) = tokio::sync::oneshot::channel();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let address = serve_steps(vec![
+            step("/identity/accounts/prelogin", Reply::Json(unlock.prelogin.clone())),
+            step("/identity/connect/token", Reply::Status { code: 400, body: refused }),
+            Step {
+                path: "/identity/accounts/prelogin",
+                reply: Reply::Json(unlock.prelogin.clone()),
+                pause: Some((seen, release_rx)),
+            },
+            step("/identity/connect/token", Reply::Json(unlock.token.clone())),
+            step("/api/sync", Reply::Json(unlock.sync.clone())),
+        ])
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, facade, caller, session, mut rx) =
+            locked_unlockable_workspace(address, dir.path());
+        let asked = caller.clone();
+        let mut call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move { facade.folder_list(&asked).await })
+        };
+        let first = parked_draft(&mut rx).await;
+        assert!(first.needs_unlock);
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("the wrong password".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+        let failure = loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+                .await
+                .expect("the failure card re-parks")
+                .expect("the seat stream stays open");
+            if let VaultUpdate::AskPending { draft, .. } = frame
+                && draft.id != first.id
+            {
+                break draft;
+            }
+        };
+        assert_eq!(failure.summary, "the master password was refused; type it again to retry");
+        workspace.asks.resolve(
+            failure.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+        seen_rx.await.expect("the retry unlock reached the server");
+        let next = VaultConfig {
+            url: "http://127.0.0.1:1".to_owned(),
+            email: "other@example.com".to_owned(),
+            idle_minutes: None,
+        };
+        *workspace.vault.write() = Some(Arc::new(
+            test_session(&next, Some(dir.path()), "store").expect("the new session"),
+        ));
+        session.lock();
+        release.send(()).expect("the server answers");
+        let result = finish_without_new_cards(
+            &mut call,
+            &mut rx,
+            &[first.id, failure.id],
+            "the reload and relock during the retry unlock return without a card",
+        )
+        .await;
+        assert!(
+            matches!(&result, Err(VaultToolError::Message(message)) if message.contains("configuration changed")),
+            "{result:?}",
+        );
+        assert!(workspace.asks.asks(&caller).is_empty(), "no card stays parked");
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 2, "refusal then reload: {}", audit_text(&dir));
+        assert_eq!(lines[0]["result"], "failed: login_refused");
+        assert_eq!(lines[1]["result"], "failed: the vault configuration changed");
+        assert!(lines.iter().all(|line| line["result"] != "ok"), "nothing ran");
+    }
+
     /// **The batch twin of the reload during a refused unlock: no retry card
     /// parks, and each action audits the refusal then the reload.**
     #[tokio::test]
@@ -21007,10 +21155,13 @@ mod tests {
                 &mut call,
                 &mut rx,
                 &[first.id, confirm.id, retry.id],
-                "the retry unlock fails locked without another card",
+                "the retry unlock moves the destination again without another card",
             )
             .await;
-            assert!(matches!(outcome, Err(VaultToolError::Locked)), "{outcome:?}");
+            assert!(
+                matches!(&outcome, Err(VaultToolError::Message(message)) if message == "the reveal destination moved again; nothing ran"),
+                "{outcome:?}"
+            );
             while let Ok(frame) = rx.try_recv() {
                 assert!(
                     !matches!(
@@ -21025,7 +21176,7 @@ mod tests {
             assert_eq!(
                 lines.len(),
                 2,
-                "the refusal then the lost destination: {}",
+                "the refusal then the moved destination: {}",
                 audit_text(&dir),
             );
             let expected_first = if refuse_with_password {
@@ -21050,8 +21201,9 @@ mod tests {
 
     /// **A lock while the confirmation card waits: the typed material opens
     /// the session, the refreshed destination moved again, and the batch
-    /// fails as `Locked` before any action runs, the audit naming the moved
-    /// destination.** No third card parks.
+    /// fails with `the reveal destination moved again; nothing ran` before
+    /// any action runs, the audit naming the moved destination.** No third
+    /// card parks.
     #[tokio::test]
     async fn a_confirmation_lock_with_material_fails_locked_before_any_action_runs() {
         use crate::vault::crypto::{Unlocked, encrypt_str, sha256_hex};
@@ -21162,7 +21314,10 @@ mod tests {
             "the confirmation completes without another card",
         )
         .await;
-        assert!(matches!(outcome, Err(VaultToolError::Locked)), "{outcome:?}");
+        assert!(
+            matches!(&outcome, Err(VaultToolError::Message(message)) if message == "the reveal destination moved again; nothing ran"),
+            "{outcome:?}"
+        );
         assert!(workspace.asks.asks(&caller).is_empty(), "nothing stays parked");
         let lines = tool_audit_lines(&dir);
         assert_eq!(lines.len(), 1, "no action ran: {}", audit_text(&dir));
@@ -21211,6 +21366,69 @@ mod tests {
         assert_eq!(confirmation.retry_rows[0].item_name, None);
         assert_eq!(confirmation.retry_rows[0].summary, "read password for item item-1");
         assert_eq!(confirmation.retry_rows[0].destination.as_deref(), Some("/tmp/confirmed-slot"));
+    }
+
+    /// **A lock before a moved-destination confirmation can park fails the
+    /// batch as `Locked` and parks no card.** The lock cleared the reveal
+    /// root the refresh prepared into, so the confirmation path audits the
+    /// lost door per action and registers no confirmation card.
+    #[tokio::test]
+    async fn a_locked_session_before_the_confirmation_fails_locked_without_parking() {
+        use forge_primitives::AskSource;
+
+        let address: std::net::SocketAddr = "127.0.0.1:1".parse().expect("addr");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, facade, caller, session, mut rx) =
+            locked_unlockable_workspace(address, dir.path());
+        let group = uuid::Uuid::new_v4();
+        let mut item = facade
+            .prepare_action(
+                &session,
+                &caller,
+                VaultAction::Get { id: "item-1".to_owned(), fields: vec!["password".to_owned()] },
+                RevealSlot::Batch(group),
+                None,
+            )
+            .await
+            .expect("a locked get prepares");
+        let parked_rows = vec![VaultBatchItem::from_draft(&item.draft)];
+        let stale = item.draft.destination.clone().expect("the locked get names a slot");
+        // The lock clears the reveal root and the refresh moves the destination
+        // to a slot the parked rows never named.
+        session.lock();
+        ProdVaultFacade::refresh_batch_slots(&session, std::slice::from_mut(&mut item))
+            .expect("the refresh re-prepares the stale slot");
+        assert_ne!(
+            item.draft.destination.as_deref(),
+            Some(stale.as_str()),
+            "the destination moved",
+        );
+        let intent = workspace.asks.begin(&caller);
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            facade.confirm_moved_destination(&caller, &intent, &session, &mut [item], &parked_rows),
+        )
+        .await
+        .expect("the lock guard returns without parking a card");
+        assert!(matches!(result, Err(VaultToolError::Locked)), "{result:?}");
+        assert!(workspace.asks.asks(&caller).is_empty(), "no confirmation card parks");
+        while let Ok(frame) = rx.try_recv() {
+            assert!(
+                !matches!(
+                    frame,
+                    VaultUpdate::AskPending { .. } | VaultUpdate::BatchAskPending { .. }
+                ),
+                "no confirmation card parks: {frame:?}",
+            );
+        }
+        let lines = tool_audit_lines(&dir);
+        assert_eq!(lines.len(), 1, "one line for the one action: {}", audit_text(&dir));
+        assert_eq!(lines[0]["tool"], "vault__get");
+        assert_eq!(lines[0]["decision"], "approve");
+        assert_eq!(
+            lines[0]["result"],
+            "failed: the session locked after the operation was approved; the door was lost"
+        );
     }
 
     /// **Every refreshed destination in a multi-row batch is confirmed and
