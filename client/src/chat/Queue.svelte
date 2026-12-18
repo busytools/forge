@@ -204,43 +204,60 @@
    * re-runs only when the face or the row it draws actually changes. */
   const faceRow = $derived(drawn[face]?.uuid ?? null);
 
-  /** Whether the pile body is parked at its foot: set by parkFoot and read
-   * back from scroll events, so both parking effects know whether the reader
-   * scrolled away. */
+  /** The ending region inside the pile body, so the face park can stop the
+   * scroll at the card stack's foot without hiding the face card. */
+  let endsEl = $state<HTMLElement | null>(null);
+  /** Whether any cards are drawn; the ending-only pile has none and parks at
+   * its foot instead of at a card stack. */
+  const hasCards = $derived(drawn.length > 0);
+
+  /** Whether the pile body is parked at its foot: set by the park helpers and
+   * read back from scroll events, so both parking effects know whether the
+   * reader scrolled away. */
   let atFoot = true;
 
   /** Park the pile body at its foot: the newest card, or the newest ending
    * line below the cards. */
   const parkFoot = (el: HTMLElement): void => {
-    el.scrollTop = el.scrollHeight;
+    el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
     atFoot = true;
   };
 
+  /** Park the pile body so the card stack's foot sits at the bottom of the
+   * viewport: the face card's bottom, above any ending lines below the
+   * stack. With no ending region this is the foot itself. */
+  const parkFace = (el: HTMLElement): void => {
+    const ends = endsEl?.offsetHeight ?? 0;
+    el.scrollTop = Math.max(0, el.scrollHeight - ends - el.clientHeight);
+    atFoot = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+  };
+
   /**
-   * The card list is parked at its foot as the face changes or the walk
-   * points at a row, so inside the capped pile box the face card (the newest,
-   * or the row the walk is on) stays visible at the bottom of the stack while
-   * the `queued N` header stays put. A body height change while the reader
-   * sits at the foot (an IME or window resize shrinking the cap) re-parks it
-   * too; a reader who scrolled the list up keeps their place, including on a
-   * stack-length change that leaves the face row alone (an arrival while
-   * walking an older row).
+   * The pile body is parked so the face card (the newest, or the row the walk
+   * is on) stays visible at the bottom of the stack while the `queued N`
+   * header stays put, or the ending-only pile parks at its foot. A body
+   * height change while the reader sits at the foot (an IME or window resize
+   * shrinking the cap) re-parks it too; a reader who scrolled the body up
+   * keeps their place, including on a stack-length change that leaves the
+   * face row alone (an arrival while walking an older row).
    */
   $effect(() => {
     const el = pile;
     if (el === null) return;
     // Every input that can change the face or its row: the face index, the
-    // walk's active row (entering the walk on the newest row keeps the index)
-    // and the face row's identity. The stack length is not one: an arrival
-    // that does not move the face does not move the stack either.
+    // walk's active row (entering the walk on the newest row keeps the index),
+    // the face row's identity and whether cards or only ending lines draw. The
+    // stack length is not one: an arrival that does not move the face does
+    // not move the stack either.
     void face;
     void active;
     void faceRow;
-    atFoot = true;
+    void hasCards;
     const onScroll = (): void => {
       atFoot = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
     };
-    parkFoot(el);
+    if (hasCards) parkFace(el);
+    else parkFoot(el);
     el.addEventListener('scroll', onScroll, { passive: true });
     if (typeof ResizeObserver === 'undefined') {
       return () => el.removeEventListener('scroll', onScroll);
@@ -261,18 +278,22 @@
 
   /**
    * A new ending line (a refused send or the queue-ended line) appends below
-   * the card stack, so a reader sitting at the foot is re-parked to keep it
-   * and its retry control in view; a reader who scrolled the pile up keeps
+   * the card stack, so a reader sitting at the foot is re-parked at the
+   * body's foot to bring the ending's foot into view; a line taller than the
+   * body still leaves its top and retry control above the viewport, reachable
+   * through the `.qends` focus stop. A reader who scrolled the pile up keeps
    * their place.
    */
-  let endingsSeen = 0;
+  let endingsSeen = -1;
   $effect(() => {
     const el = pile;
     if (el === null) return;
     const count = endingCount;
-    const grew = count > endingsSeen;
+    const first = endingsSeen < 0;
+    const previous = endingsSeen;
     endingsSeen = count;
-    if (grew && atFoot) parkFoot(el);
+    if (count === 0) return;
+    if (first || (count > previous && atFoot)) parkFoot(el);
   });
 
   /**
@@ -518,7 +539,13 @@
         <!-- The ending region is a keyboard stop so a clipped line or retry
              can be scrolled into view; the pile body is the scroller. -->
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <div class="qends" tabindex="0" role="group" aria-label="Refused sends and queue endings">
+        <div
+          class="qends"
+          bind:this={endsEl}
+          tabindex="0"
+          role="group"
+          aria-label="Refused sends and queue endings"
+        >
           {#each refused as ending, at (`refused-${at}`)}
             <!-- **A retry needs words to send.** A refused image-only press has
                  none, and a button whose handler returns at once reads as broken;
@@ -562,7 +589,13 @@
       <!-- The ending region is a keyboard stop so a clipped line or retry
            can be scrolled into view; the pile body is the scroller. -->
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-      <div class="qends" tabindex="0" role="group" aria-label="Refused sends and queue endings">
+      <div
+        class="qends"
+        bind:this={endsEl}
+        tabindex="0"
+        role="group"
+        aria-label="Refused sends and queue endings"
+      >
         {#each refused as ending, at (`refused-${at}`)}
           <!-- A retry needs words to send, here as on the drawn pile above. -->
           {#if retryable(ending.source) && ending.text !== ''}

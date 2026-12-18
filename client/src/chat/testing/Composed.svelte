@@ -15,16 +15,18 @@
    * on a re-render with new props. `page.rows` is what a re-render is.
    */
   import type { Connection } from '../../socket';
-  import type { QueuedPromptRow } from '../../session/wire';
+  import type { QueueEnding, QueuedPromptRow } from '../../session/wire';
   import type { SessionSlot } from '../../wire/types';
   import Queue from '../Queue.svelte';
 
   let {
     rows,
+    ended = null,
     slot,
     connection,
   }: {
     rows: QueuedPromptRow[];
+    ended?: QueueEnding | null;
     slot: SessionSlot;
     connection: Connection;
   } = $props();
@@ -33,6 +35,8 @@
   // moves it by setting `page.rows` rather than by mounting it again.
   // svelte-ignore state_referenced_locally
   let held = $state<QueuedPromptRow[]>(rows);
+  // svelte-ignore state_referenced_locally
+  let heldEnded = $state<QueueEnding | null>(ended);
 
   /** What a test re-renders with: `harness.page.rows = []` is the pile emptying. */
   export const page = {
@@ -42,6 +46,12 @@
     set rows(next: QueuedPromptRow[]) {
       held = next;
     },
+    get ended() {
+      return heldEnded;
+    },
+    set ended(next: QueueEnding | null) {
+      heldEnded = next;
+    },
   };
 </script>
 
@@ -49,7 +59,7 @@
   <main class="chat">
     <div class="conv-body">
       <div class="conv"></div>
-      <Queue rows={held} {slot} {connection} />
+      <Queue rows={held} ended={heldEnded} {slot} {connection} />
     </div>
     <div class="composer">
       <!-- The composer's own editor name, so the census reads it as the box it imitates. -->
