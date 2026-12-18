@@ -4,8 +4,8 @@
 //! (`SharePlugin`) copies each shared content URI into the app's cache, where
 //! the grant cannot expire under a later upload, and answers the page with
 //! absolute paths. The upload itself lives in the page, over its own socket;
-//! the shell keeps the cache-root check and the single-chunk read the page
-//! streams from.
+//! the shell keeps the cache-root check and the block read (up to 1 MiB,
+//! sliced into 64 KiB frames) the page streams from.
 
 #[cfg(target_os = "android")]
 use std::sync::Arc;
@@ -339,5 +339,64 @@ mod tests {
         let outside = tempfile::NamedTempFile::new().expect("a file elsewhere");
         let why = within(root.path(), outside.path()).expect_err("outside the root");
         assert!(why.contains("outside the share cache"), "{why}");
+    }
+
+    /// The page's `READ_BLOCK` value, parsed from `client/src/share/upload.ts`.
+    ///
+    /// Returns `None` unless exactly one `const READ_BLOCK` declaration is
+    /// found and its value is a product of decimal integers.
+    fn read_block_in(source: &str) -> Option<usize> {
+        const MARKER: &str = "const READ_BLOCK";
+        let mut parts = source.split(MARKER);
+        parts.next()?;
+        let rest = parts.next()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        let assignment = rest.trim_start().strip_prefix('=')?;
+        let value = assignment.split(';').next()?.trim();
+        if value.is_empty() {
+            return None;
+        }
+        let mut product: usize = 1;
+        for term in value.split('*') {
+            let digits = term.trim().replace('_', "");
+            let number: usize = digits.parse().ok()?;
+            product = product.checked_mul(number)?;
+        }
+        Some(product)
+    }
+
+    /// **The page's read block and the shell's cap agree**: one block is 1 MiB
+    /// served by the shell and sliced into sixteen 64 KiB frames by the page.
+    #[test]
+    fn the_page_and_the_shell_agree_on_the_read_block() {
+        let source = include_str!("../../src/share/upload.ts");
+        assert_eq!(
+            source.matches("const READ_BLOCK").count(),
+            1,
+            "the denominator: exactly one READ_BLOCK declaration is present to parse",
+        );
+        let page = read_block_in(source).expect("the READ_BLOCK declaration parses");
+        assert_eq!(page, READ_BLOCK, "the page's read block matches the shell's cap");
+        assert_eq!(READ_BLOCK, 1024 * 1024, "the cap is 1 MiB");
+        assert_eq!(READ_BLOCK, 16 * CHUNK, "one block serves sixteen 64 KiB frames");
+    }
+
+    /// **The read-block parser cannot silently parse nothing**: a missing,
+    /// duplicated or unparseable declaration is refused.
+    #[test]
+    fn the_read_block_parser_refuses_a_missing_or_ambiguous_declaration() {
+        assert_eq!(read_block_in("const OTHER = 1;"), None, "a missing declaration");
+        assert_eq!(
+            read_block_in("const READ_BLOCK = 1;\nconst READ_BLOCK = 2;"),
+            None,
+            "two declarations are ambiguous",
+        );
+        assert_eq!(
+            read_block_in("const READ_BLOCK = 1 + 1;"),
+            None,
+            "an expression the parser does not read is refused"
+        );
     }
 }

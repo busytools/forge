@@ -538,8 +538,8 @@ fn say_download_refused(app: &tauri::AppHandle, why: &str, title: &str, event: &
         .show(|_| {});
 }
 
-/// One chunk of a shared cached file: its base64 bytes and the whole file's
-/// size.
+/// One read block of a shared cached file (up to 1 MiB, sliced into 64 KiB
+/// frames by the page): its base64 bytes and the whole file's size.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct ShareChunk {
     pub data: String,
