@@ -17,9 +17,9 @@ at any depth.
 client, server, or both - that needs the maintainer's eyes before merge runs
 this loop; one-line fixes take the ordinary PR loop instead. It runs at one of
 two depths, set by what the change touches: a pure client change takes the
-shallow path (recipe step 5) - the dev client alone, no scratch forge - while
-anything touching server behaviour takes the full stack; step 5 names the
-one client cut that needs the stack too. Firing it is the
+shallow path (recipe step 5) - the dev client alone, no scratch forge, in the
+desktop dev window when the browser tab's origin is not admitted - while
+anything touching server behaviour takes the full stack. Firing it is the
 orchestrator's act at plan time, not the thread's discovery: the orchestrator reads this file
 and threads its loop into the thread's charter, so the charter already carries
 the depth, the verification steps and the teardown.
