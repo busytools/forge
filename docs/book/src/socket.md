@@ -415,14 +415,18 @@ waited re-parks the
 batch card as a failure card naming the lock (`the vault locked while the
 card waited; unlock it again to retry`), and its retry unlock runs the batch
 without a further batch-approval card. A second relock after that retry fails
-the batch with the same `Locked` error. A refused unlock that a retype fixes (`LoginRefused`,
-`ReleaseRefused` or `Locked`, the same three sentences a single call's retry
-card names) re-parks a failure card naming the refusal whose retry unlock
+the batch with the same `Locked` error. As on a single call, a refused
+unlock that a retype fixes (`LoginRefused`, `ReleaseRefused` or `Locked`, the
+same three sentences a single call's retry card names) settles the spent card
+as approved, records the failure class in the audit, and re-parks a failure
+card naming the refusal whose retry unlock
 runs the batch without a further approval card; any other unlock failure
 (prelogin, sync, key or transport) ends the batch with the tool row's error
 and parks no retry card; a
 late or duplicate answer to a spent id is refused and cannot run the actions
-twice or settle another card. An
+twice or settle another card. A `[vault]` reload during or after the unlock
+fails the batch with `the vault configuration changed while the call was
+parked; nothing ran` (the `SESSION_CHANGED` error) and runs nothing. An
 unlock pushes a restamped `vault_batch_ask_pending` for each parked batch card
 whose lock stamp changes (a card whose stamp already matches the live state is
 not re-sent); a relock pushes the restamped frame from the paths that rebase

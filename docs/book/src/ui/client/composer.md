@@ -268,9 +268,10 @@ the audit JSONL lines' `item_name` fields (a fill row's summary also carries the
 origins; actions with no decryptable item stay as they were), while the headline stays the
 count line; a fill whose
 tab origin does not match the item's URI after unlock fails only that item while the rest
-still run. A refused unlock that a retype fixes re-parks the batch card as a failure card
-whose headline is the refusal sentence (`the master password was refused; type it again to
-retry`, `the vault locked while the card waited; unlock it again to retry`, or `the device
+still run. As on a single call, a refused unlock that a retype fixes settles the spent card as
+approved, records the failure class in the audit, and re-parks the batch card as a failure
+card whose headline is the refusal sentence (`the master password was refused; type it again
+to retry`, `the vault locked while the card waited; unlock it again to retry`, or `the device
 unlock was refused; enter the master password to retry`), with the unlock asked again where
 the person is; the retry card re-parks from the rows as they were parked, never from the
 refilled rows, so it carries no name or summary the unlock refilled; a card parked on an open

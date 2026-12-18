@@ -925,8 +925,10 @@ locked; the next call asks for the master password`) and runs nothing, while a c
 unlocked that locked while it waited re-parks the failure card naming the lock
 (`the vault locked while the card waited; unlock it again to retry`), whose
 retry unlock runs the batch. A second relock after that retry fails the batch
-with the same `Locked` error. A card id is spent as its answer lands, so a late or duplicate
-answer is refused.
+with the same `Locked` error. A `[vault]` reload during or after the unlock
+fails the batch with `the vault configuration changed while the call was
+parked; nothing ran` (the `SESSION_CHANGED` error) and runs nothing. A card
+id is spent as its answer lands, so a late or duplicate answer is refused.
 
 A `vault__get` action with `fields` in a batch lands in its own private
 subdirectory under the session's reveal root, so two gets in one batch keep

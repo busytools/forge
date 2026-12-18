@@ -230,10 +230,13 @@ impl VaultTools {
          while it waited re-parks a card naming the lock and asking for the unlock \
          again, and its retry runs the already-approved actions without another \
          approval card. A refused unlock that a retype fixes (LoginRefused, \
-         ReleaseRefused or Locked) re-parks a card naming the refusal, and its \
+         ReleaseRefused or Locked) settles the spent card as approved, records the \
+         failure class in the audit, and re-parks a card naming the refusal, and its \
          retry unlock runs the already-approved actions without another approval card; \
          any other unlock failure (prelogin, sync, key or transport) ends the batch \
-         with the tool row's error and parks no retry card. \
+         with the tool row's error and parks no retry card. A vault reload during or \
+         after the unlock fails the batch with the vault configuration changed while \
+         the call was parked; nothing ran (the SESSION_CHANGED error) and runs nothing. \
          The call is held; the card \
          is the approval for this call, so never pre-ask the same decision in chat \
          first."

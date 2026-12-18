@@ -1483,7 +1483,8 @@ on the folded bar.</p>
       class="mono">Approve all 2</span> label, unavailable until the password is entered, because
       the approval is what performs the unlock; the helper line says <code>Unlocking approves and
       runs every action, in this order.</code> A refused unlock that a retype fixes (the
-      LoginRefused, ReleaseRefused or Locked refusal) settles the spent card and
+      LoginRefused, ReleaseRefused or Locked refusal) settles the spent card as approved,
+      records the failure class in the audit, and
       re-parks a failure card under a fresh id whose headline is the refusal sentence, re-parked
       from the rows as they were parked, never from the refilled rows, so it carries no name or
       summary the unlock refilled; a card parked on an open session keeps the item names and
@@ -1497,7 +1498,10 @@ on the folded bar.</p>
       the failure card naming the lock (as does a card drawn unlocked that locked while it
       waited), whose retry unlock runs the batch; a card parked locked answered with no material
       answers with the <span class="mono">Locked</span> error (the vault session is locked; the
-      next call asks for the master password) and runs nothing and parks no failure card.</p>
+      next call asks for the master password) and runs nothing and parks no failure card. A
+      <span class="mono">[vault]</span> reload during or after the unlock fails the batch with
+      the vault configuration changed while the call was parked; nothing ran (the
+      <span class="mono">SESSION_CHANGED</span> error) and runs nothing.</p>
     </div>
   </div>
   <div class="row">
@@ -1713,7 +1717,10 @@ on the folded bar.</p>
       without a further batch-approval card; a card parked locked answered with no material
       answers with the <span class="mono">Locked</span> error (the vault session is locked; the
       next call asks for the master password) and runs nothing and parks no failure card. A
-      second relock fails the batch with the same <span class="mono">Locked</span> error.</p>
+      second relock fails the batch with the same <span class="mono">Locked</span> error. A
+      <span class="mono">[vault]</span> reload during or after the unlock fails the batch with
+      the vault configuration changed while the call was parked; nothing ran (the
+      <span class="mono">SESSION_CHANGED</span> error) and runs nothing.</p>
     </div>
   </div>
   <div class="row">
