@@ -19219,9 +19219,13 @@ mod tests {
         let path = result["values"][0]["path"].as_str().expect("a path");
         assert_eq!(std::fs::read(path).expect("the file"), b"hunter2");
         while let Ok(frame) = rx.try_recv() {
-            if let VaultUpdate::AskPending { draft, .. } = frame {
-                assert_eq!(draft.id, first.id, "no card parks after the spent one");
-            }
+            assert!(
+                !matches!(
+                    frame,
+                    VaultUpdate::AskPending { .. } | VaultUpdate::BatchAskPending { .. }
+                ),
+                "no card frame is emitted after the approval completes: {frame:?}",
+            );
         }
         assert!(!workspace.asks.is_waiting(first.id, &caller), "the card id is spent");
         assert!(
@@ -19325,9 +19329,13 @@ mod tests {
         let path = value["values"][0]["path"].as_str().expect("a path");
         assert_eq!(std::fs::read(path).expect("the file"), b"hunter2");
         while let Ok(frame) = rx.try_recv() {
-            if let VaultUpdate::BatchAskPending { draft, .. } = frame {
-                assert_eq!(draft.id, first.id, "no batch card parks after the spent one");
-            }
+            assert!(
+                !matches!(
+                    frame,
+                    VaultUpdate::AskPending { .. } | VaultUpdate::BatchAskPending { .. }
+                ),
+                "no batch card frame is emitted after the approval completes: {frame:?}",
+            );
         }
 
         // A two-action locked batch keeps its count headline and runs both
@@ -19400,6 +19408,15 @@ mod tests {
             outcome.results[1].result.as_ref().expect("folders listed")["folders"],
             serde_json::json!([])
         );
+        while let Ok(frame) = rx.try_recv() {
+            assert!(
+                !matches!(
+                    frame,
+                    VaultUpdate::AskPending { .. } | VaultUpdate::BatchAskPending { .. }
+                ),
+                "no batch card frame is emitted after the approval completes: {frame:?}",
+            );
+        }
         assert!(!workspace.asks.is_waiting(first.id, &caller), "the card's id is spent");
     }
 }
