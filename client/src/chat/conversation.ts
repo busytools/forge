@@ -2213,10 +2213,10 @@ export class Chat {
    * newest read over an uncursed rows window can answer with an empty tail
    * page; `takePage` adopts its floor cursor and sends a plain below-floor
    * `older` read. The server answers `before=<floor>` from the transcript's
-   * newest rows (up to `MORE_TURNS` turns), so the page can repeat the newest
-   * held rows and leave older held rows outside it, or sit above older held
-   * rows. That landing therefore places its rows into the held order instead
-   * of prepending them above everything held (see `placeCrossing`).
+   * newest rows (up to `MORE_TURNS` turns), so the page can repeat held rows,
+   * carry rows older than some or all held rows (which land above them), or
+   * be newer than the held rows (which land after them). The landing places
+   * its rows into the held order (see `placeCrossing`).
    *
    * The record lives while the held window's cursor equals it, so a hidden
    * landing, a dropped socket, a refusal retry or a failed empty answer that
@@ -4207,9 +4207,9 @@ export class Chat {
     // plain below-floor older read.** Those rows carry no handle of their own,
     // so the floor cursor is adopted and the below-floor read goes out with no
     // gap-walk target and no automatic chain. The page that answers it can
-    // repeat held rows or sit above older held rows (the server answers from
-    // the transcript's newest rows), so its landing places its rows into the
-    // held order rather than prepending them above everything held.
+    // repeat held rows, carry rows older than some or all held rows (which
+    // land above them), or be newer than the held rows (which land after
+    // them); its landing places its rows into the held order.
     const adoptedFloor =
       !crossing &&
       this.held.loaded &&
@@ -4857,9 +4857,11 @@ export class Chat {
             ? [
                 // **The adopted-floor page places into the held order.** The
                 // server answers its below-floor read from the transcript's
-                // newest rows, so the page can repeat held rows or sit above
-                // older held rows; placing it into the settled rows keeps the
-                // history in order, and in-play rows stay at the tail.
+                // newest rows, so the page can repeat held rows, carry rows
+                // older than some or all held rows (which land above them), or
+                // be newer than the held rows (which land after them); the
+                // landing places its rows into the held order, and in-play
+                // rows stay at the tail.
                 ...placeCrossing(rest, drawn, healed.turns, true),
                 ...loose,
               ]
