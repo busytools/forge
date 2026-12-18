@@ -429,7 +429,9 @@ fn release_admitted(watching: &mut Watching, holds: &mut Holds<'_>, subject: &Su
     watching.subjects.remove(at);
     if !watching.subjects.iter().any(|held| held == subject) {
         watching.streams.remove(subject);
-        watching.reading.remove(subject);
+        if watching.encode_depth.get(subject).copied().unwrap_or(0) == 0 {
+            watching.reading.remove(subject);
+        }
         watching.patch_retries.remove(subject);
         if watching.dirty.remove(subject) && watching.dirty.is_empty() {
             watching.patches_due = None;
@@ -2666,19 +2668,61 @@ fn start_push(
 }
 
 /// Drop a seat's owed or in-flight push once the connection no longer watches
-/// it: a push is only ever owed to a live subscription.
-fn prune_push(watching: &mut Watching, slot: &SessionSlot) {
-    if watches_session(watching, slot) {
-        return;
+/// it: a push is only ever owed to a live subscription. **What its encode
+/// held is replayed to any subject still watched** (rule 25).
+async fn prune_push<S>(
+    socket: &mut ClientSocket<S>,
+    state: &Arc<TransportState>,
+    watching: &mut Watching,
+    held: &mut Batch,
+    seal_pending: &mut Option<oneshot::Receiver<()>>,
+    settles: &mut Settles,
+    reads: &mut Reads,
+    slot: &SessionSlot,
+) -> anyhow::Result<()>
+where
+    S: futures_util::Sink<Message, Error = axum::Error> + Unpin + Send,
+{
+    let subject = Subject::Session(slot.clone());
+    let watched = watching
+        .subjects
+        .iter()
+        .any(|what| matches!(what, Subject::Session(watched) if watched == slot))
+        || watching.sessionless_watch(&subject);
+    if watched {
+        return Ok(());
     }
-    if let Some(push) = watching.pushes.remove(slot) {
-        if let Some(task) = &push.task {
-            task.abort();
-        }
-        if let Some(generation) = push.inflight {
-            let _ = watching.end_encode(&Subject::Session(slot.clone()), generation);
+    let Some(push) = watching.pushes.remove(slot) else {
+        return Ok(());
+    };
+    if let Some(task) = &push.task {
+        task.abort();
+    }
+    let Some(generation) = push.inflight else {
+        return Ok(());
+    };
+    let Some(capture) = watching.end_encode(&subject, generation) else {
+        return Ok(());
+    };
+    for outcome in capture.deferred {
+        deliver_settle_outcome(
+            socket,
+            state,
+            watching,
+            held,
+            seal_pending,
+            settles,
+            reads,
+            outcome,
+        )
+        .await?;
+    }
+    for frame in capture.frames {
+        if watching.subjects.iter().any(|held| held.covers(&frame.update)) {
+            pump_update(socket, state, watching, held, seal_pending, settles, frame).await?;
         }
     }
+    Ok(())
 }
 
 /// A numbered `connected`/`session_replaced` frame for `seat` crossed this
@@ -3250,9 +3294,13 @@ where
                             watching,
                             holds,
                             reads,
+                            &mut held,
+                            &mut seal_pending,
+                            &mut settles,
                             ask,
                             ready,
-                        )?;
+                        )
+                        .await?;
                     }
                     Answer::Patches(answer) => {
                         // The answer only stages here; the flight stays set
@@ -4301,12 +4349,15 @@ fn log_push(
 }
 
 /// A settling subscribe's copy waiter woke, or ran out of time.
-fn handle_copy_wake<S>(
+async fn handle_copy_wake<S>(
     socket: &mut ClientSocket<S>,
     state: &Arc<TransportState>,
     watching: &mut Watching,
     holds: &mut Holds<'_>,
     reads: &mut Reads,
+    held: &mut Batch,
+    seal_pending: &mut Option<oneshot::Receiver<()>>,
+    settles: &mut Settles,
     ask: u64,
     copy_ready: bool,
 ) -> anyhow::Result<()>
@@ -4341,7 +4392,8 @@ where
         }
         release_admitted(watching, holds, &subject);
         if let Subject::Session(seat) = &subject {
-            prune_push(watching, seat);
+            prune_push(socket, state, watching, held, seal_pending, settles, reads, seat)
+                .await?;
         }
         send(
             socket,
@@ -4581,7 +4633,17 @@ where
                         watching.pending.remove(at);
                     }
                     if let Subject::Session(slot) = &done.subject {
-                        prune_push(watching, slot);
+                        prune_push(
+                            socket,
+                            state,
+                            watching,
+                            held,
+                            seal_pending,
+                            settles,
+                            reads,
+                            slot,
+                        )
+                        .await?;
                     }
                     let keep = watching.streams.contains_key(&done.subject);
                     deliver_capture(
@@ -4672,7 +4734,7 @@ where
 {
     release_admitted(watching, holds, subject);
     if let Subject::Session(slot) = subject {
-        prune_push(watching, slot);
+        prune_push(socket, state, watching, held, seal_pending, settles, reads, slot).await?;
     }
     send(
         socket,
@@ -6214,7 +6276,8 @@ where
                     .unwrap_or_default();
                 release_admitted(watching, holds, &what);
                 if let Subject::Session(slot) = &what {
-                    prune_push(watching, slot);
+                    prune_push(socket, state, watching, held, seal_pending, settles, reads, slot)
+                        .await?;
                     if !subscribed_session(watching, slot)
                         && let Some(dropped) = settles.pending.remove(slot)
                         && !dropped.is_empty()
@@ -6273,7 +6336,8 @@ where
                     watching.end_encode(&what, read.generation).unwrap_or_default();
                 release_admitted(watching, holds, &what);
                 if let Subject::Session(slot) = &what {
-                    prune_push(watching, slot);
+                    prune_push(socket, state, watching, held, seal_pending, settles, reads, slot)
+                        .await?;
                     if !watches_session(watching, slot)
                         && let Some(dropped) = settles.pending.remove(slot)
                         && !dropped.is_empty()
@@ -6324,7 +6388,8 @@ where
             }
             if release_admitted(watching, holds, &what) {
                 if let Subject::Session(slot) = &what {
-                    prune_push(watching, slot);
+                    prune_push(socket, state, watching, held, seal_pending, settles, reads, slot)
+                        .await?;
                     if !subscribed_session(watching, slot)
                         && let Some(dropped) = settles.pending.remove(slot)
                         && !dropped.is_empty()
@@ -14910,6 +14975,100 @@ mod tests {
                 "the push carries the occupant both seals named",
             );
         }
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **Aborting a push encode on unsubscribe replays what it held to a
+    /// still-watched subject.** The frame covered by Home crosses even though
+    /// the session subscription that captured it is gone.
+    #[tokio::test]
+    async fn prune_push_replays_capture_to_home_when_a_session_unsubscribes() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        fleet.workspace().register_domain_session(seat.clone(), None);
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed_home(&to_server, &written).await;
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Session(seat.clone()),
+                    answering: false,
+                    review: false,
+                    ask: 2,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the seat subscribe goes");
+        until(
+            || {
+                written.lock().expect("the frame log").iter().any(|frame| matches!(
+                    frame,
+                    ServerMessage::Snapshot { subject: Subject::Session(slot), ask: Some(2), .. }
+                        if slot == &seat
+                ))
+            },
+            "the seat subscription answered",
+        )
+        .await;
+
+        let occupant = "6c2d3e4f-5a60-4b71-c829-0d1e2f3a4b5c";
+        fleet
+            .workspace()
+            .set_session_id_in_domain(&seat, Some(forge_primitives::SessionId::from(occupant)));
+        let hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_reads(Arc::clone(&hold));
+        fleet.emit(a_session_replaced(&seat, occupant));
+        hold.entered.notified().await;
+        // The repeated seal is captured by the push encode; Home covers it.
+        fleet.emit(a_session_replaced(&seat, occupant));
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Unsubscribe {
+                    what: Subject::Session(seat.clone()),
+                })
+                .expect("the unsubscribe encodes")
+                .into(),
+            ))
+            .expect("the unsubscribe goes");
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .filter(|frame| matches!(
+                        frame,
+                        ServerMessage::Update { update, .. }
+                            if matches!(&**update, SessionUpdate::SessionReplaced { key, .. } if key == &seat)
+                    ))
+                    .count()
+                    == 2
+            },
+            "the captured seal reached the Home watcher",
+        )
+        .await;
+        assert!(
+            !written.lock().expect("the frame log").iter().any(|frame| matches!(
+                frame,
+                ServerMessage::Snapshot {
+                    subject: Subject::Session(slot),
+                    push: Some(_),
+                    ..
+                } if slot == &seat
+            )),
+            "the aborted push wrote no record for the released seat",
+        );
+        hold.release.add_permits(4);
         drop(to_server);
         let _ = driven.await;
     }
