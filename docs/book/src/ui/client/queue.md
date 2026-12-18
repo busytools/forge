@@ -64,8 +64,10 @@ drawn - the pile's own height plus the 8px bottom margin plus the 14px
 clearance - and is clamped inside the conversation box, using that box's
 measured height (the scroller plus the pile and its 8px margin, plus any
 status line standing above the conversation): when the pile's top reaches
-the top 72px of the box the circle sits 14px under the box top, or 14px
-above the foot for a box under 72px tall. While the lift is unclamped the
+the top 72px of that room the circle sits 14px under its top edge, or 14px
+above the foot for a room under 72px tall. A measured room under 63px (the
+44px circle, two 14px gaps and the 5px badge overhang) hides the circle; a
+zero-layout reading does not. While the lift is unclamped the
 circle keeps its 14px clearance above the pile and the pile never covers
 it; the clamp is a guard for a short conversation box, and in that case the
 pile can cover the circle, since the pile paints over it (z-index 7 over 6).

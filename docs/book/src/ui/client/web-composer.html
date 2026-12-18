@@ -504,11 +504,13 @@
      (z-index 6) and below the composer's own stacking context; while a pile
      or ending line is drawn the 44px follow circle lifts above the pile's
      extent - the pile's own height plus its 8px bottom margin plus the
-     circle's 14px clearance - clamped 14px inside the conversation box top:
-     when the pile's top reaches the top 72px of the box (the 44px circle plus
-     two 14px gaps) the circle sits 14px under the box top, or 14px above the
-     foot for a box under 72px tall. Once a short box clamps it, the pile can
-     cover the circle since the pile paints over it. */
+     circle's 14px clearance - clamped 14px inside the room's top edge:
+     when the pile's top reaches the top 72px of that room (the 44px circle
+     plus two 14px gaps) the circle sits 14px under its top edge, or 14px
+     above the foot for a room under 72px tall; a measured room under 63px
+     (the 44px circle, two 14px gaps and the 5px badge overhang) hides the
+     circle, while a zero-layout reading leaves it. Once a short room clamps
+     it, the pile can cover the circle since the pile paints over it. */
   .queue-pile { position: relative; flex: 0 1 auto; min-height: 0;
     max-height: 50%; overflow: hidden; display: flex; flex-direction: column;
     gap: 4px; z-index: 7; margin: 0 8px 8px 0; }
@@ -2483,9 +2485,11 @@ stands above it; the order the states are read in is the one a reader has to be 
       clearance - clamped inside the conversation box, using that box's
       measured height (the scroller plus the pile and its 8px margin, plus
       any status line above the conversation): when the pile's top reaches
-      the top 72px of the box the circle sits 14px under the box top, or
-      14px above the foot for a box under 72px tall. Once a short box clamps
-      it, the pile can cover the circle since the pile paints over it
+      the top 72px of that room the circle sits 14px under its top edge, or
+      14px above the foot for a room under 72px tall; a measured room under
+      63px (the 44px circle, two 14px gaps and the 5px badge overhang) hides
+      the circle, while a zero-layout reading leaves it. Once a short room
+      clamps it, the pile can cover the circle since the pile paints over it
       (z-index 7 over 6); the composer paints over both.</p>
     </div>
     <div class="col">

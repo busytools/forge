@@ -36,10 +36,11 @@ scrolling internally (the queue page draws that). While
 a pile or ending line is drawn the 44px follow circle lifts above the
 pile's extent - the pile's height plus the 8px bottom margin plus the 14px
 clearance - clamped 14px inside the conversation box top: when the pile's
-top reaches the top 72px of the box (the 44px circle plus two 14px gaps) the
-circle sits 14px under the box top, or 14px above the foot for a box under
-72px tall; the pile paints over the circle (z-index 7 over 6), so a short
-clamped box
+top reaches the top 72px of that room (the 44px circle plus two 14px gaps) the
+circle sits 14px under its top edge, or 14px above the foot for a room under
+72px tall. A measured room under 63px (the 44px circle, two 14px gaps and the
+5px badge overhang) hides the circle; a zero-layout reading does not. The pile
+paints over the circle (z-index 7 over 6), so a short clamped room
 lets the pile cover it. So composer chrome moves the conversation's viewport: at the bottom the
 column follows the foot, and scrolled up it stays on its row.
 

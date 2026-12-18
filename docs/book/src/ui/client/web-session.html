@@ -195,9 +195,11 @@
      card list scrolls internally. Above an in-flow pile the 44px follow button
      lifts by the pile's height plus the 8px gap and the 14px clearance,
      clamped 14px inside the conversation box top: when the pile's top
-     reaches the top 72px of the box (the 44px circle plus two 14px gaps) the
-     button sits 14px under the box top, or 14px above the foot for a box
-     under 72px tall. */
+     reaches the top 72px of that room (the 44px circle plus two 14px gaps) the
+     button sits 14px under its top edge, or 14px above the foot for a room
+     under 72px tall; a measured room under 63px (the 44px circle, two 14px
+     gaps and the 5px badge overhang) hides the button, while a zero-layout
+     reading leaves it. */
   .session-page { display: grid; grid-template-columns: minmax(0,1fr);
     grid-template-rows: minmax(0, 1fr);
     gap: var(--ins);
@@ -590,9 +592,11 @@
      above the conversation box's bottom edge (the composer top in the
      in-flow foot) and below the composer's stacking context; above an
      in-flow pile the conversation lifts it through an inline bottom offset,
-     clamped 14px inside the box top: when the pile's top reaches the top
-     72px of the box (the 44px circle plus two 14px gaps) the circle sits 14px
-     under the box top, or 14px above the foot for a box under 72px tall. */
+     clamped 14px inside the room's top edge: when the pile's top reaches the
+     top 72px of that room (the 44px circle plus two 14px gaps) the circle
+     sits 14px under its top edge, or 14px above the foot for a room under
+     72px tall; a measured room under 63px hides the circle, while a
+     zero-layout reading leaves it. */
   .follow { position: absolute; right: 18px; bottom: 14px; z-index: 6;
     width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center;
     background: var(--s2); border: 1px solid var(--ctl); color: var(--muted);
