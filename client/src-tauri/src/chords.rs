@@ -9,6 +9,11 @@
 //! event - and every one while the bar, the chat or the takeover itself does
 //! not hold the page keyboard - passes through unchanged, so the app menu
 //! behaves as it always does.
+//!
+//! **App-owned panels and alerts keep their chords**: the monitor claims a
+//! key only when the event and the application's key window are the main
+//! webview window with no sheet attached, so the file picker, the save panel
+//! and the download refusal alert keep Cmd+A/X/C/V/Z/W for themselves.
 
 #![allow(
     unsafe_code,
@@ -22,11 +27,13 @@
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSPasteboard, NSPasteboardTypeString,
+    NSApplication, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSPasteboard,
+    NSPasteboardTypeString, NSWindow,
 };
 use serde::Serialize;
-use tauri::{Emitter as _, Listener as _};
+use tauri::{Emitter as _, Listener as _, Manager as _};
 
 /// The page's event naming a chord the shell forwarded. Kept in step with
 /// `client/src/platform/tauri.ts`.
@@ -100,6 +107,45 @@ fn route(
     }
 }
 
+/// Whether the monitor claims a key event for the page canvas.
+///
+/// **Only a key press on the main webview window itself, with no app-owned
+/// sheet or panel attached, belongs to the page.** A picker, a save panel or
+/// an alert is another key window or a sheet on the main one; its chords stay
+/// with that dialog, so Cmd+V pastes into it rather than into the remote page.
+fn claims(window_is_main: bool, has_sheet: bool, page_keyboard: bool) -> bool {
+    page_keyboard && window_is_main && !has_sheet
+}
+
+/// The main webview window's AppKit window number, read during setup.
+///
+/// **Setup runs on the main thread** and Tauri creates the configured windows
+/// just before it, so the window and its `NSWindow` are live here.
+fn main_window_number(app: &tauri::AppHandle) -> Option<isize> {
+    let window = app.get_webview_window("main")?;
+    let pointer = window.ns_window().ok()?;
+    let _main = MainThreadMarker::new()?;
+    // SAFETY: the pointer is the main window's NSWindow, read on the main
+    // thread during setup while the window lives.
+    let window: &NSWindow = unsafe { &*pointer.cast::<NSWindow>() };
+    Some(window.windowNumber())
+}
+
+/// Whether AppKit's key window is the main webview window, and whether a sheet
+/// is attached to it.
+///
+/// **No key window is not the main window**: a deactivated app or another
+/// application's frontmost window hands the keys to nobody here.
+fn key_window_state(main_window: isize) -> (bool, bool) {
+    let Some(main_thread) = MainThreadMarker::new() else {
+        return (false, false);
+    };
+    let Some(key) = NSApplication::sharedApplication(main_thread).keyWindow() else {
+        return (false, false);
+    };
+    (key.windowNumber() == main_window, key.attachedSheet().is_some())
+}
+
 /// The payload the page receives for a forwarded chord.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 struct ChordEvent {
@@ -110,6 +156,13 @@ struct ChordEvent {
 
 /// Install the page's keyboard-state listener and the local key monitor.
 pub(crate) fn install(app: &tauri::AppHandle) {
+    let Some(main_window) = main_window_number(app) else {
+        tauri_plugin_log::log::warn!(
+            "the browser chord monitor was not installed because the main webview window is \
+             unknown (event_name client_browser_chord_monitor_no_main_window)"
+        );
+        return;
+    };
     let _ = app.listen_any(KEYBOARD_EVENT, |event| {
         let active = serde_json::from_str::<serde_json::Value>(event.payload())
             .ok()
@@ -123,7 +176,16 @@ pub(crate) fn install(app: &tauri::AppHandle) {
         // SAFETY: AppKit hands the monitor a live event for the duration of
         // the call, and this block returns before that call returns.
         let event_ref = unsafe { event.as_ref() };
-        if !PAGE_KEYBOARD.load(Ordering::Relaxed) || event_ref.r#type() != NSEventType::KeyDown {
+        let page_keyboard = PAGE_KEYBOARD.load(Ordering::Relaxed);
+        if !page_keyboard || event_ref.r#type() != NSEventType::KeyDown {
+            return pass;
+        }
+        // **The key belongs to the page only on the main webview window**:
+        // a picker, save panel or alert is its own window or a sheet on the
+        // main one, and the app menu's chords stay with it there.
+        let (key_is_main, has_sheet) = key_window_state(main_window);
+        let window_is_main = key_is_main && event_ref.windowNumber() == main_window;
+        if !claims(window_is_main, has_sheet, page_keyboard) {
             return pass;
         }
         let Some(characters) = event_ref.charactersIgnoringModifiers() else {
@@ -181,7 +243,7 @@ fn pasteboard_text() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CHORD_EVENT, Chord, ChordEvent, KEYBOARD_EVENT, route};
+    use super::{CHORD_EVENT, Chord, ChordEvent, KEYBOARD_EVENT, claims, route};
 
     /// **Only EXACTLY Command is the takeover's**, and only the eight chords
     /// the page claims; matching is on the character rather than the key.
@@ -234,6 +296,26 @@ mod tests {
             .ok(),
             Some(serde_json::json!({ "chord": "v", "text": "hi" }))
         );
+    }
+
+    /// **Only a key event on the main webview window with no sheet attached
+    /// and the page holding the keyboard is claimed.** A file picker, a save
+    /// panel or a refusal alert is its own key window or a sheet on the main
+    /// one, and keeps its own chords - Cmd+V pastes into that dialog rather
+    /// than into the remote page.
+    #[test]
+    fn a_panel_or_sheet_keeps_its_own_chords() {
+        assert!(
+            claims(true, false, true),
+            "the main window's keys while the page canvas holds the keyboard are the page's"
+        );
+        assert!(
+            !claims(false, false, true),
+            "a panel, alert, another window or no key window is not the main webview window"
+        );
+        assert!(!claims(true, true, true), "a sheet on the main window keeps its own chords");
+        assert!(!claims(true, false, false), "the page canvas does not hold the keyboard");
+        assert!(!claims(false, true, true), "a sheet on another window is never the page's");
     }
 
     /// **Both sides of the language boundary spell these literals**, so a
