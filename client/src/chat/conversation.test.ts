@@ -13963,6 +13963,26 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
+  it('asks no newest page on a return after a hidden empty floor-cursor snapshot', () => {
+    for (const [name, answer] of [
+      ['plain snapshot', record([], '1')],
+      ['catch-up snapshot', catchUp([], '1')],
+    ] as const) {
+      const server = fakeConnection();
+      const chat = new Chat(server.connection, ORCHESTRATOR);
+      const stop = chat.start();
+      chat.leaving();
+      server.send(answer);
+      expect(server.more(), `${name}: a hidden seat asks nothing for the snapshot`).toEqual([]);
+      server.update({
+        chat_appended: { key: ORCHESTRATOR, msg: typed('arrived while hidden') },
+      });
+      chat.showing();
+      expect(server.more(), `${name}: the return asks no newest page for the snapshot`).toEqual([]);
+      stop();
+    }
+  });
+
   it('keeps the held cursor when a newest empty tail page lands after the floor walk', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
