@@ -79,6 +79,7 @@ function recording(): { connection: Connection; sent: Record<string, unknown>[] 
     sendChunk: () => Promise.resolve(false),
     watchCallOutput: () => {},
     browserInput: () => false,
+    browserFileAnswer: () => false,
     onBrowserFrame: () => () => {},
     onMessage: () => () => {},
     onStatus: () => () => {},

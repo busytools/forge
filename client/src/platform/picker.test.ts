@@ -1,0 +1,174 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { chooseFilesPrompt, MAX_UPLOAD_BYTES, MAX_UPLOAD_FILES, saveDownloadOnWeb } from './picker';
+
+/** One selected file, with a real ArrayBuffer for the picker to read. */
+function picked(name: string, bytes: number[], size = bytes.length): File {
+  const buffer = new ArrayBuffer(bytes.length);
+  new Uint8Array(buffer).set(bytes);
+  return {
+    name,
+    size,
+    arrayBuffer: () => Promise.resolve(buffer),
+  } as unknown as File;
+}
+
+function controls(overlay: HTMLElement): {
+  choose: HTMLButtonElement;
+  cancel: HTMLButtonElement;
+  input: HTMLInputElement;
+} {
+  const buttons = Array.from(overlay.querySelectorAll('button'));
+  const choose = buttons[0];
+  const cancel = buttons[1];
+  const input = overlay.querySelector('input[type="file"]');
+  if (choose === undefined || cancel === undefined || !(input instanceof HTMLInputElement)) {
+    throw new Error('the file prompt drew no Choose, Cancel and file input');
+  }
+  return { choose, cancel, input };
+}
+
+function opened(options: { id?: number; multiple?: boolean } = {}): {
+  answer: Promise<{ name: string; data: string }[]>;
+  overlay: HTMLElement;
+  choose: HTMLButtonElement;
+  cancel: HTMLButtonElement;
+  input: HTMLInputElement;
+} {
+  const answer = chooseFilesPrompt({ id: options.id ?? 7, multiple: options.multiple ?? true });
+  const overlay = document.querySelector<HTMLElement>('[data-forge-file-prompt]');
+  if (overlay === null) throw new Error('the file prompt did not open');
+  return { answer, overlay, ...controls(overlay) };
+}
+
+afterEach(() => {
+  document.body.innerHTML = '';
+  vi.restoreAllMocks();
+});
+
+describe('the web file picker', () => {
+  it('draws an accessible modal with a hidden input', async () => {
+    const { answer, overlay, input, cancel } = opened({ id: 12, multiple: true });
+    const dialog = overlay.querySelector('[role="dialog"]');
+    expect(dialog?.getAttribute('aria-modal')).toBe('true');
+    expect(overlay.textContent).toContain('the page is asking for a file');
+    expect(input.multiple).toBe(true);
+    expect(input.style.display).toBe('none');
+    expect(overlay.dataset['forgeFilePrompt']).toBe('12');
+
+    cancel.click();
+    await expect(answer).resolves.toEqual([]);
+    expect(overlay.isConnected, 'the prompt closes').toBe(false);
+  });
+
+  it('opens the file input from the Choose gesture', async () => {
+    const clicked = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => {});
+    const { answer, choose, cancel } = opened();
+    choose.click();
+    expect(clicked, 'Choose opens the hidden input').toHaveBeenCalledTimes(1);
+
+    cancel.click();
+    await expect(answer).resolves.toEqual([]);
+  });
+
+  it('answers empty on cancel and Escape', async () => {
+    const first = opened();
+    first.cancel.click();
+    await expect(first.answer).resolves.toEqual([]);
+
+    const second = opened();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    await expect(second.answer).resolves.toEqual([]);
+    expect(second.overlay.isConnected).toBe(false);
+  });
+
+  it('answers empty past the file count cap', async () => {
+    const { answer, input } = opened();
+    const files = Array.from({ length: MAX_UPLOAD_FILES + 1 }, (_, index) =>
+      picked(`file-${index}.txt`, [104, 105]),
+    );
+    Object.defineProperty(input, 'files', { value: files, configurable: true });
+    input.dispatchEvent(new Event('change'));
+    await expect(answer).resolves.toEqual([]);
+  });
+
+  it('answers empty past the byte cap', async () => {
+    const { answer, input } = opened();
+    const files = [picked('huge.bin', [], MAX_UPLOAD_BYTES + 1)];
+    Object.defineProperty(input, 'files', { value: files, configurable: true });
+    input.dispatchEvent(new Event('change'));
+    await expect(answer).resolves.toEqual([]);
+  });
+
+  it('reads the chosen files as base64 wire files', async () => {
+    const { answer, input } = opened();
+    const files = [picked('a.txt', [104, 105]), picked('b.bin', [0, 1, 2])];
+    Object.defineProperty(input, 'files', { value: files, configurable: true });
+    input.dispatchEvent(new Event('change'));
+    await expect(answer).resolves.toEqual([
+      { name: 'a.txt', data: 'aGk=' },
+      { name: 'b.bin', data: 'AAEC' },
+    ]);
+  });
+});
+
+describe('the web download save', () => {
+  it('names the refusal for a dropped offer', () => {
+    expect(
+      saveDownloadOnWeb({
+        tab: 1,
+        name: 'a.pdf',
+        data: null,
+        error: null,
+        dropped: true,
+        lost: 3,
+      }),
+    ).toBe('downloads were dropped before they were read');
+    expect(
+      saveDownloadOnWeb({
+        tab: 1,
+        name: 'a.pdf',
+        data: null,
+        error: null,
+        dropped: true,
+        lost: 1,
+      }),
+    ).toBe('a download was dropped before it was read');
+    expect(
+      saveDownloadOnWeb({
+        tab: null,
+        name: 'a.pdf',
+        data: null,
+        error: 'the file was too large',
+        dropped: false,
+        lost: null,
+      }),
+    ).toBe('the download was not saved');
+  });
+
+  it('saves the bytes through a Blob anchor and answers null', () => {
+    const clicked: { download: string; href: string }[] = [];
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      clicked.push({ download: this.download, href: this.href });
+    });
+    const created = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:forge-report');
+    const revoked = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    expect(
+      saveDownloadOnWeb({
+        tab: 2,
+        name: 'report.pdf',
+        data: 'aGk=',
+        error: null,
+        dropped: false,
+        lost: null,
+      }),
+    ).toBeNull();
+    expect(created).toHaveBeenCalledTimes(1);
+    expect(clicked).toEqual([{ download: 'report.pdf', href: 'blob:forge-report' }]);
+    expect(revoked).toHaveBeenCalledWith('blob:forge-report');
+  });
+});

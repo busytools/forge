@@ -47,6 +47,7 @@ import type { Connection } from '../socket';
  * the whole subject here, so the two members the surface can reach are stubs.
  */
 const connection = {
+  onMessage: () => () => {},
   onBrowserFrame: () => () => {},
   browserInput: () => {},
 } as unknown as Connection;

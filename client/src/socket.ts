@@ -24,6 +24,7 @@ import {
   slotOf,
   subjectKey,
   type AskEvent,
+  type BrowserFileWire,
   type BrowserInputEvent,
   type ClientMessage,
   type Command,
@@ -47,6 +48,7 @@ import { terminalInputFrame, terminalOutputFrame, type TerminalOutputFrame } fro
 import { settingsFrom } from './wire/types';
 import { takeSettings } from './shell/settings-frame';
 import type { ClientSettings, SessionSlot } from './wire/types';
+import { playSamples } from './browser/audio';
 
 /** Where a connection is in its life. */
 export type ConnectionStatus = 'connecting' | 'open' | 'closed';
@@ -279,6 +281,13 @@ export interface Connection {
    * engine's own input.
    */
   browserInput(event: BrowserInputEvent): boolean;
+  /**
+   * Answer one `browser_file_dialog` with the files the person chose, or none
+   * for a cancel or an empty pick.
+   *
+   * Answers `false` when the socket is not open; no answer crosses.
+   */
+  browserFileAnswer(id: number, files: BrowserFileWire[]): boolean;
   /**
    * The page's own perf records, carried over the socket for a client with no
    * shell to write them.
@@ -539,6 +548,12 @@ function sameSeat(a: SessionSlot, b: SessionSlot): boolean {
 /** The kind tag a browser frame carries, which is the wire's own. */
 const BROWSER_FRAME_TAG = 1;
 
+/** The kind tag a browser's audio packet carries. */
+const BROWSER_AUDIO_TAG = 2;
+
+/** One browser audio frame's header, the tag included. */
+const BROWSER_AUDIO_HEADER_BYTES = 14;
+
 /**
  * The binary kind a compressed JSON frame crosses as.
  *
@@ -763,6 +778,49 @@ function browserFrame(bytes: Uint8Array): BrowserFrame | null {
     page_width: view.getUint16(15, true),
     page_height: view.getUint16(17, true),
     bytes: bytes.subarray(19),
+  };
+}
+
+/** One browser audio packet: its header and the interleaved i16 samples. */
+interface BrowserAudioPacket {
+  profile: number;
+  tab: number;
+  seq: number;
+  sampleRate: number;
+  channels: number;
+  samples: Int16Array;
+}
+
+/**
+ * One binary message, decoded as a browser audio packet, when it is a kind-2
+ * frame.
+ *
+ * The header is the tag, the profile and tab u16s, the sequence and sample
+ * rate u32s and the channel count u8; the tail is interleaved i16 LE samples.
+ * A short header, an invalid rate or channel count, or an empty packet is
+ * `null`, so the caller reports it rather than dropping it silently.
+ */
+function browserAudioFrame(bytes: Uint8Array): BrowserAudioPacket | null {
+  if (bytes.length < BROWSER_AUDIO_HEADER_BYTES || bytes[0] !== BROWSER_AUDIO_TAG) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const sampleRate = view.getUint32(9, true);
+  const channels = bytes[13] ?? 0;
+  if (sampleRate <= 0 || channels <= 0) return null;
+  const count = Math.floor((bytes.length - BROWSER_AUDIO_HEADER_BYTES) / 2);
+  if (count <= 0) return null;
+  const samples = new Int16Array(count);
+  // Reading through the DataView handles a view that is not two-byte aligned
+  // and the wire's little-endian order on any host.
+  for (let at = 0; at < count; at += 1) {
+    samples[at] = view.getInt16(BROWSER_AUDIO_HEADER_BYTES + at * 2, true);
+  }
+  return {
+    profile: view.getUint16(1, true),
+    tab: view.getUint16(3, true),
+    seq: view.getUint32(5, true),
+    sampleRate,
+    channels,
+    samples,
   };
 }
 
@@ -1638,20 +1696,29 @@ export function connect(
           return;
         }
         const frame = browserFrame(bytes);
-        if (frame === null) {
-          // **A binary frame this page cannot read is said**, not dropped:
-          // an unknown kind or a short header would otherwise vanish with no
-          // trace at all.
-          report('a binary frame was not a browser frame', bytes.byteLength);
+        if (frame !== null) {
+          for (const fn of frameListeners) {
+            try {
+              fn(frame);
+            } catch (why) {
+              report('a browser frame listener threw', why);
+            }
+          }
           return;
         }
-        for (const fn of frameListeners) {
-          try {
-            fn(frame);
-          } catch (why) {
-            report('a browser frame listener threw', why);
+        if (bytes[0] === BROWSER_AUDIO_TAG) {
+          const packet = browserAudioFrame(bytes);
+          if (packet === null) {
+            report('a browser audio frame could not be read', bytes.byteLength);
+            return;
           }
+          playSamples(packet.samples, packet.sampleRate, packet.channels);
+          return;
         }
+        // **A binary frame this page cannot read is said**, not dropped:
+        // an unknown kind or a short header would otherwise vanish with no
+        // trace at all.
+        report('a binary frame was not a browser frame', bytes.byteLength);
         return;
       }
       if (typeof data !== 'string') {
@@ -2227,6 +2294,9 @@ export function connect(
       inputSeq += 1;
       sendNow({ kind: 'browser_input', seq: inputSeq, event });
       return true;
+    },
+    browserFileAnswer(id, files) {
+      return sendClient({ kind: 'browser_file_answer', id, files });
     },
     onBrowserFrame(fn) {
       frameListeners.add(fn);

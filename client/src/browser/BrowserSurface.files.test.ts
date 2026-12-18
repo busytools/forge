@@ -1,0 +1,290 @@
+// @vitest-environment jsdom
+import { flushSync, mount, unmount } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('./link', () => ({
+  canAttach: vi.fn(() => true),
+  clearBrowserLink: vi.fn(),
+  drawsSurface: vi.fn(() => true),
+  drawsCanvas: vi.fn(() => false),
+  keptFrame: vi.fn(() => Promise.resolve(null)),
+  showBrowser: vi.fn(() => Promise.resolve({ profile: 'hunt', tab: 1 })),
+  hideBrowser: vi.fn(() => Promise.resolve(true)),
+  installBrowserLink: vi.fn(),
+  listTabs: vi.fn(() =>
+    Promise.resolve({
+      profile: 'hunt',
+      id: 1,
+      up: true,
+      connected: true,
+      closing_at_ms: null,
+      rows: [],
+    }),
+  ),
+  navigateBrowser: vi.fn(() => Promise.resolve()),
+  onConnection: vi.fn(() => Promise.resolve(() => {})),
+  onFailed: vi.fn(() => Promise.resolve(() => {})),
+  onLower: vi.fn(() => null),
+  onNav: vi.fn(() => Promise.resolve(() => {})),
+  onRemeasure: vi.fn(() => null),
+  onTabs: vi.fn(() => Promise.resolve(() => {})),
+  onView: vi.fn(() => Promise.resolve(() => {})),
+  reattachesOnReconnect: vi.fn(() => false),
+  reportSurfaceRect: vi.fn(() => Promise.resolve()),
+  resizeBrowser: vi.fn(() => Promise.resolve()),
+  sizesAsWatcher: vi.fn(() => false),
+  takeControl: vi.fn(() => Promise.resolve()),
+  usesPageHistory: vi.fn(() => false),
+}));
+
+import { fakePlatform, type FakePlatform } from '../platform/testing';
+import { setPlatform } from '../platform';
+import type { BrowserDownloadWire, BrowserFileWire, ServerMessage } from '../protocol';
+import type { Connection } from '../socket';
+import BrowserSurface from './BrowserSurface.svelte';
+import { closeSurface, surface } from './surface.svelte';
+
+/** A connection that lets a test push server messages and reads its answers. */
+function stubConnection() {
+  const listeners = new Set<(message: ServerMessage) => void>();
+  const answers: { id: number; files: BrowserFileWire[] }[] = [];
+  let stopped = 0;
+  const connection = {
+    onMessage: (fn: (message: ServerMessage) => void) => {
+      listeners.add(fn);
+      return () => {
+        stopped += 1;
+        listeners.delete(fn);
+      };
+    },
+    onBrowserFrame: () => () => {},
+    browserInput: () => false,
+    browserFileAnswer: (id: number, files: BrowserFileWire[]) => {
+      answers.push({ id, files });
+      return true;
+    },
+  } as unknown as Connection;
+  return {
+    connection,
+    answers,
+    stopped: () => stopped,
+    emit: (message: ServerMessage) => {
+      for (const fn of listeners) fn(message);
+    },
+  };
+}
+
+let shown: ReturnType<typeof mount> | null = null;
+
+function open(connection: Connection): HTMLElement {
+  surface.phase = 'live';
+  surface.reason = null;
+  surface.profile = null;
+  surface.tab = 2;
+  surface.viewer = 1;
+  surface.controller = 1;
+  const target = document.createElement('div');
+  document.body.appendChild(target);
+  shown = mount(BrowserSurface, { target, props: { connection } });
+  flushSync();
+  return target;
+}
+
+function install(overrides: Parameters<typeof fakePlatform>[0] = {}): FakePlatform {
+  const fake = fakePlatform(overrides);
+  setPlatform(fake);
+  return fake;
+}
+
+beforeEach(() => {
+  surface.phase = 'closed';
+  surface.id = null;
+  surface.tab = null;
+  surface.viewer = null;
+  surface.controller = null;
+  surface.attachedProfile = null;
+  surface.profile = null;
+  surface.editable = null;
+  surface.downloadRefusal = null;
+});
+
+afterEach(() => {
+  surface.phase = 'closed';
+  if (shown !== null) void unmount(shown);
+  shown = null;
+  document.body.innerHTML = '';
+  setPlatform(null);
+  vi.restoreAllMocks();
+});
+
+describe('the browser surface file chooser', () => {
+  it('answers a dialog with the files the platform chose', async () => {
+    const chosen = [{ name: 'cv.pdf', data: 'AAEC' }];
+    const fake = install({ chooseFiles: () => Promise.resolve(chosen) });
+    const { connection, answers, emit } = stubConnection();
+    open(connection);
+
+    emit({ kind: 'browser_file_dialog', id: 17, tab: 2, multiple: true });
+
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    expect(fake.calls.find((call) => call.method === 'chooseFiles')?.args).toEqual([
+      { id: 17, multiple: true },
+    ]);
+    expect(answers[0]).toEqual({ id: 17, files: chosen });
+  });
+
+  it('answers empty when the picker is cancelled', async () => {
+    const fake = install({ chooseFiles: () => Promise.resolve([]) });
+    const { connection, answers, emit } = stubConnection();
+    open(connection);
+
+    emit({ kind: 'browser_file_dialog', id: 5, tab: 2, multiple: false });
+
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    expect(fake.calls[0]?.args).toEqual([{ id: 5, multiple: false }]);
+    expect(answers[0]).toEqual({ id: 5, files: [] });
+  });
+
+  it('reports a picker failure and answers empty', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    install({
+      chooseFiles: () => Promise.reject(new Error('the dialog would not open')),
+    });
+    const { connection, answers, emit } = stubConnection();
+    open(connection);
+
+    emit({ kind: 'browser_file_dialog', id: 9, tab: 2, multiple: true });
+
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    expect(answers[0]).toEqual({ id: 9, files: [] });
+    expect(warn.mock.calls.flat().join(' ')).toContain('chooser');
+  });
+
+  it('stops listening when the surface destroys', () => {
+    install();
+    const { connection, stopped } = stubConnection();
+    open(connection);
+    const before = stopped();
+    surface.phase = 'closed';
+    if (shown !== null) void unmount(shown);
+    shown = null;
+    expect(stopped()).toBe(before + 1);
+  });
+
+  it('ignores a dialog for another tab or without control', async () => {
+    const fake = install({ chooseFiles: () => Promise.resolve([]) });
+    const { connection, answers, emit } = stubConnection();
+    open(connection);
+
+    emit({ kind: 'browser_file_dialog', id: 1, tab: 3, multiple: true });
+    surface.controller = 2;
+    emit({ kind: 'browser_file_dialog', id: 2, tab: 2, multiple: true });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(fake.calls.filter((call) => call.method === 'chooseFiles')).toHaveLength(0);
+    expect(answers).toHaveLength(0);
+  });
+});
+
+describe('the browser surface download', () => {
+  it('hands a finished download to the platform save with mapped fields', async () => {
+    const fake = install();
+    const { connection, emit } = stubConnection();
+    open(connection);
+    const message: BrowserDownloadWire = {
+      tab: 2,
+      name: 'report.pdf',
+      data: 'AAEC',
+      error: null,
+      dropped: false,
+      lost: null,
+    };
+
+    emit({ kind: 'browser_download', ...message });
+
+    await vi.waitFor(() =>
+      expect(fake.calls.some((call) => call.method === 'saveDownload')).toBe(true),
+    );
+    const call = fake.calls.find((entry) => entry.method === 'saveDownload');
+    expect(call?.args).toEqual([message]);
+    expect(surface.downloadRefusal).toBeNull();
+  });
+
+  it('maps omitted download fields to their defaults', async () => {
+    const fake = install();
+    const { connection, emit } = stubConnection();
+    open(connection);
+
+    emit({ kind: 'browser_download', name: 'dropped.pdf' } as unknown as ServerMessage);
+
+    await vi.waitFor(() =>
+      expect(fake.calls.some((call) => call.method === 'saveDownload')).toBe(true),
+    );
+    const call = fake.calls.find((entry) => entry.method === 'saveDownload');
+    expect(call?.args).toEqual([
+      {
+        tab: null,
+        name: 'dropped.pdf',
+        data: null,
+        error: null,
+        dropped: false,
+        lost: null,
+      },
+    ]);
+  });
+
+  it('draws a refusal line and clears it on the next download', async () => {
+    let refusal: string | null = 'the download was not saved';
+    install({ saveDownload: () => Promise.resolve(refusal) });
+    const { connection, emit } = stubConnection();
+    const target = open(connection);
+
+    emit({
+      kind: 'browser_download',
+      tab: 2,
+      name: 'a.pdf',
+      data: null,
+      error: 'the file was too large',
+      dropped: false,
+      lost: null,
+    });
+    await vi.waitFor(() =>
+      expect(target.querySelector('.surface-tx.bad')?.textContent).toContain(
+        'the download was not saved',
+      ),
+    );
+
+    refusal = null;
+    emit({
+      kind: 'browser_download',
+      tab: 2,
+      name: 'b.pdf',
+      data: 'AAEC',
+      error: null,
+      dropped: false,
+      lost: null,
+    });
+    await vi.waitFor(() => expect(surface.downloadRefusal).toBeNull());
+    expect(target.querySelector('.surface-tx.bad'), 'the refusal line is gone').toBeNull();
+  });
+
+  it('clears a refusal when the takeover closes', async () => {
+    install({ saveDownload: () => Promise.resolve('the download was not saved') });
+    const { connection, emit } = stubConnection();
+    open(connection);
+    emit({
+      kind: 'browser_download',
+      tab: 2,
+      name: 'a.pdf',
+      data: null,
+      error: 'the file was too large',
+      dropped: false,
+      lost: null,
+    });
+    await vi.waitFor(() => expect(surface.downloadRefusal).toBe('the download was not saved'));
+
+    await closeSurface();
+
+    expect(surface.downloadRefusal).toBeNull();
+  });
+});

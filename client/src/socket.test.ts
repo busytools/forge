@@ -53,6 +53,10 @@ vi.mock('./perf', async (importOriginal) => {
 const mockSubscribe = vi.mocked(noteSubscribe);
 const mockSnapshot = vi.mocked(noteSnapshot);
 
+/** The page's sound, captured: the socket's job is the decoding, not the audio. */
+const audio = vi.hoisted(() => ({ playSamples: vi.fn() }));
+vi.mock('./browser/audio', () => ({ playSamples: audio.playSamples }));
+
 /** A forge that speaks the protocol and nothing else. */
 async function stubServer() {
   // **A `::` listener can share a port with a v4 one**, and the page's v4 dial
@@ -168,6 +172,29 @@ function frame(data: RawData): string {
   if (Array.isArray(data)) return Buffer.concat(data).toString('utf8');
   if (data instanceof ArrayBuffer) return Buffer.from(data).toString('utf8');
   return data.toString('utf8');
+}
+
+/**
+ * One browser audio packet as the server sends it: kind 2, the 13-byte
+ * profile/tab/sequence/rate/channels header, then interleaved i16 samples.
+ */
+function audioFrame(packet: {
+  profile: number;
+  tab: number;
+  seq: number;
+  rate: number;
+  channels: number;
+  samples: number[];
+}): Buffer {
+  const bytes = Buffer.alloc(14 + packet.samples.length * 2);
+  bytes[0] = 2;
+  bytes.writeUInt16LE(packet.profile, 1);
+  bytes.writeUInt16LE(packet.tab, 3);
+  bytes.writeUInt32LE(packet.seq, 5);
+  bytes.writeUInt32LE(packet.rate, 9);
+  bytes[13] = packet.channels;
+  packet.samples.forEach((sample, index) => bytes.writeInt16LE(sample, 14 + index * 2));
+  return bytes;
 }
 
 /** The commands among what the server received, which is where `reply_to` is decided. */
@@ -3010,6 +3037,60 @@ describe('the browser viewer', () => {
     conn.close();
     expect(conn.browserInput({ kind: 'text', text: 'x' })).toBe(false);
     expect(server.received).toEqual([]);
+  });
+
+  /** One answered chooser goes under its dialog id, and none crosses closed. */
+  it('answers a file dialog and refuses while closed', async () => {
+    const { server, conn } = await connected();
+    const files = [{ name: 'cv.pdf', data: 'AAEC' }];
+    expect(conn.browserFileAnswer(7, files)).toBe(true);
+    await until(() => server.received.length === 1, 'the file answer to arrive');
+    expect(server.received[0]).toEqual({ kind: 'browser_file_answer', id: 7, files });
+    conn.close();
+    expect(conn.browserFileAnswer(8, [])).toBe(false);
+  });
+
+  /**
+   * **The page's sound is raw PCM on the binary channel.** The kind-2 header
+   * names the packet's identity, rate and channels; the tail is the
+   * interleaved i16 samples themselves.
+   */
+  it('hands a browser audio packet to playSamples', async () => {
+    audio.playSamples.mockClear();
+    const { server } = await connected();
+    server.sendBinary(
+      audioFrame({
+        profile: 5,
+        tab: 2,
+        seq: 7,
+        rate: 48000,
+        channels: 2,
+        samples: [0, 16384, -16384, 32767],
+      }),
+    );
+    await until(() => audio.playSamples.mock.calls.length > 0, 'the audio frame to play');
+    const call = audio.playSamples.mock.calls[0] as [Int16Array, number, number] | undefined;
+    expect(call?.[0]).toBeInstanceOf(Int16Array);
+    expect([...(call?.[0] ?? [])]).toEqual([0, 16384, -16384, 32767]);
+    expect(call?.[1]).toBe(48000);
+    expect(call?.[2]).toBe(2);
+  });
+
+  /** A kind-2 frame too short for its header is said, never dropped silently. */
+  it('reports a short browser audio frame', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      audio.playSamples.mockClear();
+      const { server } = await connected();
+      server.sendBinary(Buffer.from([2, 0, 1]));
+      await until(
+        () => warn.mock.calls.some((call) => String(call[0]).includes('browser audio frame')),
+        'the refusal to be said',
+      );
+      expect(audio.playSamples, 'nothing is played from it').not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 

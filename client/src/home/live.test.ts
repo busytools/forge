@@ -544,6 +544,7 @@ function fakeConnection() {
     declare() {},
     release() {},
     browserInput: () => false,
+    browserFileAnswer: () => false,
     onBrowserFrame: () => () => {},
     onMessage(fn) {
       messages.add(fn);

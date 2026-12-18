@@ -74,6 +74,7 @@ function fakeConnection() {
     sendChunk: () => Promise.resolve(false),
     watchCallOutput: () => {},
     browserInput: () => false,
+    browserFileAnswer: () => false,
     onBrowserFrame: () => () => {},
     onMessage: () => () => {},
     onStatus(fn) {

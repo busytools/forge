@@ -64,6 +64,7 @@ function stubConnection(takes = true) {
   const listeners = new Set<(frame: BrowserFrame) => void>();
   const events: BrowserInputEvent[] = [];
   const connection = {
+    onMessage: () => () => {},
     onBrowserFrame: (fn: (frame: BrowserFrame) => void) => {
       listeners.add(fn);
       return () => listeners.delete(fn);

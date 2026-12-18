@@ -8,8 +8,15 @@
    */
   import { onMount } from 'svelte';
 
+  import { platform } from '../platform';
   import { noteBrowserInput, noteBrowserPaint } from '../perf';
-  import type { BrowserInputEvent, InputModifiers } from '../protocol';
+  import type {
+    BrowserDownloadWire,
+    BrowserFileWire,
+    BrowserInputEvent,
+    InputModifiers,
+  } from '../protocol';
+  import { report } from '../report';
   import type { BrowserFrame, Connection } from '../socket';
   import { drawsCanvas, keptFrame } from './link';
   import { pagePoint } from './point';
@@ -525,6 +532,36 @@
     else if (surface.editable === false) imeEl?.blur();
   });
 
+  /** Answer a page's file chooser with the picked files, or none on cancel or error. */
+  async function answerFileDialog(id: number, multiple: boolean): Promise<void> {
+    let files: BrowserFileWire[] = [];
+    try {
+      files = await platform().chooseFiles({ id, multiple });
+    } catch (why) {
+      report('a browser file chooser could not be read', why);
+    }
+    connection.browserFileAnswer(id, files);
+  }
+
+  /** Save one finished download, drawing the refusal words the platform returns. */
+  async function saveBrowserDownload(message: BrowserDownloadWire): Promise<void> {
+    surface.downloadRefusal = null;
+    try {
+      const refusal = await platform().saveDownload({
+        tab: message.tab ?? null,
+        name: message.name,
+        data: message.data ?? null,
+        error: message.error ?? null,
+        dropped: message.dropped ?? false,
+        lost: message.lost ?? null,
+      });
+      if (refusal !== null) surface.downloadRefusal = refusal;
+    } catch (why) {
+      report('a browser download could not be saved', why);
+      surface.downloadRefusal = 'the download was not saved';
+    }
+  }
+
   function wheel(event: WheelEvent): void {
     event.preventDefault();
     if (!holdsControl()) return;
@@ -597,6 +634,23 @@
   });
 
   onMount(() => {
+    const stop = connection.onMessage((message) => {
+      if (message.kind === 'browser_file_dialog') {
+        // **Only the controller viewing that tab answers**: the server sends
+        // a chooser to the controller alone, and a stale frame for another
+        // tab is not this surface's to cancel or pick for.
+        if (!holdsControl() || message.tab !== surface.tab) return;
+        void answerFileDialog(message.id, message.multiple);
+      } else if (message.kind === 'browser_download') {
+        void saveBrowserDownload(message);
+      }
+    });
+    return () => {
+      stop();
+    };
+  });
+
+  onMount(() => {
     // **The takeover takes the keyboard with it.** A composer focused on the
     // page behind keeps the software keyboard up in the WebView, and it
     // would sit over the page the person just opened.
@@ -652,6 +706,9 @@
         oncompositionend={composed}
         onkeydown={keydown}
       />
+    {/if}
+    {#if surface.downloadRefusal !== null}
+      <p class="surface-tx bad surface-refusal" role="status">{surface.downloadRefusal}</p>
     {/if}
   </div>
 </div>

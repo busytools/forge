@@ -2402,6 +2402,7 @@ function drivable(refusedAtFirst = false, rangeAskFails = false): Driveable {
     sendChunk: () => Promise.resolve(false),
     watchCallOutput: () => {},
     browserInput: () => false,
+    browserFileAnswer: () => false,
     onBrowserFrame: () => () => {},
     onAsk: (fn) => {
       askListeners.add(fn);

@@ -117,6 +117,11 @@ interface Surface {
    * the page's rect down or the bar is drawn underneath the picture.
    */
   barHeight: number;
+  /**
+   * The refusal words for a download that did not reach a save door, drawn in
+   * the takeover's page area until the next download, a close, or a dismiss.
+   */
+  downloadRefusal: string | null;
 }
 
 export const surface: Surface = $state({
@@ -133,6 +138,7 @@ export const surface: Surface = $state({
   controller: null,
   editable: null,
   barHeight: 38,
+  downloadRefusal: null,
 });
 
 /**
@@ -349,6 +355,7 @@ export async function openSurface(
     // **A new open starts with no answer yet**: the attach's own
     // `browser_view` carries the page's current focus.
     surface.editable = null;
+    surface.downloadRefusal = null;
     // The link's install is the normal one; this retries it after a listener
     // that was refused then, so a rejected fetch cannot cost the page its
     // subscriptions for life. Idempotent, and started before the show so the
@@ -544,6 +551,7 @@ export async function closeSurface(
   surface.viewer = null;
   surface.controller = null;
   surface.editable = null;
+  surface.downloadRefusal = null;
   popHistory();
   return null;
 }

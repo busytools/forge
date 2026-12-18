@@ -41,6 +41,7 @@ function untouched(): Connection {
     sendChunk: refuse,
     watchCallOutput: refuse,
     browserInput: refuse,
+    browserFileAnswer: refuse,
     onBrowserFrame: refuse,
     onMessage: refuse,
     onStatus: refuse,

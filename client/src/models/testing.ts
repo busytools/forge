@@ -375,6 +375,7 @@ export function fakeConnection() {
     probe: () => {},
     close: () => {},
     browserInput: () => false,
+    browserFileAnswer: () => false,
     onBrowserFrame: () => () => {},
   };
 

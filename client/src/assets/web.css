@@ -1808,6 +1808,9 @@ main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; 
 .surface-tx { color: var(--muted); font-size: var(--fs-data); max-width: 44ch;
   text-align: center; }
 .surface-tx.bad { color: var(--bad); }
+/* A download refusal rides above the picture, where the person is looking. */
+.surface-refusal { position: relative; z-index: 1; padding: 4px 10px; border-radius: 8px;
+  background: var(--bg, #04050a); }
 /* One row, never two. The seat and its facts are a single line, and what does
    not fit FOLDS by priority rather than wrapping - the terminal's own answer:
    at its narrow tier both panes fold and the bar keeps the handles and the
