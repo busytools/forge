@@ -2583,32 +2583,28 @@ fn request_push(
     } else {
         SnapshotPush::Replacement
     };
-    match watching.pushes.get_mut(slot) {
-        Some(push) => {
-            // The latest occupant wins; a repeated seal for the same swap is
-            // one push.
-            if occupant.is_some() {
-                push.occupant = occupant;
-            }
-            if cause == SnapshotPush::Session {
-                push.cause = cause;
-            }
-            false
+    if let Some(push) = watching.pushes.get_mut(slot) {
+        // The latest occupant wins; a repeated seal for the same swap is
+        // one push.
+        if occupant.is_some() {
+            push.occupant = occupant;
         }
-        None => {
-            watching.pushes.insert(
-                slot.clone(),
-                PendingPush {
-                    cause,
-                    occupant,
-                    inflight: None,
-                    task: None,
-                    deadline: tokio::time::Instant::now() + READ_BOUND,
-                },
-            );
-            true
+        if cause == SnapshotPush::Session {
+            push.cause = cause;
         }
+        return false;
     }
+    watching.pushes.insert(
+        slot.clone(),
+        PendingPush {
+            cause,
+            occupant,
+            inflight: None,
+            task: None,
+            deadline: tokio::time::Instant::now() + READ_BOUND,
+        },
+    );
+    true
 }
 
 /// Start encoding a queued push for `subject`'s seat when no encode is
@@ -2771,9 +2767,9 @@ fn begin_settling(
     slot: SessionSlot,
     review: bool,
     open_at: Instant,
-    queue_ms: f64,
+    lane_queue_ms: f64,
     prelude_ms: f64,
-    queued_ms: f64,
+    stream_queued_ms: f64,
     hold_ms: f64,
     deadline: tokio::time::Instant,
 ) -> anyhow::Result<()> {
@@ -2788,9 +2784,9 @@ fn begin_settling(
             slot,
             review,
             open_at,
-            queue_ms,
+            queue_ms: lane_queue_ms,
             prelude_ms,
-            queued_ms,
+            queued_ms: stream_queued_ms,
             hold_ms,
             state: PendingState::Settling { deadline, inflight: None, task: Some(waiter) },
         },
@@ -3245,8 +3241,7 @@ where
                             reads,
                             ask,
                             ready,
-                        )
-                        .await?;
+                        )?;
                     }
                     Answer::Patches(answer) => {
                         // The answer only stages here; the flight stays set
@@ -4295,14 +4290,14 @@ fn log_push(
 }
 
 /// A settling subscribe's copy waiter woke, or ran out of time.
-async fn handle_copy_wake<S>(
+fn handle_copy_wake<S>(
     socket: &mut ClientSocket<S>,
     state: &Arc<TransportState>,
     watching: &mut Watching,
     holds: &mut Holds<'_>,
     reads: &mut Reads,
     ask: u64,
-    ready: bool,
+    copy_ready: bool,
 ) -> anyhow::Result<()>
 where
     S: futures_util::Sink<Message, Error = axum::Error> + Unpin + Send,
@@ -4318,9 +4313,9 @@ where
     let slot = pending.slot.clone();
     let review = pending.review;
     let open_at = pending.open_at;
-    let queue_ms = pending.queue_ms;
+    let lane_queue_ms = pending.queue_ms;
     let prelude_ms = pending.prelude_ms;
-    let queued_ms = pending.queued_ms;
+    let stream_queued_ms = pending.queued_ms;
     let hold_ms = pending.hold_ms;
     // The waiter task finished by answering this wake.
     if let Some(pending) = watching.pending.iter_mut().find(|pending| pending.ask == ask)
@@ -4329,7 +4324,7 @@ where
         task.take();
     }
     let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-    if !ready || left.is_zero() {
+    if !copy_ready || left.is_zero() {
         if let Some(at) = watching.pending.iter().position(|pending| pending.ask == ask) {
             watching.pending.remove(at);
         }
@@ -4366,9 +4361,9 @@ where
             seat: Some(slot),
             peer: reads.who.peer,
             open_at,
-            queue_ms,
+            queue_ms: lane_queue_ms,
             prelude_ms,
-            queued_ms,
+            queued_ms: stream_queued_ms,
             hold_ms,
             review,
             answered: false,
@@ -4932,6 +4927,8 @@ fn file_content_unanswered(
 }
 
 /// Answer one client message.
+// The connection's mutable state is threaded whole; bundling it would only rename the fields.
+#[allow(clippy::too_many_arguments)]
 async fn handle_client<S>(
     socket: &mut ClientSocket<S>,
     state: &Arc<TransportState>,
@@ -5286,6 +5283,8 @@ where
 
 /// [`handle_client`] with the message already read, so a subscribe that
 /// queued behind a read off the loop takes the same path the socket's own did.
+// The connection's mutable state is threaded whole; bundling it would only rename the fields.
+#[allow(clippy::too_many_arguments)]
 async fn handle_message<S>(
     socket: &mut ClientSocket<S>,
     state: &Arc<TransportState>,
@@ -11062,14 +11061,11 @@ mod tests {
                 .iter()
                 .filter_map(|frame| match frame {
                     ServerMessage::Update { update, .. } => match &**update {
-                        SessionUpdate::CallOutput { key, call_id, output }
-                            if key == &seat && call_id == "tu-run" =>
-                        {
-                            match output {
-                                forge_primitives::CallOutput::Lines(lines) => Some(lines.clone()),
-                                _ => None,
-                            }
-                        }
+                        SessionUpdate::CallOutput {
+                            key,
+                            call_id,
+                            output: forge_primitives::CallOutput::Lines(lines),
+                        } if key == &seat && call_id == "tu-run" => Some(lines.clone()),
                         _ => None,
                     },
                     _ => None,
@@ -11119,7 +11115,7 @@ mod tests {
         for _ in 0..50 {
             tokio::task::yield_now().await;
         }
-        assert_eq!(pushed_lines(&written).len(), 2, "nothing pushed after watch false",);
+        assert_eq!(pushed_lines(&written).len(), 2, "nothing pushed after watch false");
         // A fresh watch starts with the current tail, then settles with one
         // final tail and stops.
         to_server.send(watch(true)).expect("the second watch goes");
@@ -11164,7 +11160,7 @@ mod tests {
         for _ in 0..50 {
             tokio::task::yield_now().await;
         }
-        assert_eq!(pushed_lines(&written).len(), 4, "a settled watch stops after its final tail",);
+        assert_eq!(pushed_lines(&written).len(), 4, "a settled watch stops after its final tail");
         assert_eq!(
             written
                 .lock()
@@ -11200,7 +11196,7 @@ mod tests {
         for n in 0..MAX_CALL_OUTPUT_WATCHES {
             watches.watch(Arc::clone(&state), reply.clone(), seat.clone(), format!("cap-{n}"));
         }
-        assert_eq!(watches.active.len(), MAX_CALL_OUTPUT_WATCHES, "the watches fill the cap",);
+        assert_eq!(watches.active.len(), MAX_CALL_OUTPUT_WATCHES, "the watches fill the cap");
         watches.watch(Arc::clone(&state), reply.clone(), seat.clone(), "one-more".to_owned());
         assert_eq!(
             watches.active.len(),
@@ -14013,7 +14009,7 @@ mod tests {
                     frame,
                     ServerMessage::Error { what, ask: Some(9), .. } if what == "subscribe"
                 ));
-                let seal = frames.iter().any(|frame| matches!(
+                let sealed = frames.iter().any(|frame| matches!(
                     frame,
                     ServerMessage::Update { update, .. }
                         if matches!(&**update, SessionUpdate::Connected { key, .. } if key == &seat)
@@ -14033,7 +14029,7 @@ mod tests {
                         if matches!(&**update, SessionUpdate::ChatAppended { msg, .. }
                             if serde_json::to_value(msg).is_ok_and(|value| value["uuid"] == "after-race"))
                 ));
-                refused && seal && pushed && later
+                refused && sealed && pushed && later
             },
             "the refusal, the replayed seal, the session push and the later frame crossed",
         )
@@ -14088,7 +14084,7 @@ mod tests {
         let mut watching = Watching::default();
         let who = Caller { id: 1, peer: "127.0.0.1:9".parse().expect("addr") };
         for n in 0..MAX_WAITING_SUBSCRIBES {
-            let slot = SessionSlot::thread("TestOrg", "proj", &format!("w{n}"));
+            let slot = SessionSlot::thread("TestOrg", "proj", format!("w{n}"));
             let pending = Pending {
                 ask: n as u64 + 1,
                 subject: Subject::Session(slot.clone()),
@@ -14170,12 +14166,12 @@ mod tests {
             "the subscribe keeps waiting on the fold",
         );
         // The fold applies the seal and consumes the epoch's frame.
-        let seal = connected_seal(
+        let seal_update = connected_seal(
             &seat,
             "5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45",
             vec![a_said_row("u1", "hello")],
         );
-        state.conversations.apply_at(&seal, Some(1), Some(1));
+        state.conversations.apply_at(&seal_update, Some(1), Some(1));
         state.conversations.consumed(&seat, 1);
         until(
             || {
@@ -14385,7 +14381,7 @@ mod tests {
             "the ping reset the connection's wedge clock",
         )
         .await;
-        advance_and_settle(READ_BOUND - READ_BOUND / 2 + Duration::from_secs(1)).await;
+        advance_and_settle(READ_BOUND / 2 + Duration::from_secs(1)).await;
         until(
             || {
                 written.lock().expect("the frame log").iter().any(|frame| {
@@ -14749,7 +14745,7 @@ mod tests {
             "the ping reset the connection's wedge clock",
         )
         .await;
-        advance_and_settle(READ_BOUND - READ_BOUND / 2 + Duration::from_secs(1)).await;
+        advance_and_settle(READ_BOUND / 2 + Duration::from_secs(1)).await;
         until(
             || {
                 written.lock().expect("the frame log").iter().any(|frame| {
@@ -14799,11 +14795,11 @@ mod tests {
             tokio::task::yield_now().await;
         }
         assert!(
-            !written_frame(&fed.lock().expect("the frame log"), |message| matches!(
+            written_frame(&fed.lock().expect("the frame log"), |message| matches!(
                 message,
                 ServerMessage::Page { .. } | ServerMessage::Error { .. }
             ))
-            .is_some(),
+            .is_none(),
             "the page read waits on the fold rather than refusing after SEED_WAIT",
         );
         // The copy arrives: inserted current for the seat (no occupant yet).

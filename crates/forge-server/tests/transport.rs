@@ -560,11 +560,10 @@ async fn snapshot_answering(
         match next_server(socket).await {
             ServerMessage::Update { update, .. } => passed.push(*update),
             // The effective config is server-wide and unprompted, so it can
-            // arrive before the answer like any queued update.
-            ServerMessage::Settings { .. } => {}
-            // A pushed whole record is not an answer; the subscribe's own
+            // arrive before the answer like any queued update; a pushed whole
+            // record is not an answer either, and the subscribe's own
             // snapshot still follows with its ask.
-            ServerMessage::Snapshot { push: Some(_), .. } => {}
+            ServerMessage::Settings { .. } | ServerMessage::Snapshot { push: Some(_), .. } => {}
             ServerMessage::Snapshot { subject, data, .. } => return (subject, data, passed),
             other => panic!("a subscribe is answered with a snapshot, not {other:?}"),
         }
@@ -1534,8 +1533,9 @@ async fn a_take_frame_never_overtakes_the_seal_queued_before_it() {
                 }
                 index += 1;
             }
-            Some(ServerMessage::Settings { .. }) => {}
-            Some(ServerMessage::Snapshot { push: Some(_), .. }) => {}
+            Some(
+                ServerMessage::Settings { .. } | ServerMessage::Snapshot { push: Some(_), .. },
+            ) => {}
             other => panic!("waited for the seal and the take's start, heard {other:?}"),
         }
     }
@@ -6670,7 +6670,7 @@ async fn a_seal_the_watermark_jumped_past_still_applies_its_history() {
     )
     .await;
     let early = tokio::time::timeout(Duration::from_millis(900), next_server(&mut socket)).await;
-    assert!(early.is_err(), "the subscribe waits for the fold to apply the seal: {early:?}",);
+    assert!(early.is_err(), "the subscribe waits for the fold to apply the seal: {early:?}");
 
     // **The fold's own mark, not a clock, says the copy is ready.** One more
     // frame, past the live row and carrying no row of its own, can only be
@@ -8019,7 +8019,7 @@ async fn a_more_for_a_seat_with_no_copy_yet_waits_then_answers() {
     let page = loop {
         match next_server(&mut socket).await {
             message @ ServerMessage::Page { .. } => break message,
-            ServerMessage::Update { .. } | ServerMessage::Settings { .. } => continue,
+            ServerMessage::Update { .. } | ServerMessage::Settings { .. } => {}
             other => panic!("expected a page, got {other:?}"),
         }
     };
@@ -13447,8 +13447,9 @@ async fn a_thought_heavy_resume_serves_its_whole_thinking_sum() {
         let (turns, next) = loop {
             match next_server(&mut socket).await {
                 ServerMessage::Page { turns, cursor, .. } => break (turns, cursor),
-                ServerMessage::Update { .. } | ServerMessage::Settings { .. } => continue,
-                ServerMessage::Snapshot { push: Some(_), .. } => continue,
+                ServerMessage::Update { .. }
+                | ServerMessage::Settings { .. }
+                | ServerMessage::Snapshot { push: Some(_), .. } => {}
                 other => panic!("a page is the answer to a request for more, got {other:?}"),
             }
         };

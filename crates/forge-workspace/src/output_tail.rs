@@ -417,7 +417,7 @@ mod tests {
             "uuid": "u-1",
         }))
         .expect("a task notification frame");
-        assert!(call_output_settled(&[notification.clone()], "tu-1"));
+        assert!(call_output_settled(std::slice::from_ref(&notification), "tu-1"));
         assert!(!call_output_settled(&[notification], "tu-2"));
         assert!(!call_output_settled(&[], "tu-1"));
     }
