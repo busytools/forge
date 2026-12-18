@@ -197,14 +197,45 @@
   const face = $derived(faceAt(active, drawn));
 
   /**
-   * The card list is parked at its foot as the face changes, so inside the
-   * capped pile box the face card (the newest, or the row the walk is on)
-   * stays visible at the bottom of the stack while the `queued N` header
-   * stays put.
+   * The card list is parked at its foot as the face changes or the walk
+   * points at a row, so inside the capped pile box the face card (the newest,
+   * or the row the walk is on) stays visible at the bottom of the stack while
+   * the `queued N` header stays put. A list height change while the reader
+   * sits at the foot (a new ending line below, an IME or window resize
+   * shrinking the cap) re-parks it too; a reader who scrolled the list up
+   * keeps their place.
    */
   $effect(() => {
+    const el = pile;
+    if (el === null) return;
+    // Every input that can change the face or its row: the face index, the
+    // walk's active row (entering the walk on the newest row keeps the index),
+    // the face row's identity and the stack length.
     void face;
-    if (pile !== null) pile.scrollTop = pile.scrollHeight;
+    void active;
+    void (drawn[face]?.uuid ?? null);
+    void drawn.length;
+    let atFoot = true;
+    const park = (): void => {
+      el.scrollTop = el.scrollHeight;
+      atFoot = true;
+    };
+    const onScroll = (): void => {
+      atFoot = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+    };
+    park();
+    el.addEventListener('scroll', onScroll, { passive: true });
+    if (typeof ResizeObserver === 'undefined') {
+      return () => el.removeEventListener('scroll', onScroll);
+    }
+    const observer = new ResizeObserver(() => {
+      if (atFoot) park();
+    });
+    observer.observe(el);
+    return () => {
+      el.removeEventListener('scroll', onScroll);
+      observer.disconnect();
+    };
   });
 
   /**

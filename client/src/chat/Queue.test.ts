@@ -368,6 +368,66 @@ describe('the queue pile', () => {
     expect(list.scrollTop, 'and stays parked as the walk reaches the oldest').toBe(480);
   });
 
+  it('re-parks when the walk enters on the newest row and when the list shrinks at the foot', () => {
+    const Original = Reflect.get(globalThis, 'ResizeObserver');
+    const observers: Array<{ callback: ResizeObserverCallback; nodes: Element[] }> = [];
+    class Watching {
+      record: { callback: ResizeObserverCallback; nodes: Element[] };
+      constructor(callback: ResizeObserverCallback) {
+        this.record = { callback, nodes: [] };
+        observers.push(this.record);
+      }
+      observe(node: Element): void {
+        this.record.nodes.push(node);
+      }
+      unobserve(): void {
+        return undefined;
+      }
+      disconnect(): void {
+        return undefined;
+      }
+    }
+    Reflect.set(globalThis, 'ResizeObserver', Watching);
+    try {
+      const { connection } = recording();
+      draw(rows('oldest', 'middle', 'newest'), connection);
+      const list = pile();
+      Object.defineProperty(list, 'scrollHeight', { configurable: true, value: 480 });
+      Object.defineProperty(list, 'clientHeight', { configurable: true, value: 120 });
+      const fire = (): void => {
+        for (const record of observers) {
+          if (record.nodes.includes(list)) {
+            record.callback([], undefined as unknown as ResizeObserver);
+          }
+        }
+      };
+
+      // Entering the walk from the composer selects the newest row: the face
+      // index does not change, but the active row does and the list re-parks.
+      list.scrollTop = 200;
+      list.dispatchEvent(new Event('scroll'));
+      key(list, 'ArrowUp');
+      expect(list.scrollTop, 'entering the walk on the newest parks the list').toBe(480);
+
+      // A list height shrink while the reader is at the foot re-parks it;
+      // a reader who scrolled the list up keeps their place.
+      fire();
+      list.scrollTop = 360;
+      list.dispatchEvent(new Event('scroll'));
+      Object.defineProperty(list, 'clientHeight', { configurable: true, value: 60 });
+      fire();
+      expect(list.scrollTop, 'a resize at the foot re-parks the list').toBe(480);
+
+      list.scrollTop = 100;
+      list.dispatchEvent(new Event('scroll'));
+      Object.defineProperty(list, 'clientHeight', { configurable: true, value: 40 });
+      fire();
+      expect(list.scrollTop, 'a reader scrolled up in the list keeps their place').toBe(100);
+    } finally {
+      Reflect.set(globalThis, 'ResizeObserver', Original);
+    }
+  });
+
   it('grounds the pile header and ending line on an opaque surface', () => {
     // The pile overlays the conversation's prose and turn summaries; a
     // transparent header or ending line lets the rows behind it show through
