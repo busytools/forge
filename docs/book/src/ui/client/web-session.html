@@ -197,8 +197,10 @@
      pile body scrolls the card list and any ending lines under the pinned
      header. Above an in-flow pile the 44px follow button
      lifts by the pile's height plus the 8px gap and the 14px clearance,
-     clamped 14px inside the conversation's top edge below any status line:
-     when the pile's top
+     clamped 14px inside the room's top edge: the room is the clear space
+     below any status line standing above the conversation (a refusal or
+     catching-up line), the scroller plus the pile and its 8px margin. When the
+     pile's top
      reaches the top 72px of that room (the 44px circle plus two 14px gaps) the
      button sits 14px under its top edge, or 14px above the foot for a room
      under 72px tall; a laid-out box leaving a room under 63px (the 44px
@@ -597,8 +599,9 @@
      above the conversation box's bottom edge (the composer top in the
      in-flow foot) and below the composer's stacking context; above an
      in-flow pile the conversation lifts it through an inline bottom offset,
-     clamped 14px inside the room's top edge: when the pile's top reaches the
-     top 72px of that room (the 44px circle plus two 14px gaps) the circle
+     clamped 14px inside the room's top edge: the room is the clear space
+     below any status line standing above the scroller. When the pile's top
+     reaches the top 72px of that room (the 44px circle plus two 14px gaps) the circle
      sits 14px under its top edge, or 14px above the foot for a room under
      72px tall; a laid-out box leaving a room under 63px hides the circle,
      including a room collapsed to zero or negative by status lines, while a

@@ -504,11 +504,11 @@
      conversation box with its pile body scrolling the card list and any
      ending lines under the pinned header. In this
      specimen the card is the whole foot,
-     so the pile draws in column flow above it. In the conversation box's
-     stacking context (the box creates none of its own) the pile's z-index 7
-     paints over the follow circle's base position (z-index 6), and the app's
-     `.session-page .composer` rule - the composer's own z-index-7 stacking
-     context, later in tree order - paints above both; while a pile
+     so the pile draws in column flow above it. In the stacking context the
+     conversation box sits in (the box creates none of its own), the pile's
+     z-index 7 paints over the follow circle's base position (z-index 6), and
+     the app's `.session-page .composer` rule - the composer's own z-index-7
+     stacking context, later in tree order - paints above both; while a pile
      or ending line is drawn the 44px follow circle lifts above the pile's
      extent - the pile's own height plus its 8px bottom margin plus the
      circle's 14px clearance - clamped 14px inside the room's top edge (the
@@ -632,7 +632,7 @@ not fit collapse behind <span class="mono">+N</span>, which lists them.</p>
       <p class="note" style="margin:8px 0 0">Nothing to report, so the live row does not draw
       and the field is the whole bar. The voice switch beside the mic draws when
       <span class="mono">[tts] enabled</span> is set; a click turns the agent's voice on, a second
-      click turns it off. The count beside the icon is the room: two other clients are listening
+      click turns it off. The count beside the icon is the listening room: two other clients are listening
       while this one's switch is off, and the title names it.</p>
     </div>
     <div class="col">
@@ -650,7 +650,7 @@ not fit collapse behind <span class="mono">+N</span>, which lists them.</p>
         </div></div>
       </div></div>
       <p class="note" style="margin:8px 0 0">off (a struck speaker), on (a plain one), a reply
-      sounding (the mark), and the room when a second client listens. The notice row is for a
+      sounding (the mark), and the listening room when a second client listens. The notice row is for a
       command's own refusal; <b>a refused send draws no line here</b> - its words and reason stay
       on the pile's card (see <span class="mono">web-queue.html</span>).</p>
     </div>
@@ -2490,9 +2490,9 @@ stands above it; the order the states are read in is the one a reader has to be 
       scrollbar gutter and lines the pile up with the composer card's right edge.
       A pile deeper than half the conversation box is capped there: the
       <span class="mono">queued N</span> header stays pinned above the pile
-      body, which scrolls the card list and any ending lines as one region,
-      and the walk parks the body so the face card, or the newest ending line's
-      foot when the body can hold it, stays in view. While a
+      body, which scrolls the card list and any ending lines as one region;
+      the walk parks the body so the face card sits above any ending lines, and
+      a new ending line parks the body at its foot when it can hold it. While a
       pile or ending line is drawn the 44px follow circle lifts above its
       extent - the pile's own height plus the 8px bottom margin plus the 14px
       clearance - clamped inside the room below any status line above the
