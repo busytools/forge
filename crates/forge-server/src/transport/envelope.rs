@@ -83,8 +83,11 @@ pub enum Subject {
     /// dictate subscription does not, because a take belongs to the
     /// connection rather than to the seat it records for. It carries no read
     /// state - a subscribe is answered with a `null` snapshot - and hears
-    /// only the `Dictate*` family, still gated on the take's initiator so a
-    /// second client cannot hear a take it did not start.
+    /// only the five take frames (`DictateStarted`, `DictateLevel`,
+    /// `DictateTranscribing`, `DictateProgress`, `DictateEnded`), still gated
+    /// on the take's initiator so a second client cannot hear a take it did
+    /// not start. `DictateOverrides` stays on the seat's subject, and
+    /// `DictateAvailability` and `DictateModelsChanged` ride `DictateModels`.
     ///
     /// It exists so a take's phases do not queue behind a seat's bulk: the
     /// connection's writer serves this subject's frames ahead of seat frames,
@@ -177,14 +180,16 @@ impl Subject {
             // scan, and a transcript's tokens moving is not an update any
             // variant announces.
             Self::Archived | Self::Usage => false,
-            // **A take is not the seat's.** The `Dictate*` family names the
-            // seat it records for, so the slot test alone would keep carrying
-            // it here; it belongs to the connection's dictate subscription,
-            // where the take can be served ahead of the seat's bulk.
+            // **A take is not the seat's.** The take family (`DictateStarted`,
+            // `DictateLevel`, `DictateTranscribing`, `DictateProgress`,
+            // `DictateEnded`) names the seat it records for, so the slot test
+            // alone would keep carrying it here; it belongs to the
+            // connection's dictate subscription, where the take can be served
+            // ahead of the seat's bulk. `DictateOverrides` is not a take frame
+            // and stays on the seat.
             Self::Session(seat) => update.slot() == Some(seat) && !is_dictate(update),
-            // The whole `Dictate*` family, gated on its initiator by the
-            // connection's own routing: another client's take is not this
-            // subscription's.
+            // The take family, gated on its initiator by the connection's own
+            // routing: another client's take is not this subscription's.
             Self::Dictate => is_dictate(update),
             // The check's own landing, and the load's signal: a page open
             // during a first 3 GB download hears models finished loading
@@ -325,6 +330,17 @@ pub enum ClientMessage {
         /// state beside that diff belongs to the moment it was read.
         #[serde(default)]
         review: bool,
+        /// The client-minted ask id: unique among the asks the client mints
+        /// and strictly increasing. A fresh client and a fresh web connection
+        /// object start at 1; the web connection keeps one counter across its
+        /// automatic redials, and the desktop shell keeps one bridge-wide
+        /// counter across its reconnects. The server treats the id opaquely
+        /// and echoes it: the snapshot answering this subscribe carries it,
+        /// and so does every error answering it - a refusal, a
+        /// `RELEASED_BEFORE_ANSWER` and a bound refusal alike - so a client
+        /// matches each answer to the ask it sent by id rather than by
+        /// position.
+        ask: u64,
     },
     Unsubscribe {
         what: Subject,
@@ -381,6 +397,15 @@ pub enum ClientMessage {
         epoch: Option<forge_primitives::SessionId>,
         from: u64,
         to: u64,
+        /// The client-minted ask id, from the same client-side counter as
+        /// `subscribe`'s: unique among the asks the client mints and
+        /// strictly increasing. A fresh client and a fresh web connection
+        /// object start at 1; the web connection keeps one counter across its
+        /// automatic redials, and the desktop shell keeps one bridge-wide
+        /// counter across its reconnects. The server treats the id opaquely
+        /// and echoes it: the `seat_frames` answer carries it, and so does a
+        /// `seat_range` error - beside the epoch this ask named.
+        ask: u64,
     },
     /// One commit's own diff, for the review canvas' commit scopes.
     ///
@@ -604,7 +629,14 @@ pub enum ServerMessage {
     /// gap, answered by one more whole read. A reconnect resets the store and
     /// the number together, so a patch can never apply over a base from
     /// another connection.
-    Snapshot { subject: Subject, version: StreamVersion, data: serde_json::Value },
+    Snapshot {
+        subject: Subject,
+        version: StreamVersion,
+        data: serde_json::Value,
+        /// The ask id the subscribe carried, echoed so a client matches the
+        /// whole read to the ask it minted.
+        ask: u64,
+    },
     /// One subject's change: the typed patch its record's twin defines.
     ///
     /// **Only the fields that moved cross.** An absent field means unchanged,
@@ -627,17 +659,41 @@ pub enum ServerMessage {
     Update {
         update: Box<SessionUpdate>,
         /// The number the frame's oldest update was minted under, `None` for
-        /// a frame belonging to no seat and for a take's frame.
+        /// a frame belonging to no seat, for a take frame, for a
+        /// `VoiceAudio` clip, for the out-of-band `call_output` answer
+        /// (`seq: null`, `span: 1`), and for the forged delivery turn
+        /// (`chat_appended`, `seq: null`, `span: 0`).
         ///
-        /// **A client reads the numbers to see what it missed.** Every frame
-        /// the workspace emits for a seat is numbered on that seat's counter,
-        /// so a client that reads 5 and then 7 knows exactly one frame went
-        /// missing and asks the seat for it (`seat_range`); the snapshot's
-        /// `header.seq` says where a fresh reader joins.
+        /// **A client reads the numbers to see what it missed.** Every
+        /// numbered frame the workspace emits for a seat is numbered on that
+        /// seat's counter, so a client that reads 5 and then 7 knows exactly
+        /// one frame went missing and asks the seat for it (`seat_range`);
+        /// the snapshot's `header.seq` says where a fresh reader joins. The
+        /// unsequenced seat-bearing frames the workspace fanout emits are the
+        /// `voice_audio` clip and the five take frames, whose wire names are
+        /// `dictate_started`, `dictate_level`, `dictate_transcribing`,
+        /// `dictate_progress` and `dictate_ended` - not every `dictate_*`
+        /// frame: `dictate_overrides` carries a seat `key` and a seat `seq`,
+        /// while `dictate_availability` and `dictate_models_changed` name no
+        /// seat at all. Two further seat-bearing `None` frames are built on
+        /// the connection rather than emitted by the fanout: the out-of-band
+        /// `read_call_output` answer (`call_output`, `seq: null`,
+        /// `span: 1`) and the forged delivery turn (`chat_appended`,
+        /// `seq: null`, `span: 0`).
         ///
-        /// **A take names a seat and is still `None`.** The `Dictate*` family
-        /// rides the connection's `dictate` subject rather than the seat's,
-        /// so it is never numbered and never enters the seat's ring.
+        /// **A take frame names a seat and is still `None`.** The take family
+        /// (`DictateStarted`, `DictateLevel`, `DictateTranscribing`,
+        /// `DictateProgress`, `DictateEnded`) rides the connection's `dictate`
+        /// subject rather than the seat's, so it is never numbered and never
+        /// enters the seat's ring. `DictateOverrides` is not a take frame: it
+        /// names a seat, stays on `Subject::Session`, is numbered on the
+        /// seat's counter and can be ringed. `DictateAvailability` and
+        /// `DictateModelsChanged` ride `Subject::DictateModels` and are
+        /// unnumbered only because they name no seat.
+        ///
+        /// **A voice clip names its seat and is still `None`.** It rides the
+        /// seat's own subject, but its order is its own inner clip `seq`, so
+        /// it never consumes a seat number and never enters the seat's ring.
         seq: Option<u64>,
         /// How many of the seat's numbers this frame stands for: 1 for a
         /// frame that is one update, and n for a run the batch folded into
@@ -709,6 +765,9 @@ pub enum ServerMessage {
         slot: SessionSlot,
         epoch: Option<forge_primitives::SessionId>,
         frames: Vec<SeatFrameWire>,
+        /// The ask id the `seat_range` carried, echoed so a client matches
+        /// the repaired stretch to the ask that asked for it.
+        ask: u64,
     },
     /// The answer to `commit_diff`: one commit's own bounded diff, in the
     /// same layer shape the record's content read carries, so a client
@@ -847,6 +906,15 @@ pub enum ServerMessage {
         /// press minted: a client that holds a draft until its own dispatch
         /// answers tells this refusal from any other by it.
         dispatch_id: Option<u64>,
+        /// Echoed for a subscribe error (refusal, `RELEASED_BEFORE_ANSWER`,
+        /// bound refusal) and for a `seat_range` error; a `client_message`
+        /// refusal echoes the raw frame's ask when it named one; absent for
+        /// every other error.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ask: Option<u64>,
+        /// For a `seat_range` error: the epoch the refused ask named.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        epoch: Option<forge_primitives::SessionId>,
     },
     /// One document, as the read answered: the seat it was read for, the
     /// path it resolved to, the bytes, the detected kind, the flag the
@@ -1257,17 +1325,19 @@ mod tests {
         assert_eq!(rows[0].owner, SessionSlot::thread("TestOrg", "proj", "w"));
     }
 
-    /// A subscribe that says nothing about answering reads as one that cannot
-    /// answer: the browser and terminal hand-offs raise on an answering
-    /// client, so the default has to be the safe one.
+    /// A subscribe that declares nothing about `answering` reads as one that
+    /// cannot answer: the browser and terminal hand-offs raise on an
+    /// answering client, so the default has to be the safe one. The `ask` is
+    /// required at v51, so the frame here carries it.
     #[test]
-    fn a_subscribe_defaults_to_not_answering() {
-        let older: ClientMessage = serde_json::from_str(r#"{"kind":"subscribe","what":"home"}"#)
-            .expect("a bare subscribe decodes");
-        let ClientMessage::Subscribe { answering, .. } = older else {
-            panic!("a bare subscribe is still a subscribe")
+    fn a_subscribe_omitting_answering_decodes_as_not_answering() {
+        let declared: ClientMessage =
+            serde_json::from_str(r#"{"kind":"subscribe","what":"home","ask":1}"#)
+                .expect("a subscribe that omits answering decodes");
+        let ClientMessage::Subscribe { answering, .. } = declared else {
+            panic!("a subscribe that omits answering is still a subscribe")
         };
-        assert!(!answering, "a client that says nothing cannot answer");
+        assert!(!answering, "a client that declares nothing about answering cannot answer");
     }
 
     /// **A page's fired prompt row carries its schedule on the row itself.**
@@ -1390,16 +1460,95 @@ mod tests {
 
     #[test]
     fn a_subscribe_round_trips_through_json() {
-        let sent = ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false };
+        let sent = ClientMessage::Subscribe {
+            what: Subject::Home,
+            answering: true,
+            review: false,
+            ask: 5,
+        };
         let json = serde_json::to_string(&sent).expect("encode");
         assert!(json.contains("\"kind\":\"subscribe\""), "{json}");
 
         let back: ClientMessage = serde_json::from_str(&json).expect("decode");
-        let ClientMessage::Subscribe { what, answering, .. } = back else {
+        let ClientMessage::Subscribe { what, answering, ask, .. } = back else {
             panic!("{json} decoded into another message");
         };
         assert_eq!(what, Subject::Home, "the subject survives the round trip");
         assert!(answering, "and so does the capability the client declared");
+        assert_eq!(ask, 5, "and the ask id the client minted");
+    }
+
+    /// **The wire ask is required on both ask-bearing frames.** A subscribe
+    /// or `seat_range` without an `ask` is a v50 frame and must fail decode
+    /// rather than defaulting to a shared id. The same shapes with the ask
+    /// decode, so each failure below is the missing field alone.
+    #[test]
+    fn subscribe_and_seat_range_require_an_ask() {
+        let subscribe: ClientMessage =
+            serde_json::from_str(r#"{"kind":"subscribe","what":"home","ask":1}"#)
+                .expect("a subscribe with an ask decodes");
+        assert!(
+            matches!(subscribe, ClientMessage::Subscribe { ask: 1, .. }),
+            "the subscribe kept its ask",
+        );
+
+        let slot = r#"{"org":"TestOrg","project":"proj","label":"orchestrator"}"#;
+        let with_ask = format!(
+            r#"{{"kind":"seat_range","slot":{slot},"epoch":null,"from":1,"to":2,"ask":3}}"#
+        );
+        let range: ClientMessage =
+            serde_json::from_str(&with_ask).expect("a seat_range with an ask decodes");
+        assert!(
+            matches!(range, ClientMessage::SeatRange { ask: 3, .. }),
+            "the seat_range kept its ask",
+        );
+
+        assert!(
+            serde_json::from_str::<ClientMessage>(r#"{"kind":"subscribe","what":"home"}"#).is_err(),
+            "a v50 subscribe carries no ask and must not decode",
+        );
+        let without_ask =
+            format!(r#"{{"kind":"seat_range","slot":{slot},"epoch":null,"from":1,"to":2}}"#);
+        assert!(
+            serde_json::from_str::<ClientMessage>(&without_ask).is_err(),
+            "a v50 seat_range carries no ask and must not decode",
+        );
+    }
+
+    /// **A `seat_range` error omits `epoch` when the ask named none.** The
+    /// key is skipped rather than written as null, and an ask that named an
+    /// epoch carries it, so a reader tells "no epoch" from a value on the
+    /// wire's own shape.
+    #[test]
+    fn a_seat_range_error_omits_an_absent_epoch() {
+        let none_epoch = ServerMessage::Error {
+            what: "seat_range".to_string(),
+            why: "no such seat".to_string(),
+            seat: None,
+            dispatch_id: None,
+            ask: Some(1),
+            epoch: None,
+        };
+        let value = serde_json::to_value(&none_epoch).expect("the error encodes");
+        let object = value.as_object().expect("the error is a json object");
+        assert_eq!(object.get("what"), Some(&serde_json::json!("seat_range")));
+        assert_eq!(object.get("ask"), Some(&serde_json::json!(1)));
+        assert!(!object.contains_key("epoch"), "an absent epoch is omitted, not null: {value}");
+
+        let with_epoch = ServerMessage::Error {
+            what: "seat_range".to_string(),
+            why: "stale epoch".to_string(),
+            seat: None,
+            dispatch_id: None,
+            ask: Some(1),
+            epoch: Some(forge_primitives::SessionId::from("occ")),
+        };
+        let value = serde_json::to_value(&with_epoch).expect("the error encodes");
+        assert_eq!(
+            value.get("epoch"),
+            Some(&serde_json::json!("occ")),
+            "a named epoch crosses: {value}"
+        );
     }
 
     /// **The exact frames Dock.svelte writes for a vault answer decode.** The

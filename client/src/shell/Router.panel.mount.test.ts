@@ -206,7 +206,7 @@ describe("the dictation panel through a turn's frames", () => {
     });
     flushSync();
 
-    wire.say({ kind: 'snapshot', subject: { session: ORCHESTRATOR }, data: seeded });
+    wire.say({ kind: 'snapshot', subject: { session: ORCHESTRATOR }, ask: 1, data: seeded });
     flushSync();
 
     holdMic();

@@ -120,7 +120,7 @@ function seat(turns: unknown[] = load.turns) {
     more: () => false,
     onMessage: (fn: (message: ServerMessage) => void) => {
       listeners.add(fn);
-      emit({ kind: 'snapshot', subject: SUBJECT, data: held });
+      emit({ kind: 'snapshot', subject: SUBJECT, ask: 1, data: held });
       return () => listeners.delete(fn);
     },
     onStatus: () => () => undefined,

@@ -79,6 +79,7 @@ function fakeConnection() {
         statuses.delete(fn);
       };
     },
+    onAsk: () => () => {},
     store: () => undefined,
     settings: () => null,
     skew: () => null,

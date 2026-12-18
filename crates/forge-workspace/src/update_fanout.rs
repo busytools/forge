@@ -14,12 +14,14 @@ use crate::protocol::SessionUpdate;
 /// One frame on the stream: the update, and the number the seat's own
 /// counter minted for it.
 ///
-/// **The number is what makes a miss detectable.** Every frame the workspace
-/// emits for a seat is numbered on that seat's counter - whichever site
-/// emitted it - so a client that reads 5 and then 7 knows exactly one frame
-/// went missing and can ask for it. `seq` is `None` for a frame belonging to
-/// no seat, and for a take's frames: those ride the connection's `dictate`
-/// subject, never a seat subscription, so neither carries a seat number.
+/// **The number is what makes a miss detectable.** Every numbered frame the
+/// workspace emits for a seat is numbered on that seat's counter - whichever
+/// site emitted it - so a client that reads 5 and then 7 knows exactly one
+/// frame went missing and can ask for it. `seq` is `None` for a frame
+/// belonging to no seat and for an unsequenced frame: a take's frame and a
+/// `VoiceAudio` clip carry none because a take rides the connection's
+/// `dictate` subject, never a seat subscription, and a voice clip orders
+/// itself by its inner clip `seq`, so neither consumes a seat number.
 #[derive(Clone, Debug)]
 pub struct SeatUpdate {
     pub seq: Option<u64>,
@@ -329,7 +331,7 @@ impl Default for Shared {
 
 impl Shared {
     /// Number `update` on its seat's counter, or leave it unnumbered when it
-    /// belongs to no seat or is one of a take's own frames.
+    /// belongs to no seat or is unsequenced (a take frame or a voice clip).
     ///
     /// **An occupant change closes its epoch.** `Connected` and
     /// `SessionReplaced` are numbered on the run they end and the seat's
@@ -343,13 +345,19 @@ impl Shared {
     /// out of that guard - or fanning out around it - reorders a seat's stream
     /// against its own numbers.
     fn numbered(&mut self, update: SessionUpdate, charge: usize) -> SeatUpdate {
-        // **A take's frame rides unnumbered**, like a slotless one: the
-        // family is delivered on the connection's `dictate` subject and never
-        // on a seat subscription, so a number would leave a hole in the
-        // seat's stream that no frame fills, and the frame would be kept in
-        // the seat's ring for a repair to hand to a connection that did not
-        // start the take. [`SessionUpdate::is_take`] is the one list.
-        if update.is_take() {
+        // **An unsequenced frame rides unnumbered**, like a slotless one: a
+        // take rides the connection's `dictate` subject and never a seat
+        // subscription, so a number would leave a hole in the seat's stream
+        // that no frame fills, and the frame would be kept in the seat's ring
+        // for a repair to hand to a connection that did not start the take. A
+        // voice clip rides the seat's subject but orders itself by its inner
+        // clip `seq`, so an outer number would leave a hole any subscriber
+        // that missed the clip asks to repair, and the clip would sit in the
+        // ring. [`SessionUpdate::is_unsequenced`] lists the seat-bearing
+        // unsequenced frames; the `slot()` branch below leaves the slotless
+        // ones unnumbered, and the take family's routing is
+        // [`SessionUpdate::take_initiator`]'s.
+        if update.is_unsequenced() {
             return SeatUpdate { seq: None, epoch: 0, update: Arc::new(update) };
         }
         let Some(slot) = update.slot().cloned() else {
@@ -786,11 +794,13 @@ impl UpdateFanout {
         // frame's charge is its JSON, and paying that inside the fan-out's
         // guard would serialize every seat's stream behind it; an epoch frame
         // is never ringed, and its history makes that the one serialisation
-        // worth skipping. **A take is never ringed either** - `numbered`
-        // returns it unnumbered and drops the charge - and the meter emits at
-        // 20 Hz, so weighing one would be a serialisation on the hot path for
+        // worth skipping. **An unsequenced frame is never ringed either** -
+        // `numbered` returns it unnumbered and drops the charge - a take's
+        // meter emits at 20 Hz, and a voice clip carries large PCM buffers,
+        // so weighing either would be a serialisation on the hot path for
         // nothing.
-        let charge = if ringed(&update) && !update.is_take() { frame_bytes(&update) } else { 0 };
+        let charge =
+            if ringed(&update) && !update.is_unsequenced() { frame_bytes(&update) } else { 0 };
         let mut shared = self.shared.lock();
         let update = shared.numbered(update, charge);
         let Some(tail) = shared.subscribers.pop() else {
@@ -1159,6 +1169,115 @@ mod tests {
             Some(1),
             "and the take did not consume the seat's first number",
         );
+    }
+
+    /// **A voice clip rides unnumbered too.** Its order is its own inner
+    /// clip `seq`, not the seat's record stream: an outer seat number would
+    /// leave a hole any subscriber that missed the clip asks to repair, and
+    /// the clip (large PCM buffers) would sit in the seat's ring.
+    #[test]
+    fn a_voice_clip_rides_unnumbered() {
+        let fanout = UpdateFanout::default();
+        let mut rx = fanout.subscribe(SubscriberRole::Answering);
+        let seat = seat("orchestrator");
+
+        assert!(
+            fanout.send(SessionUpdate::VoiceAudio {
+                key: seat.clone(),
+                seq: 1,
+                sample_rate: 24_000,
+                pcm: vec![1, 2],
+            }),
+            "a subscribed fan-out delivers",
+        );
+        assert_eq!(
+            next_seq(&mut rx, "voice"),
+            None,
+            "a voice clip is unnumbered on its seat's counter",
+        );
+        {
+            let shared = fanout.shared.lock();
+            assert!(
+                !shared.rings.contains_key(&seat),
+                "the clip opened no ring entry for the seat",
+            );
+            assert_eq!(shared.oldest_kept(&seat), None, "nor has the seat a ring frame to name");
+        }
+        assert_eq!(
+            fanout.ring_bytes(&seat),
+            0,
+            "nor is the clip charged against the ring's byte ceiling",
+        );
+        assert!(
+            fanout.frames_between(&seat, 1, 10).is_empty(),
+            "a repair range never hands a clip back",
+        );
+
+        assert!(fanout.send(a_turn_ends(&seat)), "a subscribed fan-out delivers");
+        assert_eq!(
+            next_seq(&mut rx, "seat"),
+            Some(1),
+            "and the clip did not consume the seat's first number",
+        );
+        assert!(
+            !fanout.frames_between(&seat, 1, 1).is_empty(),
+            "while the numbered frame after it is in the ring",
+        );
+    }
+
+    /// **A large clip is charged nothing and leaves no ring entry under a
+    /// small byte ceiling.** The clip is large enough to overrun the ceiling
+    /// on its own, while the numbered frame after it opens the ring with its
+    /// own bytes: the window must hold that frame and never the clip.
+    #[test]
+    fn a_large_voice_clip_is_uncharged_under_a_small_ring_ceiling() {
+        let fanout = UpdateFanout::default();
+        let mut rx = fanout.subscribe(SubscriberRole::Answering);
+        let seat = seat("orchestrator");
+        fanout.set_ring_cap_bytes(1_000);
+
+        assert!(
+            fanout.send(SessionUpdate::VoiceAudio {
+                key: seat.clone(),
+                seq: 1,
+                sample_rate: 24_000,
+                pcm: vec![7; 1 << 19],
+            }),
+            "a subscribed fan-out delivers",
+        );
+        assert_eq!(
+            next_seq(&mut rx, "clip"),
+            None,
+            "the large clip is unnumbered on its seat's counter",
+        );
+        assert_eq!(
+            fanout.ring_bytes(&seat),
+            0,
+            "the large clip is charged no bytes against the ring ceiling",
+        );
+        assert!(
+            !fanout.shared.lock().rings.contains_key(&seat),
+            "the large clip opens no ring entry for the seat",
+        );
+
+        assert!(fanout.send(a_turn_ends(&seat)), "a subscribed fan-out delivers");
+        assert_eq!(
+            next_seq(&mut rx, "seat"),
+            Some(1),
+            "the numbered frame after the clip takes the seat's first number",
+        );
+        assert!(
+            fanout.ring_bytes(&seat) > 0,
+            "and is charged against the ring ceiling: {} bytes",
+            fanout.ring_bytes(&seat),
+        );
+        let shared = fanout.shared.lock();
+        assert_eq!(
+            shared.rings.get(&seat).map(std::collections::VecDeque::len),
+            Some(1),
+            "the ring holds the numbered frame alone",
+        );
+        assert_eq!(shared.oldest_kept(&seat), Some(1), "which is the oldest it has");
     }
 
     /// Two seats interleaved keep independent counters: a frame for another

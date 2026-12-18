@@ -23,18 +23,26 @@
 //! backlog. **A hidden page is away too**: its beat says so, and while it is
 //! hidden it may not refresh the pulse, so it stays parked rather than
 //! answering a spell it cannot draw - the beat that carries the return is the
-//! one answered. Nothing is lost with it: **every suppressed frame except a
-//! seat's chat is HELD in a bounded ring** - a released seat, a dock's
-//! ending, a dictation's close, a prompt's queued row, an error - and the
-//! first heartbeat after the spell answers with the ring
-//! itself, in order, and then with the seat the page is DRAWING: its record
-//! as the snapshot it is, and its newest page, which is the answer its `more`
-//! with no `before` would have carried. **Every other held seat is marked,
-//! not replayed**, and is handed the same two the moment `showing` names it:
-//! a reconcile that folded all of them at once is what froze a page holding
-//! fourteen seats nobody was looking at (#2944). Only `chat_appended`
-//! updates are left out of the ring, because the record's conversation
-//! rebuilds those. **Nothing is re-read on a return**: every subject's
+//! one answered. Nothing is lost with it: **every frame the records do not
+//! rebuild is HELD in a bounded ring** - a released seat, a dock's ending, a
+//! dictation's close, a prompt's queued row, an error - and the first
+//! heartbeat after the spell answers with the ring itself, in order, and then
+//! with the seat the page is DRAWING: its record as the snapshot it is, and
+//! its newest page, which is the answer its `more` with no `before` would
+//! have carried. **Every other held seat is marked, not replayed**, and is
+//! handed the same two the moment `showing` names it: a reconcile that folded
+//! all of them at once is what froze a page holding fourteen seats nobody was
+//! looking at (#2944). A `chat_appended` update, a held seat's `snapshot`,
+//! and the record-rebuilt frames of a `seat_frames` repair answer are
+//! withheld from the ring, because the record rebuilds them; the answer's
+//! other frames park as unnumbered `update` frames, while a `seat_frames`
+//! answer whose `frames` is not an array parks as itself with any stray
+//! top-level `seq` removed (the wire's answer carries none; this guards a
+//! malformed answer), and a numbered `update` envelope is held
+//! with its `seq` stripped: the first fresh beat after a park opens with
+//! `seat_anchors`, one watermark per held seat, so the page resumes without
+//! asking for the withheld stretch.
+//! **Nothing is re-read on a return**: every subject's
 //! changes arrived as frames while the socket stayed open, so the ring and
 //! the drawn seat's own record are the whole of what a park held back (rule
 //! 32). The home roster is still copied here for the ask rule's own fold,
@@ -60,13 +68,21 @@ use std::time::{Duration, Instant};
 use forge_primitives::SessionSlot;
 use forge_primitives::wire::RELEASED_BEFORE_ANSWER;
 use serde_json::{Value, json};
-use tauri::Emitter as _;
 use tauri::Manager as _;
 use tokio::sync::mpsc;
 
 use crate::perf;
 use crate::records::{self, Records};
-use crate::socket::{Socket, SocketEvent, Status};
+use crate::socket::{AskOrigin, PendingAttach, Socket, SocketEvent, Status};
+
+/// The bridge's log target, kept at [`crate::DEBUG_LEVEL`]: the bridge's
+/// debug-level diagnostics ride this target - the parked-page ones (anchor
+/// emission, the released ask, a refused catch-up read) and the refresh
+/// outcomes `client_refresh` logs beside it - so [`crate::DEBUG_TARGETS`]
+/// keeps them readable in `forge.log`. The parked ring's overflow warning is
+/// a `warn` at the baseline level, so it stays readable whatever this target
+/// is kept at.
+pub(crate) const LOG_TARGET: &str = module_path!();
 
 /// How long a page's heartbeat stays fresh. Past it the webview is presumed
 /// parked - a suspended page's timers stop, so its heartbeat stops with them -
@@ -77,10 +93,12 @@ const FRESH_MS: u64 = 15_000;
 /// How many frames a parked spell may hold for the page. Only frames the
 /// records do NOT rebuild are kept: the chat's own bulk is rebuilt from the
 /// record's conversation, and every other frame - a seat swap, a dock's
-/// ending, a dictation's close, a turn end's settled delta - is held. On the
-/// pathological overflow the OLDEST go, loudly: the newest are the ones whose
-/// effects a page would still be meeting. Large deltas are bounded by
-/// [`PARKED_RING_BYTES`] well before this frame count is reached.
+/// ending, a dictation's close, a turn end's settled delta, a non-chat
+/// numbered update (`subagent_cards_changed`, `processes_changed`,
+/// `hook_observation`), a voice clip - is held. On the pathological overflow
+/// the OLDEST go, loudly: the newest are the ones whose effects a page would
+/// still be meeting. Large deltas are bounded by [`PARKED_RING_BYTES`] well
+/// before this frame count is reached.
 const PARKED_RING: usize = 1024;
 
 /// The most charged bytes a parked spell's ring may hold.
@@ -106,6 +124,11 @@ const PARKED_RING: usize = 1024;
 /// the whole budget and takes that drop path; the default 512 KB cap keeps a
 /// delta far under it.
 const PARKED_RING_BYTES: usize = 32 * 1024 * 1024;
+
+/// How many answered or refused ask ids stay retired, so a duplicate Ask
+/// event for one cannot re-add a ledger entry while the bookkeeping stays
+/// bounded across a long connection.
+const RETIRED_ASKS: usize = 64;
 
 /// The most a seat's catch-up conversation may weigh before the hand-off
 /// becomes a read instead.
@@ -202,10 +225,119 @@ pub enum ClientEvent {
     /// A subscribe frame finished writing in this half, with its wait
     /// (#2513).
     Written { key: String, declared: bool, waited_ms: f64 },
-    /// A subscribe was refused, with the core's own words.
-    Refused { key: String, why: String },
+    /// A subscribe or `seat_range` ask the page's ordering layers mark: the
+    /// wire frame was written with this ask id. `kind` is `"subscribe"` or
+    /// `"range"`.
+    Ask { seat: Value, ask: u64, kind: &'static str },
+    /// A page ask that was cancelled before its answer: its mark is lost.
+    AskLost { seat: Value, ask: u64, kind: &'static str },
+    /// A subscribe was refused, with the core's own words. `ask` names the
+    /// ask id the page's mark is keyed by when the refused ask was the page's
+    /// own; a shell read's refusal (a replacement read) carries none, so the
+    /// page refuses the record without losing an ask it never minted.
+    Refused { key: String, why: String, ask: Option<u64> },
+    /// A shell event the page listens for by name (the browser overlay and
+    /// the terminal surface), with its payload built before the bridge guard
+    /// was taken. The pump serializes and emits it outside the lock under the
+    /// connection epoch fence.
+    Shell { event: &'static str, payload: Value },
     /// One frame of the desktop's own capture, for the page to stream.
     Mic(Vec<u8>),
+}
+
+/// One event on the bridge's way to the page, tagged with the connection
+/// epoch it was emitted under.
+///
+/// **The pump drops what a replaced connection queued.** The bridge bumps the
+/// fence at the start of every `connect`, so an event emitted under an older
+/// epoch that is still waiting in the channel is superseded and never
+/// delivered to the fresh page.
+///
+/// **The parked ring's hand-over is exempt (`epoch: None`).** The ring
+/// outlives the connection it was kept across, and its frames cannot all be
+/// rebuilt from a record: it holds page-only frames no record rebuilds
+/// (`releasing`, notices, errors, unknown variants) alongside frames the
+/// record folds yet the page still receives (a seat's patch, non-chat numbered
+/// updates). A second connect that advances the fence before the pump drains
+/// the queue must not drop them, so they carry no epoch and are delivered
+/// whatever the live fence is when the pump reads them.
+#[derive(Debug)]
+pub struct Emitted {
+    /// The connection epoch the event was emitted under, or `None` for a
+    /// parked ring frame that crosses the fence.
+    pub epoch: Option<u64>,
+    pub event: ClientEvent,
+}
+
+/// Where a bridge's events go.
+///
+/// **The shipping shell takes the fenced channel**, each event tagged with its
+/// connection epoch; a test that drives the mic bridge directly still reads
+/// plain [`ClientEvent`]s and needs no tag.
+enum EventSink {
+    Plain(mpsc::UnboundedSender<ClientEvent>),
+    Fenced(mpsc::UnboundedSender<Emitted>),
+}
+
+/// One outstanding wire ask in the bridge's ledger, by the ask id minted for
+/// the frame.
+#[derive(Clone, Debug)]
+struct WireAsk {
+    key: String,
+    origin: AskOrigin,
+    /// The seat's run generation when the ask was issued: a shell read's
+    /// answer is stale once the run has moved on.
+    run: u64,
+    /// How many frames the folded record had moved when the ask was issued:
+    /// a shell read's answer is stale when frames folded since then have
+    /// carried the record past the answer's own count.
+    folds: u64,
+}
+
+/// The slot value a seat subject key names, or `None` for any other key.
+fn seat_of_key(key: &str) -> Option<Value> {
+    let rest = key.strip_prefix("session:")?;
+    let mut parts = rest.split('\u{0}');
+    let (org, project, label) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(json!({ "org": org, "project": project, "label": label }))
+}
+
+/// Move one seat's run generation on: a numbered seal folded, anchors
+/// emitted, or a fresh snapshot that changed the occupant or restarted.
+fn bump_run(runs: &mut HashMap<String, u64>, key: &str) {
+    let run = runs.entry(key.to_owned()).or_insert(0);
+    *run = run.saturating_add(1);
+}
+
+/// The oldest (smallest id) outstanding ask for `key`, which is the one the
+/// server answers first when several are out.
+#[cfg(test)]
+fn oldest_ask(asks: &HashMap<u64, WireAsk>, key: &str) -> Option<u64> {
+    asks.iter().filter(|(_, ask)| ask.key == key).min_by_key(|(id, _)| **id).map(|(id, _)| *id)
+}
+
+/// Remember an ask id whose answer or refusal landed, keeping the retired
+/// window bounded to [`RETIRED_ASKS`].
+fn retire_ask(retired: &mut VecDeque<u64>, ask: u64) {
+    if retired.len() >= RETIRED_ASKS {
+        retired.pop_front();
+    }
+    retired.push_back(ask);
+}
+
+/// Record one ask the bridge itself just issued, at the moment it was issued:
+/// its run generation and the seat's fold count then are what its answer is
+/// judged against, and recording it before the socket task writes the frame
+/// lets back-to-back reads (a REPLACES burst, a page ask racing a catch-up)
+/// see the ask in flight.
+fn record_ask(state: &mut State, ask: u64, key: &str, origin: AskOrigin) {
+    let run = state.runs.get(key).copied().unwrap_or(0);
+    let folds = state.records.moved(key);
+    state.known.insert(ask);
+    state.asks.insert(ask, WireAsk { key: key.to_owned(), origin, run, folds });
 }
 
 /// One subject the page watches: its own subject, how many page readers hold
@@ -218,16 +350,15 @@ struct Watch {
     /// own. Follows the page holding the seat, so a review open that drops
     /// comes back as the read it was rather than as an ordinary record.
     review: bool,
-    /// Whether this watch's next snapshot is the answer to a catch-up read.
-    ///
-    /// **The over-bound catch-up is a read, and its answer must land as the
-    /// catch-up the page expects**: the page's chat lands a catch-up
-    /// unconditionally only when the snapshot says `reconciled`, and an
-    /// ordinary snapshot can be swallowed by an ask that died with the park.
-    /// Set when the read is issued, spent by the snapshot that answers it (or
-    /// by a hand-off that beats it), so a lost answer leaves the next
-    /// snapshot marked rather than the seat blank.
-    catch_up: bool,
+    /// A REPLACES frame that arrived while a read for this seat was in
+    /// flight and could not answer it: the occupant (inner `None` for a
+    /// `spawning` frame) is asked when the next answer for the seat lands.
+    /// A released sentence for the in-flight read leaves this standing.
+    #[allow(
+        clippy::option_option,
+        reason = "the outer None is nothing owed and Some(None) an owed spawning read"
+    )]
+    replace_owed: Option<Option<String>>,
     /// Whether this watch has asked for a subject with no socket to carry it.
     ///
     /// **The one state a reconnect must re-ask a seat in.** A page's subscribe
@@ -255,6 +386,32 @@ struct Attach {
     /// **A reconnect asks for this, not the number**: the number names a
     /// different tab after a host replacement.
     page: Option<String>,
+}
+
+/// Which kind of attach operation holds the current attach generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AttachOp {
+    /// A page-initiated attach (`browser_view` / `browser_view_page`).
+    Attach,
+    /// A reconnect's automatic re-attach of the recorded attach.
+    Reattach,
+}
+
+/// Which viewer lower a bridge failure path asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ViewerLower {
+    /// Lower unless a newer attach already installed its viewer, pinned to
+    /// the attach token the refusal started under.
+    IfToken(u64),
+    /// Lower unless a newer attach already owns the viewer or the failure
+    /// names a different known pair, pinned to the attach token read under
+    /// the guard. A failure naming no identity, or arriving before a pair
+    /// was named, is not filtered by the pair check, but it still obeys the
+    /// token pin: a lower pinned to a generation older than a pending claim
+    /// is refused. A pair-named failure while a claim is pending also
+    /// refuses: the viewer still holds the old pair until the push names
+    /// the new one.
+    For { id: Option<u16>, tab: Option<u16>, token: u64 },
 }
 
 struct State {
@@ -287,13 +444,16 @@ struct State {
     /// `connect`.
     generation: u64,
     greeting: Option<Value>,
-    /// When the page last heartbeated, and how many frames went unforwarded
-    /// while it was presumed parked. **Every suppressed frame except a
-    /// seat's chat is HELD, not dropped** (rule 25): the ring carries a
-    /// released seat, a dock's ending, a dictation's close, a prompt's
-    /// queued row and an error across the spell, and the
-    /// reconcile flushes it first. Only `chat_appended` updates are left
-    /// out, because the record's conversation rebuilds those.
+    /// When the page last heartbeated. **Every frame the records do not
+    /// rebuild is HELD, not dropped** (rule 25): the ring carries a released
+    /// seat, a dock's ending, a dictation's close, a prompt's queued row and
+    /// an error across the spell, and the reconcile flushes it first. A
+    /// `chat_appended` update, a held seat's `snapshot`, and the
+    /// record-rebuilt frames of a `seat_frames` repair answer are withheld
+    /// from the ring: the record rebuilds them. The answer's other frames park
+    /// as unnumbered `update` frames, and an answer whose `frames` is not an
+    /// array parks as itself with any stray top-level `seq` removed (the
+    /// wire's answer carries no top-level `seq`; this guards a malformed one).
     last_beat: Option<Instant>,
     /// Whether the page's last beat said it was drawing.
     ///
@@ -304,45 +464,43 @@ struct State {
     /// this beside the pulse's age.
     visible: bool,
     suppressed: u64,
-    /// Frames held while the page was presumed parked, oldest first, paired
-    /// with the charged bytes [`parked_charge`] gave each so eviction needs no
-    /// re-measure. Bounded by [`PARKED_RING`] frames and [`PARKED_RING_BYTES`]
-    /// charged bytes.
+    /// Frames the park kept back, held while the page is parked, oldest first,
+    /// paired with the charged bytes [`parked_charge`] gave each so eviction
+    /// needs no re-measure.
+    ///
+    /// **Drained by a visible beat, under the same guard that stamps the
+    /// pulse and makes the page fresh, by a hidden beat's idle flush, the
+    /// reconcile on return, a `Status::Open`, or a fresh `connect`.**
+    /// `forward_locked` treats a non-empty ring as not fresh, so a live frame
+    /// cannot be emitted ahead of the older parked frames it would overtake.
+    /// No parked `update` envelope carries its seat-stream `seq`: a numbered
+    /// `update` envelope is parked with its envelope `seq` removed, because
+    /// the page's ordering layers would read the gap over the withheld chat
+    /// frames as a hole and ask to repair it; the records kept the count, and
+    /// the resume anchors restore where each seat's stream stands. Inner
+    /// payload numbers - a voice clip's own `seq`, a snapshot's
+    /// `data.header.seq` - stay as payload. Bounded by [`PARKED_RING`] frames
+    /// and [`PARKED_RING_BYTES`] charged bytes.
     parked: VecDeque<(Value, usize)>,
     /// The parked ring's charged byte total, as [`parked_charge`] counted each
     /// frame.
     parked_bytes: usize,
-    /// Seats with a fresh read in flight that no snapshot has answered yet.
+    /// Whether a numbered seat frame, a `seat_frames` answer, or a held
+    /// seat's snapshot reached the parked ring or was withheld since the
+    /// bridge was last fresh. The resume anchors are owed once one has,
+    /// because the page's stream numbering skipped those numbers.
+    stream_gap: bool,
+    /// Held seat keys whose snapshot was withheld from a parked page since
+    /// the record last handed the page a copy.
     ///
-    /// **Two kinds of read hold it**: a REPLACES frame's, and an over-bound
-    /// catch-up's ([`CATCH_UP_BOUND_BYTES`]). A second ask for the seat while
-    /// one is out coalesces into it rather than subscribing again: a refresh
-    /// is an unsubscribe and a subscribe, and the unsubscribe releases the
-    /// ask already outstanding - the server answers that released ask with
-    /// its own sentence, which lands where the answer was owed. **A REPLACES
-    /// frame during a catch-up read defers**: the catch-up read carries no
-    /// `replace_for` entry, so the frame cannot join a read that predates it,
-    /// and `deferred_replace` asks it when the answer lands. Cleared by the
-    /// answer, a refusal, or a new connection.
-    refreshing: HashSet<String>,
-    /// Seats the page has asked for itself, and how many of those asks are
-    /// still unanswered.
-    ///
-    /// **The page asks before the shell hears the seat is shown.** A switch
-    /// whose want went with an old socket opens the seat as the page's own
-    /// read, and the `showing` that follows owes the park's catch-up - which
-    /// found the seat's read already on its way. A catch-up of its own there
-    /// is a second whole encode of the same seat, measured as a switch's two
-    /// reads 30-150 ms apart. So the catch-up joins the page's asks instead.
-    ///
-    /// **Counted rather than flagged**: a seat can have two asks out at once
-    /// (a switch's, and the read bound's re-ask of the same seat), and one
-    /// answer must not disarm the other - the catch-up would then buy a third
-    /// whole read. Each answer, a snapshot or a refusal, takes one off, and
-    /// the count dies with its last ask. A socket drop takes every count
-    /// made on the dead wire; asks made while it is down are held by the
-    /// socket and re-asked by the dial that opens, so their counts survive.
-    page_asks: HashMap<String, usize>,
+    /// **A withheld snapshot is a whole read that never reached the page.**
+    /// A seat whose stored record still exceeds [`CATCH_UP_BOUND_BYTES`] must
+    /// be read on return rather than handed over, and the last-read stamp
+    /// cannot skip that read: the answer that stamped it was the one
+    /// withheld, so its beat would rate-limit the return into never
+    /// delivering. Cleared by a fresh forward, a catch-up hand-off, connect,
+    /// an open socket, or the watch's release.
+    withheld_snapshots: HashSet<String>,
     /// Seats whose catch-up read is owed and not in flight: one refused or
     /// released, or news that landed inside the interval beat.
     ///
@@ -370,22 +528,32 @@ struct State {
     /// A field rather than the constant alone so a test drives the beat by
     /// hand instead of waiting thirty seconds for the next read.
     catch_up_interval: Duration,
-    /// The occupant a seat's in-flight replacement read was asked for.
-    ///
-    /// `Some(None)` is a read asked for a frame that named no occupant
-    /// (`spawning`), `Some(Some(id))` one asked for that occupant. **It is
-    /// read only while `refreshing` holds the seat**: a frame arriving after
-    /// the answer asks its own read, because the shell cannot tell the
-    /// server's replay of a held frame from a genuine same-occupant seal (a
-    /// heal that resumes the same id) without a wire epoch, and treating a
-    /// seal as a replay is the silent row-loss path. The cost is one extra
-    /// seat read on a held replay; the trade is chosen in row ff93e126.
-    replace_for: HashMap<String, Option<String>>,
-    /// A replacement a seat's in-flight read could not answer: a later
-    /// REPLACES naming a different occupant while that read ran. The answer
-    /// on its way was encoded for the occupant that left, so this one is
-    /// asked when the answer lands.
-    deferred_replace: HashMap<String, Option<String>>,
+    /// The shell's ledger of outstanding wire asks, by the ask id minted for
+    /// the frame: what tells a snapshot answer its origin, the freshness
+    /// verdict every origin's answer carries (a shell read's, or a page
+    /// answer's the shell judged for its folded record), and which page mark
+    /// a refusal or a released sentence is about. A stale answer of either
+    /// origin rides `fresh: false`, so the page's gate and seat store do not
+    /// seed from it or adopt it as fresh.
+    asks: HashMap<u64, WireAsk>,
+    /// Every ask id currently in `asks`: what stops the socket's own ask
+    /// event at write time from re-recording an id the bridge already
+    /// recorded at issue (a page ask) and overwriting its recorded run and
+    /// fold count. The id is pruned from both maps when its answer or refusal
+    /// lands - the socket emits the ask event before it can read any answer,
+    /// so a late event cannot race the removal - and cleared with the asks
+    /// when a connection's asks die.
+    known: HashSet<u64>,
+    /// The most recently answered or refused ask ids, bounded to
+    /// [`RETIRED_ASKS`]: a duplicate Ask event for one must not re-add a
+    /// ledger entry for an ask whose answer already landed.
+    retired: VecDeque<u64>,
+    /// Per-seat run generation, bumped when the shell folds a numbered
+    /// `connected` / `session_replaced` seal, when it emits resume anchors
+    /// for the seat, and when a fresh snapshot changes the occupant or
+    /// restarts the run. A shell read's answer is fresh only while its ask's
+    /// run is still the seat's run.
+    runs: HashMap<String, u64>,
     /// The held seats whose page copy a stale beat proved untrustworthy.
     ///
     /// **A seat is marked when a reconcile proves the page was not current**,
@@ -399,9 +567,32 @@ struct State {
     /// The takeover's live viewer, re-attached on every reconnect while it
     /// is set; a lower clears it.
     attach: Option<Attach>,
-    /// Which attach (or lower) is current. A re-attach that lands after a
-    /// later lower or a second attach is stale, and takes itself back.
+    /// Which attach operation is current: a fresh token claimed when an
+    /// attach, re-attach or lower STARTS. A completion or refusal that does
+    /// not hold the current token is superseded and reaches nothing.
     attach_generation: u64,
+    /// The attach operation that claimed the current generation and is still
+    /// in flight; `None` once it landed, failed or was lowered.
+    attach_in_flight: Option<AttachOp>,
+    /// The tab the in-flight attach asked for, when it named one. A page
+    /// attach or a resolved default names none, and its push names the pair.
+    attach_expect_tab: Option<u16>,
+    /// The `(profile id, tab)` the current attach's `browser_view` push
+    /// named. Relayed frames and later pushes must match it; cleared when an
+    /// attach starts (`claim_attach`), on a lower or attach refusal
+    /// (`browser_detach`, `drop_attach`, `reattach_failed`) and on connect.
+    /// The `error` (`what: browser_view`) and `browser_surface_failed`
+    /// message arms lower the viewer without clearing this or `attach`.
+    viewer_pair: Option<(u16, u16)>,
+    /// The bridge attach generation whose push installed the pair the viewer
+    /// still shows. The failure arms pin their lower to it when known, so a
+    /// failure processed after a new claim does not name the freshly claimed
+    /// generation. A claim, [`Bridge::browser_detach`] and
+    /// [`Bridge::connect`] keep it because the viewer still holds the old
+    /// pair there; it is cleared only where a refusal or lower clears the
+    /// viewer (`drop_attach`, `reattach_failed`) and replaced by the
+    /// `browser_view` push that installs a new pair.
+    viewer_pair_generation: Option<u64>,
     /// The profile the viewed page belongs to, from the last `browser_view`:
     /// **the perf marks name it**, so two profiles' tab 2s are not one page
     /// in the log (#2645).
@@ -412,27 +603,47 @@ struct State {
     /// The seat the page has on screen, as the last `showing` said.
     shown: Option<SessionSlot>,
     /// The asks this half has announced, over the home reads it sees.
-    asks: crate::asks::Asks,
+    announced: crate::asks::Asks,
 }
 
-impl State {
-    /// The page has asked this seat for a record, and is owed its answer.
-    fn page_asked(&mut self, key: &str) {
-        *self.page_asks.entry(key.to_owned()).or_insert(0) += 1;
-    }
+/// Whether any outstanding wire ask for `key` has an origin `wanted`
+/// accepts.
+fn asking(state: &State, key: &str, wanted: impl Fn(&AskOrigin) -> bool) -> bool {
+    state.asks.values().any(|ask| ask.key == key && wanted(&ask.origin))
+}
 
-    /// One whole answer for this seat has landed, so one page ask is served.
-    ///
-    /// **Every answer counts, not only the page's own**: a snapshot for the
-    /// seat is a whole record the page's store takes, whatever subscription
-    /// it answered, so the page is no longer owed one.
-    fn page_answered(&mut self, key: &str) {
-        let Some(left) = self.page_asks.get_mut(key) else { return };
-        *left = left.saturating_sub(1);
-        if *left == 0 {
-            self.page_asks.remove(key);
-        }
+/// Whether the page is here to draw: visible, and its pulse fresh.
+///
+/// **A hidden page is parked exactly as a stale one is.** Opening a socket
+/// stamps the pulse, so the age alone would let a beat reach a page that
+/// draws none; the visibility the last beat carried is the other half of the
+/// test, and it is the page's own.
+fn page_is_fresh(state: &State) -> bool {
+    state.visible
+        && state.last_beat.is_some_and(|at| at.elapsed() < Duration::from_millis(FRESH_MS))
+}
+
+/// Whether an answer is current: its ask's run is still the seat's run, and
+/// frames folded since the ask have not carried the record past the answer's
+/// own number (same occupant, answer `header.seq` behind the folded record's).
+/// A same-occupant lowering with no folds since the ask is a server restart
+/// and fresh.
+fn shell_answer_fresh(state: &State, key: &str, wire: &WireAsk, data: &Value) -> bool {
+    if state.runs.get(key).copied().unwrap_or(0) != wire.run {
+        return false;
     }
+    let Some(Ok(record)) = state.records.read(key) else { return true };
+    let same_epoch = record.pointer("/header/session_id").and_then(Value::as_str)
+        == data.pointer("/header/session_id").and_then(Value::as_str);
+    let behind = same_epoch
+        && matches!(
+            (
+                data.pointer("/header/seq").and_then(Value::as_u64),
+                record.pointer("/header/seq").and_then(Value::as_u64),
+            ),
+            (Some(answer), Some(held)) if answer < held
+        );
+    !(behind && state.records.moved(key) > wire.folds)
 }
 
 /// Where a bridge's ask notices go.
@@ -460,6 +671,30 @@ impl Alerts for PlatformAlerts {
     }
 }
 
+/// What came of one refresh ask, so a caller logs the cause a drop happened
+/// for and answers the page's bool: `true` only for [`Self::Sent`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefreshOutcome {
+    /// The ask was minted and written to the live socket.
+    Sent,
+    /// `instance` names a page connection this bridge has replaced, so the
+    /// ask is dropped rather than laid on the live connection.
+    StaleInstance,
+    /// The subject keys nothing (`records::subject_key` is empty), so no ask
+    /// can be keyed or answered.
+    EmptyKey,
+    /// No socket is open to carry the ask.
+    NoSocket,
+}
+
+impl RefreshOutcome {
+    /// Whether the ask went on the wire; the bool `client_refresh` answers
+    /// the page with.
+    pub fn sent(self) -> bool {
+        self == Self::Sent
+    }
+}
+
 /// The app half, as the Tauri layer drives it.
 pub struct Bridge {
     state: Mutex<State>,
@@ -467,7 +702,11 @@ pub struct Bridge {
     /// land in the viewer, which draws on the main thread. `None` in a test
     /// that never draws one.
     app: Option<tauri::AppHandle>,
-    events: mpsc::UnboundedSender<ClientEvent>,
+    events: EventSink,
+    /// The live connection epoch: the socket id the current connection was
+    /// opened under. Events are tagged with it and the pump drops anything a
+    /// previous connection queued under an older value.
+    epoch: Arc<AtomicU64>,
     /// Where ask notices go; `None` in a test that does not record them.
     alerts: Option<Arc<dyn Alerts>>,
     /// Whether the person is looking at the app, as the last focus or
@@ -477,6 +716,10 @@ pub struct Bridge {
     /// The wire sequence for the viewer's input, minted here so the overlay
     /// and the page share one ordered stream.
     input_seq: AtomicU64,
+    /// The ask counter shared by every socket this bridge opens: one monotonic
+    /// sequence for the bridge's life, so a replaced connection's first ask
+    /// continues upward and never aliases a live connection's ask ids.
+    next_ask: Arc<AtomicU64>,
     /// **One picker at a time.** A newer ask while a panel is open would
     /// otherwise open a second panel for a dialog the first is already
     /// answering; the open panel's answer follows the newest ask instead.
@@ -489,6 +732,28 @@ pub struct Bridge {
     /// role is refused one per move - and the first of the burst is the
     /// record, not every frame.
     refusal_logged: Mutex<Option<Instant>>,
+    /// How many times [`Bridge::lock`] ran, so a test can pin that an arm
+    /// folds and forwards under one guard rather than dropping and
+    /// re-acquiring.
+    #[cfg(test)]
+    locks: AtomicU64,
+    /// The viewer lowers this bridge asked for, in order, so a test can pin
+    /// the token each failure path passes to the viewer's own check.
+    #[cfg(test)]
+    lowers: Mutex<Vec<ViewerLower>>,
+    /// The attach tokens this bridge stamped into the viewer, in order, so a
+    /// test can pin that each attach path claims its token before its push.
+    #[cfg(test)]
+    claims: Mutex<Vec<u64>>,
+    /// How many of those lowers ran with the bridge guard free: a lower waits
+    /// on the viewer's state lock and the overlay, so it must never hold the
+    /// bridge guard.
+    #[cfg(test)]
+    lowers_unlocked: AtomicU64,
+    /// How many relayed browser frames passed the attach gate, so a test can
+    /// pin that a kept frame sent before the attach reply was kept or dropped.
+    #[cfg(test)]
+    frames_passed: AtomicU64,
 }
 
 /// Clears the picker flag however the picker ends, a panic included.
@@ -518,13 +783,25 @@ impl Bridge {
         let alerts = app
             .as_ref()
             .map(|app| Arc::new(PlatformAlerts { app: app.clone() }) as Arc<dyn Alerts>);
-        Self::with_alerts(app, events, alerts)
+        Self::with_sink(app, EventSink::Plain(events), alerts)
+    }
+
+    /// The shipping constructor: every event crosses tagged with the
+    /// connection epoch it was emitted under.
+    pub(crate) fn new_fenced(
+        app: Option<tauri::AppHandle>,
+        events: mpsc::UnboundedSender<Emitted>,
+    ) -> Arc<Self> {
+        let alerts = app
+            .as_ref()
+            .map(|app| Arc::new(PlatformAlerts { app: app.clone() }) as Arc<dyn Alerts>);
+        Self::with_sink(app, EventSink::Fenced(events), alerts)
     }
 
     /// The one constructor, so a test can hand in its own recorder.
-    fn with_alerts(
+    fn with_sink(
         app: Option<tauri::AppHandle>,
-        events: mpsc::UnboundedSender<ClientEvent>,
+        events: EventSink,
         alerts: Option<Arc<dyn Alerts>>,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -542,38 +819,105 @@ impl Bridge {
                 suppressed: 0,
                 parked: VecDeque::new(),
                 parked_bytes: 0,
-                refreshing: HashSet::new(),
-                page_asks: HashMap::new(),
+                stream_gap: false,
+                withheld_snapshots: HashSet::new(),
                 catch_up_failed: HashSet::new(),
                 catch_up_reads: HashMap::new(),
                 catch_up_interval: CATCH_UP_READ_INTERVAL,
-                replace_for: HashMap::new(),
-                deferred_replace: HashMap::new(),
+                asks: HashMap::new(),
+                known: HashSet::new(),
+                retired: VecDeque::new(),
+                runs: HashMap::new(),
                 behind: HashSet::new(),
                 attach: None,
                 attach_generation: 0,
+                attach_in_flight: None,
+                attach_expect_tab: None,
+                viewer_pair: None,
+                viewer_pair_generation: None,
                 view_profile: None,
                 awaiting_paint: None,
                 shown: None,
-                asks: crate::asks::Asks::default(),
+                announced: crate::asks::Asks::default(),
             }),
             app,
             events,
+            epoch: Arc::new(AtomicU64::new(0)),
             alerts,
             attention: AtomicBool::new(true),
             input_seq: AtomicU64::new(0),
+            next_ask: Arc::new(AtomicU64::new(1)),
             picking: std::sync::atomic::AtomicBool::new(false),
             live_file: AtomicU64::new(0),
             refusal_logged: Mutex::new(None),
+            #[cfg(test)]
+            locks: AtomicU64::new(0),
+            #[cfg(test)]
+            lowers: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            claims: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            lowers_unlocked: AtomicU64::new(0),
+            #[cfg(test)]
+            frames_passed: AtomicU64::new(0),
         })
     }
 
+    /// The live connection epoch's fence, shared with the event pump so it
+    /// can drop events a replaced connection queued.
+    pub(crate) fn epoch_fence(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.epoch)
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
+        #[cfg(test)]
+        self.locks.fetch_add(1, Ordering::Relaxed);
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn emit(&self, event: ClientEvent) {
-        let _ = self.events.send(event);
+        match &self.events {
+            EventSink::Plain(tx) => {
+                let _ = tx.send(event);
+            }
+            EventSink::Fenced(tx) => {
+                let epoch = self.epoch.load(Ordering::Acquire);
+                let _ = tx.send(Emitted { epoch: Some(epoch), event });
+            }
+        }
+    }
+
+    /// Hand one parked frame to the page, **outside the connection fence**.
+    ///
+    /// The ring outlives the connection it was held across and its frames
+    /// cannot all be rebuilt from a record - page-only frames (`releasing`,
+    /// notices, errors, unknown variants) sit beside frames the record folds
+    /// yet the page still receives (a seat's patch, non-chat numbered
+    /// updates): a connect that advances the fence before the pump drains the
+    /// queued hand-over must not drop them, so they carry no epoch
+    /// (`Emitted::epoch: None`).
+    fn emit_parked(&self, message: Value) {
+        let event = ClientEvent::Inbound(message);
+        match &self.events {
+            EventSink::Plain(tx) => {
+                let _ = tx.send(event);
+            }
+            EventSink::Fenced(tx) => {
+                let _ = tx.send(Emitted { epoch: None, event });
+            }
+        }
+    }
+
+    /// Hand one shell event to the page through the fenced event sink.
+    ///
+    /// **The frame-sized work stays off the bridge lock.** The payload is
+    /// built before the caller takes the state guard; the guard only moves it
+    /// into the sink (a non-blocking send), and the shipping pump serializes
+    /// and emits it outside the lock. Like every bridge event it is tagged
+    /// with the connection epoch at emit time, so one queued from a replaced
+    /// connection is dropped instead of reaching the fresh page.
+    fn shell(&self, event: &'static str, payload: Value) {
+        self.emit(ClientEvent::Shell { event, payload });
     }
 
     /// The connection as it stands: a fresh clone per call, so a reconnect
@@ -588,11 +932,29 @@ impl Bridge {
     /// lowers**, since a raise that named no tab resolved to the asking
     /// seat's own current one.
     pub async fn browser_view(&self, seat: Value, tab: Option<u16>) -> Result<Value, String> {
-        let socket = self.socket().ok_or_else(|| "the socket is not open".to_owned())?;
-        let attached = match socket.browser_view(seat.clone(), tab).await {
+        let (socket_id, token, request) = {
+            let mut state = self.lock();
+            let socket = state.socket.clone().ok_or_else(|| "the socket is not open".to_owned())?;
+            let token = claim_attach(&mut state, AttachOp::Attach, tab);
+            self.attach_claimed(token);
+            // **The request goes out under the guard that claimed its
+            // token**: a newer attach or lower that starts after this one is
+            // enqueued after it on the wire, so the server's viewer ends on
+            // the newest local intent.
+            let request = socket.begin_browser_view(seat.clone(), tab);
+            (state.socket_id, token, request)
+        };
+        let pending = match request {
+            Ok(pending) => pending,
+            Err(why) => {
+                self.drop_attach(socket_id, token, &why);
+                return Err(why);
+            }
+        };
+        let attached = match pending.wait().await {
             Ok(attached) => attached,
             Err(why) => {
-                self.drop_attach(&why);
+                self.drop_attach(socket_id, token, &why);
                 return Err(why);
             }
         };
@@ -603,8 +965,14 @@ impl Bridge {
         let resolved =
             attached.get("tab").and_then(Value::as_u64).and_then(|tab| u16::try_from(tab).ok());
         let mut state = self.lock();
-        state.attach = Some(Attach { seat, tab: resolved, page: None });
-        state.attach_generation = state.attach_generation.wrapping_add(1);
+        // **The answer belongs to the connection and attach token it
+        // started under**: a connect, a lower or a newer attach that landed
+        // while this was in flight owns the surface now.
+        if state.socket_id == socket_id && state.attach_generation == token {
+            state.attach = Some(Attach { seat, tab: resolved, page: None });
+            state.attach_in_flight = None;
+            state.attach_expect_tab = None;
+        }
         Ok(attached)
     }
 
@@ -613,52 +981,145 @@ impl Bridge {
     /// **The page is what a reconnect asks for**: a tab number survives a
     /// host replacement in name only.
     pub async fn browser_view_page(&self, seat: Value, target: String) -> Result<Value, String> {
-        let socket = self.socket().ok_or_else(|| "the socket is not open".to_owned())?;
-        let attached = match socket.browser_view_page(seat.clone(), target.clone()).await {
+        let (socket_id, token, request) = {
+            let mut state = self.lock();
+            let socket = state.socket.clone().ok_or_else(|| "the socket is not open".to_owned())?;
+            let token = claim_attach(&mut state, AttachOp::Attach, None);
+            self.attach_claimed(token);
+            let request = socket.begin_browser_view_page(seat.clone(), target.clone());
+            (state.socket_id, token, request)
+        };
+        let pending = match request {
+            Ok(pending) => pending,
+            Err(why) => {
+                self.drop_attach(socket_id, token, &why);
+                return Err(why);
+            }
+        };
+        let attached = match pending.wait().await {
             Ok(attached) => attached,
             Err(why) => {
-                self.drop_attach(&why);
+                self.drop_attach(socket_id, token, &why);
                 return Err(why);
             }
         };
         let resolved =
             attached.get("tab").and_then(Value::as_u64).and_then(|tab| u16::try_from(tab).ok());
         let mut state = self.lock();
-        state.attach = Some(Attach { seat, tab: resolved, page: Some(target) });
-        state.attach_generation = state.attach_generation.wrapping_add(1);
+        if state.socket_id == socket_id && state.attach_generation == token {
+            state.attach = Some(Attach { seat, tab: resolved, page: Some(target) });
+            state.attach_in_flight = None;
+            state.attach_expect_tab = None;
+        }
         Ok(attached)
     }
 
     /// A refused attach is the surface's failure, not the last tab's picture
     /// left standing over it: the old attachment is dropped, and the overlay
     /// is lowered under the sentence.
-    fn drop_attach(&self, why: &str) {
-        let mut state = self.lock();
-        state.attach = None;
-        state.attach_generation = state.attach_generation.wrapping_add(1);
-        drop(state);
-        if let Some(app) = &self.app {
-            crate::browser::lost(app);
+    ///
+    /// **Pinned to the socket and attach token the attach started under**: a
+    /// refusal that lands after a lower, a newer attach or a connection swap
+    /// reaches nothing - the surface now belongs to that later owner. The
+    /// socket and token check, the cleared attachment and the
+    /// `browser_surface_failed` frame share one guard; the lower
+    /// (`browser::lost_if`) runs after it and is pinned to the same token in
+    /// the viewer's own state, so a newer attach that installed after the
+    /// guard was released is neither cleared nor stalled behind it. No shell
+    /// event is emitted on this path and no message is forwarded.
+    fn drop_attach(&self, socket_id: u64, token: u64, why: &str) {
+        {
+            let mut state = self.lock();
+            if state.socket_id != socket_id || state.attach_generation != token {
+                return;
+            }
+            state.attach = None;
+            state.attach_in_flight = None;
+            state.attach_expect_tab = None;
+            state.viewer_pair = None;
+            state.viewer_pair_generation = None;
+            self.emit(ClientEvent::Inbound(json!({
+                "kind": "browser_surface_failed",
+                "reason": why,
+            })));
         }
-        self.emit(ClientEvent::Inbound(json!({ "kind": "browser_surface_failed", "reason": why })));
+        // **The lower runs off the bridge guard.** `browser::lost_if` takes
+        // the viewer's state lock (briefly: the frame decode runs outside it)
+        // and the overlay lock, and a refused attach holding the bridge guard
+        // across either would stall every bridge user behind it. The viewer
+        // checks the attach token under its own lock, so a newer attach that
+        // installed in the gap keeps its viewer.
+        self.lower_viewer(ViewerLower::IfToken(token));
+    }
+
+    /// Stamp a newly claimed attach's token into the viewer under the bridge
+    /// guard that claimed it, so a stale lower pinned to an older token
+    /// already sees the newer owner before the attach's push lands.
+    fn attach_claimed(&self, token: u64) {
+        #[cfg(test)]
+        self.claims.lock().unwrap_or_else(PoisonError::into_inner).push(token);
+        if let Some(app) = &self.app {
+            crate::browser::attach_claimed(app, token);
+        }
+    }
+
+    /// Ask the viewer to lower, outside the bridge guard. **The pin lives in
+    /// the viewer's own state**: a newer attach's viewer survives an earlier
+    /// refusal's lower even when it installed after the guard was released.
+    fn lower_viewer(&self, lower: ViewerLower) {
+        #[cfg(test)]
+        {
+            self.lowers.lock().unwrap_or_else(PoisonError::into_inner).push(lower);
+            if self.state.try_lock().is_ok() {
+                self.lowers_unlocked.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let Some(app) = &self.app else { return };
+        match lower {
+            ViewerLower::IfToken(token) => crate::browser::lost_if(app, token),
+            ViewerLower::For { id, tab, token } => crate::browser::lost_for(app, id, tab, token),
+        }
+    }
+
+    /// One surface failure under the caller's state guard: the page's shell
+    /// event and the frame forward. **The overlay lower runs after the guard
+    /// is released** (see [`Self::lower_viewer`]), so a main-thread layout
+    /// cannot stall every bridge user behind the failure.
+    fn surface_failed_locked(&self, state: &mut State, emit: Value, message: Value) {
+        self.shell("browser_surface_failed", emit);
+        self.forward_locked(state, message, None);
     }
 
     /// The takeover lowered: stop viewing the profile, so the server's idle
     /// clock can release it.
     ///
-    /// **A lower with nothing attached sends nothing.** The page lowers on
-    /// several paths (its own close, its unmount, the hardware Back) and
-    /// more than one can fire for one takeover; each one used to tell the
-    /// server to detach an attachment that was already gone.
+    /// **A lower with nothing attached and no attach in flight sends
+    /// nothing.** The page lowers on several paths (its own close, its
+    /// unmount, the hardware Back) and more than one can fire for one
+    /// takeover; each one used to tell the server to detach an attachment
+    /// that was already gone.
+    ///
+    /// **The detach goes out under the guard that takes the attach and claims
+    /// the fresh generation.** The socket post is a non-blocking channel
+    /// send, so the guard costs nothing there, and holding it across the post
+    /// pins the lower between the attach it took and the wire: a newer
+    /// `browser_view` cannot start between them and have its server viewer
+    /// detached by this lower.
     pub fn browser_detach(&self) {
-        let held = {
-            let mut state = self.lock();
-            let held = take_attach(&mut state);
-            state.attach_generation = state.attach_generation.wrapping_add(1);
-            held
-        };
-        if held.is_some()
-            && let Some(socket) = self.socket()
+        let mut state = self.lock();
+        let held = take_attach(&mut state);
+        let pending = state.attach_in_flight.take();
+        state.attach_expect_tab = None;
+        state.viewer_pair = None;
+        // The viewer keeps its old pair and token across the lower, so
+        // `viewer_pair_generation` stays: a stale failure pins its lower to
+        // the generation that installed the pair the viewer still holds.
+        state.attach_generation = state.attach_generation.wrapping_add(1);
+        // **An attach in flight has its request out ahead of this lower**, so
+        // the server can hold a viewer for it even with nothing landed here
+        // yet: the detach goes out behind that request and clears it.
+        if (held.is_some() || pending == Some(AttachOp::Attach))
+            && let Some(socket) = state.socket.clone()
         {
             socket.browser_detach();
         }
@@ -876,6 +1337,28 @@ impl Bridge {
         }
     }
 
+    /// One relayed browser frame from the socket: the viewer (or the page's
+    /// canvas) sees it only while the attach it belongs to is current.
+    fn relay_browser_frame(&self, bytes: &[u8]) {
+        if !self.accepts_browser_frame(bytes) {
+            return;
+        }
+        #[cfg(test)]
+        self.frames_passed.fetch_add(1, Ordering::Relaxed);
+        if let Some(app) = &self.app {
+            crate::browser::frame(app, bytes);
+        }
+        self.browser_painted(bytes);
+    }
+
+    /// Whether a relayed frame belongs to the attach this bridge is running
+    /// or holding. **A frame whose header cannot be read is still handed on**
+    /// so the platform logs it as undecodable.
+    fn accepts_browser_frame(&self, bytes: &[u8]) -> bool {
+        let Some(frame) = crate::browser::split_frame(bytes) else { return true };
+        self.lock().browser_frame_allowed(frame.profile, frame.tab)
+    }
+
     /// Take the controller role, or give it back.
     pub fn browser_control(&self, take: bool) {
         if let Some(socket) = self.socket() {
@@ -974,19 +1457,17 @@ impl Bridge {
     /// connection it replaced back, so a close must name the connection it
     /// opened rather than "whatever the bridge holds".
     pub fn connect(self: &Arc<Self>, url: String) -> u64 {
+        // **This socket's own identity.** The old socket is closed below, but
+        // its task can still deliver a queued event after the swap; the id is
+        // what keeps a stale `Status::Open` from bumping the page's
+        // generation or writing to the fresh connection's state.
+        let socket_id = mint_socket_id();
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let frames: crate::socket::FrameSink = match &self.app {
-            Some(app) => {
-                let app = app.clone();
-                let bridge = Arc::clone(self);
-                Arc::new(move |bytes: &[u8]| {
-                    // The socket routes kind 1 here and kind 4 to the terminal
-                    // sink, so a chunk is never a malformed browser frame.
-                    crate::browser::frame(&app, bytes);
-                    bridge.browser_painted(bytes);
-                })
-            }
-            None => Arc::new(|_: &[u8]| {}),
+        let frames: crate::socket::FrameSink = {
+            let bridge = Arc::clone(self);
+            // The socket routes kind 1 here and kind 4 to the terminal sink,
+            // so a chunk is never a malformed browser frame.
+            Arc::new(move |bytes: &[u8]| bridge.relay_browser_frame(bytes))
         };
         let sound: crate::socket::AudioSink = match &self.app {
             Some(app) => {
@@ -1002,21 +1483,31 @@ impl Bridge {
             }
             None => Arc::new(|_: &[u8]| {}),
         };
-        let socket = Socket::open_with_frames(url, tx, frames, sound, terminal);
-        // **This socket's own identity.** The old socket is closed below, but
-        // its task can still deliver a queued event after the swap; the id is
-        // what keeps a stale `Status::Open` from bumping the page's
-        // generation or writing to the fresh connection's state.
-        let socket_id = mint_socket_id();
+        let socket = Socket::open_with_ask_counter(
+            url,
+            tx,
+            frames,
+            sound,
+            terminal,
+            Arc::clone(&self.next_ask),
+        );
         let wanted: Vec<(Value, bool, bool, usize)> = {
             let mut state = self.lock();
+            // **The event fence moves first, under the state guard.** Every
+            // event the old connection queued was tagged with the old epoch
+            // and the pump will drop it; an old socket's arm racing this swap
+            // either finishes before this guard (tagged old) or sees the new
+            // socket_id and drops.
+            self.epoch.store(socket_id, Ordering::Release);
             // **The park outlives the connection it was kept across**: a
             // page away when the socket drops is still away, so the held
             // frames are handed over before the ring is emptied rather than
             // discarded for a fresh start. Emitting into a parked page's
-            // queue is bounded by the ring's own cap.
+            // queue is bounded by the ring's own cap. The hand-over is
+            // emitted unfenced (`emit_parked`), so a later connect that moves
+            // the fence cannot drop frames already queued here.
             while let Some((message, _)) = state.parked.pop_front() {
-                self.emit(ClientEvent::Inbound(message));
+                self.emit_parked(message);
             }
             state.parked_bytes = 0;
             // **The old socket ends with the swap**, and its id goes with it:
@@ -1031,16 +1522,28 @@ impl Bridge {
             state.greeting = None;
             state.last_beat = Some(Instant::now());
             state.suppressed = 0;
-            state.refreshing.clear();
-            state.page_asks.clear();
+            // A new page instance has no stream state to re-anchor.
+            state.stream_gap = false;
+            state.withheld_snapshots.clear();
             state.catch_up_failed.clear();
             // A new socket's reads are the page's own, so the beat starts
             // over with it.
             state.catch_up_reads.clear();
-            // A new socket re-subscribes every held subject, so no
-            // replacement mark survives it: the record it reads is current.
-            state.replace_for.clear();
-            state.deferred_replace.clear();
+            // The wire asks died with the connection that carried them; the
+            // new socket's own writes mint fresh ids and report them.
+            state.asks.clear();
+            state.known.clear();
+            state.retired.clear();
+            // **An attach in flight on the replaced socket is void**: its
+            // completion is pinned to the old socket id, and the fresh
+            // connection's open re-attaches whatever landed here.
+            state.attach_in_flight = None;
+            state.attach_expect_tab = None;
+            state.viewer_pair = None;
+            // The viewer keeps its old pair and token across the reconnect, so
+            // `viewer_pair_generation` stays: a stale failure before the
+            // re-attach's push pins its lower there rather than at the freshly
+            // claimed generation.
             let mut wanted = Vec::with_capacity(state.order.len());
             let mut spent = Vec::new();
             // The order is copied out so each watch can be spent or marked
@@ -1080,6 +1583,7 @@ impl Bridge {
                 state.records.release(&key);
                 state.behind.remove(&key);
                 state.catch_up_reads.remove(&key);
+                state.withheld_snapshots.remove(&key);
             }
             wanted
         };
@@ -1154,12 +1658,6 @@ impl Bridge {
         // that a seat is not skipped by the rule that leaves seats to the page
         // after a socket change.
         let carried = state.socket.is_some();
-        // **The page's ask is a whole read in flight** for a seat: a catch-up
-        // the shell owes that seat joins this ask rather than buying a second
-        // encode (see [`State::page_asks`]).
-        if carried && !what.is_string() {
-            state.page_asked(&key);
-        }
         if let Some(watch) = state.held.get_mut(&key) {
             watch.readers += 1;
             watch.answering |= answering;
@@ -1168,19 +1666,20 @@ impl Bridge {
         } else {
             state.order.push(key.clone());
             state.held.insert(
-                key,
+                key.clone(),
                 Watch {
                     what: what.clone(),
                     readers: 1,
                     answering,
                     review,
-                    catch_up: false,
+                    replace_owed: None,
                     pending: !carried,
                 },
             );
         }
-        if let Some(socket) = &state.socket {
-            socket.subscribe(what, answering, review);
+        if let Some(socket) = state.socket.clone() {
+            let ask = socket.subscribe_with_origin(what, answering, review, AskOrigin::Page);
+            record_ask(state, ask, &key, AskOrigin::Page);
         }
     }
 
@@ -1223,6 +1722,7 @@ impl Bridge {
             state.behind.remove(&key);
             state.catch_up_failed.remove(&key);
             state.catch_up_reads.remove(&key);
+            state.withheld_snapshots.remove(&key);
         }
         if let Some(socket) = &state.socket {
             socket.unsubscribe(what.clone());
@@ -1310,12 +1810,6 @@ impl Bridge {
         // here as `subscribe` creates it: one reader, marked `pending` when no
         // socket can carry it yet.
         let carried = state.socket.is_some();
-        // **The page's ask is a whole read in flight** for a seat: a catch-up
-        // the shell owes that seat joins this ask rather than buying a second
-        // encode (see [`State::page_asks`]).
-        if carried && !what.is_string() {
-            state.page_asked(&key);
-        }
         // **The declaration is the held one, with this ask's own review
         // scope**: the role only rises while the connection lives, and the
         // review read follows the page that last held the seat.
@@ -1327,19 +1821,20 @@ impl Bridge {
         } else {
             state.order.push(key.clone());
             state.held.insert(
-                key,
+                key.clone(),
                 Watch {
                     what: what.clone(),
                     readers: 1,
                     answering,
                     review,
-                    catch_up: false,
+                    replace_owed: None,
                     pending: !carried,
                 },
             );
         }
-        if let Some(socket) = &state.socket {
-            socket.relist(what, held_answering || answering, review);
+        if let Some(socket) = state.socket.clone() {
+            let ask = socket.relist(what, held_answering || answering, review);
+            record_ask(state, ask, &key, AskOrigin::Page);
         }
     }
 
@@ -1414,6 +1909,7 @@ impl Bridge {
         state.behind.remove(&key);
         state.catch_up_failed.remove(&key);
         state.catch_up_reads.remove(&key);
+        state.withheld_snapshots.remove(&key);
         // **The socket gives back the wire's count.** A relist raises it
         // above this side's readers, so looping the readers would leave a
         // subscription and its work-watch hold standing.
@@ -1428,28 +1924,67 @@ impl Bridge {
     /// **`None` is the ask a page makes before its dial answers** (a bound
     /// retry on a store still loading), which has no instance to name; it is
     /// taken as stated.
-    pub fn refresh_if(&self, instance: Option<u64>, what: &Value, review: Option<bool>) -> bool {
+    ///
+    /// Answers the cause in [`RefreshOutcome`] so the caller can log the drop
+    /// as itself; the page's bool is [`RefreshOutcome::Sent`] alone (see
+    /// [`RefreshOutcome::sent`]).
+    pub fn refresh_if(
+        &self,
+        instance: Option<u64>,
+        what: &Value,
+        review: Option<bool>,
+    ) -> RefreshOutcome {
         let mut state = self.lock();
         if let Some(instance) = instance
             && !Self::live(&state, instance)
         {
-            return false;
+            return RefreshOutcome::StaleInstance;
         }
-        Self::refresh_in(&mut state, what, review);
-        true
+        Self::refresh_in(&mut state, what, review)
     }
 
     /// Ask again for a subject the page already holds: the core answers with
     /// a snapshot, which replaces the record whole. **The declaration is the
     /// held one**: a refresh with flags of its own would escalate a seat
     /// watched without them, and the core parks turns on whatever answered.
-    pub fn refresh(&self, what: &Value, review: Option<bool>) {
+    ///
+    /// Answers the cause in [`RefreshOutcome`]: [`RefreshOutcome::Sent`] when
+    /// the ask went on the wire, [`RefreshOutcome::EmptyKey`] for an
+    /// unkeyable subject, and [`RefreshOutcome::NoSocket`] with no socket to
+    /// carry it.
+    pub fn refresh(&self, what: &Value, review: Option<bool>) -> RefreshOutcome {
         let mut state = self.lock();
-        Self::refresh_in(&mut state, what, review);
+        Self::refresh_in(&mut state, what, review)
     }
 
-    fn refresh_in(state: &mut State, what: &Value, review: Option<bool>) {
+    /// Ask again for `what` under a state guard the caller already holds,
+    /// only while `socket_id` is still the live connection. A patch gap's
+    /// repair read must not mint an ask on a fresh connection the frame
+    /// never arrived on. Answers whether an ask went: only
+    /// [`RefreshOutcome::Sent`] is true.
+    fn refresh_if_socket(
+        state: &mut State,
+        socket_id: u64,
+        what: &Value,
+        review: Option<bool>,
+    ) -> bool {
+        if state.socket_id != socket_id {
+            return false;
+        }
+        Self::refresh_in(state, what, review).sent()
+    }
+
+    fn refresh_in(state: &mut State, what: &Value, review: Option<bool>) -> RefreshOutcome {
         let key = records::subject_key(what);
+        // **A malformed subject must not mint a wire ask**: the socket drops
+        // its frame, so an ask recorded here would never be answered, and
+        // the map would grow for a subscription nothing holds. Answering
+        // [`RefreshOutcome::EmptyKey`] lets the caller log the dropped
+        // subject with its instance and stop the page re-arming its read
+        // bound on it.
+        if key.is_empty() {
+            return RefreshOutcome::EmptyKey;
+        }
         // **A refresh that states no scope keeps the held one.** The page's
         // own re-ask says which read it wants; a bound's retry for a store
         // still loading says nothing, and turning it into an ordinary record
@@ -1463,15 +1998,10 @@ impl Bridge {
             .held
             .get(&key)
             .map_or((false, review.unwrap_or(false)), |watch| (watch.answering, watch.review));
-        // **The page's ask is a whole read in flight** for a seat: a catch-up
-        // the shell owes that seat joins this ask rather than buying a second
-        // encode (see [`State::page_asks`]).
-        if state.socket.is_some() && !what.is_string() {
-            state.page_asked(&key);
-        }
-        if let Some(socket) = &state.socket {
-            records::refresh(socket, what, answering, held_review);
-        }
+        let Some(socket) = state.socket.clone() else { return RefreshOutcome::NoSocket };
+        let ask = records::refresh(&socket, what, answering, held_review, AskOrigin::Page);
+        record_ask(state, ask, &key, AskOrigin::Page);
+        RefreshOutcome::Sent
     }
 
     /// Probe the link now, on the page's return from the background.
@@ -1495,11 +2025,11 @@ impl Bridge {
     fn asks_moved(&self) -> Vec<(SessionSlot, crate::asks::AskKind)> {
         let focused = self.looking();
         let mut state = self.lock();
-        let State { records, asks, shown, .. } = &mut *state;
+        let State { records, announced, shown, .. } = &mut *state;
         records
             .read("home")
             .and_then(Result::ok)
-            .map(|data| asks.rising(data, shown.as_ref(), focused))
+            .map(|data| announced.rising(data, shown.as_ref(), focused))
             .unwrap_or_default()
     }
 
@@ -1509,11 +2039,11 @@ impl Bridge {
     /// reads the fleet rows the same snapshot carries.
     fn waits_moved(&self) -> Vec<crate::asks::WaitNotice> {
         let mut state = self.lock();
-        let State { records, asks, .. } = &mut *state;
+        let State { records, announced, .. } = &mut *state;
         records
             .read("home")
             .and_then(Result::ok)
-            .map(|data| asks.waits_rising(data))
+            .map(|data| announced.waits_rising(data))
             .unwrap_or_default()
     }
 
@@ -1689,6 +2219,15 @@ impl Bridge {
     /// counted and held, and the beat that finds it visible again is the one
     /// reconciled.
     ///
+    /// **A visible beat that finds a stream gap opens with the resume
+    /// anchors.** When a numbered seat frame, a `seat_frames` answer, or a
+    /// withheld held-seat snapshot crossed the park since the last fresh beat
+    /// (`State::stream_gap`), the beat spends the flag and emits
+    /// `seat_anchors` under the same bridge lock, before reconcile, and
+    /// forces reconcile even when the pulse is fresh and nothing was counted -
+    /// a reconnect while hidden stamps the pulse, so a quick return can
+    /// otherwise arrive before the spell is detected.
+    ///
     /// **A return is answered from what this half already holds, never by a
     /// whole read** - but for a conversation over [`CATCH_UP_BOUND_BYTES`],
     /// which is read once, bounded, rather than handed over whole. A page
@@ -1711,7 +2250,7 @@ impl Bridge {
     /// an explicit `true` does.
     pub fn heartbeat(&self, visible: Option<bool>) {
         let visible = visible.unwrap_or(true);
-        let (spell, woke, suppressed) = {
+        let (spell, owed) = {
             let mut state = self.lock();
             let idle =
                 state.last_beat.is_some_and(|at| at.elapsed() >= Duration::from_millis(FRESH_MS));
@@ -1720,6 +2259,7 @@ impl Bridge {
             let woke = visible && !state.visible;
             let suppressed = state.suppressed;
             state.visible = visible;
+            let mut gap = false;
             // **Freshness is what `forward` asks to emit a frame live.** A
             // hidden page must not be fresh: it would be handed every frame
             // to fold while it draws none. `forward` reads `visible` too, so
@@ -1728,8 +2268,26 @@ impl Bridge {
             if visible {
                 state.last_beat = Some(Instant::now());
                 state.suppressed = 0;
+                if state.stream_gap {
+                    state.stream_gap = false;
+                    gap = true;
+                    self.emit_anchors(&mut state);
+                }
+                // **The parked ring drains in the same critical section that
+                // makes the page fresh.** Dropping the guard between the two
+                // would let a socket-task frame be forwarded live ahead of the
+                // older parked frames the reconcile below flushes. The frames
+                // are emitted unfenced (`emit_parked`): the ring outlives the
+                // connection, so a later connect's fence cannot drop them.
+                while let Some((message, _)) = state.parked.pop_front() {
+                    self.emit_parked(message);
+                }
             }
-            (idle, woke, suppressed)
+            // **A stream gap forces the reconcile too**: a hidden reconnect
+            // stamps the pulse and clears `suppressed`, so a quick return can
+            // arrive before `idle` is true, and the shown seat still needs
+            // its catch-up record.
+            (idle, visible && (idle || (woke && suppressed > 0) || gap))
         };
         if !visible {
             // **The ring and no more.** A hidden page is not drawing, so the
@@ -1748,7 +2306,6 @@ impl Bridge {
         // its pulse fresh - the frames the park took would wait for a spell
         // that never comes. Any frame counted during the hide is answered
         // here instead.
-        let owed = spell || (woke && suppressed > 0);
         if owed {
             self.reconcile();
             return;
@@ -1760,6 +2317,81 @@ impl Bridge {
         self.retry_catch_up();
     }
 
+    /// Tell the page where each held seat's folded record stands, so its
+    /// ordering layers resume without asking for the frames a park withheld.
+    ///
+    /// One entry per held seat subject whose record has a numeric
+    /// `header.seq`; `seq` is that record's `header.seq`, the next number the
+    /// seat's stream owes (one past the newest folded number), and
+    /// `session_id` is its `header.session_id` or `null` when the header has
+    /// none. **Emitted under the bridge lock that flips the bridge fresh**, so
+    /// a socket-task `forward` cannot send a numbered frame ahead of it, and
+    /// before the parked ring flush and the catch-up snapshot.
+    fn emit_anchors(&self, state: &mut State) {
+        let mut seats = Vec::new();
+        let mut anchored = Vec::new();
+        let mut bumped = Vec::new();
+        let mut skipped = Vec::new();
+        for key in &state.order {
+            let Some(watch) = state.held.get(key) else { continue };
+            let Some(slot) = watch.what.get("session") else {
+                skipped.push(format!("{} (no session subject)", key_name(key)));
+                continue;
+            };
+            let record = match state.records.read(key) {
+                Some(Ok(record)) => record,
+                Some(Err(_)) => {
+                    skipped.push(format!("{} (refused record)", key_name(key)));
+                    continue;
+                }
+                None => {
+                    skipped.push(format!("{} (no record)", key_name(key)));
+                    continue;
+                }
+            };
+            let Some(seq) =
+                record.get("header").and_then(|header| header.get("seq")).and_then(Value::as_u64)
+            else {
+                skipped.push(format!("{} (no numeric header.seq)", key_name(key)));
+                continue;
+            };
+            let session_id = record
+                .get("header")
+                .and_then(|header| header.get("session_id"))
+                .cloned()
+                .unwrap_or(Value::Null);
+            seats.push(json!({ "slot": slot, "session_id": session_id, "seq": seq }));
+            anchored.push(key_name(key));
+            bumped.push(key.clone());
+        }
+        // **Every anchored seat starts a new run.** The page resets its run
+        // on the anchor, and any shell read still in flight from before it
+        // answers an older run: stale.
+        for key in bumped {
+            bump_run(&mut state.runs, &key);
+        }
+        let skipped_note = if skipped.is_empty() {
+            String::new()
+        } else {
+            format!(", skipped {}", bounded_names(&skipped))
+        };
+        if seats.is_empty() {
+            tauri_plugin_log::log::debug!(
+                "no held seat has a folded record to anchor (event_name \
+                 bridge_seat_anchors_skipped, held {}{skipped_note})",
+                state.order.len()
+            );
+            return;
+        }
+        tauri_plugin_log::log::debug!(
+            "the resume anchors went out (event_name bridge_seat_anchors, seats {}, anchored \
+             {}{skipped_note})",
+            seats.len(),
+            bounded_names(&anchored)
+        );
+        self.emit(ClientEvent::Inbound(json!({ "kind": "seat_anchors", "seats": seats })));
+    }
+
     /// Ask the drawn seat for its catch-up again when its read was refused.
     ///
     /// **One read per beat at most.** The mark is set by the refusal and
@@ -1769,10 +2401,7 @@ impl Bridge {
         let mut state = self.lock();
         let Some(slot) = &state.shown else { return };
         let key = records::slot_key(slot);
-        if !state.catch_up_failed.contains(&key)
-            || state.refreshing.contains(&key)
-            || !state.held.contains_key(&key)
-        {
+        if !state.catch_up_failed.contains(&key) || !state.held.contains_key(&key) {
             return;
         }
         self.catch_up(&mut state, &key);
@@ -1783,30 +2412,43 @@ impl Bridge {
     /// **The drain and its emits share one guard**, so a live frame cannot
     /// slip between them and be overtaken by the held ones behind it. `emit`
     /// is a non-blocking send, so holding the lock across it costs nothing.
+    /// Each frame crosses unfenced (`emit_parked`): the ring outlives the
+    /// connection, so a connect that advances the fence cannot drop it.
     ///
     /// **A hidden page is owed this much and nothing else.** The ring holds
-    /// every frame except a seat's chat: stream-only frames (a released seat,
-    /// a dock's ending, a dictation's close), a seat's snapshot, and a
-    /// `voice_audio` update like any other. It goes back on each hidden beat,
-    /// which is the page's proof that it runs, so a read-aloud behind a
-    /// hidden window plays at the beat's cadence rather than live - and the
-    /// ring's cap drops the oldest on overflow, so a long hidden spell can
-    /// lose its first frames. What waits for the return is the record
-    /// hand-off.
+    /// what the park kept back, while a seat's chat frames, a held seat's
+    /// snapshot and the record-folded frames of a `seat_frames` repair answer
+    /// are withheld: it holds stream-only frames (a released seat, a dock's
+    /// ending, a dictation's close), non-seat snapshots, patch and error
+    /// frames (all of them, a seat's included - a seat's patch is folded into
+    /// the record and still parked here), unsequenced updates (`voice_audio`
+    /// and the like), the repair answer's unfolded frames as unnumbered
+    /// updates, and non-chat numbered updates with their envelope `seq`
+    /// stripped. It goes back on each hidden beat, which is the page's proof
+    /// that it runs, so a read-aloud behind a hidden window plays at the
+    /// beat's cadence rather than live - and the ring's cap drops the oldest
+    /// on overflow, so a long hidden spell can lose its first frames. What
+    /// waits for the return is the record hand-off and the resume anchors.
     fn flush_parked(&self) {
         let mut state = self.lock();
         while let Some((message, _)) = state.parked.pop_front() {
-            self.emit(ClientEvent::Inbound(message));
+            self.emit_parked(message);
         }
         state.parked_bytes = 0;
     }
 
     /// The page is behind: hand it what the park would have handed it.
     ///
-    /// **`flush_parked` goes first**, and the frames it hands back are the
-    /// stream-only ones: a released seat, a dock's ending, a dictation's
-    /// close are frames the records do not rebuild, and a reconcile without
-    /// them would be the drop rule 25 forbids.
+    /// **`flush_parked` goes first once reconcile runs**, and the frames it
+    /// hands back are what the park kept back: stream-only frames (a released
+    /// seat, a dock's ending, a dictation's close), non-seat snapshots, patch
+    /// and error frames (all of them, a seat's included), unsequenced updates
+    /// parked in the ring (`voice_audio` like any other), the repair answer's
+    /// unfolded frames as unnumbered updates, and non-chat numbered updates
+    /// parked with their envelope `seq` stripped - see [`Self::flush_parked`].
+    /// A reconcile without them would be the drop rule 25 forbids. On a
+    /// visible beat the resume anchors precede this call (see
+    /// [`Self::heartbeat`]).
     ///
     /// **Then the seat the page is drawing, and no other** (#2944). A seat's
     /// record is replayed as the snapshot the core would have carried, its
@@ -1885,30 +2527,23 @@ impl Bridge {
             // switch's two reads 30-150 ms apart. The answer that lands is
             // current, so the park's mark is spent with it rather than read
             // again.
-            if state.page_asks.contains_key(key) {
+            if asking(state, key, |origin| matches!(origin, AskOrigin::Page)) {
                 state.behind.remove(key);
                 state.catch_up_failed.remove(key);
-                // **The mark the page's answer must not wear.** A catch-up
-                // read left pending by a refusal would otherwise stamp the
-                // page's own answer as `reconciled`, a landing the page did
-                // not ask the shell for.
-                if let Some(watch) = state.held.get_mut(key) {
-                    watch.catch_up = false;
-                }
+                state.withheld_snapshots.remove(key);
                 // The page's own read answers through the snapshot arm, and
                 // that answer stamps the beat (see it there): no stamp here.
                 return;
             }
-            if let Some(watch) = state.held.get_mut(key) {
-                watch.catch_up = true;
-            }
-            // **A read already in flight IS the catch-up.** Issuing another
-            // would unsubscribe the ask already outstanding, and the server's
-            // released-before-answer sentence would land where the answer was
-            // owed - the answer then arrives unmarked and the park's mark is
-            // never spent. So the flag is raised and the in-flight answer
-            // marks itself: one read per seat, whichever asked.
-            if !state.refreshing.insert(key.to_owned()) {
+            // **A shell read already in flight IS the catch-up.** Issuing
+            // another would unsubscribe the ask already outstanding, and the
+            // server's released-before-answer sentence would land where the
+            // answer was owed - the answer then arrives unmarked and the
+            // park's mark is never spent. The in-flight answer is the record:
+            // its forwarding clears the park's mark.
+            if asking(state, key, |origin| {
+                matches!(origin, AskOrigin::CatchUp | AskOrigin::Replacement { .. })
+            }) {
                 return;
             }
             // **A return does not buy a whole read per beat** (the 39-reads-
@@ -1917,17 +2552,12 @@ impl Bridge {
             // has not moved since the last one - the page's copy is current
             // and the encode would say what it already holds.
             let moved = state.records.moved(key);
-            let due = state.catch_up_reads.get(key).is_none_or(|last| {
-                moved > last.folds && last.at.elapsed() >= state.catch_up_interval
-            });
+            let withheld = state.withheld_snapshots.remove(key);
+            let due = withheld
+                || state.catch_up_reads.get(key).is_none_or(|last| {
+                    moved > last.folds && last.at.elapsed() >= state.catch_up_interval
+                });
             if !due {
-                // No read goes, so nothing answers: the coalescing mark and
-                // the catch-up flag go with it rather than marking a later
-                // answer as a read the page never asked for.
-                state.refreshing.remove(key);
-                if let Some(watch) = state.held.get_mut(key) {
-                    watch.catch_up = false;
-                }
                 // **News inside the beat is deferred, not dropped.** Something
                 // landed and this return is too soon to read for it; without a
                 // mark nothing asks again, and the missed tail waits for the
@@ -1942,21 +2572,11 @@ impl Bridge {
             }
             // The answer stamps the beat (the snapshot arm), so a read in
             // flight and one that answered are the same to a later return.
-            // **This read predates any REPLACES frame that arrives now.** A
-            // stale `replace_for` from an earlier replacement read would let a
-            // same-occupant seal join this one, and this answer was encoded
-            // before that seal - so the mark goes and the frame defers: one
-            // extra read, no row loss.
-            state.replace_for.remove(key);
-            if let Some(socket) = &state.socket {
-                records::refresh(socket, &what, answering, review);
+            if let Some(socket) = state.socket.clone() {
+                let ask = records::refresh(&socket, &what, answering, review, AskOrigin::CatchUp);
+                record_ask(state, ask, key, AskOrigin::CatchUp);
             }
             return;
-        }
-        // The hand-off is the catch-up; a flag left by a read that never
-        // answered is spent here rather than marking a later live snapshot.
-        if let Some(watch) = state.held.get_mut(key) {
-            watch.catch_up = false;
         }
         // **The record's conversation rides the snapshot, marked as the
         // catch-up it is** (#2420, #2532): the record's conversation is the
@@ -1965,11 +2585,13 @@ impl Bridge {
         // newest page whether or not its own frames have outrun it. **One
         // event, not two**: the page used to repeat the same turns as a
         // separate `page` event, which made the renderer parse and retain a
-        // second copy of every message in the record.
+        // second copy of every message in the record. The desktop-only
+        // `provenance` names the hand-off; there is no ask because the shell
+        // folded the record itself.
         let snapshot = json!({
             "kind": "snapshot",
             "subject": what.clone(),
-            "reconciled": true,
+            "provenance": { "kind": "handoff" },
             "data": record,
         });
         // The catch-up snapshot's frame facts (#2513): the page's byte
@@ -1978,6 +2600,7 @@ impl Bridge {
         let bytes = serde_json::to_vec(&snapshot).map_or(0, |raw| raw.len());
         state.behind.remove(key);
         state.catch_up_failed.remove(key);
+        state.withheld_snapshots.remove(key);
         self.emit(ClientEvent::Inbound(snapshot));
         self.emit(ClientEvent::Framed {
             subject: what,
@@ -1996,84 +2619,162 @@ impl Bridge {
             return;
         }
         match event {
-            SocketEvent::Status(status) => self.status_moved(status),
+            SocketEvent::Status(status) => self.status_moved(socket_id, status),
+            SocketEvent::Ask { key, ask, origin } => {
+                let mut state = self.lock();
+                // **The gate and the mutation are one critical section**: a
+                // connect that landed between the check above and this lock
+                // must not let a replaced socket's event write the live
+                // ledger or reach the page.
+                if state.socket_id != socket_id {
+                    return;
+                }
+                // **A range ask is reported to the page and kept out of the
+                // ledger**: no snapshot ever answers it, so a record here
+                // would live for the connection's life. The page's ordering
+                // layers key their range-ask entries by the same id.
+                if matches!(origin, AskOrigin::Range) {
+                    if let Some(seat) = seat_of_key(&key) {
+                        self.emit(ClientEvent::Ask { seat, ask, kind: "range" });
+                    }
+                    return;
+                }
+                let run = state.runs.get(&key).copied().unwrap_or(0);
+                let folds = state.records.moved(&key);
+                let page = matches!(origin, AskOrigin::Page);
+                // **An ask the bridge recorded at issue is already in the
+                // ledger**; only a write it did not issue (a reconnect
+                // re-ask, or a subscribe made with no socket) is added here.
+                if state.known.insert(ask) {
+                    if state.retired.contains(&ask) {
+                        // **A duplicate Ask event for an ask whose answer or
+                        // refusal already landed** is dropped rather than
+                        // re-adding a ledger entry nothing will answer or a
+                        // page mark that would block the next serve.
+                        state.known.remove(&ask);
+                        return;
+                    }
+                    state.asks.insert(ask, WireAsk { key: key.clone(), origin, run, folds });
+                }
+                // **Only a page-origin seat ask is a page mark.** The shell's
+                // own reads are stamped by provenance, not by a page mark.
+                if page && let Some(seat) = seat_of_key(&key) {
+                    self.emit(ClientEvent::Ask { seat, ask, kind: "subscribe" });
+                }
+            }
             SocketEvent::Message { value, bytes, parse_ms } => {
-                self.message(value, bytes, parse_ms);
+                self.message(socket_id, value, bytes, parse_ms);
             }
             SocketEvent::Written { key, declared, waited_ms } => {
+                let state = self.lock();
+                if state.socket_id != socket_id {
+                    return;
+                }
                 self.emit(ClientEvent::Written { key, declared, waited_ms });
             }
-            SocketEvent::Refused { key, why } => {
+            SocketEvent::Refused { key, why, ask } => {
                 let mut state = self.lock();
+                // **The gate and the mutation are one critical section**: a
+                // refused ask is only taken off the live ledger and answered
+                // while the socket that reported it is still the current one.
+                if state.socket_id != socket_id {
+                    return;
+                }
+                // **The ask record names the read this answer belongs to.**
+                // The socket always names its ask - the error's echoed id, or
+                // the oldest written ask still waiting when a `client_message`
+                // carried none - so the ledger lookup is by that id alone.
+                // **The ask leaves both maps with its refusal**, and its id
+                // is retired so a duplicate Ask event cannot re-add it.
+                state.known.remove(&ask);
+                let wire = state.asks.remove(&ask);
+                retire_ask(&mut state.retired, ask);
+                let origin = wire.as_ref().map(|wire| wire.origin.clone());
                 // **The released-before-answer sentence is socket
                 // bookkeeping, never the seat's refusal.** A refresh's own
                 // unsubscribe releases the ask it was waiting on, and the
                 // server answers that released ask with this sentence. It
-                // says nothing about the seat: the answer owed may still be
-                // on its way (a pending catch-up keeps its flag), and in
-                // every case no record is replaced and no refusal is drawn.
-                let released = why == RELEASED_BEFORE_ANSWER;
+                // says nothing about the seat and touches no other ask: a
+                // pending replacement stays owed, and a page ask's mark is
+                // told only about its own ask.
+                if why == RELEASED_BEFORE_ANSWER {
+                    let mut lost = None;
+                    match origin {
+                        Some(AskOrigin::Page) => {
+                            if let Some(seat) = seat_of_key(&key) {
+                                lost = Some((seat, ask));
+                            }
+                        }
+                        Some(AskOrigin::CatchUp) => {
+                            // **The catch-up read went with the release**, so
+                            // the answer is not coming: the beat re-asks, and
+                            // the read stamp goes with the dead read.
+                            if state.held.contains_key(&key) {
+                                state.catch_up_failed.insert(key.clone());
+                                state.catch_up_reads.remove(&key);
+                            }
+                            drop(state);
+                            tauri_plugin_log::log::debug!(
+                                "a catch-up read was released and is retried (event_name \
+                                 client_refusal_released, {}): {why}",
+                                key_name(&key)
+                            );
+                            return;
+                        }
+                        Some(AskOrigin::Replacement { .. }) => {
+                            drop(state);
+                            tauri_plugin_log::log::debug!(
+                                "the released ask is not the seat's refusal (event_name \
+                                 client_refusal_released, {}): {why}",
+                                key_name(&key)
+                            );
+                            return;
+                        }
+                        _ => {}
+                    }
+                    if let Some((seat, ask)) = lost {
+                        self.emit(ClientEvent::AskLost { seat, ask, kind: "subscribe" });
+                    }
+                    drop(state);
+                    tauri_plugin_log::log::debug!(
+                        "the released ask is not the seat's refusal (event_name \
+                         client_refusal_released, {}): {why}",
+                        key_name(&key)
+                    );
+                    return;
+                }
                 // **A refusal to a catch-up read is a failed read, not a
                 // record replacement.** The page did not ask for it, and
                 // replacing the record would blank a seat the person is
                 // returning to; the last record stays and the next beat asks
-                // again.
-                let catch_up = state
-                    .held
-                    .get_mut(&key)
-                    .is_some_and(|watch| !released && std::mem::take(&mut watch.catch_up));
-                // The refusal IS the answer that read was asked for, so the
-                // coalescing mark comes off with it: left on, a later REPLACES
-                // for the same seat would be skipped as "already being read"
-                // forever. The replacement mark goes too - the refusal
-                // answered nothing, so the next frame naming that occupant
-                // asks again.
-                state.refreshing.remove(&key);
-                state.page_answered(&key);
-                state.replace_for.remove(&key);
-                state.deferred_replace.remove(&key);
-                if released {
-                    // **A pending catch-up's read went with the release**, so
-                    // the answer is not coming: the beat re-asks, and the flag
-                    // itself stays for whichever answer does land. The read
-                    // stamp goes with the dead read - a retry is owed one.
-                    if state.held.get(&key).is_some_and(|watch| watch.catch_up) {
+                // again. The stamp goes with the failed read, so the beat's
+                // interval does not hold the retry back.
+                if matches!(origin, Some(AskOrigin::CatchUp)) {
+                    if state.held.contains_key(&key) {
                         state.catch_up_failed.insert(key.clone());
                         state.catch_up_reads.remove(&key);
                     }
                     drop(state);
                     tauri_plugin_log::log::debug!(
-                        "the released ask is not the seat's refusal (event_name \
-                         client_refusal_released, {key}): {why}"
-                    );
-                    return;
-                }
-                if catch_up {
-                    // **A refused read is owed a retry.** The answer never
-                    // landed, so the page still draws the pre-park
-                    // conversation; the next visible beat asks again. The
-                    // stamp goes with the failed read, so the beat's interval
-                    // does not hold the retry back.
-                    state.catch_up_failed.insert(key.clone());
-                    state.catch_up_reads.remove(&key);
-                } else {
-                    state.records.refuse(&key, &why);
-                }
-                drop(state);
-                if catch_up {
-                    tauri_plugin_log::log::debug!(
                         "a catch-up read was refused and is retried (event_name \
-                         client_catch_up_refused, {key}): {why}"
+                         client_catch_up_refused, {}): {why}",
+                        key_name(&key)
                     );
                     return;
                 }
-                self.emit(ClientEvent::Refused { key, why });
+                state.records.refuse(&key, &why);
+                // **Only a refusal to the page's own ask names a page ask.**
+                // A shell read's refusal (a replacement read) carries no ask,
+                // so the page refuses the record without losing a mark it
+                // never made.
+                let page_ask = matches!(origin, Some(AskOrigin::Page)).then_some(ask);
+                self.emit(ClientEvent::Refused { key, why, ask: page_ask });
             }
             SocketEvent::Malformed(text) => {
                 tauri_plugin_log::log::warn!("client socket: {text}");
             }
-            SocketEvent::Alive => self.alive(),
-            SocketEvent::Progress => self.progress(),
+            SocketEvent::Alive => self.alive(socket_id),
+            SocketEvent::Progress => self.progress(socket_id),
         }
     }
 
@@ -2084,8 +2785,9 @@ impl Bridge {
     /// it wakes. Unlike a frame there is nothing to hold - a beat that
     /// passed says nothing the records could rebuild, and the next beat is
     /// fifteen seconds away.
-    fn alive(&self) {
-        if !self.page_is_fresh() {
+    fn alive(&self, socket_id: u64) {
+        let state = self.lock();
+        if state.socket_id != socket_id || !page_is_fresh(&state) {
             return;
         }
         self.emit(ClientEvent::Alive);
@@ -2097,82 +2799,108 @@ impl Bridge {
     ///
     /// Parked exactly as [`Self::alive`] is: a stamp delivered on wake would
     /// say the bytes crossed then.
-    fn progress(&self) {
-        if !self.page_is_fresh() {
+    fn progress(&self, socket_id: u64) {
+        let state = self.lock();
+        if state.socket_id != socket_id || !page_is_fresh(&state) {
             return;
         }
         self.emit(ClientEvent::Progress);
     }
 
-    /// Whether the page is here to draw: visible, and its pulse fresh.
-    ///
-    /// **A hidden page is parked exactly as a stale one is.** Opening a
-    /// socket stamps the pulse, so the age alone would let a beat reach a
-    /// page that draws none; the visibility the last beat carried is the
-    /// other half of the test, and it is the page's own.
-    fn page_is_fresh(&self) -> bool {
-        let state = self.lock();
-        state.visible
-            && state.last_beat.is_some_and(|at| at.elapsed() < Duration::from_millis(FRESH_MS))
-    }
-
-    fn status_moved(self: &Arc<Self>, status: Status) {
-        {
+    fn status_moved(self: &Arc<Self>, socket_id: u64, status: Status) {
+        let reattach = {
             let mut state = self.lock();
+            // **The gate and the mutation are one critical section**: a
+            // replaced socket's late status must not move the live connection
+            // or its generation.
+            if state.socket_id != socket_id {
+                return;
+            }
             state.status = match status {
                 Status::Connecting => "connecting",
                 Status::Open => "open",
                 Status::Closed => "closed",
             };
+            let mut reattach = None;
             if status == Status::Open {
                 // **A socket opened**, which is the generation the page
                 // compares: see the field's own comment for why a greeting
                 // cannot stand in for it.
                 state.generation = state.generation.saturating_add(1);
+                // **The resume anchors go out ahead of the drained ring**: an
+                // open socket while the page is visible spends the park's
+                // stream gap - a numbered seat frame, a `seat_frames` answer,
+                // or a withheld held-seat snapshot crossed it - and no
+                // numbered frame may precede them.
+                if state.visible && state.stream_gap {
+                    state.stream_gap = false;
+                    self.emit_anchors(&mut state);
+                }
                 // A fresh connection's frames are forwarded at once: the page
                 // is there (it just asked to connect), and the first
                 // heartbeat carries the proof rather than the promise. The
                 // held frames go first - a parked page is still parked
-                // across a reconnect, and they are its own.
+                // across a reconnect, and they are its own. They cross
+                // unfenced (`emit_parked`) so a later connect's fence cannot
+                // drop them while they wait in the pump's queue.
                 while let Some((message, _)) = state.parked.pop_front() {
-                    self.emit(ClientEvent::Inbound(message));
+                    self.emit_parked(message);
                 }
                 state.parked_bytes = 0;
                 state.last_beat = Some(Instant::now());
                 state.suppressed = 0;
-                state.refreshing.clear();
                 state.catch_up_failed.clear();
                 // The reopen's reads are the page's own again, so the
                 // catch-up beat starts over with them.
                 state.catch_up_reads.clear();
-                // The reopen re-subscribed every held subject, so a
-                // replacement mark from before it is spent.
-                state.replace_for.clear();
-                state.deferred_replace.clear();
+                state.withheld_snapshots.clear();
+                // **The wire's asks died with the connection that went.**
+                // The socket task's re-ask loop mints fresh ids for what it
+                // carries and reports each as an ask event after this open.
+                state.asks.clear();
+                state.known.clear();
+                state.retired.clear();
+                // **A live takeover's viewer dies with the connection it was
+                // attached on**, so a fresh open asks for it again. The token
+                // claim and the request share this guard: a page attach or
+                // lower that starts after this one is ordered after it on the
+                // wire, and a page attach already in flight owns the surface
+                // instead.
+                if state.attach_in_flight != Some(AttachOp::Attach)
+                    && let (Some(attach), Some(socket)) =
+                        (state.attach.clone(), state.socket.clone())
+                {
+                    let expected = if attach.page.is_some() { None } else { attach.tab };
+                    let token = claim_attach(&mut state, AttachOp::Reattach, expected);
+                    self.attach_claimed(token);
+                    // **A hand-off's open asks by page.** The tab number it
+                    // landed on can name a different tab after a host
+                    // replacement.
+                    let request = match &attach.page {
+                        Some(page) => {
+                            socket.begin_browser_view_page(attach.seat.clone(), page.clone())
+                        }
+                        None => socket.begin_browser_view(attach.seat.clone(), attach.tab),
+                    };
+                    reattach = Some((token, request));
+                }
             } else {
-                // **The wire's asks died with it.** A seat counted here was
-                // written to the connection that just went, and the socket
-                // task's `dropped` takes seats out of its re-ask list, so no
-                // answer is coming: a mark left standing would suppress the
-                // catch-up that owes the seat a read. **An ask made while the
-                // link is down survives** - the socket task holds it and
-                // re-asks it on the dial that opens, so its count is made
-                // after this clear and is answered by that same open.
-                state.page_asks.clear();
+                // **The wire's asks died with it.** Every ask written to the
+                // connection that just went is gone, and the socket task's
+                // re-ask loop mints fresh ids when the next dial opens.
+                state.asks.clear();
+                state.known.clear();
+                state.retired.clear();
             }
             // A drop keeps the records: the reconnect's snapshots replace
             // them whole, and nothing else on this side has to move (a take
             // is the page's own and its own status arm clears it, #1880).
-        }
-        self.emit(ClientEvent::Connection);
-        if status == Status::Open
-            && let Some((attach, generation)) = {
-                let state = self.lock();
-                state.attach.clone().map(|attach| (attach, state.attach_generation))
-            }
-        {
+            self.emit(ClientEvent::Connection);
+            reattach
+        };
+        if let Some((token, request)) = reattach {
             let bridge = Arc::clone(self);
-            tokio::spawn(async move { bridge.reattach(attach, generation).await });
+            tokio::spawn(async move { bridge.reattach(socket_id, token, request).await });
         }
     }
 
@@ -2182,118 +2910,207 @@ impl Bridge {
     /// surface stays live over the page's last frame while every gesture goes
     /// nowhere - a picture that reads as alive over an input path that is not.
     /// A re-attach the server refuses fails the surface instead.
-    async fn reattach(self: Arc<Self>, attach: Attach, generation: u64) {
-        let Some(socket) = self.socket() else { return };
-        // **A hand-off's open asks by page.** The tab number it landed on can
-        // name a different tab after a host replacement.
-        let attached = match &attach.page {
-            Some(page) => socket.browser_view_page(attach.seat.clone(), page.clone()).await,
-            None => socket.browser_view(attach.seat.clone(), attach.tab).await,
-        };
-        match attached {
-            Ok(_) => {
-                // A lower (or a second attach) landed while this was in
-                // flight: nobody is showing the viewer this ask created, so
-                // it is given back rather than left holding the profile warm.
-                let stale = self.lock().attach_generation != generation;
-                if stale {
-                    socket.browser_detach();
-                }
-            }
-            Err(why) => {
-                let current = {
-                    let mut state = self.lock();
-                    let current = state.attach_generation == generation;
-                    if current {
-                        state.attach = None;
-                        state.attach_generation = state.attach_generation.wrapping_add(1);
-                    }
-                    current
-                };
-                if current {
-                    self.message(
-                        json!({ "kind": "browser_surface_failed", "reason": why }),
-                        0,
-                        0.0,
-                    );
-                }
+    ///
+    /// **Its request went out under the guard that claimed its token** (see
+    /// [`Self::status_moved`]), and every attach and lower does the same, so
+    /// the wire order follows the generation order: the server's viewer ends
+    /// on the newest local intent. A superseded answer holds an older token
+    /// and reaches nothing, and sends no compensating detach - a
+    /// connection-wide `BrowserDetach` would detach the newer viewer the
+    /// server already moved to.
+    async fn reattach(
+        self: Arc<Self>,
+        socket_id: u64,
+        token: u64,
+        request: Result<PendingAttach, String>,
+    ) {
+        match request {
+            Ok(pending) => match pending.wait().await {
+                Ok(attached) => self.reattach_landed(socket_id, token, &attached),
+                Err(why) => self.reattach_failed(socket_id, token, &why),
+            },
+            Err(why) => self.reattach_failed(socket_id, token, &why),
+        }
+    }
+
+    /// A re-attach that landed clears the in-flight mark only while its token
+    /// is still the current one: a newer attach or lower that started while
+    /// it was in flight owns the surface now.
+    fn reattach_landed(&self, socket_id: u64, token: u64, attached: &Value) {
+        let mut state = self.lock();
+        if state.socket_id == socket_id && state.attach_generation == token {
+            state.attach_in_flight = None;
+            state.attach_expect_tab = None;
+            // **The resolve's tab is the one the server attached.** A
+            // page-addressed re-attach can land on a different tab of a
+            // replaced host, and later pushes and frames are keyed to it.
+            let resolved =
+                attached.get("tab").and_then(Value::as_u64).and_then(|tab| u16::try_from(tab).ok());
+            if let (Some(attach), Some(tab)) = (state.attach.as_mut(), resolved) {
+                attach.tab = Some(tab);
             }
         }
     }
 
-    /// Whether a browser message is for the tab this connection views. **A
-    /// chooser or a save belongs to its tab**: a viewer watching another tab
-    /// neither picks nor saves for it. A message with no tab, or a connection
-    /// with no attach, is not this check's to refuse.
-    fn for_viewed_tab(&self, message: &Value) -> bool {
-        let tab =
-            message.get("tab").and_then(Value::as_u64).and_then(|tab| u16::try_from(tab).ok());
-        let viewed = self.lock().attach.as_ref().and_then(|attach| attach.tab);
-        match (tab, viewed) {
-            (Some(tab), Some(viewed)) => tab == viewed,
-            _ => true,
+    /// A refused re-attach fails the surface, **pinned to the socket and
+    /// attach token the re-attach started under**: the check, the drop, the
+    /// shell event and the frame happen under one guard; the overlay lower
+    /// runs after it, pinned to the same token in the viewer's own state, so
+    /// a newer attach landing in the meantime is neither lowered nor told its
+    /// predecessor's refusal.
+    fn reattach_failed(&self, socket_id: u64, token: u64, why: &str) {
+        {
+            let mut state = self.lock();
+            if state.attach_generation != token || state.socket_id != socket_id {
+                return;
+            }
+            state.attach = None;
+            state.attach_in_flight = None;
+            state.attach_expect_tab = None;
+            state.viewer_pair = None;
+            state.viewer_pair_generation = None;
+            let emit = json!({ "id": null, "tab": null, "reason": why });
+            let message = json!({ "kind": "browser_surface_failed", "reason": why });
+            self.surface_failed_locked(&mut state, emit, message);
         }
+        // **The lower runs off the bridge guard**, pinned to the token in the
+        // viewer's own state so a newer attach that installed after the guard
+        // is neither cleared nor stalled behind it.
+        self.lower_viewer(ViewerLower::IfToken(token));
     }
 
-    fn message(self: &Arc<Self>, message: Value, bytes: usize, parse_ms: f64) {
+    fn message(self: &Arc<Self>, socket_id: u64, message: Value, bytes: usize, parse_ms: f64) {
         let kind = message.get("kind").and_then(Value::as_str).unwrap_or_default();
         match kind {
             "greeting" => {
-                self.lock().greeting = Some(message.clone());
+                let mut state = self.lock();
+                if state.socket_id != socket_id {
+                    return;
+                }
+                state.greeting = Some(message.clone());
                 self.emit(ClientEvent::Connection);
-                self.forward(message, None);
+                drop(state);
+                self.forward(socket_id, message, None);
             }
             "snapshot" => {
                 let Some(subject) = message.get("subject") else { return };
                 let data = message.get("data").cloned().unwrap_or(Value::Null);
                 let key = records::subject_key(subject);
+                let is_seat = subject.get("session").is_some();
+                let ask_id = message.get("ask").and_then(Value::as_u64);
                 let mut state = self.lock();
-                // **The answer to a catch-up read is the catch-up.** The
-                // page's chat lands it unconditionally only when the snapshot
-                // says `reconciled`; an ask that died with the park would
-                // otherwise swallow it. The flag is spent here, and the
-                // park's mark with it - the record is current again.
-                let catch_up = state
-                    .held
-                    .get_mut(&key)
-                    .is_some_and(|watch| std::mem::take(&mut watch.catch_up));
-                state.refreshing.remove(&key);
-                state.page_answered(&key);
-                // **Any answer ends the retry**: the seat has spoken, whether
-                // this snapshot is the catch-up's or a live read's.
-                state.catch_up_failed.remove(&key);
-                let seat_written = state.records.snapshot(subject, data);
-                // **Every whole read's answer is that beat's read.** The
-                // page's own ask, a reconnect's re-subscribe and a
-                // replacement read all answer here, never through
-                // `catch_up`; stamping at the answer is what carries the
-                // beat to reads the shell did not issue, so a return right
-                // after one does not buy the same encode again.
+                // **The gate and the mutation are one critical section**: a
+                // replaced socket's answer must not consume the live ledger's
+                // ask or write the seat's record.
+                if state.socket_id != socket_id {
+                    return;
+                }
+                // **The ask id names the read that asked.** The socket
+                // removed the subscribe's awaiting entry by the same id; the
+                // bridge's ledger is what says who asked and how to stamp the
+                // answer. A seat snapshot with no ledger record is shape
+                // skew (an answer to an ask this half never saw), and no
+                // provenance-less seat snapshot is forwarded.
+                let wire = ask_id.and_then(|ask| {
+                    // **The ask leaves both maps with its answer**, and its
+                    // id is retired so a duplicate Ask event cannot re-add it.
+                    state.known.remove(&ask);
+                    let wire = state.asks.remove(&ask);
+                    retire_ask(&mut state.retired, ask);
+                    wire
+                });
+                let origin = match &wire {
+                    Some(wire) => wire.origin.clone(),
+                    None if is_seat => {
+                        drop(state);
+                        tauri_plugin_log::log::warn!(
+                            "a seat snapshot named no tracked ask and was dropped (event_name \
+                             bridge_snapshot_unknown_ask, key {}, ask {ask_id:?})",
+                            key_name(&key),
+                        );
+                        return;
+                    }
+                    None => AskOrigin::Page,
+                };
+                // **An answer is fresh only while its ask's run is current
+                // and folded frames have not outrun it**, whichever origin
+                // asked: an outrun page answer keeps the folded record too
+                // (absorbing only the read-only slices), so frames folded
+                // after the ask are never rewound. Its provenance stays
+                // `page`, carrying the verdict beside it, so the page's own
+                // marks still judge its view while a stale answer does not
+                // seed the page store.
+                let fresh = match &wire {
+                    Some(wire) => shell_answer_fresh(&state, &key, wire, &data),
+                    None => true,
+                };
+                let (seat_written, run_changed) =
+                    state.records.adopt_snapshot(subject, data, fresh);
+                if run_changed {
+                    bump_run(&mut state.runs, &key);
+                }
+                if is_seat {
+                    // **Any answer for the seat ends the retry and the park's
+                    // marks**: the seat has spoken, whether this is its own
+                    // read's answer or a shell read's.
+                    state.behind.remove(&key);
+                    state.catch_up_failed.remove(&key);
+                    state.withheld_snapshots.remove(&key);
+                }
+                // **Every whole read's answer that wrote the record is that
+                // beat's read.** The page's own ask, a reconnect's
+                // re-subscribe and a replacement read all answer here; a
+                // stale answer kept the folded record and is not.
                 if seat_written {
                     let folds = state.records.moved(&key);
                     state
                         .catch_up_reads
                         .insert(key.clone(), CatchUpRead { at: Instant::now(), folds });
                 }
-                if catch_up {
-                    state.behind.remove(&key);
-                }
                 // **A replacement the answer could not carry is asked now.**
-                // It was latched while the read ran, for an occupant that
-                // read's answer predates.
-                let deferred = state.deferred_replace.remove(&key);
+                // It was latched while a read ran, for an occupant that read
+                // predates. An answer that IS a replacement for the owed
+                // occupant satisfies it.
+                let mut owed_now = None;
+                if let Some(watch) = state.held.get_mut(&key)
+                    && let Some(owed) = watch.replace_owed.take()
+                {
+                    let answered = matches!(
+                        &origin,
+                        AskOrigin::Replacement { occupant } if *occupant == owed
+                    );
+                    if !answered {
+                        owed_now = Some(owed);
+                    }
+                }
                 drop(state);
-                if let Some(occupant) = deferred {
-                    self.replacement_read(&key, occupant.as_deref());
+                if let Some(occupant) = owed_now {
+                    self.replacement_read(socket_id, &key, occupant.as_deref());
                 }
-                // **A forwarded snapshot's own frame facts (#2513).** The
-                // page cannot see the raw length - this half parsed it - so
-                // the size and the parse travel beside the frame.
+                // **The desktop-only provenance names the answer kind and
+                // its freshness verdict, whichever origin asked**: the page's
+                // gate and seat store judge by them. The wire ask stays on
+                // the frame so the page matches a page answer to its mark,
+                // and a stale answer of any origin carries `fresh: false` so
+                // the page store does not seed from it or adopt it as fresh
+                // - an outrun page answer keeps the folded record, and the
+                // page's own marks still judge its view without rewinding.
                 let mut frame = message;
-                if catch_up && let Some(object) = frame.as_object_mut() {
-                    object.insert("reconciled".to_owned(), json!(true));
+                if let Some(object) = frame.as_object_mut() {
+                    let provenance = match &origin {
+                        AskOrigin::Page | AskOrigin::Range => {
+                            json!({ "kind": "page", "fresh": fresh })
+                        }
+                        AskOrigin::Replacement { occupant } => json!({
+                            "kind": "replacement",
+                            "fresh": fresh,
+                            "occupant": occupant,
+                        }),
+                        AskOrigin::CatchUp => json!({ "kind": "catch_up", "fresh": fresh }),
+                    };
+                    object.insert("provenance".to_owned(), provenance);
                 }
-                self.forward(frame, Some((bytes, parse_ms)));
+                self.forward(socket_id, frame, Some((bytes, parse_ms)));
                 // **The home roster is where an ask is announced.** A page
                 // parked with the display off runs no timer of its own, and
                 // this half has the frame either way.
@@ -2320,7 +3137,16 @@ impl Bridge {
                 let Some(subject) = message.get("subject") else { return };
                 let data = message.get("data").cloned().unwrap_or(Value::Null);
                 let key = records::subject_key(subject);
-                let folded = self.lock().records.patch(subject, &data);
+                let folded = {
+                    let mut state = self.lock();
+                    // **The gate and the mutation are one critical section**:
+                    // a replaced socket's patch must not fold into the live
+                    // record.
+                    if state.socket_id != socket_id {
+                        return;
+                    }
+                    state.records.patch(subject, &data)
+                };
                 if key == "home" && folded {
                     let notices = self.asks_moved();
                     self.raise(notices);
@@ -2346,18 +3172,25 @@ impl Bridge {
                     // so this is never a patch merely racing the page's
                     // subscribe.
                     let mut state = self.lock();
-                    if state.held.contains_key("home") && state.refreshing.insert("home".to_owned())
-                    {
-                        drop(state);
-                        self.refresh(&json!("home"), None);
+                    if state.socket_id != socket_id {
+                        return;
+                    }
+                    if state.held.contains_key("home") && !asking(&state, "home", |_| true) {
+                        Self::refresh_if_socket(&mut state, socket_id, &json!("home"), None);
                     }
                 }
-                self.forward(message, Some((bytes, parse_ms)));
+                self.forward(socket_id, message, Some((bytes, parse_ms)));
             }
             "update" => {
                 let Some(update) = message.get("update") else { return };
-                let refresh = {
+                let (refresh, occupant) = {
                     let mut state = self.lock();
+                    // **The gate and the mutation are one critical section**:
+                    // a replaced socket's update must not fold into the live
+                    // record or reach the page.
+                    if state.socket_id != socket_id {
+                        return;
+                    }
                     let refresh = state.records.apply(update);
                     // **The number rides the frame's envelope, not the
                     // update**: the record this half folds must know how far
@@ -2366,12 +3199,23 @@ impl Bridge {
                     if let Some(seq) = message.get("seq").and_then(Value::as_u64) {
                         let span = message.get("span").and_then(Value::as_u64).unwrap_or(1);
                         state.records.reached(update, seq, span);
+                        // **A numbered seal starts a new run.** A seq-less
+                        // parked seal resets nothing: the anchors and the
+                        // hand-off carry the parked reset instead.
+                        if records::is_seal(update)
+                            && let Some(key) = records::seat_key_of(update)
+                        {
+                            bump_run(&mut state.runs, &key);
+                        }
                     }
-                    refresh
+                    // **The fold and the forward are one locked section**, so
+                    // a visible beat cannot emit resume anchors over an update
+                    // this record already folded.
+                    let occupant = occupant_of(update);
+                    self.forward_locked(&mut state, message, None);
+                    (refresh, occupant)
                 };
-                let occupant = occupant_of(update);
-                self.forward(message, None);
-                self.acted(refresh, occupant.as_deref());
+                self.acted(socket_id, refresh, occupant.as_deref());
             }
             // **A repaired stretch is folded into the copy too.** The server
             // answers a range ask with frames the page missed; the page folds
@@ -2379,8 +3223,15 @@ impl Bridge {
             // them as well - otherwise the catch-up a later park hands back
             // would drop the repaired rows the page now draws (rule 25).
             "seat_frames" => {
+                let mut state = self.lock();
+                // **The gate and the mutation are one critical section**: a
+                // replaced socket's repair answer must not fold into the live
+                // record or reach the page.
+                if state.socket_id != socket_id {
+                    return;
+                }
+                let mut acted = Vec::new();
                 if let Some(frames) = message.get("frames").and_then(Value::as_array) {
-                    let mut state = self.lock();
                     for frame in frames {
                         let Some(update) = frame.get("update") else { continue };
                         let seq = frame.get("seq").and_then(Value::as_u64);
@@ -2392,13 +3243,30 @@ impl Bridge {
                         {
                             continue;
                         }
-                        state.records.apply(update);
+                        let refresh = state.records.apply(update);
                         if let Some(seq) = seq {
                             state.records.reached(update, seq, 1);
+                            // **A numbered seal in the repair starts a new
+                            // run**, matching the live update arm: a shell
+                            // read in flight answers stale.
+                            if records::is_seal(update)
+                                && let Some(key) = records::seat_key_of(update)
+                            {
+                                bump_run(&mut state.runs, &key);
+                            }
+                        }
+                        if !refresh.is_empty() {
+                            acted.push((refresh, occupant_of(update)));
                         }
                     }
                 }
-                self.forward(message, None);
+                // **The fold and the forward are one locked section**, as in
+                // the update arm.
+                self.forward_locked(&mut state, message, None);
+                drop(state);
+                for (refresh, occupant) in acted {
+                    self.acted(socket_id, refresh, occupant.as_deref());
+                }
             }
             // Consumed here alone, provably unusable by the page: a reply is
             // `dispatch`'s own answer, correlated by id in `socket.rs`.
@@ -2408,98 +3276,157 @@ impl Bridge {
             // the frame as itself. Its controller and this connection's own
             // viewer number go to the page's bar as an event.
             "browser_view" => {
-                if let Some(app) = &self.app {
-                    if let (Some(id), Some(tab)) = (
-                        message.get("id").and_then(Value::as_u64),
-                        message.get("tab").and_then(Value::as_u64),
-                    ) && let (Ok(id), Ok(tab)) = (u16::try_from(id), u16::try_from(tab))
-                    {
-                        crate::browser::attached(app, id, tab);
-                    }
-                    let _ = app.emit("browser_view", message.clone());
+                // **The frame the overlay listens for is built before the
+                // guard**: the lock covers only the gate, the state write
+                // and the non-blocking sends.
+                let profile = message.get("profile").and_then(Value::as_str).map(str::to_owned);
+                let attached = match (
+                    message.get("id").and_then(Value::as_u64),
+                    message.get("tab").and_then(Value::as_u64),
+                ) {
+                    (Some(id), Some(tab)) => u16::try_from(id).ok().zip(u16::try_from(tab).ok()),
+                    _ => None,
+                };
+                let shell = message.clone();
+                let mut state = self.lock();
+                if state.socket_id != socket_id {
+                    return;
                 }
-                if let Some(profile) = message.get("profile").and_then(Value::as_str) {
-                    self.lock().view_profile = Some(profile.to_owned());
+                // **A push belongs to the attach this connection is running
+                // or holding.** A lower bumps the generation and clears the
+                // attach, so a late push from a lowered attach is dropped
+                // rather than repopulating the viewer; a push naming another
+                // tab is a superseded attach's.
+                let allowed = match attached {
+                    Some((id, tab)) => state.browser_view_allowed(id, tab),
+                    None => state.attach_active(),
+                };
+                if !allowed {
+                    tauri_plugin_log::log::debug!(
+                        "a browser_view push for a superseded attach was dropped (event_name \
+                         bridge_browser_view_stale, attached {attached:?})"
+                    );
+                    return;
                 }
-                self.forward(message, None);
+                let token = state.attach_generation;
+                if let Some((id, tab)) = attached {
+                    state.viewer_pair = Some((id, tab));
+                    state.viewer_pair_generation = Some(token);
+                }
+                if let Some(profile) = profile {
+                    state.view_profile = Some(profile);
+                }
+                if let Some((id, tab)) = attached
+                    && let Some(app) = &self.app
+                {
+                    crate::browser::attached(app, id, tab, token);
+                }
+                self.shell("browser_view", shell);
+                self.forward_locked(&mut state, message, None);
             }
             // **The strip follows the pushed tab list**: the page listens for
             // this as a shell event, and every change the connection asked
             // for arrives here rather than by polling.
             "browser_tabs" => {
-                if let Some(app) = &self.app {
-                    let _ = app.emit("browser_tabs", message.clone());
+                let shell = message.clone();
+                let mut state = self.lock();
+                if state.socket_id != socket_id {
+                    return;
                 }
-                self.forward(message, None);
+                self.shell("browser_tabs", shell);
+                self.forward_locked(&mut state, message, None);
             }
             // **The terminal's attach snapshot reaches the page as its own
             // event**, the same way the browser's view does: the page's link
             // listens for `terminal_view`, and `client://inbound` alone would
             // leave the raised surface dark.
             "terminal_view" => {
-                if let Some(app) = &self.app {
-                    let _ = app.emit("terminal_view", message.clone());
+                let shell = message.clone();
+                let mut state = self.lock();
+                if state.socket_id != socket_id {
+                    return;
                 }
-                self.forward(message, None);
+                self.shell("terminal_view", shell);
+                self.forward_locked(&mut state, message, None);
             }
             // **A controller change reaches every bar as its own event**, the
             // way the attach snapshot does: the page's surface store listens
             // for `terminal_control`.
             "terminal_control" => {
-                if let Some(app) = &self.app {
-                    let _ = app.emit("terminal_control", message.clone());
+                let shell = message.clone();
+                let mut state = self.lock();
+                if state.socket_id != socket_id {
+                    return;
                 }
-                self.forward(message, None);
+                self.shell("terminal_control", shell);
+                self.forward_locked(&mut state, message, None);
             }
             // The page's surface store listens for these as shell events:
             // the history is the browser's, not something a frame reader
             // folds, and the bar draws it under the native layer.
             "browser_nav_state" => {
-                if let Some(app) = &self.app {
-                    let _ = app.emit(
-                        "browser_nav_state",
-                        json!({
-                            "can_back": message.get("can_back").and_then(Value::as_bool).unwrap_or(false),
-                            "can_forward": message.get("can_forward").and_then(Value::as_bool).unwrap_or(false),
-                        }),
-                    );
+                let shell = json!({
+                    "can_back": message.get("can_back").and_then(Value::as_bool).unwrap_or(false),
+                    "can_forward": message.get("can_forward").and_then(Value::as_bool).unwrap_or(false),
+                });
+                let mut state = self.lock();
+                if state.socket_id != socket_id {
+                    return;
                 }
-                self.forward(message, None);
+                self.shell("browser_nav_state", shell);
+                self.forward_locked(&mut state, message, None);
             }
             // **A finished download is the shell's save door.** The bytes
             // come from the server's temp file; the person chooses where
             // they land here, and a refusal is said rather than saved.
             "browser_download" => {
+                // **The save's bytes are extracted before the guard**: the
+                // data can be tens of MiB of base64, and the lock covers only
+                // the gates, the spawn and the forward.
+                let save = self.app.as_ref().map(|app| DownloadSave {
+                    app: app.clone(),
+                    name: message
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("download")
+                        .to_owned(),
+                    data: message.get("data").and_then(Value::as_str).map(str::to_owned),
+                    error: message.get("error").and_then(Value::as_str).map(str::to_owned),
+                    dropped: dropped_of(&message),
+                    lost: lost_of(&message),
+                });
+                let mut state = self.lock();
+                if state.socket_id != socket_id {
+                    return;
+                }
                 // **A save is the tab's.** The server already filters by the
                 // attachment; this is the shell's own guard on a stale or
                 // retargeted connection.
-                if !self.for_viewed_tab(&message) {
-                    self.forward(message, None);
+                if !viewed_tab_allows(&state, &message) {
+                    self.forward_locked(&mut state, message, None);
                     return;
                 }
-                let name =
-                    message.get("name").and_then(Value::as_str).unwrap_or("download").to_owned();
-                let data = message.get("data").and_then(Value::as_str).map(str::to_owned);
-                let error = message.get("error").and_then(Value::as_str).map(str::to_owned);
-                let dropped = dropped_of(&message);
-                let lost = lost_of(&message);
-                if let Some(app) = self.app.as_ref() {
-                    let app = app.clone();
+                if let Some(save) = save {
                     tauri::async_runtime::spawn(async move {
+                        let DownloadSave { app, name, data, error, dropped, lost } = save;
                         save_download(&app, name, data, error, dropped, lost).await;
                     });
                 }
-                self.forward(message, None);
+                self.forward_locked(&mut state, message, None);
             }
             // **A page's file chooser is the shell's own panel.** The host
             // is a windowless process on the server; the person is here, so
             // the picker opens on this machine and the bytes go back under
             // the dialog's id.
             "browser_file_dialog" => {
+                let mut state = self.lock();
+                if state.socket_id != socket_id {
+                    return;
+                }
                 // **A picker is the tab's.** A dialog raised on a tab this
                 // viewer is not watching is never opened here.
-                if !self.for_viewed_tab(&message) {
-                    self.forward(message, None);
+                if !viewed_tab_allows(&state, &message) {
+                    self.forward_locked(&mut state, message, None);
                     return;
                 }
                 let id = message.get("id").and_then(Value::as_u64);
@@ -2524,46 +3451,69 @@ impl Bridge {
                         );
                     }
                 }
-                self.forward(message, None);
+                self.forward_locked(&mut state, message, None);
             }
             // **A refused attach is a failed surface, not a dark one.** The
             // server answers an unattachable `browser_view` with an `error`,
             // and a page that ignored it would sit under its bar with no
             // picture and no reason.
             "error" => {
-                // **A refusal is in this client's own log.** The shell already
-                // records the gesture leaving; without this line a refused
-                // one reads as sent and then nothing, and the page's console
-                // is not an artifact anyone reads after the fact.
-                if let Some(what) = message.get("what").and_then(Value::as_str)
-                    && what.starts_with("browser_")
-                {
-                    // **Only a refused gesture can be a burst.** The
-                    // freshness is sampled for `browser_input` alone, so a
-                    // take or an attach refusal neither reads nor moves the
-                    // input burst's window.
-                    let fresh = what == "browser_input" && self.refusal_is_new();
-                    if refusal_is_recorded(what, fresh) {
-                        tauri_plugin_log::log::info!(
-                            "the browser refused a request (event_name client_browser_refused, \
-                             what {what}, why {})",
-                            message.get("why").and_then(Value::as_str).unwrap_or("no reason given"),
-                        );
-                    }
-                }
-                if message.get("what").and_then(Value::as_str) == Some("browser_view")
-                    && let Some(app) = &self.app
-                {
-                    let _ = app.emit(
-                        "browser_surface_failed",
+                // **The failure the page listens for is built before the
+                // guard**: the lock only carries the gate, the refusal log
+                // and the sends.
+                let surface_failed = (message.get("what").and_then(Value::as_str)
+                    == Some("browser_view"))
+                .then(|| {
+                    Value::String(
                         message
                             .get("why")
                             .and_then(Value::as_str)
-                            .unwrap_or("the browser could not be attached"),
-                    );
-                    crate::browser::lost(app);
+                            .unwrap_or("the browser could not be attached")
+                            .to_owned(),
+                    )
+                });
+                let lowered = surface_failed.is_some();
+                let token = {
+                    let mut state = self.lock();
+                    if state.socket_id != socket_id {
+                        return;
+                    }
+                    // **A refusal is in this client's own log.** The shell already
+                    // records the gesture leaving; without this line a refused
+                    // one reads as sent and then nothing, and the page's console
+                    // is not an artifact anyone reads after the fact.
+                    if let Some(what) = message.get("what").and_then(Value::as_str)
+                        && what.starts_with("browser_")
+                    {
+                        // **Only a refused gesture can be a burst.** The
+                        // freshness is sampled for `browser_input` alone, so a
+                        // take or an attach refusal neither reads nor moves the
+                        // input burst's window.
+                        let fresh = what == "browser_input" && self.refusal_is_new();
+                        if refusal_is_recorded(what, fresh) {
+                            tauri_plugin_log::log::info!(
+                                "the browser refused a request (event_name client_browser_refused, \
+                                 what {what}, why {})",
+                                message
+                                    .get("why")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("no reason given"),
+                            );
+                        }
+                    }
+                    let token = state.viewer_pair_generation.unwrap_or(state.attach_generation);
+                    if let Some(payload) = surface_failed {
+                        self.shell("browser_surface_failed", payload);
+                    }
+                    self.forward_locked(&mut state, message, None);
+                    token
+                };
+                if lowered {
+                    // **The lower runs off the bridge guard**, pinned to the
+                    // attach token read under it: a newer attach that
+                    // installed after the guard is released keeps its viewer.
+                    self.lower_viewer(ViewerLower::IfToken(token));
                 }
-                self.forward(message, None);
             }
             // The browser stopped: the overlay comes down at once rather than
             // leaving the last frame standing over a dead page, and the
@@ -2571,26 +3521,33 @@ impl Bridge {
             // travels with it**, so a late failure for a superseded attach
             // neither lowers nor fails the surface now up.
             "browser_surface_failed" => {
-                if let Some(app) = &self.app {
-                    let id = message
-                        .get("id")
-                        .and_then(Value::as_u64)
-                        .and_then(|id| u16::try_from(id).ok());
-                    let tab = message
-                        .get("tab")
-                        .and_then(Value::as_u64)
-                        .and_then(|tab| u16::try_from(tab).ok());
+                let id =
+                    message.get("id").and_then(Value::as_u64).and_then(|id| u16::try_from(id).ok());
+                let tab = message
+                    .get("tab")
+                    .and_then(Value::as_u64)
+                    .and_then(|tab| u16::try_from(tab).ok());
+                let emit = {
                     let reason = message
                         .get("reason")
                         .and_then(Value::as_str)
                         .unwrap_or("the browser stopped answering");
-                    let _ = app.emit(
-                        "browser_surface_failed",
-                        json!({ "id": id, "tab": tab, "reason": reason }),
-                    );
-                    crate::browser::lost_for(app, id, tab);
-                }
-                self.forward(message, None);
+                    json!({ "id": id, "tab": tab, "reason": reason })
+                };
+                let token = {
+                    let mut state = self.lock();
+                    if state.socket_id != socket_id {
+                        return;
+                    }
+                    let token = state.viewer_pair_generation.unwrap_or(state.attach_generation);
+                    self.surface_failed_locked(&mut state, emit, message);
+                    token
+                };
+                // **The lower runs off the bridge guard**, pinned to the
+                // failure's identity and the attach token read under it: a
+                // newer attach's viewer is not lowered, and a main-thread
+                // layout cannot stall the bridge behind the lower.
+                self.lower_viewer(ViewerLower::For { id, tab, token });
             }
             // **A history page is a whole read of its own** (row 193d9eac):
             // a trimmed seat's `more` answer is ~1 MB parsed here, and it was
@@ -2605,7 +3562,7 @@ impl Bridge {
                 {
                     object.insert("subject".to_owned(), json!({ "session": seat }));
                 }
-                self.forward(frame, Some((bytes, parse_ms)));
+                self.forward(socket_id, frame, Some((bytes, parse_ms)));
             }
             // **A turn end's settled-row delta is a push, not a whole read**
             // (rule 32): the page's perf log still gets its size and parse.
@@ -2622,76 +3579,223 @@ impl Bridge {
                 {
                     object.insert("subject".to_owned(), json!({ "session": slot }));
                 }
-                self.forward(frame, Some((bytes, parse_ms)));
+                self.forward(socket_id, frame, Some((bytes, parse_ms)));
             }
-            _ => self.forward(message, None),
+            _ => self.forward(socket_id, message, None),
         }
+    }
+
+    /// Park one held frame, dropping the oldest on overflow.
+    ///
+    /// A ring this full holds everything except the chat, held-seat
+    /// snapshots, and folded repair frames; a busy connection's non-chat
+    /// numbered updates can fill it within tens of minutes hidden, not only
+    /// over a park of hours. On the overflow the OLDEST goes, and the dropped
+    /// frame is answered back so the caller records it in its bounded drop
+    /// account and logs one warning for the whole answer rather than one
+    /// under the lock per dropped frame. The caller describes and drops each
+    /// evicted value as it goes, so a repair answer overflowing by thousands
+    /// never holds every evicted frame until the loop ends.
+    ///
+    /// **The ring is also bounded by [`PARKED_RING_BYTES`] charged bytes.**
+    /// A frame that would push it over that budget evicts the oldest parked
+    /// frames, each logged as it goes; a single frame larger than the whole
+    /// budget can never fit and is dropped itself, logged and never parked.
+    fn park_frame(state: &mut State, frame: Value) -> Option<Value> {
+        let charge = parked_charge(&frame);
+        if charge > PARKED_RING_BYTES {
+            // Even an empty ring cannot hold this frame under the byte
+            // budget; the line names it, nothing parks and the ring is left
+            // as it was.
+            tauri_plugin_log::log::warn!(
+                "bridge_parked_ring_bytes_full ({PARKED_RING_BYTES}); dropping the frame: {} ({charge} charged bytes)",
+                describe(&frame)
+            );
+            return None;
+        }
+        let mut gone = None;
+        if state.parked.len() >= PARKED_RING
+            && let Some((old, old_charge)) = state.parked.pop_front()
+        {
+            state.parked_bytes = state.parked_bytes.saturating_sub(old_charge);
+            gone = Some(old);
+        }
+        while state.parked_bytes.saturating_add(charge) > PARKED_RING_BYTES
+            && let Some((old, old_charge)) = state.parked.pop_front()
+        {
+            state.parked_bytes = state.parked_bytes.saturating_sub(old_charge);
+            tauri_plugin_log::log::warn!(
+                "bridge_parked_ring_bytes_full ({PARKED_RING_BYTES}); dropping the oldest: {}",
+                describe(&old)
+            );
+        }
+        state.parked_bytes = state.parked_bytes.saturating_add(charge);
+        state.parked.push_back((frame, charge));
+        gone
     }
 
     /// Hand the page one frame, unless it is presumed parked.
     ///
-    /// A parked spell's frames are not lost wholesale: a seat's chat, which
-    /// the record's conversation rebuilds, is only counted, and every other
-    /// frame is HELD in the ring for the reconcile to flush - a released seat,
-    /// a dock's ending, a dictation's close and an error are frames no record
-    /// carries, and so is a turn end's `settled_turns` delta, whose
-    /// server-folded rows the record never sees. The ring is bounded by
-    /// [`PARKED_RING`] frames and [`PARKED_RING_BYTES`] charged bytes; overflow
-    /// drops the oldest, loudly. **A frame larger than the whole budget is
-    /// dropped itself**, logged and never parked, leaving the ring intact -
-    /// with `[server] more_page_cap_kb = 0`, a `settled_turns` delta served
-    /// whole and unsplit can reach that path.
+    /// A parked spell's frames are not lost wholesale: the ones the records
+    /// do not rebuild are HELD in the ring for the reconcile to flush - a
+    /// released seat, a dock's ending, a dictation's close, an error, a turn
+    /// end's `settled_turns` delta (whose server-folded rows the record never
+    /// sees), a non-chat numbered update with its envelope `seq` stripped,
+    /// and a `voice_audio` update like any other are frames no record
+    /// carries - while the ones they do rebuild (a seat's `chat_appended`
+    /// update, a held seat's `snapshot`, and the record-folded frames of a
+    /// `seat_frames` repair answer) are only counted; the repair answer's
+    /// other frames park as unnumbered updates, and an answer whose `frames`
+    /// is not an array parks as itself with any stray top-level `seq` removed
+    /// (the wire's `seat_frames` answer carries none; this guards a malformed
+    /// one). **No parked `update` envelope carries its seat-stream `seq`**: a
+    /// numbered `update` envelope is parked with its envelope `seq` stripped,
+    /// and the resume anchors restore where the stream stands on return.
+    /// Inner payload numbers - a voice clip's own `seq`, a snapshot's
+    /// `data.header.seq` - stay as payload. The ring is bounded by
+    /// [`PARKED_RING`] frames and [`PARKED_RING_BYTES`] charged bytes;
+    /// overflow drops the oldest, loudly. **A frame larger than the whole
+    /// budget is dropped itself**, logged and never parked, leaving the ring
+    /// intact - with `[server] more_page_cap_kb = 0`, a `settled_turns` delta
+    /// served whole and unsplit can reach that path.
     ///
     /// **A hidden page is parked whatever its pulse's age.** Opening a socket
     /// stamps the pulse, so a reconnect while the page is hidden would
     /// otherwise emit its re-subscribe answers live to a page that draws
     /// none; the visibility the last beat carried is the other half of the
     /// test, and it is the page's own.
-    fn forward(&self, message: Value, framed: Option<(usize, f64)>) {
+    ///
+    /// **The frame is taken by value.** The fresh path moves it into the page
+    /// event without cloning, and the parked path moves it into the ring; a
+    /// parked `seat_frames` repair answer is the one copy left, cloning each
+    /// unfolded frame's `update` into its own unnumbered frame under the
+    /// guard.
+    fn forward(&self, socket_id: u64, message: Value, framed: Option<(usize, f64)>) {
         let mut state = self.lock();
+        // **The gate and the forward are one critical section**: a frame a
+        // replaced socket produced must not reach the live page.
+        if state.socket_id != socket_id {
+            return;
+        }
+        self.forward_locked(&mut state, message, framed);
+    }
+
+    /// Hand the page one frame under a state guard its caller already holds.
+    ///
+    /// **The update and repair arms call this under the same guard that folded
+    /// the record**, so no visible beat can emit resume anchors between the
+    /// fold and the forward. `emit` is a non-blocking send, so holding the
+    /// lock across it costs nothing. **The frame is owned**, so the fresh
+    /// forward moves it into the event without cloning a whole payload under
+    /// the bridge mutex; the framed facts read the subject and kind off it
+    /// before it moves.
+    fn forward_locked(&self, state: &mut State, message: Value, framed: Option<(usize, f64)>) {
+        // **A non-empty parked ring is not fresh**: a live frame cannot be
+        // emitted ahead of the older parked frames it would overtake.
         let fresh = state.visible
+            && state.parked.is_empty()
             && state.last_beat.is_some_and(|at| at.elapsed() < Duration::from_millis(FRESH_MS));
         if !fresh {
             state.suppressed += 1;
-            if !rebuilt_by_records(&message) {
-                let charge = parked_charge(&message);
-                if charge > PARKED_RING_BYTES {
-                    // Even an empty ring cannot hold this frame under the byte
-                    // budget; the line names it, nothing parks and the ring is
-                    // left as it was.
-                    tauri_plugin_log::log::warn!(
-                        "bridge_parked_ring_bytes_full ({PARKED_RING_BYTES}); dropping the frame: {} ({charge} charged bytes)",
-                        describe(&message)
-                    );
+            let kind = message.get("kind").and_then(Value::as_str).unwrap_or_default().to_owned();
+            let numbered = kind == "update" && message.get("seq").and_then(Value::as_u64).is_some();
+            // **A held seat's snapshot is rebuilt by its folded record and the
+            // catch-up.** Parking it would flush a pre-resume record after the
+            // resume anchors; withholding it forces the anchors and lets the
+            // catch-up hand the record to the shown seat, and the key stays
+            // marked so an over-bound record is read on return rather than
+            // skipped by the stamp this withheld answer left.
+            let seat_snapshot_key = (kind == "snapshot")
+                .then(|| {
+                    message
+                        .get("subject")
+                        .filter(|subject| subject.get("session").is_some())
+                        .map(records::subject_key)
+                        .filter(|key| state.held.contains_key(key))
+                })
+                .flatten();
+            let seat_snapshot = seat_snapshot_key.is_some();
+            if numbered || kind == "seat_frames" || seat_snapshot {
+                state.stream_gap = true;
+            }
+            if let Some(key) = seat_snapshot_key {
+                state.withheld_snapshots.insert(key);
+                // **A withheld page answer still releases the page's mark.**
+                // The snapshot never reaches the page, so an AskLost for its
+                // ask keeps the page's gate marks from orphaning.
+                if message.pointer("/provenance/kind").and_then(Value::as_str) == Some("page")
+                    && let Some(ask) = message.get("ask").and_then(Value::as_u64)
+                    && let Some(seat) =
+                        message.get("subject").and_then(|subject| subject.get("session")).cloned()
+                {
+                    self.emit(ClientEvent::AskLost { seat, ask, kind: "subscribe" });
+                }
+                return;
+            }
+            if kind == "seat_frames" {
+                // **A repair answer is rebuilt only where the record folds
+                // it.** The folded frames are withheld for the catch-up; the
+                // rest park as unnumbered updates so page-level events still
+                // reach the page on return (rule 25).
+                if let Some(frames) = message.get("frames").and_then(Value::as_array) {
+                    let mut drops = ParkedDrops::new();
+                    for frame in frames {
+                        let Some(update) = frame.get("update") else { continue };
+                        if records::rebuilt_by_record(update) {
+                            continue;
+                        }
+                        if let Some(gone) = Self::park_frame(
+                            state,
+                            json!({ "kind": "update", "update": update.clone() }),
+                        ) {
+                            drops.record(&gone);
+                        }
+                    }
+                    drops.log();
                     return;
                 }
-                // A ring this full is a park of hours with everything but a
-                // seat's chat held; on the pathological overflow the OLDEST
-                // goes, and the line names what went.
-                if state.parked.len() >= PARKED_RING
-                    && let Some((gone, gone_charge)) = state.parked.pop_front()
-                {
-                    state.parked_bytes = state.parked_bytes.saturating_sub(gone_charge);
-                    tauri_plugin_log::log::warn!(
-                        "bridge_parked_ring_full ({PARKED_RING}); dropping the oldest: {}",
-                        describe(&gone)
-                    );
+                // A `seat_frames` answer whose `frames` is not an array still
+                // reaches the page: it parks as itself, with any stray
+                // top-level `seq` removed (the wire's answer carries none; this
+                // guards a malformed one).
+                let mut parked = message;
+                if let Some(object) = parked.as_object_mut() {
+                    object.remove("seq");
                 }
-                while state.parked_bytes.saturating_add(charge) > PARKED_RING_BYTES
-                    && let Some((gone, gone_charge)) = state.parked.pop_front()
-                {
-                    state.parked_bytes = state.parked_bytes.saturating_sub(gone_charge);
-                    tauri_plugin_log::log::warn!(
-                        "bridge_parked_ring_bytes_full ({PARKED_RING_BYTES}); dropping the oldest: {}",
-                        describe(&gone)
-                    );
+                let mut drops = ParkedDrops::new();
+                if let Some(gone) = Self::park_frame(state, parked) {
+                    drops.record(&gone);
                 }
-                state.parked_bytes = state.parked_bytes.saturating_add(charge);
-                state.parked.push_back((message, charge));
+                drops.log();
+                return;
             }
+            // The chat is rebuilt from the record's conversation.
+            if rebuilt_by_records(&message) {
+                return;
+            }
+            // **No parked `update` envelope carries its seat-stream `seq`.**
+            // The page's ordering layers would read the gap over the withheld
+            // frames as a hole and ask for it. The records kept the number;
+            // the resume anchors restore where the stream stands. Inner
+            // payload numbers (a voice clip's `seq`, a snapshot's header)
+            // stay as payload.
+            let mut parked = message;
+            if numbered && let Some(object) = parked.as_object_mut() {
+                object.remove("seq");
+            }
+            let mut drops = ParkedDrops::new();
+            if let Some(gone) = Self::park_frame(state, parked) {
+                drops.record(&gone);
+            }
+            drops.log();
             return;
         }
-        drop(state);
+        if message.get("kind").and_then(Value::as_str) == Some("snapshot")
+            && let Some(subject) =
+                message.get("subject").filter(|subject| subject.get("session").is_some())
+        {
+            state.withheld_snapshots.remove(&records::subject_key(subject));
+        }
         // **A forwarded frame's own facts (#2513).** The page cannot see the
         // raw length - this half parsed it - so the size and the parse travel
         // beside the frame it belongs to, with the kind the frame carried: a
@@ -2717,61 +3821,80 @@ impl Bridge {
     /// its own on this transport (`answersReplacements`), and the answer this
     /// asks for is forwarded to it as the ordinary snapshot frame; a burst of
     /// REPLACES frames for one swap joins the read already out.
-    fn acted(&self, refresh: Vec<String>, occupant: Option<&str>) {
+    fn acted(&self, socket_id: u64, refresh: Vec<String>, occupant: Option<&str>) {
         for key in refresh {
-            self.replacement_read(&key, occupant);
+            self.replacement_read(socket_id, &key, occupant);
         }
     }
 
     /// Ask one seat for the replacement's record, unless the read already
     /// made for that replacement answers it.
     ///
-    /// **The join outlives the read's answer.** The server holds every frame
-    /// a seat emits while a read runs and hands them over after its
-    /// snapshot, so the second frame of a `spawning` then `connected` pair
-    /// arrives again after the answer that cleared `refreshing`; the
-    /// occupant the read was asked for is what tells that replay apart from
-    /// a genuinely new replacement (which asks anew) and from the same
-    /// replacement (which joins).
-    fn replacement_read(&self, key: &str, occupant: Option<&str>) {
+    /// **The join is by the ask ledger.** An outstanding replacement read for
+    /// the same occupant joins; a `spawning` read (no occupant) joins the
+    /// `connected` of its own swap and takes the occupant it names, so later
+    /// frames of the same swap join too. A different occupant while a read
+    /// runs is owed (`replace_owed`) and asked when the next answer for the
+    /// seat lands; a page or catch-up read in flight is not superseded
+    /// either - the frame waits for its answer.
+    ///
+    /// **A frame after the answer asks its own read.** The join lives only
+    /// while a read is in flight: a held replay and a same-occupant seal look
+    /// identical here, and joining the seal is the silent row-loss path (row
+    /// ff93e126); the extra read on a replay is the chosen trade.
+    ///
+    /// **The ask is pinned to the socket the update arrived on**: an update
+    /// that passed its arm's gate before a connect swap must not mint a
+    /// replacement read on the fresh connection.
+    fn replacement_read(&self, socket_id: u64, key: &str, occupant: Option<&str>) {
         let mut state = self.lock();
+        if state.socket_id != socket_id {
+            return;
+        }
         if !state.held.contains_key(key) {
             return;
         }
-        if state.refreshing.contains(key) {
-            // **The join lives only while the read is in flight.** A
-            // `spawning` read (no occupant) joins the `connected` of its own
-            // swap; a read for occupant X joins only X.
-            let joins = state
-                .replace_for
-                .get(key)
-                .is_some_and(|asked| asked.is_none() || asked.as_deref() == occupant);
-            if joins {
-                // **A `spawning` read takes the occupant its `connected`
-                // names**, so any later frame of the same swap joins too.
-                let upgrade =
-                    state.replace_for.get(key).is_some_and(Option::is_none) && occupant.is_some();
-                if upgrade {
-                    state.replace_for.insert(key.to_owned(), occupant.map(str::to_owned));
-                }
-                return;
+        let wanted = occupant.map(str::to_owned);
+        // An outstanding replacement read: join the same occupant, upgrade a
+        // spawning read, or owe a different one until the answer lands.
+        let mut joining = false;
+        let mut upgrade: Option<u64> = None;
+        for (ask, wire) in &state.asks {
+            if wire.key != key {
+                continue;
             }
-            // **A different occupant while a read runs is asked after it.**
-            // The answer on its way was encoded for the occupant that left;
-            // latched here, this one goes out when that answer lands.
-            state.deferred_replace.insert(key.to_owned(), occupant.map(str::to_owned));
+            if let AskOrigin::Replacement { occupant: asked } = &wire.origin
+                && (asked.is_none() || *asked == wanted)
+            {
+                joining = true;
+                if asked.is_none() && wanted.is_some() {
+                    upgrade = Some(*ask);
+                }
+            }
+        }
+        if joining {
+            if let Some(ask) = upgrade
+                && let Some(wire) = state.asks.get_mut(&ask)
+            {
+                wire.origin = AskOrigin::Replacement { occupant: wanted.clone() };
+            }
             return;
         }
-        // **A frame after the answer asks its own read.** A held replay and a
-        // same-occupant seal look identical here, and joining the seal is the
-        // silent row-loss path (row ff93e126); the extra read on a replay is
-        // the chosen trade.
+        // **Any other read in flight defers this frame**, including a
+        // replacement for a different occupant: the answer on its way was
+        // encoded before this frame, so this occupant is asked when it lands.
+        if asking(&state, key, |_| true) {
+            if let Some(watch) = state.held.get_mut(key) {
+                watch.replace_owed = Some(wanted);
+            }
+            return;
+        }
         let Some(watch) = state.held.get(key) else { return };
         let (what, answering, review) = (watch.what.clone(), watch.answering, watch.review);
-        state.refreshing.insert(key.to_owned());
-        state.replace_for.insert(key.to_owned(), occupant.map(str::to_owned));
-        if let Some(socket) = &state.socket {
-            records::refresh(socket, &what, answering, review);
+        if let Some(socket) = state.socket.clone() {
+            let origin = AskOrigin::Replacement { occupant: wanted };
+            let ask = records::refresh(&socket, &what, answering, review, origin.clone());
+            record_ask(&mut state, ask, key, origin);
         }
     }
 
@@ -2806,6 +3929,11 @@ impl Bridge {
 /// the server-folded rows a delta carries - a backgrounded task's forged
 /// ending among them - and a park that dropped the delta would lose those
 /// rows until a later read (rule 25).
+///
+/// **This names only the chat case, not `records::rebuilt_by_record`.** The
+/// other rebuilt frames are matched in `Bridge::forward_locked`'s park branch:
+/// a held seat's `snapshot` and the record-rebuilt frames of a `seat_frames`
+/// repair answer (see `records::rebuilt_by_record`).
 fn rebuilt_by_records(message: &Value) -> bool {
     let kind = message.get("kind").and_then(Value::as_str);
     kind == Some("update")
@@ -2835,7 +3963,6 @@ fn parked_charge(message: &Value) -> usize {
     let mut counter = Counter(0);
     serde_json::to_writer(&mut counter, message).map_or(0, |()| counter.0.saturating_mul(2))
 }
-
 /// The occupant a REPLACES frame names, or `None` for one that names none
 /// (`spawning`). Only the payload's own `session_id` counts: the frame's
 /// `key` is the seat, and the occupant is what the record belongs to.
@@ -2910,6 +4037,17 @@ fn dropped_of(message: &Value) -> bool {
 /// server that predates the field.
 fn lost_of(message: &Value) -> Option<u64> {
     message.get("lost").and_then(Value::as_u64)
+}
+
+/// A finished download's save job, extracted from the frame before the
+/// bridge guard is taken: the bytes can be tens of MiB of base64.
+struct DownloadSave {
+    app: tauri::AppHandle,
+    name: String,
+    data: Option<String>,
+    error: Option<String>,
+    dropped: bool,
+    lost: Option<u64>,
 }
 
 /// The event name a download's refusal is logged under.
@@ -3024,15 +4162,125 @@ pub(crate) fn browser_nav(app: &tauri::AppHandle, back: bool) {
     }
 }
 
-/// What a held frame is, for a log line: its kind and, for an update, its
-/// variant.
+/// The slot or subject a frame names, for a log line.
+///
+/// Looks at a top-level `slot`, a seat subject's `session`, and the update
+/// payload's own `key` (the slot a seat update addresses). A non-seat
+/// subject names itself by its string key.
+fn frame_target(message: &Value) -> Option<String> {
+    let slot = message
+        .get("slot")
+        .or_else(|| message.get("subject").and_then(|subject| subject.get("session")))
+        .or_else(|| {
+            message
+                .get("update")
+                .and_then(|update| update.as_object())
+                .and_then(|update| update.values().next())
+                .and_then(|payload| payload.get("key"))
+        });
+    if let Some(slot) = slot
+        && let (Some(org), Some(project), Some(label)) = (
+            slot.get("org").and_then(Value::as_str),
+            slot.get("project").and_then(Value::as_str),
+            slot.get("label").and_then(Value::as_str),
+        )
+    {
+        return Some(format!("slot {org}/{project}/{label}"));
+    }
+    match message.get("subject") {
+        Some(Value::String(what)) => Some(format!("subject {what}")),
+        Some(Value::Object(map)) if map.contains_key("board") => Some("subject board".to_owned()),
+        Some(Value::Object(_)) => Some("subject".to_owned()),
+        _ => None,
+    }
+}
+
+/// A held key as a log line spells it: the records' NUL separator reads as a
+/// slash and the seat prefix comes off, so the line names the slot itself.
+fn key_name(key: &str) -> String {
+    key.strip_prefix("session:").unwrap_or(key).replace('\u{0}', "/")
+}
+
+/// A refresh subject as a log line spells it, bounded so a malformed value
+/// cannot flood `forge.log`: the records' key with the seat prefix off when
+/// it keys, else the value's own JSON text cut at 200 characters.
+pub(crate) fn subject_summary(what: &Value) -> String {
+    const BOUND: usize = 200;
+    let key = records::subject_key(what);
+    let raw = if key.is_empty() { what.to_string() } else { key_name(&key) };
+    match raw.char_indices().nth(BOUND) {
+        Some((at, _)) => format!("{}...", &raw[..at]),
+        None => raw,
+    }
+}
+
+/// Up to eight names comma-separated, with a count of the rest, so a large
+/// fleet cannot make one debug line unbounded.
+fn bounded_names(names: &[String]) -> String {
+    const SHOWN: usize = 8;
+    let mut text = names.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
+    if names.len() > SHOWN {
+        let rest = format!("+{} more", names.len() - SHOWN);
+        if text.is_empty() {
+            text = rest;
+        } else {
+            text.push_str(", ");
+            text.push_str(&rest);
+        }
+    }
+    text
+}
+
+/// What a held frame is, for a log line: its kind, an update's variant, and
+/// the slot or subject it names when it carries one.
 fn describe(message: &Value) -> String {
     let kind = message.get("kind").and_then(Value::as_str).unwrap_or("?");
-    match message.get("update") {
-        Some(update) => {
-            format!("{kind} {}", records::variant_name(update).unwrap_or("?"))
-        }
+    let base = match message.get("update") {
+        Some(update) => format!("{kind} {}", records::variant_name(update).unwrap_or("?")),
         None => kind.to_owned(),
+    };
+    match frame_target(message) {
+        Some(target) => format!("{base} ({target})"),
+        None => base,
+    }
+}
+
+/// A bounded account of the frames a park dropped: the total and the first
+/// few named targets. Each evicted frame is described as it is recorded and
+/// dropped by its caller straight away, so a large repair answer holds a few
+/// strings rather than every evicted value until the loop ends, and the whole
+/// answer still logs one summary warning.
+struct ParkedDrops {
+    count: usize,
+    sample: Vec<String>,
+}
+
+impl ParkedDrops {
+    const NAMED: usize = 3;
+
+    fn new() -> Self {
+        Self { count: 0, sample: Vec::new() }
+    }
+
+    fn record(&mut self, gone: &Value) {
+        self.count += 1;
+        if self.sample.len() < Self::NAMED {
+            self.sample.push(describe(gone));
+        }
+    }
+
+    fn log(&self) {
+        if self.count == 0 {
+            return;
+        }
+        let targets = self.sample.join(", ");
+        let more = self.count.saturating_sub(self.sample.len());
+        let more = if more == 0 { String::new() } else { format!(" (+{more} more)") };
+        tauri_plugin_log::log::warn!(
+            "the parked ring is full and drops the oldest frames (event_name \
+             bridge_parked_ring_full, cap {PARKED_RING}, dropped {}): {targets}{more}",
+            self.count
+        );
     }
 }
 
@@ -3040,6 +4288,86 @@ fn describe(message: &Value) -> String {
 /// detach is the server's to hear.
 fn take_attach(state: &mut State) -> Option<Attach> {
     state.attach.take()
+}
+
+/// Claim the next attach generation for an operation that starts now, record
+/// which kind of operation owns it while in flight, and note the tab it asked
+/// for when it named one.
+fn claim_attach(state: &mut State, op: AttachOp, expected_tab: Option<u16>) -> u64 {
+    state.attach_generation = state.attach_generation.wrapping_add(1);
+    state.attach_in_flight = Some(op);
+    state.attach_expect_tab = expected_tab;
+    state.viewer_pair = None;
+    // The viewer keeps showing the last pushed pair until the new push
+    // lands, so `viewer_pair_generation` stays as the generation that
+    // installed it: a failure processed during the claim pins its lower
+    // there rather than at the freshly claimed generation.
+    state.attach_generation
+}
+
+impl State {
+    /// Whether the connection has an attach request in flight or a viewer
+    /// held on it.
+    fn attach_active(&self) -> bool {
+        self.attach_in_flight.is_some() || self.attach.is_some()
+    }
+
+    /// The tab the current attach pins, when it knows one: the request's tab
+    /// while in flight, or a tab-addressed attach's landed tab after. A
+    /// page-addressed attach lets the server resolve its tab, so it pins none
+    /// until its own push names the pair.
+    fn pinned_tab(&self) -> Option<u16> {
+        if self.attach_in_flight.is_some() {
+            return self.attach_expect_tab;
+        }
+        self.attach
+            .as_ref()
+            .and_then(|attach| if attach.page.is_some() { None } else { attach.tab })
+    }
+
+    /// Whether a server `browser_view` push names the tab this connection is
+    /// attaching to or viewing. **A push after a lower, or for another tab,
+    /// is a superseded attach's and is dropped.**
+    fn browser_view_allowed(&self, id: u16, tab: u16) -> bool {
+        if !self.attach_active() {
+            return false;
+        }
+        if self.attach_in_flight.is_some() {
+            // While an attach is in flight its push is the freshest word on
+            // the pair: a named tab must match, an unnamed one accepts what
+            // arrives so an earlier superseded push cannot freeze the pair.
+            return self.pinned_tab().is_none_or(|expected| expected == tab);
+        }
+        match self.viewer_pair {
+            Some(pair) => pair == (id, tab),
+            None => self.pinned_tab().is_none_or(|expected| expected == tab),
+        }
+    }
+
+    /// Whether a relayed frame for `(profile, tab)` belongs to the attach
+    /// this connection is running or holding.
+    fn browser_frame_allowed(&self, profile: u16, tab: u16) -> bool {
+        if !self.attach_active() {
+            return false;
+        }
+        if self.attach_in_flight.is_none()
+            && let Some(pair) = self.viewer_pair
+        {
+            return pair == (profile, tab);
+        }
+        self.pinned_tab().is_none_or(|expected| expected == tab)
+    }
+}
+
+/// Whether a browser message is for the tab this connection views, read
+/// against a state guard the caller already holds.
+fn viewed_tab_allows(state: &State, message: &Value) -> bool {
+    let tab = message.get("tab").and_then(Value::as_u64).and_then(|tab| u16::try_from(tab).ok());
+    let viewed = state.attach.as_ref().and_then(|attach| attach.tab);
+    match (tab, viewed) {
+        (Some(tab), Some(viewed)) => tab == viewed,
+        _ => true,
+    }
 }
 
 /// The perf mark a gesture leaves, or `None` where it is not a step.
@@ -3131,9 +4459,9 @@ mod tests {
     use super::*;
     use crate::socket::tests::stub;
 
-    fn bridge() -> (Arc<Bridge>, mpsc::UnboundedReceiver<ClientEvent>) {
+    fn bridge() -> (Arc<Bridge>, mpsc::UnboundedReceiver<Emitted>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        (Bridge::new(None, tx), rx)
+        (Bridge::new_fenced(None, tx), rx)
     }
 
     /// **No socket handle is a refusal, not a hang.** A dispatch with no
@@ -3249,6 +4577,33 @@ mod tests {
         assert_eq!(download_event(false), "client_browser_download_refused");
     }
 
+    /// **A dropped frame's log line names its kind, variant and slot.** The
+    /// ring's overflow warning is triaged from one line, so it carries the
+    /// seat or subject the frame was for.
+    #[test]
+    fn describe_names_the_slot_or_subject_a_frame_carries() {
+        let update = json!({
+            "kind": "update",
+            "update": { "notice": { "key": slot(), "id": "n1" } },
+        });
+        assert_eq!(
+            describe(&update),
+            "update notice (slot Busytools/forge/orchestrator)",
+            "an update names its slot",
+        );
+        let patch = json!({ "kind": "patch", "subject": seat(), "data": {} });
+        assert_eq!(describe(&patch), "patch (slot Busytools/forge/orchestrator)");
+        let home = json!({ "kind": "snapshot", "subject": "home" });
+        assert_eq!(describe(&home), "snapshot (subject home)");
+        let board = json!({
+            "kind": "snapshot",
+            "subject": { "board": { "org": "Busytools", "name": "forge" } },
+        });
+        assert_eq!(describe(&board), "snapshot (subject board)");
+        let plain = json!({ "kind": "something_new" });
+        assert_eq!(describe(&plain), "something_new");
+    }
+
     /// **A refused gesture is one line a second, not one a frame.** The
     /// server withholds the pointer moves; the shell can only rate-limit, so
     /// a burst of refusals is recorded by its first - and a suppressed call
@@ -3295,12 +4650,12 @@ mod tests {
                 .any(|line| line.contains("client_browser_refused") && line.contains(what))
         };
 
-        sent(
+        deliver(
             &bridge,
             json!({ "kind": "error", "what": "browser_control", "why": "no browser attached" }),
         );
         assert!(refusal("browser_control"), "the refused take is a line");
-        sent(
+        deliver(
             &bridge,
             json!({ "kind": "error", "what": "browser_input", "why": "not the controller" }),
         );
@@ -3311,13 +4666,83 @@ mod tests {
         );
 
         let before = crate::log_capture::lines().len();
-        sent(&bridge, json!({ "kind": "error", "what": "subscribe", "why": "no such subject" }));
+        deliver(&bridge, json!({ "kind": "error", "what": "subscribe", "why": "no such subject" }));
         assert_eq!(
             crate::log_capture::lines().len(),
             before,
             "an error that is not the browser's is not a refusal: {:?}",
             crate::log_capture::lines(),
         );
+    }
+
+    /// **The refusal debug lines spell a seat key with slashes, not the
+    /// records' NUL separator.** A line carrying its raw key is unsearchable
+    /// in `forge.log` for the slot it names.
+    #[test]
+    fn the_refusal_debug_lines_name_the_seat_with_slashes() {
+        let _held = crate::log_capture::capture();
+        let (bridge, _rx) = bridge();
+        let key = records::subject_key(&seat());
+        let id = bridge.lock().socket_id;
+        {
+            let mut state = bridge.lock();
+            state.asks.insert(
+                1,
+                WireAsk { key: key.clone(), origin: AskOrigin::CatchUp, run: 0, folds: 0 },
+            );
+            state.asks.insert(
+                2,
+                WireAsk {
+                    key: key.clone(),
+                    origin: AskOrigin::Replacement { occupant: None },
+                    run: 0,
+                    folds: 0,
+                },
+            );
+            state.asks.insert(
+                3,
+                WireAsk { key: key.clone(), origin: AskOrigin::CatchUp, run: 0, folds: 0 },
+            );
+        }
+        bridge.socket_event(
+            id,
+            SocketEvent::Refused {
+                key: key.clone(),
+                why: RELEASED_BEFORE_ANSWER.to_owned(),
+                ask: 1,
+            },
+        );
+        bridge.socket_event(
+            id,
+            SocketEvent::Refused {
+                key: key.clone(),
+                why: RELEASED_BEFORE_ANSWER.to_owned(),
+                ask: 2,
+            },
+        );
+        bridge.socket_event(
+            id,
+            SocketEvent::Refused {
+                key: key.clone(),
+                why: RELEASED_BEFORE_ANSWER.to_owned(),
+                ask: 99,
+            },
+        );
+        bridge.socket_event(id, SocketEvent::Refused { key, why: "no".to_owned(), ask: 3 });
+        let lines: Vec<String> = crate::log_capture::lines()
+            .into_iter()
+            .filter(|line| {
+                line.contains("client_refusal_released") || line.contains("client_catch_up_refused")
+            })
+            .collect();
+        assert!(lines.len() >= 4, "expected the four refusal lines: {lines:?}");
+        for line in &lines {
+            assert!(
+                line.contains("Busytools/forge/orchestrator"),
+                "the line names the slot with slashes: {line}",
+            );
+            assert!(!line.contains('\u{0}'), "the NUL separator leaked into the log: {line:?}");
+        }
     }
 
     /// What a bridge's ask notices went to, so a test can see a trigger fire.
@@ -3348,10 +4773,14 @@ mod tests {
     }
 
     /// A bridge that records its ask notices instead of raising them.
-    fn bridge_recording() -> (Arc<Bridge>, mpsc::UnboundedReceiver<ClientEvent>, Arc<Recorded>) {
+    fn bridge_recording() -> (Arc<Bridge>, mpsc::UnboundedReceiver<Emitted>, Arc<Recorded>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let recorded = Arc::new(Recorded::default());
-        let bridge = Bridge::with_alerts(None, tx, Some(Arc::clone(&recorded) as Arc<dyn Alerts>));
+        let bridge = Bridge::with_sink(
+            None,
+            EventSink::Fenced(tx),
+            Some(Arc::clone(&recorded) as Arc<dyn Alerts>),
+        );
         (bridge, rx, recorded)
     }
 
@@ -3381,18 +4810,18 @@ mod tests {
     /// event that never comes fails the test in seconds rather than hanging
     /// it (and a mutant that stops an event has to DIE, not stall).
     async fn event(
-        rx: &mut mpsc::UnboundedReceiver<ClientEvent>,
+        rx: &mut mpsc::UnboundedReceiver<Emitted>,
         want: impl Fn(&ClientEvent) -> bool,
     ) -> ClientEvent {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-            let event = tokio::time::timeout(left, rx.recv())
+            let tagged = tokio::time::timeout(left, rx.recv())
                 .await
                 .expect("an event within the bound")
                 .expect("the bridge still feeding");
-            if want(&event) {
-                return event;
+            if want(&tagged.event) {
+                return tagged.event;
             }
         }
     }
@@ -3403,17 +4832,17 @@ mod tests {
 
     /// Throw away what has already been emitted, so the next assertion reads
     /// only the burst it is about.
-    fn drain(rx: &mut mpsc::UnboundedReceiver<ClientEvent>) {
+    fn drain(rx: &mut mpsc::UnboundedReceiver<Emitted>) {
         while rx.try_recv().is_ok() {}
     }
 
     /// Every snapshot subject emitted so far, in the order they went out. The
     /// bridge emits synchronously, so a burst is already queued when the call
     /// that made it returns.
-    fn replayed(rx: &mut mpsc::UnboundedReceiver<ClientEvent>) -> Vec<Value> {
+    fn replayed(rx: &mut mpsc::UnboundedReceiver<Emitted>) -> Vec<Value> {
         let mut subjects = Vec::new();
-        while let Ok(event) = rx.try_recv() {
-            if let ClientEvent::Inbound(message) = event
+        while let Ok(tagged) = rx.try_recv() {
+            if let ClientEvent::Inbound(message) = tagged.event
                 && message["kind"] == json!("snapshot")
             {
                 subjects.push(message["subject"].clone());
@@ -3440,6 +4869,19 @@ mod tests {
         }
     }
 
+    /// Wait until the bridge takes another guard, so a spawned task's own
+    /// guarded step has run. Reads the lock counter only: taking `bridge.lock()`
+    /// here would count as the step it is waiting for.
+    async fn past_lock(bridge: &Arc<Bridge>, before: u64) {
+        for _ in 0..400 {
+            if bridge.locks.load(Ordering::Relaxed) > before {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the spawned task never took its guard");
+    }
+
     /// How many subscribe frames one subject carried: a refresh is an
     /// unsubscribe and a subscribe, so the subscribes count its reads. It
     /// counts frames rather than reads, but the two agree here: a subject
@@ -3462,10 +4904,47 @@ mod tests {
         seat()["session"].clone()
     }
 
+    /// Wait until the bridge's ask ledger holds an outstanding ask for
+    /// `key`, returning the oldest (the server answers in ask order). The
+    /// socket writes the subscribe on its own task, so the ask id reaches
+    /// the ledger asynchronously; bounded so a missing ask fails fast.
+    async fn wait_for_ask(bridge: &Arc<Bridge>, key: &str) -> u64 {
+        for _ in 0..400 {
+            if let Some(ask) = oldest_ask(&bridge.lock().asks, key) {
+                return ask;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("no outstanding ask for {}", key_name(key));
+    }
+
     /// One frame in, driven where it lands rather than through the stub: the
     /// socket's own receive loop is `socket.rs`'s tested ground, and a test
     /// here is about what the bridge does with a frame.
-    fn sent(bridge: &Arc<Bridge>, message: Value) {
+    ///
+    /// **A seat snapshot is answered the way the wire answers it**: stamped
+    /// with the ask id its subject's subscribe carried, waited for because
+    /// the socket writes the subscribe on its own task. A test that names
+    /// its own ask, or a non-seat snapshot, is delivered as given.
+    async fn sent(bridge: &Arc<Bridge>, mut message: Value) {
+        if message.get("kind").and_then(Value::as_str) == Some("snapshot")
+            && message.get("ask").is_none()
+            && let Some(subject) = message.get("subject")
+        {
+            let key = records::subject_key(subject);
+            if subject.get("session").is_some() {
+                let ask = wait_for_ask(bridge, &key).await;
+                message["ask"] = json!(ask);
+            } else if let Some(ask) = oldest_ask(&bridge.lock().asks, &key) {
+                message["ask"] = json!(ask);
+            }
+        }
+        deliver(bridge, message);
+    }
+
+    /// Deliver one frame to the bridge synchronously. The log-capture tests
+    /// call this directly so no capture guard is held across an await point.
+    fn deliver(bridge: &Arc<Bridge>, message: Value) {
         let bytes = serde_json::to_string(&message).map_or(0, |text| text.len());
         let id = bridge.lock().socket_id;
         bridge.socket_event(id, SocketEvent::Message { value: message, bytes, parse_ms: 0.5 });
@@ -3540,8 +5019,9 @@ mod tests {
         let (bridge, mut rx) = bridge();
         let server = stub().await;
         bridge.connect(server.url.clone());
-        sent(&bridge, json!({ "kind": "greeting", "version": 8 }));
-        sent(&bridge, snapshot(json!({ "header": { "turn_in_flight": false } })));
+        sent(&bridge, json!({ "kind": "greeting", "version": 8 })).await;
+        bridge.subscribe(seat(), true, false);
+        sent(&bridge, snapshot(json!({ "header": { "turn_in_flight": false } }))).await;
         let caught = event(&mut rx, is_inbound_kind("snapshot")).await;
         assert!(matches!(caught, ClientEvent::Inbound(_)));
         // **A forwarded snapshot carries its frame facts beside it (#2513).**
@@ -3554,12 +5034,859 @@ mod tests {
         assert!(bytes > 0, "and carry its own length");
         assert_eq!(parse_ms, 0.5, "and the parse the shell took");
         assert_eq!(kind, "snapshot", "and the kind the frame carried");
-        sent(&bridge, json!({ "kind": "something_new", "payload": { "a": 1 } }));
+        sent(&bridge, json!({ "kind": "something_new", "payload": { "a": 1 } })).await;
         let ClientEvent::Inbound(seen) = event(&mut rx, is_inbound()).await else {
             unreachable!("filtered to inbound");
         };
         assert_eq!(seen["kind"], "something_new");
         assert_eq!(seen["payload"]["a"], json!(1));
+    }
+
+    /// **A page's own answer is forwarded with the ask id it answers and the
+    /// `page` provenance, carrying its freshness verdict.** The wire ask
+    /// stays on the frame so the page's mark matches it; the removed
+    /// `reconciled`/`restarted` markers are gone.
+    #[tokio::test]
+    async fn a_page_ask_answer_is_forwarded_with_its_ask_and_page_provenance() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.heartbeat(Some(true));
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        let key = records::subject_key(&seat());
+        let ask = oldest_ask(&bridge.lock().asks, &key).expect("the page's ask is in the ledger");
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": {
+                    "session_id": "occ",
+                    "seq": 5,
+                    "context": { "percent": 0.1 },
+                },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        let ClientEvent::Inbound(first) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(first["ask"], json!(ask), "the page's ask is echoed: {first}");
+        assert_eq!(first["provenance"]["kind"], json!("page"), "stamped page: {first}");
+        assert_eq!(
+            first["provenance"]["fresh"],
+            json!(true),
+            "a current page answer carries its freshness verdict: {first}",
+        );
+        assert!(first.get("reconciled").is_none(), "no removed marker rides it: {first}");
+        assert!(first.get("restarted").is_none(), "no removed marker rides it: {first}");
+        assert!(!bridge.lock().asks.contains_key(&ask), "the answer takes its ask off the ledger");
+    }
+
+    /// **A shell replacement read's answer is marked `replacement` and
+    /// `fresh`, naming the occupant it was asked for.** A numbered seal folds
+    /// and starts a new run; the shell's read for the occupant the seal names
+    /// answers fresh, and the record adopts it.
+    #[tokio::test]
+    async fn a_replacement_read_answer_is_marked_replacement_and_fresh() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 2,
+                "span": 1,
+                "update": { "connected": { "key": slot(), "session_id": "occ-2" } },
+            }),
+        )
+        .await;
+        let key = records::subject_key(&seat());
+        let replacement_ask = oldest_ask(&bridge.lock().asks, &key)
+            .expect("the replacement read's ask is in the ledger");
+        {
+            let state = bridge.lock();
+            assert!(
+                matches!(
+                    state.asks.get(&replacement_ask).map(|wire| &wire.origin),
+                    Some(AskOrigin::Replacement { occupant })
+                        if occupant.as_deref() == Some("occ-2")
+                ),
+                "the seal asked for its occupant",
+            );
+            assert_eq!(
+                state.runs.get(&key).copied().unwrap_or(0),
+                1,
+                "the numbered seal bumped the run",
+            );
+        }
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ-2", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        let ClientEvent::Inbound(replaced) = event(&mut rx, is_inbound_kind("snapshot")).await
+        else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(replaced["ask"], json!(replacement_ask), "the replacement ask is answered");
+        assert_eq!(replaced["provenance"]["kind"], json!("replacement"));
+        assert_eq!(replaced["provenance"]["fresh"], json!(true), "current: {replaced}");
+        assert_eq!(replaced["provenance"]["occupant"], json!("occ-2"));
+        let state = bridge.lock();
+        let record = state.records.read(&key).expect("held").expect("record");
+        assert_eq!(
+            record["header"]["session_id"],
+            json!("occ-2"),
+            "the fresh answer was adopted: {record}",
+        );
+        assert_eq!(
+            state.runs.get(&key).copied().unwrap_or(0),
+            2,
+            "the fresh epoch change bumped the run again",
+        );
+    }
+
+    /// **A shell replacement answer behind folded frames is stale.** Frames
+    /// folded past the answer's own count after the ask was issued make the
+    /// answer outrun: it is forwarded `fresh: false`, and the folded record
+    /// keeps its own count and frames.
+    #[tokio::test]
+    async fn a_replacement_answer_behind_folded_frames_is_stale() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": {
+                    "session_id": "occ",
+                    "seq": 5,
+                    "context": { "percent": 0.1 },
+                },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 6,
+                "span": 1,
+                "update": { "session_replaced": { "key": slot(), "session_id": "occ" } },
+            }),
+        )
+        .await;
+        let key = records::subject_key(&seat());
+        let replacement_ask = oldest_ask(&bridge.lock().asks, &key)
+            .expect("the replacement read's ask is in the ledger");
+        // Frames fold past the answer's own count after the ask was issued.
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 7,
+                "span": 2,
+                "update": { "context_usage_snapshot": { "percentage": 0.5, "key": slot() } },
+            }),
+        )
+        .await;
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 6 },
+                "conversation": { "turns": ["stale"] },
+            })),
+        )
+        .await;
+        let ClientEvent::Inbound(stale) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(stale["ask"], json!(replacement_ask));
+        assert_eq!(stale["provenance"]["kind"], json!("replacement"));
+        assert_eq!(
+            stale["provenance"]["fresh"],
+            json!(false),
+            "folded frames outran the answer: {stale}",
+        );
+        let guard = bridge.lock();
+        let record = guard.records.read(&key).expect("held").expect("record");
+        assert_eq!(
+            record["header"]["seq"],
+            json!(9),
+            "the folded record keeps its own count: {record}",
+        );
+        assert_eq!(
+            record["header"]["context"]["percent"],
+            json!(0.5),
+            "and its folded frame: {record}",
+        );
+    }
+
+    /// **The parked return's folded record is marked `handoff` with no ask.**
+    /// The shell folded the record itself, so there is no wire ask on it and
+    /// no removed marker.
+    #[tokio::test]
+    async fn a_catch_up_handoff_is_marked_handoff() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } }))).await;
+        drain(&mut rx);
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let ClientEvent::Inbound(handed) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(
+            handed["provenance"]["kind"],
+            json!("handoff"),
+            "the hand-off is marked: {handed}",
+        );
+        assert!(handed.get("ask").is_none(), "the folded record answers no ask: {handed}");
+        assert!(handed.get("reconciled").is_none(), "no removed marker rides it: {handed}");
+        assert!(handed.get("restarted").is_none(), "no removed marker rides it: {handed}");
+    }
+
+    /// **A released sentence spends no page ask and clears no owed
+    /// replacement.** Two page asks are in flight; the released sentence for
+    /// the first emits `AskLost` for that ask only, leaves the second
+    /// outstanding, leaves the owed replacement standing, and the catch-up
+    /// joins the outstanding page ask instead of reading the seat again.
+    #[tokio::test]
+    async fn a_released_sentence_spends_no_page_ask() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024))).await;
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+
+        bridge.subscribe(seat(), true, false);
+        bridge.subscribe(seat(), true, false);
+        let key = records::subject_key(&seat());
+        let mut asks: Vec<u64> = bridge
+            .lock()
+            .asks
+            .iter()
+            .filter(|(_, wire)| wire.key == key && matches!(wire.origin, AskOrigin::Page))
+            .map(|(ask, _)| *ask)
+            .collect();
+        asks.sort_unstable();
+        assert_eq!(asks.len(), 2, "precondition: two page asks are out");
+        let (released, kept) = (asks[0], asks[1]);
+        let crossed = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&crossed, &seat()), 2, "precondition: both asks crossed");
+
+        // A REPLACES frame arrives while the page's asks are in flight: the
+        // replacement is owed, not asked over the in-flight reads.
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "update": { "session_replaced": { "key": slot(), "session_id": "occ-2" } },
+            }),
+        )
+        .await;
+        drain(&mut rx);
+        assert_eq!(
+            bridge.lock().held.get(&key).and_then(|watch| watch.replace_owed.clone()),
+            Some(Some("occ-2".to_owned())),
+            "the replacement waits for the in-flight read's answer",
+        );
+        let extra = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&extra, &seat()), 0, "no read superseded the page's asks: {extra:?}");
+
+        // The released sentence names the first ask only.
+        let id = bridge.lock().socket_id;
+        bridge.socket_event(
+            id,
+            SocketEvent::Refused {
+                key: key.clone(),
+                why: RELEASED_BEFORE_ANSWER.to_owned(),
+                ask: released,
+            },
+        );
+        let mut lost = Vec::new();
+        let mut refused = false;
+        while let Ok(tagged) = rx.try_recv() {
+            match tagged.event {
+                ClientEvent::AskLost { ask, kind, .. } => lost.push((ask, kind)),
+                ClientEvent::Refused { .. } => refused = true,
+                _ => {}
+            }
+        }
+        assert!(!refused, "the released sentence draws no refusal on the page");
+        assert_eq!(lost, vec![(released, "subscribe")], "only the released ask is lost");
+        {
+            let state = bridge.lock();
+            assert!(state.asks.contains_key(&kept), "the other page ask stays outstanding");
+            assert!(!state.asks.contains_key(&released), "the released ask left the ledger");
+            assert_eq!(
+                state.held.get(&key).and_then(|watch| watch.replace_owed.clone()),
+                Some(Some("occ-2".to_owned())),
+                "the owed replacement survives the released sentence",
+            );
+        }
+
+        // A later reconcile joins the outstanding page ask: no duplicate read.
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let reconcile = heard_quiet(&mut server).await;
+        assert_eq!(
+            reads_of(&reconcile, &seat()),
+            0,
+            "the catch-up joins the page's ask: {reconcile:?}",
+        );
+
+        // The kept page ask's answer lands; the owed replacement is asked now.
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 2 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        let ClientEvent::Inbound(answer) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(answer["ask"], json!(kept), "the kept page ask is answered");
+        assert_eq!(answer["provenance"]["kind"], json!("page"));
+        let after = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&after, &seat()), 1, "the owed replacement read went: {after:?}");
+        let replacement_ask =
+            oldest_ask(&bridge.lock().asks, &key).expect("the replacement ask is in the ledger");
+        assert!(
+            matches!(
+                bridge.lock().asks.get(&replacement_ask).map(|wire| &wire.origin),
+                Some(AskOrigin::Replacement { occupant })
+                    if occupant.as_deref() == Some("occ-2")
+            ),
+            "for the owed occupant",
+        );
+    }
+
+    /// **The folded record keeps its own record on a stale answer and adopts
+    /// a fresh one.** A stale shell answer leaves the folded count and frames
+    /// in place (taking only the read-only slices); a later fresh page answer
+    /// replaces the record whole.
+    #[tokio::test]
+    async fn the_folded_record_keeps_its_own_record_on_a_stale_answer() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": {
+                    "session_id": "occ",
+                    "seq": 5,
+                    "context": { "percent": 0.1 },
+                },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 6,
+                "span": 1,
+                "update": { "session_replaced": { "key": slot(), "session_id": "occ" } },
+            }),
+        )
+        .await;
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 7,
+                "span": 2,
+                "update": { "context_usage_snapshot": { "percentage": 0.5, "key": slot() } },
+            }),
+        )
+        .await;
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 6 },
+                "conversation": { "turns": ["stale"] },
+                "diff": { "fresh": true },
+            })),
+        )
+        .await;
+        let ClientEvent::Inbound(stale) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(stale["provenance"]["fresh"], json!(false), "the answer is stale");
+        let key = records::subject_key(&seat());
+        {
+            let guard = bridge.lock();
+            let record = guard.records.read(&key).expect("held").expect("record");
+            assert_eq!(record["header"]["seq"], json!(9), "the folded count stands: {record}");
+            assert_eq!(
+                record["conversation"]["turns"],
+                json!([]),
+                "the folded conversation stands: {record}",
+            );
+            assert_eq!(
+                record["diff"],
+                json!({ "fresh": true }),
+                "the read-only diff slice was taken: {record}",
+            );
+        }
+
+        // A fresh page answer replaces the record whole.
+        bridge.subscribe(seat(), true, false);
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 12 },
+                "conversation": { "turns": ["fresh"] },
+                "diff": { "fresh": false },
+            })),
+        )
+        .await;
+        let ClientEvent::Inbound(fresh) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(fresh["provenance"]["kind"], json!("page"));
+        let guard = bridge.lock();
+        let record = guard.records.read(&key).expect("held").expect("record");
+        assert_eq!(record["header"]["seq"], json!(12), "the fresh answer was adopted: {record}");
+        assert_eq!(
+            record["conversation"]["turns"],
+            json!(["fresh"]),
+            "whole, not merged: {record}",
+        );
+        assert_eq!(record["diff"], json!({ "fresh": false }));
+    }
+
+    /// **A page answer outrun by folded frames is stale too.** Frames folded
+    /// past an outstanding page ask's answer keep the folded record on a
+    /// same-epoch reply, absorb only the read-only slices and bump no run; the
+    /// frame still crosses with `page` provenance, now carrying `fresh: false`
+    /// so the page store does not seed from it, while the page's own mark
+    /// still matches it. A normal page answer is still adopted.
+    #[tokio::test]
+    async fn a_page_answer_behind_folded_frames_keeps_the_folded_record() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": {
+                    "session_id": "occ",
+                    "seq": 5,
+                    "context": { "percent": 0.1 },
+                },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        let key = records::subject_key(&seat());
+
+        // A page ask is outstanding when frames fold past its answer's count.
+        bridge.subscribe(seat(), true, false);
+        let page_ask = wait_for_ask(&bridge, &key).await;
+        let run_before = bridge.lock().runs.get(&key).copied().unwrap_or(0);
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 6,
+                "span": 2,
+                "update": { "context_usage_snapshot": { "percentage": 0.5, "key": slot() } },
+            }),
+        )
+        .await;
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 6 },
+                "conversation": { "turns": ["stale"] },
+                "diff": { "fresh": true },
+            })),
+        )
+        .await;
+        let ClientEvent::Inbound(stale) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(stale["ask"], json!(page_ask));
+        assert_eq!(stale["provenance"]["kind"], json!("page"));
+        assert_eq!(
+            stale["provenance"]["fresh"],
+            json!(false),
+            "a stale page answer carries its verdict: {stale}",
+        );
+        {
+            let guard = bridge.lock();
+            let record = guard.records.read(&key).expect("held").expect("record");
+            assert_eq!(record["header"]["seq"], json!(8), "the folded count stands: {record}");
+            assert_eq!(
+                record["conversation"]["turns"],
+                json!([]),
+                "the folded conversation stands: {record}",
+            );
+            assert_eq!(
+                record["header"]["context"]["percent"],
+                json!(0.5),
+                "the folded frame stands: {record}",
+            );
+            assert_eq!(
+                record["diff"],
+                json!({ "fresh": true }),
+                "the read-only slice was taken: {record}",
+            );
+            assert_eq!(
+                guard.runs.get(&key).copied().unwrap_or(0),
+                run_before,
+                "the lowering answer bumped the run",
+            );
+        }
+
+        // A normal page answer is still adopted whole.
+        bridge.subscribe(seat(), true, false);
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 12 },
+                "conversation": { "turns": ["fresh"] },
+                "diff": { "fresh": false },
+            })),
+        )
+        .await;
+        let ClientEvent::Inbound(fresh) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(fresh["provenance"]["kind"], json!("page"));
+        let guard = bridge.lock();
+        let record = guard.records.read(&key).expect("held").expect("record");
+        assert_eq!(record["header"]["seq"], json!(12), "the fresh answer was adopted: {record}");
+        assert_eq!(
+            record["conversation"]["turns"],
+            json!(["fresh"]),
+            "whole, not merged: {record}",
+        );
+    }
+
+    /// **A shell answer whose ask's run moved is stale even when no frame
+    /// outran it.** A numbered seal bumps the run with the folded count
+    /// untouched; the replacement answer then answers `fresh: false` and the
+    /// folded record is kept.
+    #[tokio::test]
+    async fn a_shell_answer_after_a_run_bump_is_stale() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": {
+                    "session_id": "occ",
+                    "seq": 5,
+                    "context": { "percent": 0.1 },
+                },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        let key = records::subject_key(&seat());
+
+        // A numbered seal issues the shell's replacement read (run 1).
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 6,
+                "span": 1,
+                "update": { "session_replaced": { "key": slot(), "session_id": "occ" } },
+            }),
+        )
+        .await;
+        let replacement_ask = wait_for_ask(&bridge, &key).await;
+        let _ = heard_quiet(&mut server).await;
+        // A second numbered seal moves the run without folding a frame.
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 7,
+                "span": 1,
+                "update": { "connected": { "key": slot(), "session_id": "occ" } },
+            }),
+        )
+        .await;
+        {
+            let state = bridge.lock();
+            assert_eq!(state.runs.get(&key).copied().unwrap_or(0), 2, "the seal bumped the run");
+            assert!(
+                matches!(
+                    state.asks.get(&replacement_ask).map(|wire| &wire.origin),
+                    Some(AskOrigin::Replacement { .. })
+                ),
+                "the replacement read is still outstanding",
+            );
+            assert_eq!(state.records.moved(&key), 0, "no frame folded past the ask");
+        }
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 6 },
+                "conversation": { "turns": ["stale"] },
+            })),
+        )
+        .await;
+        let ClientEvent::Inbound(stale) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(stale["ask"], json!(replacement_ask));
+        assert_eq!(stale["provenance"]["kind"], json!("replacement"));
+        assert_eq!(
+            stale["provenance"]["fresh"],
+            json!(false),
+            "the moved run marked the answer stale: {stale}",
+        );
+        let record = bridge.lock().records.read(&key).expect("held").expect("record").clone();
+        assert_eq!(record["header"]["seq"], json!(5), "the folded record kept its count: {record}");
+        assert_eq!(
+            record["conversation"]["turns"],
+            json!([]),
+            "the folded record kept its frames: {record}",
+        );
+    }
+
+    /// **A same-epoch lowering with no folds since the ask is a server
+    /// restart and fresh.** The record falls from seq 5 to seq 1 under the
+    /// same occupant while no frame moved the fold; the answer is adopted
+    /// whole and bumps the run, rather than being kept as stale.
+    #[tokio::test]
+    async fn a_same_epoch_lowering_with_no_folds_is_fresh() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.heartbeat(Some(true));
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 5, "context": { "percent": 0.1 } },
+                "conversation": { "turns": ["before"] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+        let key = records::subject_key(&seat());
+
+        // A page ask after the seed, with no frames folded since.
+        bridge.subscribe(seat(), true, false);
+        let ask = wait_for_ask(&bridge, &key).await;
+        {
+            let state = bridge.lock();
+            let wire = state.asks.get(&ask).expect("the ask is recorded at issue");
+            assert_eq!(wire.run, state.runs.get(&key).copied().unwrap_or(0), "same run");
+            assert_eq!(wire.folds, state.records.moved(&key), "no folds since the ask");
+        }
+        // A same-epoch answer that lowered the count is a server restart: fresh.
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1 },
+                "conversation": { "turns": ["restarted"] },
+            })),
+        )
+        .await;
+        let ClientEvent::Inbound(fresh) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound")
+        };
+        assert_eq!(fresh["ask"], json!(ask));
+        assert_eq!(fresh["provenance"]["kind"], json!("page"));
+        assert_eq!(
+            fresh["provenance"]["fresh"],
+            json!(true),
+            "a same-epoch lowering with no folds since the ask is a restart, not stale: {fresh}",
+        );
+        let state = bridge.lock();
+        let record = state.records.read(&key).expect("held").expect("record");
+        assert_eq!(record["header"]["seq"], json!(1), "the restarted record was adopted: {record}");
+        assert_eq!(record["conversation"]["turns"], json!(["restarted"]), "whole: {record}");
+        assert_eq!(
+            state.runs.get(&key).copied().unwrap_or(0),
+            1,
+            "the restarted run moved the generation",
+        );
+    }
+
+    /// **A seq-less seal resets nothing.** A parked seal crosses unnumbered
+    /// and resets the run through the anchors and the hand-off; an unnumbered
+    /// seal delivered live leaves the seat's run generation alone.
+    #[tokio::test]
+    async fn a_seq_less_seal_does_not_bump_the_run() {
+        let (bridge, _rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.heartbeat(Some(true));
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ-a", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        let key = records::subject_key(&seat());
+        let _ = heard_quiet(&mut server).await;
+        let before = bridge.lock().runs.get(&key).copied().unwrap_or(0);
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "update": { "session_replaced": { "key": slot(), "session_id": "occ-b" } },
+            }),
+        )
+        .await;
+        assert_eq!(
+            bridge.lock().runs.get(&key).copied().unwrap_or(0),
+            before,
+            "a seq-less seal bumped the run",
+        );
+    }
+
+    /// **The forward half runs under a state guard the caller holds.** The
+    /// update arm folds the record and forwards the frame under one lock, so
+    /// no visible beat can emit anchors between them; this pins the helper
+    /// the arm calls and its emit-under-guard contract.
+    #[test]
+    fn forward_locked_emits_under_the_guard_its_caller_holds() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        let message = json!({
+            "kind": "update",
+            "seq": 4,
+            "update": {
+                "context_usage_snapshot": { "percentage": 0.5, "key": seat()["session"] },
+            },
+        });
+        let mut state = bridge.lock();
+        state
+            .records
+            .snapshot(&seat(), json!({ "header": { "seq": 1 }, "conversation": { "turns": [] } }));
+        bridge.forward_locked(&mut state, message, None);
+        drop(state);
+        let inbound = inbound_frames(&mut rx);
+        assert_eq!(inbound.len(), 1, "the held guard still forwards the frame: {inbound:?}");
+        assert_eq!(inbound[0]["update"]["context_usage_snapshot"]["percentage"], json!(0.5),);
+    }
+
+    /// **The update and repair arms fold and forward under ONE state guard.**
+    /// A per-bridge acquisition counter pins that each arm takes the lock
+    /// once for the whole fold-and-forward section: dropping the guard before
+    /// forwarding would buy a second acquisition and trip this.
+    #[test]
+    fn the_update_and_repair_arms_fold_and_forward_under_one_guard() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        let update = json!({
+            "kind": "update",
+            "seq": 2,
+            "span": 1,
+            "update": {
+                "context_usage_snapshot": { "percentage": 0.5, "key": seat()["session"] },
+            },
+        });
+        let id = bridge.lock().socket_id;
+        let before = bridge.locks.load(Ordering::Relaxed);
+        bridge.message(id, update, 0, 0.0);
+        assert_eq!(
+            bridge.locks.load(Ordering::Relaxed) - before,
+            1,
+            "the update arm folds and forwards under one guard",
+        );
+        let inbound = inbound_frames(&mut rx);
+        assert_eq!(inbound.len(), 1, "the update is forwarded: {inbound:?}");
+
+        let repair = json!({
+            "kind": "seat_frames",
+            "slot": slot(),
+            "epoch": "occ",
+            "frames": [{
+                "seq": 2,
+                "update": {
+                    "notice": {
+                        "key": seat()["session"],
+                        "id": "n1",
+                        "severity": "info",
+                        "text": "one",
+                    },
+                },
+            }],
+        });
+        let before = bridge.locks.load(Ordering::Relaxed);
+        bridge.message(id, repair, 0, 0.0);
+        assert_eq!(
+            bridge.locks.load(Ordering::Relaxed) - before,
+            1,
+            "the repair arm folds and forwards under one guard",
+        );
+        let inbound = inbound_frames(&mut rx);
+        assert_eq!(inbound.len(), 1, "the repair is forwarded: {inbound:?}");
+        assert_eq!(inbound[0]["kind"], json!("seat_frames"));
     }
 
     /// **The socket's liveness beat reaches the page as `Alive`**, while the
@@ -3691,7 +6018,8 @@ mod tests {
                     "cursor": "7",
                 },
             })),
-        );
+        )
+        .await;
         event(&mut rx, is_inbound()).await;
         // The snapshot's frame facts ride beside it; drain them so the
         // park's own silence is the thing the assertion reads.
@@ -3699,7 +6027,7 @@ mod tests {
         // The page goes away: its heartbeat stops, and the next frame is
         // counted rather than emitted - but the record still takes it.
         park(&bridge);
-        sent(&bridge, context_usage(0.5));
+        sent(&bridge, context_usage(0.5)).await;
         assert_eq!(bridge.lock().suppressed, 1, "the frame was counted, not forwarded");
         assert!(rx.try_recv().is_err(), "nothing was emitted while the page was away");
         // The page comes back: the heartbeat hands the park's stream-only
@@ -3716,7 +6044,11 @@ mod tests {
         // **The record's own page rides the snapshot, and only the snapshot.**
         // The catch-up is one event: a second `page` carrying the same turns
         // is a second parse and a second copy of every message on the page.
-        assert_eq!(caught["reconciled"], json!(true), "the snapshot says it is the catch-up");
+        assert_eq!(
+            caught["provenance"]["kind"],
+            json!("handoff"),
+            "the snapshot says it is the hand-off"
+        );
         assert_eq!(
             caught["data"]["conversation"]["cursor"],
             json!("7"),
@@ -3756,7 +6088,8 @@ mod tests {
         sent(
             &bridge,
             json!({ "kind": "page", "conversation": slot(), "turns": [], "cursor": null }),
-        );
+        )
+        .await;
         let ClientEvent::Inbound(seen) = event(&mut rx, is_inbound()).await else {
             unreachable!("filtered to inbound");
         };
@@ -3775,7 +6108,7 @@ mod tests {
         assert_eq!(subject, seat(), "a page's facts are keyed by its conversation");
         assert_eq!(kind, "page", "and the frame says it is a page answer");
 
-        sent(&bridge, json!({ "kind": "patch", "subject": seat(), "data": { "diff": {} } }));
+        sent(&bridge, json!({ "kind": "patch", "subject": seat(), "data": { "diff": {} } })).await;
         let _ = event(&mut rx, is_inbound()).await;
         let ClientEvent::Framed { subject, kind, .. } =
             event(&mut rx, |event| matches!(event, ClientEvent::Framed { .. })).await
@@ -3804,7 +6137,7 @@ mod tests {
             "turns": [{ "key": "t1", "messages": [] }],
         });
         let raw = serde_json::to_string(&delta).map_or(0, |text| text.len());
-        sent(&bridge, delta.clone());
+        sent(&bridge, delta.clone()).await;
         let ClientEvent::Inbound(seen) = event(&mut rx, is_inbound()).await else {
             unreachable!("filtered to inbound");
         };
@@ -3832,7 +6165,7 @@ mod tests {
             "reread": true,
             "turns": [{ "key": "t2", "messages": [] }],
         });
-        sent(&bridge, reread.clone());
+        sent(&bridge, reread.clone()).await;
         let ClientEvent::Inbound(seen) = event(&mut rx, is_inbound()).await else {
             unreachable!("filtered to inbound");
         };
@@ -3884,7 +6217,8 @@ mod tests {
                     "cursor": "7",
                 },
             })),
-        );
+        )
+        .await;
         drain(&mut rx);
         // The subscribe and showing this seat already sent are not this
         // catch-up's: read the wire quiet first.
@@ -3893,7 +6227,7 @@ mod tests {
         // subscribe answer stamped the beat, and a return with nothing since
         // is correctly skipped.
         bridge.lock().catch_up_interval = Duration::ZERO;
-        sent(&bridge, context_usage(0.2));
+        sent(&bridge, context_usage(0.2)).await;
         drain(&mut rx);
         // The page goes away and comes back: the catch-up finds the record
         // over the bound and asks the server for the seat instead of emitting
@@ -3923,11 +6257,17 @@ mod tests {
                 "header": { "context": { "percent": 0.1 } },
                 "conversation": { "turns": [], "cursor": null },
             })),
-        );
+        )
+        .await;
         let ClientEvent::Inbound(caught) = event(&mut rx, is_inbound_kind("snapshot")).await else {
             unreachable!("filtered to inbound");
         };
-        assert_eq!(caught["reconciled"], json!(true), "the answer is marked as the catch-up");
+        assert_eq!(
+            caught["provenance"]["kind"],
+            json!("catch_up"),
+            "the answer is marked as the catch-up"
+        );
+        assert_eq!(caught["provenance"]["fresh"], json!(true), "and it is current");
         assert_eq!(caught["subject"], seat(), "under the seat the read was for");
         assert_eq!(
             caught["data"]["conversation"]["turns"],
@@ -3942,7 +6282,7 @@ mod tests {
         let ClientEvent::Inbound(handed) = event(&mut rx, is_inbound_kind("snapshot")).await else {
             unreachable!("filtered to inbound");
         };
-        assert_eq!(handed["reconciled"], json!(true), "the hand-off is the catch-up too");
+        assert_eq!(handed["provenance"]["kind"], json!("handoff"), "the hand-off is marked");
         assert_eq!(
             handed["data"]["conversation"]["turns"],
             json!([]),
@@ -3963,6 +6303,10 @@ mod tests {
         // Stamp the pulse so the record's own frame is forwarded live rather
         // than parked (a snapshot is not rebuilt by the record).
         bridge.heartbeat(Some(true));
+        // No socket exists to write the subscribe, so the ask is reported as
+        // the socket task would report it: the answer is stamped with it.
+        let key = records::subject_key(&seat());
+        bridge.socket_event(0, SocketEvent::Ask { key, ask: 1, origin: AskOrigin::Page });
         let big = "x".repeat(CATCH_UP_BOUND_BYTES + 1024);
         sent(
             &bridge,
@@ -3983,14 +6327,15 @@ mod tests {
                     "cursor": "7",
                 },
             })),
-        );
+        )
+        .await;
         drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
         let ClientEvent::Inbound(caught) = event(&mut rx, is_inbound_kind("snapshot")).await else {
             unreachable!("filtered to inbound");
         };
-        assert_eq!(caught["reconciled"], json!(true), "the hand-off is the catch-up");
+        assert_eq!(caught["provenance"]["kind"], json!("handoff"), "the hand-off is marked");
         assert_eq!(caught["data"]["conversation"]["cursor"], json!("7"), "the record rides it");
     }
 
@@ -4013,13 +6358,13 @@ mod tests {
         // The beat is driven by this script, never by waiting: the interval
         // is a field so a test needs no thirty-second sleep.
         bridge.lock().catch_up_interval = Duration::ZERO;
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024))).await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
 
         // A frame lands, so the return is owed a read: the page's own
         // subscribe answer stamped the beat, and nothing had landed since.
-        sent(&bridge, context_usage(0.2));
+        sent(&bridge, context_usage(0.2)).await;
         drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
@@ -4032,7 +6377,7 @@ mod tests {
 
         // The answer lands and no frame has moved the record since: the next
         // return asks for nothing.
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024))).await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
         park(&bridge);
@@ -4045,7 +6390,7 @@ mod tests {
         );
 
         // A frame lands: the record moved, so the next return reads again.
-        sent(&bridge, context_usage(0.2));
+        sent(&bridge, context_usage(0.2)).await;
         drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
@@ -4071,23 +6416,23 @@ mod tests {
         // The first return reads only when a frame has landed, so the beat is
         // driven by this script: a frame, then the return.
         bridge.lock().catch_up_interval = Duration::ZERO;
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024))).await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
-        sent(&bridge, context_usage(0.2));
+        sent(&bridge, context_usage(0.2)).await;
         drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
         let heard = heard_quiet(&mut server).await;
         assert_eq!(reads_of(&heard, &seat()), 1, "precondition: the return read the seat");
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024))).await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
         // An hour, not the 30 s default: the "no read" below must be the beat's
         // own doing, not the wall clock's - a descheduled runner must not turn
         // this red. A frame lands, and the page returns inside the beat: no read.
         bridge.lock().catch_up_interval = Duration::from_secs(3600);
-        sent(&bridge, context_usage(0.3));
+        sent(&bridge, context_usage(0.3)).await;
         drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
@@ -4096,6 +6441,81 @@ mod tests {
             reads_of(&heard, &seat()),
             0,
             "a second read inside the beat is the storm the interval bounds: {heard:?}",
+        );
+    }
+
+    /// **A withheld snapshot forces the return's catch-up read even inside
+    /// the beat.** The over-bound record's whole-read answer was withheld
+    /// from the parked page and stamped the beat at its arrival; without the
+    /// mark that return sees nothing moved and skips the read the page is
+    /// owed.
+    #[tokio::test]
+    async fn a_withheld_snapshot_forces_the_over_bound_catch_up_read() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024))).await;
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        bridge.lock().catch_up_interval = Duration::from_secs(3600);
+        let key = records::subject_key(&seat());
+
+        // A read the page asked for before the park: its answer is the
+        // snapshot the park withholds.
+        bridge.relist(seat(), true, false);
+        let _ = heard_quiet(&mut server).await;
+        park(&bridge);
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024))).await;
+        assert!(inbound_frames(&mut rx).is_empty(), "the parked seat snapshot is withheld");
+        {
+            let state = bridge.lock();
+            assert!(
+                state.withheld_snapshots.contains(&key),
+                "the withheld snapshot is marked for the return",
+            );
+            assert!(state.parked.is_empty(), "it is withheld, not parked");
+            assert!(state.stream_gap, "the withheld snapshot owes anchors");
+            assert!(
+                state.catch_up_reads.contains_key(&key),
+                "precondition: the parked answer stamped the beat",
+            );
+        }
+
+        bridge.heartbeat(Some(true));
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(
+            reads_of(&heard, &seat()),
+            1,
+            "the withheld snapshot forces the over-bound catch-up read: {heard:?}",
+        );
+        assert!(
+            !bridge.lock().withheld_snapshots.contains(&key),
+            "the read spends the withheld mark",
+        );
+
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "context": { "percent": 0.1 } },
+                "conversation": { "turns": [], "cursor": "caught" },
+            })),
+        )
+        .await;
+        let ClientEvent::Inbound(caught) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(
+            caught["provenance"]["kind"],
+            json!("catch_up"),
+            "the answer lands as the catch-up"
+        );
+        assert_eq!(
+            caught["data"]["conversation"]["cursor"],
+            json!("caught"),
+            "the read's answer is delivered",
         );
     }
 
@@ -4116,17 +6536,17 @@ mod tests {
         // The first seat: an answer, then two frames, so its stamp can stand
         // at two folds.
         bridge.subscribe(seat(), true, false);
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024))).await;
         drain(&mut rx);
-        sent(&bridge, context_usage(0.2));
-        sent(&bridge, context_usage(0.3));
+        sent(&bridge, context_usage(0.2)).await;
+        sent(&bridge, context_usage(0.3)).await;
         drain(&mut rx);
 
         // The second seat: an answer and one frame, its own stamp at zero.
         bridge.subscribe(other.clone(), true, false);
         let mut b_snapshot = snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024));
         b_snapshot["subject"] = other.clone();
-        sent(&bridge, b_snapshot);
+        sent(&bridge, b_snapshot).await;
         drain(&mut rx);
         sent(
             &bridge,
@@ -4136,12 +6556,13 @@ mod tests {
                     "context_usage_snapshot": { "percentage": 0.7, "key": other["session"].clone() },
                 },
             }),
-        );
+        ).await;
         drain(&mut rx);
 
         // The first seat answers again, last: its stamp now stands above the
         // second seat's one fold. A shared key would compare against it.
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        bridge.subscribe(seat(), true, false);
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024))).await;
         drain(&mut rx);
         // The setup's own subscribes are not the switch's: read the wire quiet.
         let _ = heard_quiet(&mut server).await;
@@ -4170,7 +6591,7 @@ mod tests {
         connected(&bridge).await;
         bridge.subscribe(seat(), true, false);
         bridge.showing(Some(slot()));
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024))).await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
 
@@ -4185,7 +6606,7 @@ mod tests {
         assert_eq!(reads_of(&heard, &seat()), 0, "the catch-up joins the page's ask: {heard:?}");
 
         // The answer lands; the seat is current, so the next return buys nothing.
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024))).await;
         drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
@@ -4209,26 +6630,26 @@ mod tests {
         connected(&bridge).await;
         bridge.subscribe(seat(), true, false);
         bridge.showing(Some(slot()));
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024))).await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
 
         // The answer above stamps the beat; a frame lands and the beat is
         // driven by this script, so the next return reads.
         bridge.lock().catch_up_interval = Duration::ZERO;
-        sent(&bridge, context_usage(0.2));
+        sent(&bridge, context_usage(0.2)).await;
         drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
         let heard = heard_quiet(&mut server).await;
         assert_eq!(reads_of(&heard, &seat()), 1, "precondition: the return read the seat");
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024))).await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
 
         // News lands inside the beat: no read, and the debt is kept.
         bridge.lock().catch_up_interval = Duration::from_secs(3600);
-        sent(&bridge, context_usage(0.3));
+        sent(&bridge, context_usage(0.3)).await;
         drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
@@ -4259,20 +6680,20 @@ mod tests {
         connected(&bridge).await;
         bridge.subscribe(seat(), true, false);
         bridge.showing(Some(slot()));
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024))).await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
 
         // The answer above stamps the beat; a frame lands and the beat is
         // driven by this script, so this return reads.
         bridge.lock().catch_up_interval = Duration::ZERO;
-        sent(&bridge, context_usage(0.2));
+        sent(&bridge, context_usage(0.2)).await;
         drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
         let heard = heard_quiet(&mut server).await;
         assert_eq!(reads_of(&heard, &seat()), 1, "precondition: the return read the seat");
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024))).await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
 
@@ -4283,7 +6704,8 @@ mod tests {
                 "kind": "update",
                 "update": { "an_unknown_variant": { "key": seat()["session"] } },
             }),
-        );
+        )
+        .await;
         drain(&mut rx);
 
         // Nothing real landed, so the return buys no read even past the beat.
@@ -4327,13 +6749,14 @@ mod tests {
                     "cursor": "7",
                 },
             })),
-        );
+        )
+        .await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
         // The answer above stamped the beat; a frame lands and the beat is
         // driven by this script, so the next return reads.
         bridge.lock().catch_up_interval = Duration::ZERO;
-        sent(&bridge, context_usage(0.2));
+        sent(&bridge, context_usage(0.2)).await;
         drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
@@ -4355,16 +6778,21 @@ mod tests {
                 "header": { "context": { "percent": 0.1 } },
                 "conversation": { "turns": [], "cursor": null },
             })),
-        );
+        )
+        .await;
         let ClientEvent::Inbound(caught) = event(&mut rx, is_inbound_kind("snapshot")).await else {
             unreachable!("filtered to inbound");
         };
-        assert_eq!(caught["reconciled"], json!(true), "the one answer is marked as the catch-up");
+        assert_eq!(
+            caught["provenance"]["kind"],
+            json!("catch_up"),
+            "the one answer is marked as the catch-up"
+        );
     }
 
-    /// **A released-before-answer refusal is not the catch-up's refusal.**
-    /// The seat went while the read was out; the flag stays for the answer
-    /// still on its way, the record is kept, and no Refused is drawn.
+    /// **A released sentence for the catch-up read keeps the record and owes
+    /// the beat a retry.** The read went with the release, so its ask leaves
+    /// the ledger; no refusal is drawn, and the next visible beat asks again.
     #[tokio::test]
     async fn a_released_before_answer_refusal_keeps_the_catch_up_and_the_record() {
         let (bridge, mut rx) = bridge();
@@ -4373,70 +6801,172 @@ mod tests {
         connected(&bridge).await;
         bridge.subscribe(seat(), true, false);
         bridge.showing(Some(slot()));
-        let big = "x".repeat(CATCH_UP_BOUND_BYTES + 1024);
-        sent(
-            &bridge,
-            snapshot(json!({
-                "header": { "context": { "percent": 0.1 } },
-                "conversation": {
-                    "turns": [{
-                        "key": "t1",
-                        "messages": [{
-                            "type": "user",
-                            "uuid": "u1",
-                            "message": {
-                                "role": "user",
-                                "content": [{ "type": "text", "text": big }],
-                            },
-                        }],
-                    }],
-                    "cursor": "7",
-                },
-            })),
-        );
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024))).await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
         // The answer above stamped the beat; a frame lands and the beat is
-        // driven by this script, so the next return is a read the sentence
-        // below can answer.
+        // driven by this script, so the next return is a catch-up read.
         bridge.lock().catch_up_interval = Duration::ZERO;
-        sent(&bridge, context_usage(0.2));
+        sent(&bridge, context_usage(0.2)).await;
         drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
         let _ = heard_quiet(&mut server).await;
+        let key = records::subject_key(&seat());
+        let catch_up_ask = bridge
+            .lock()
+            .asks
+            .iter()
+            .find(|(_, wire)| wire.key == key && matches!(wire.origin, AskOrigin::CatchUp))
+            .map(|(ask, _)| *ask)
+            .expect("the catch-up read's ask is in the ledger");
+        // Wide from here on: the retry below must prove the failed read's
+        // stamp was removed, not that the beat had already elapsed.
+        bridge.lock().catch_up_interval = Duration::from_secs(3600);
         let id = bridge.lock().socket_id;
         bridge.socket_event(
             id,
             SocketEvent::Refused {
-                key: records::subject_key(&seat()),
+                key: key.clone(),
                 why: RELEASED_BEFORE_ANSWER.to_owned(),
+                ask: catch_up_ask,
             },
         );
-        // The socket's own write marks may be queued; the refusal is the
-        // event that must not be.
         let mut refused = false;
-        while let Ok(event) = rx.try_recv() {
-            refused |= matches!(event, ClientEvent::Refused { .. });
+        let mut lost = 0;
+        while let Ok(tagged) = rx.try_recv() {
+            match tagged.event {
+                ClientEvent::Refused { .. } => refused = true,
+                ClientEvent::AskLost { .. } => lost += 1,
+                _ => {}
+            }
         }
         assert!(!refused, "the released sentence draws no refusal on the page");
-        let key = records::subject_key(&seat());
+        assert_eq!(lost, 0, "a released catch-up ask is not a page ask-lost");
         assert!(
             bridge.lock().records.read(&key).is_some_and(|held| held.is_ok()),
             "the seat keeps its record"
         );
-        // The answer still on its way is the catch-up it was owed.
+        assert!(
+            bridge.lock().catch_up_failed.contains(&key),
+            "the released catch-up read is owed a retry"
+        );
+        assert!(
+            !bridge.lock().asks.values().any(|wire| wire.key == key),
+            "the released ask left the ledger"
+        );
+        // The next visible beat asks again, and its answer is the catch-up.
+        bridge.lock().catch_up_interval = Duration::ZERO;
+        bridge.heartbeat(Some(true));
+        let again = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&again, &seat()), 1, "the beat re-asked the seat: {again:?}");
         sent(
             &bridge,
             snapshot(json!({
                 "header": { "context": { "percent": 0.1 } },
                 "conversation": { "turns": [], "cursor": null },
             })),
-        );
+        )
+        .await;
         let ClientEvent::Inbound(caught) = event(&mut rx, is_inbound_kind("snapshot")).await else {
             unreachable!("filtered to inbound");
         };
-        assert_eq!(caught["reconciled"], json!(true), "the answer is still the catch-up");
+        assert_eq!(caught["provenance"]["kind"], json!("catch_up"), "the answer is the catch-up");
+        assert_eq!(caught["provenance"]["fresh"], json!(true), "and it is current");
+    }
+
+    /// **A page ask in flight joins the catch-up, and a released catch-up ask
+    /// touches no other ask.** The page's refresh issues its own ask while
+    /// the catch-up read is out; the released sentence for the catch-up ask
+    /// draws no refusal, leaves the page ask in the ledger, and the page's
+    /// own answer lands stamped `page`.
+    #[tokio::test]
+    async fn a_page_ask_while_a_catch_up_read_is_out_lands_unmarked() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024))).await;
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        // The answer above stamped the beat; a frame lands and the beat is
+        // driven by this script, so the next return is a catch-up read.
+        bridge.lock().catch_up_interval = Duration::ZERO;
+        sent(&bridge, context_usage(0.2)).await;
+        drain(&mut rx);
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&heard, &seat()), 1, "precondition: the return read: {heard:?}");
+        let key = records::subject_key(&seat());
+        let catch_up_ask = bridge
+            .lock()
+            .asks
+            .iter()
+            .find(|(_, wire)| wire.key == key && matches!(wire.origin, AskOrigin::CatchUp))
+            .map(|(ask, _)| *ask)
+            .expect("precondition: the catch-up ask is in the ledger");
+        assert!(bridge.lock().behind.contains(&key), "precondition: the park marked the seat");
+
+        // The page asks for the seat itself while the catch-up read is out.
+        bridge.refresh(&seat(), None);
+        let page_ask = bridge
+            .lock()
+            .asks
+            .iter()
+            .find(|(_, wire)| wire.key == key && matches!(wire.origin, AskOrigin::Page))
+            .map(|(ask, _)| *ask)
+            .expect("the page's ask is in the ledger");
+        assert_ne!(page_ask, catch_up_ask, "the page's ask is its own id");
+
+        // The refresh released the shell's read; the server answers it with
+        // the bookkeeping sentence, which draws no refusal and touches no
+        // other ask.
+        let id = bridge.lock().socket_id;
+        bridge.socket_event(
+            id,
+            SocketEvent::Refused {
+                key: key.clone(),
+                why: RELEASED_BEFORE_ANSWER.to_owned(),
+                ask: catch_up_ask,
+            },
+        );
+        let mut refused = false;
+        while let Ok(tagged) = rx.try_recv() {
+            refused |= matches!(tagged.event, ClientEvent::Refused { .. });
+        }
+        assert!(!refused, "the released sentence draws no refusal on the page");
+        assert!(bridge.lock().asks.contains_key(&page_ask), "the page's ask stays outstanding");
+
+        // The snapshot answering the page's ask lands as the page's own
+        // answer, not as the shell's catch-up.
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "context": { "percent": 0.2 } },
+                "conversation": { "turns": [], "cursor": "page" },
+            })),
+        )
+        .await;
+        let ClientEvent::Inbound(answer) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(answer["ask"], json!(page_ask), "the page's own ask is answered: {answer}");
+        assert_eq!(
+            answer["provenance"]["kind"],
+            json!("page"),
+            "the page's own answer is not the shell's catch-up: {answer}",
+        );
+        assert_eq!(
+            answer["provenance"]["fresh"],
+            json!(true),
+            "the page's own current answer carries its freshness verdict: {answer}",
+        );
+        assert!(!bridge.lock().behind.contains(&key), "the park's mark is spent");
+        assert!(!bridge.lock().catch_up_failed.contains(&key), "the page's answer ends the retry");
+        assert!(!bridge.lock().asks.values().any(|wire| wire.key == key), "no ask left out");
     }
 
     /// **A refused catch-up read is retried on the next visible beat.** Its
@@ -4471,14 +7001,15 @@ mod tests {
                     "cursor": "7",
                 },
             })),
-        );
+        )
+        .await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
         // The answer above stamped the beat; a frame lands and the beat is
         // driven by this script, so the next return is a read the refusal
         // below can answer.
         bridge.lock().catch_up_interval = Duration::ZERO;
-        sent(&bridge, context_usage(0.2));
+        sent(&bridge, context_usage(0.2)).await;
         drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
@@ -4487,14 +7018,25 @@ mod tests {
         // stamp was removed, not that the beat had already elapsed.
         bridge.lock().catch_up_interval = Duration::from_secs(3600);
         let key = records::subject_key(&seat());
+        let catch_up_ask = bridge
+            .lock()
+            .asks
+            .iter()
+            .find(|(_, wire)| wire.key == key && matches!(wire.origin, AskOrigin::CatchUp))
+            .map(|(ask, _)| *ask)
+            .expect("the catch-up read's ask is in the ledger");
         let id = bridge.lock().socket_id;
         bridge.socket_event(
             id,
-            SocketEvent::Refused { key: key.clone(), why: "the seat is not running".to_owned() },
+            SocketEvent::Refused {
+                key: key.clone(),
+                why: "the seat is not running".to_owned(),
+                ask: catch_up_ask,
+            },
         );
         let mut refused = false;
-        while let Ok(event) = rx.try_recv() {
-            refused |= matches!(event, ClientEvent::Refused { .. });
+        while let Ok(tagged) = rx.try_recv() {
+            refused |= matches!(tagged.event, ClientEvent::Refused { .. });
         }
         assert!(!refused, "a refused catch-up read draws no refusal on the page");
         assert!(
@@ -4519,14 +7061,14 @@ mod tests {
         connected(&bridge).await;
         bridge.subscribe(seat(), true, false);
         bridge.showing(Some(slot()));
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1)));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1))).await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
         // The answer above stamped the beat; a frame lands and the beat is
         // driven by this script, so the next return is a read the sentence
         // below can answer.
         bridge.lock().catch_up_interval = Duration::ZERO;
-        sent(&bridge, context_usage(0.2));
+        sent(&bridge, context_usage(0.2)).await;
         drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
@@ -4535,9 +7077,18 @@ mod tests {
         // stamp was removed, not that the beat had already elapsed.
         bridge.lock().catch_up_interval = Duration::from_secs(3600);
         let key = records::subject_key(&seat());
+        let catch_up_ask = bridge
+            .lock()
+            .asks
+            .iter()
+            .find(|(_, wire)| wire.key == key && matches!(wire.origin, AskOrigin::CatchUp))
+            .map(|(ask, _)| *ask)
+            .expect("the catch-up read's ask is in the ledger");
         let id = bridge.lock().socket_id;
-        bridge
-            .socket_event(id, SocketEvent::Refused { key, why: RELEASED_BEFORE_ANSWER.to_owned() });
+        bridge.socket_event(
+            id,
+            SocketEvent::Refused { key, why: RELEASED_BEFORE_ANSWER.to_owned(), ask: catch_up_ask },
+        );
         bridge.heartbeat(Some(true));
         let again = heard_quiet(&mut server).await;
         assert_eq!(reads_of(&again, &seat()), 1, "the beat re-asked the seat: {again:?}");
@@ -4559,7 +7110,7 @@ mod tests {
         // The seat is held and the shell's copy of it is over the catch-up
         // bound, so a park owes it a read rather than a hand-off.
         bridge.subscribe(seat(), true, false);
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024))).await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
 
@@ -4573,17 +7124,22 @@ mod tests {
         // The switch: the page asks for the seat (its want died with the old
         // socket), then names it as the shown seat - which owes the catch-up.
         bridge.subscribe(seat(), true, false);
+        let page_ask = wait_for_ask(&bridge, &key).await;
         bridge.showing(Some(slot()));
         // **The join fired**, so the read count below is the joined ask's
-        // answer and not a catch-up that never ran: the park's mark is spent,
-        // and no catch-up flag is left to stamp that answer as the shell's.
+        // answer and not a catch-up that never ran: the park's mark is spent
+        // and no shell read went out.
         {
             let state = bridge.lock();
             assert!(!state.behind.contains(&key), "the join spends the park's mark");
             assert!(
-                !state.held.get(&key).is_some_and(|watch| watch.catch_up),
-                "and raises no catch-up flag on the page's answer"
+                state
+                    .asks
+                    .values()
+                    .all(|wire| wire.key != key || matches!(wire.origin, AskOrigin::Page)),
+                "no shell read joined the page's ask",
             );
+            assert!(state.asks.contains_key(&page_ask), "the page's ask is still out");
         }
         let frames = heard_quiet(&mut server).await;
         assert_eq!(reads_of(&frames, &seat()), 1, "one switch is one whole read: {frames:?}");
@@ -4601,7 +7157,7 @@ mod tests {
         connected(&bridge).await;
 
         bridge.subscribe(seat(), true, false);
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024))).await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
         park(&bridge);
@@ -4611,7 +7167,7 @@ mod tests {
         // Two asks out for the seat, and the first answer lands.
         bridge.subscribe(seat(), true, false);
         bridge.subscribe(seat(), true, false);
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 2048)));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 2048))).await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
 
@@ -4627,9 +7183,9 @@ mod tests {
 
     /// **An ask made between dials keeps the catch-up joined.** The socket
     /// task holds an ask made while the link is down and re-asks it on the
-    /// dial that opens; a mark cleared at the open would die exactly as its
-    /// ask goes on the wire, and the showing would then read the seat a
-    /// second time beside that re-ask.
+    /// dial that opens, minting a fresh ask id; the ledger records it as the
+    /// dial's write, and the showing's catch-up joins it rather than reading
+    /// the seat a second time.
     #[tokio::test]
     async fn a_page_ask_made_between_dials_keeps_the_catch_up_joined() {
         let (bridge, mut rx) = bridge();
@@ -4638,32 +7194,50 @@ mod tests {
         connected(&bridge).await;
 
         bridge.subscribe(seat(), true, false);
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024))).await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
         park(&bridge);
         bridge.heartbeat(Some(true));
         let _ = heard_quiet(&mut server).await;
 
-        // The page asks while the link is between dials, and the dial that
-        // opens re-asks what the socket task held.
-        let id = bridge.lock().socket_id;
-        bridge.socket_event(id, SocketEvent::Status(Status::Connecting));
+        // The page asks while the link is down, and the dial that opens
+        // re-asks what the socket task held with a fresh ask id.
+        server.kill.send(()).expect("the stub drops its connections");
+        for _ in 0..300 {
+            if bridge.lock().status == "connecting" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(bridge.lock().status, "connecting", "precondition: the link is down");
         bridge.subscribe(seat(), true, false);
-        bridge.socket_event(id, SocketEvent::Status(Status::Open));
+        let key = records::subject_key(&seat());
+        // The dial that opens re-asks the held subscription with a fresh ask
+        // id; wait for the re-asked ask to reach the ledger.
+        let reasked = server.heard_until(|v| v["kind"] == "subscribe").await;
+        assert_eq!(reasked["what"], seat(), "the held subscription was re-asked");
+        let page_ask = wait_for_ask(&bridge, &key).await;
+        assert_eq!(reasked["ask"], json!(page_ask), "the ledger holds the ask id the re-ask wrote");
         bridge.showing(Some(slot()));
         let frames = heard_quiet(&mut server).await;
         assert_eq!(
             reads_of(&frames, &seat()),
-            1,
-            "only the page's own ask went, with the catch-up joined to it: {frames:?}"
+            0,
+            "the catch-up joined the re-asked page ask: {frames:?}"
+        );
+        assert!(
+            matches!(
+                bridge.lock().asks.get(&page_ask).map(|wire| &wire.origin),
+                Some(AskOrigin::Page)
+            ),
+            "the re-asked page ask is still in the ledger",
         );
     }
 
-    /// **A refused page ask does not silence the seat.** The refusal is the
-    /// ask's answer and takes its mark off; the showing that follows owes the
-    /// catch-up again and reads the seat, rather than joining an ask that is
-    /// over.
+    /// **A refused page ask leaves no ask outstanding.** The refusal is the
+    /// ask's answer and takes its ledger record off; a later page ask's
+    /// answer lands, and the catch-up after a frame is still asked.
     #[tokio::test]
     async fn a_refused_page_ask_leaves_the_catch_up_to_the_showing() {
         let (bridge, mut rx) = bridge();
@@ -4672,7 +7246,7 @@ mod tests {
         connected(&bridge).await;
 
         bridge.subscribe(seat(), true, false);
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024))).await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
         park(&bridge);
@@ -4682,29 +7256,53 @@ mod tests {
         // The page asks, and the server turns it down.
         bridge.subscribe(seat(), true, false);
         let key = records::subject_key(&seat());
+        let page_ask = wait_for_ask(&bridge, &key).await;
         let id = bridge.lock().socket_id;
         bridge.socket_event(
             id,
-            SocketEvent::Refused { key: key.clone(), why: "the seat is not running".to_owned() },
+            SocketEvent::Refused {
+                key: key.clone(),
+                why: "the seat is not running".to_owned(),
+                ask: page_ask,
+            },
         );
+        let ClientEvent::Refused { key: refused_key, ask, .. } =
+            event(&mut rx, |event| matches!(event, ClientEvent::Refused { .. })).await
+        else {
+            unreachable!("filtered to refused");
+        };
+        assert_eq!(refused_key, key);
+        assert_eq!(ask, Some(page_ask), "the refusal names the ask the page marked");
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
         // **The refusal is the ask's answer**, so no mark is left to join.
         assert!(
-            !bridge.lock().page_asks.contains_key(&key),
-            "the refusal did not spend the page's ask"
+            !bridge.lock().asks.values().any(|wire| wire.key == key),
+            "the refusal spent the page's ask"
+        );
+        assert!(
+            bridge.lock().records.read(&key).is_some_and(|held| held.is_err()),
+            "the refused record says why"
         );
 
-        // The seat answers again, reviving the refused record; a frame then
-        // lands and the beat is driven by this script, so the showing owes
-        // the seat a catch-up and the refused ask must not disarm it.
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 2048)));
+        // The page asks again and the seat answers, reviving the record; a
+        // frame then lands and the beat is driven by this script, so the
+        // catch-up reads the seat.
+        bridge.subscribe(seat(), true, false);
+        let page_ask = wait_for_ask(&bridge, &key).await;
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 2048))).await;
+        let ClientEvent::Inbound(answer) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(answer["ask"], json!(page_ask));
+        assert_eq!(answer["provenance"]["kind"], json!("page"));
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
         bridge.lock().catch_up_interval = Duration::ZERO;
-        sent(&bridge, context_usage(0.2));
+        sent(&bridge, context_usage(0.2)).await;
         drain(&mut rx);
-        let _ = heard_quiet(&mut server).await;
+        park(&bridge);
+        bridge.heartbeat(Some(true));
         bridge.showing(Some(slot()));
         let frames = heard_quiet(&mut server).await;
         assert_eq!(
@@ -4725,14 +7323,16 @@ mod tests {
         connected(&bridge).await;
 
         bridge.subscribe(seat(), true, false);
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024))).await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
         park(&bridge);
         bridge.heartbeat(Some(true));
         let _ = heard_quiet(&mut server).await;
 
+        let key = records::subject_key(&seat());
         bridge.relist(seat(), true, false);
+        let _ = wait_for_ask(&bridge, &key).await;
         bridge.showing(Some(slot()));
         let frames = heard_quiet(&mut server).await;
         assert_eq!(reads_of(&frames, &seat()), 1, "one switch, one whole read: {frames:?}");
@@ -4749,23 +7349,24 @@ mod tests {
         connected(&bridge).await;
 
         bridge.subscribe(seat(), true, false);
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024))).await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
         park(&bridge);
         bridge.heartbeat(Some(true));
         let _ = heard_quiet(&mut server).await;
 
+        let key = records::subject_key(&seat());
         bridge.refresh(&seat(), None);
+        let _ = wait_for_ask(&bridge, &key).await;
         bridge.showing(Some(slot()));
         let frames = heard_quiet(&mut server).await;
         assert_eq!(reads_of(&frames, &seat()), 1, "one switch, one whole read: {frames:?}");
     }
 
-    /// **A joined page answer is not stamped as the shell's catch-up.** A
-    /// catch-up flag left pending by a refused read is cleared by the join, so
-    /// the page's own answer lands as an ordinary snapshot rather than as a
-    /// `reconciled` hand-off the page never asked the shell for.
+    /// **A joined page answer is not stamped as the shell's catch-up.** The
+    /// page's own ask is the one its answer names, and its provenance is
+    /// `page` - never the shell's catch-up.
     #[tokio::test]
     async fn a_joined_page_answer_is_not_stamped_as_the_catch_up() {
         let (bridge, mut rx) = bridge();
@@ -4774,27 +7375,28 @@ mod tests {
         connected(&bridge).await;
 
         bridge.subscribe(seat(), true, false);
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024))).await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
         park(&bridge);
         bridge.heartbeat(Some(true));
         let _ = heard_quiet(&mut server).await;
-        // A refused catch-up read left its flag pending on the seat.
         let key = records::subject_key(&seat());
-        bridge.lock().held.get_mut(&key).expect("the seat is held").catch_up = true;
 
         // The page asks, and the showing joins it; the answer lands.
         bridge.subscribe(seat(), true, false);
+        let page_ask = wait_for_ask(&bridge, &key).await;
         bridge.showing(Some(slot()));
         drain(&mut rx);
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 2048)));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 2048))).await;
         let ClientEvent::Inbound(message) = event(&mut rx, is_inbound_kind("snapshot")).await
         else {
             unreachable!("filtered to inbound")
         };
-        assert!(
-            message.get("reconciled").is_none(),
+        assert_eq!(message["ask"], json!(page_ask), "the page's ask is answered: {message}");
+        assert_eq!(
+            message["provenance"]["kind"],
+            json!("page"),
             "the page's own answer is not the shell's catch-up: {message}"
         );
     }
@@ -4811,7 +7413,7 @@ mod tests {
         connected(&bridge).await;
 
         bridge.subscribe(seat(), true, false);
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024)));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024))).await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
         park(&bridge);
@@ -4866,13 +7468,13 @@ mod tests {
         connected(&bridge).await;
         bridge.subscribe(seat(), true, false);
         bridge.showing(Some(slot()));
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1)));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1))).await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
         // The answer above stamps the beat; a frame lands and the beat is
         // driven by this script, so this return reads.
         bridge.lock().catch_up_interval = Duration::ZERO;
-        sent(&bridge, context_usage(0.2));
+        sent(&bridge, context_usage(0.2)).await;
         drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
@@ -4883,7 +7485,8 @@ mod tests {
         sent(
             &bridge,
             json!({ "kind": "update", "update": { "session_replaced": { "key": slot() } } }),
-        );
+        )
+        .await;
         let meanwhile = heard_quiet(&mut server).await;
         assert_eq!(
             reads_of(&meanwhile, &seat()),
@@ -4897,7 +7500,8 @@ mod tests {
                 "header": { "context": { "percent": 0.1 } },
                 "conversation": { "turns": [], "cursor": null },
             })),
-        );
+        )
+        .await;
         let after = heard_quiet(&mut server).await;
         assert_eq!(
             reads_of(&after, &seat()),
@@ -4916,25 +7520,38 @@ mod tests {
         connected(&bridge).await;
         bridge.subscribe(seat(), true, false);
         bridge.showing(Some(slot()));
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1)));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1))).await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
         // A frame lands and the beat is driven by this script, so the park
         // below buys a catch-up read the refusal can answer.
         bridge.lock().catch_up_interval = Duration::ZERO;
-        sent(&bridge, context_usage(0.2));
+        sent(&bridge, context_usage(0.2)).await;
         drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
         let _ = heard_quiet(&mut server).await;
         let key = records::subject_key(&seat());
+        let catch_up_ask = bridge
+            .lock()
+            .asks
+            .iter()
+            .find(|(_, wire)| wire.key == key && matches!(wire.origin, AskOrigin::CatchUp))
+            .map(|(ask, _)| *ask)
+            .expect("the catch-up read's ask is in the ledger");
         let id = bridge.lock().socket_id;
         bridge.socket_event(
             id,
-            SocketEvent::Refused { key, why: "the seat is not running".to_owned() },
+            SocketEvent::Refused {
+                key,
+                why: "the seat is not running".to_owned(),
+                ask: catch_up_ask,
+            },
         );
-        // An ordinary answer lands: the retry is no longer owed.
-        sent(&bridge, snapshot(conversation_of(1024)));
+        // An ordinary answer lands (the page's own read): the retry is no
+        // longer owed.
+        bridge.subscribe(seat(), true, false);
+        sent(&bridge, snapshot(conversation_of(1024))).await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
         bridge.heartbeat(Some(true));
@@ -4960,7 +7577,7 @@ mod tests {
         bridge.showing(Some(slot()));
         let mut record = conversation_of(1024);
         record["file_index"] = json!({ "files": "x".repeat(2 * CATCH_UP_BOUND_BYTES) });
-        sent(&bridge, snapshot(record));
+        sent(&bridge, snapshot(record)).await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
         park(&bridge);
@@ -4968,7 +7585,7 @@ mod tests {
         let ClientEvent::Inbound(caught) = event(&mut rx, is_inbound_kind("snapshot")).await else {
             unreachable!("filtered to inbound");
         };
-        assert_eq!(caught["reconciled"], json!(true), "the record is handed over");
+        assert_eq!(caught["provenance"]["kind"], json!("handoff"), "the record is handed over");
         let heard = heard_quiet(&mut server).await;
         assert_eq!(reads_of(&heard, &seat()), 0, "and no read is spent: {heard:?}");
     }
@@ -4983,7 +7600,7 @@ mod tests {
         connected(&bridge).await;
         bridge.subscribe(seat(), true, false);
         bridge.showing(Some(slot()));
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES)));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES))).await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
         park(&bridge);
@@ -4991,17 +7608,22 @@ mod tests {
         let ClientEvent::Inbound(caught) = event(&mut rx, is_inbound_kind("snapshot")).await else {
             unreachable!("filtered to inbound");
         };
-        assert_eq!(caught["reconciled"], json!(true), "at the bound the record is handed over");
+        assert_eq!(
+            caught["provenance"]["kind"],
+            json!("handoff"),
+            "at the bound the record is handed over"
+        );
         let heard = heard_quiet(&mut server).await;
         assert_eq!(reads_of(&heard, &seat()), 0, "and no read is spent: {heard:?}");
 
         // One byte over the bound: the same seat, read instead - once a frame
         // has landed, since the answer stamped the beat.
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1)));
+        bridge.subscribe(seat(), true, false);
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1))).await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
         bridge.lock().catch_up_interval = Duration::ZERO;
-        sent(&bridge, context_usage(0.2));
+        sent(&bridge, context_usage(0.2)).await;
         drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
@@ -5020,13 +7642,13 @@ mod tests {
         connected(&bridge).await;
         bridge.subscribe(seat(), true, true);
         bridge.showing(Some(slot()));
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1)));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1))).await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
         // A frame lands, so the return is owed a read: the answer stamped the
         // beat.
         bridge.lock().catch_up_interval = Duration::ZERO;
-        sent(&bridge, context_usage(0.2));
+        sent(&bridge, context_usage(0.2)).await;
         drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
@@ -5048,13 +7670,13 @@ mod tests {
         connected(&bridge).await;
         bridge.subscribe(seat(), true, false);
         bridge.showing(Some(slot()));
-        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1)));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1))).await;
         drain(&mut rx);
         let _ = heard_quiet(&mut server).await;
         // A frame lands, so the park below buys a read whose answer can spend
         // the mark: the answer stamped the beat.
         bridge.lock().catch_up_interval = Duration::ZERO;
-        sent(&bridge, context_usage(0.2));
+        sent(&bridge, context_usage(0.2)).await;
         drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
@@ -5067,17 +7689,21 @@ mod tests {
                 "header": { "context": { "percent": 0.1 } },
                 "conversation": { "turns": [], "cursor": null },
             })),
-        );
+        )
+        .await;
         let ClientEvent::Inbound(caught) = event(&mut rx, is_inbound_kind("snapshot")).await else {
             unreachable!("filtered to inbound");
         };
-        assert_eq!(caught["reconciled"], json!(true), "the answer is the catch-up");
+        assert_eq!(caught["provenance"]["kind"], json!("catch_up"), "the answer is the catch-up");
+        assert_eq!(caught["provenance"]["fresh"], json!(true), "and it is current");
+        assert!(caught["ask"].as_u64().is_some(), "and names the ask it answers");
         assert!(!bridge.lock().behind.contains(&key), "and it spends the park's mark");
     }
 
-    /// **A hand-off that beats a read spends its flag.** A catch-up flag left
-    /// standing by a read that never answered must not mark a later live
-    /// snapshot as the catch-up.
+    /// **A hand-off names itself, and a later page answer is not the
+    /// catch-up.** The folded record handed over carries provenance
+    /// `handoff` and no ask; a later answer to the page's own ask carries
+    /// `page` and that ask's id.
     #[tokio::test]
     async fn a_hand_off_beating_a_read_spends_its_flag() {
         let (bridge, mut rx) = bridge();
@@ -5086,32 +7712,35 @@ mod tests {
         connected(&bridge).await;
         bridge.subscribe(seat(), true, false);
         bridge.showing(Some(slot()));
-        sent(&bridge, snapshot(conversation_of(1024)));
+        sent(&bridge, snapshot(conversation_of(1024))).await;
         drain(&mut rx);
         let key = records::subject_key(&seat());
-        {
-            let mut state = bridge.lock();
-            state.behind.insert(key.clone());
-            state.held.get_mut(&key).expect("held").catch_up = true;
-        }
-        // The hand-off runs (the conversation is small) and spends the flag.
+        bridge.lock().behind.insert(key.clone());
+        // The hand-off runs (the conversation is small).
         bridge.showing(Some(slot()));
         let ClientEvent::Inbound(handed) = event(&mut rx, is_inbound_kind("snapshot")).await else {
             unreachable!("filtered to inbound");
         };
-        assert_eq!(handed["reconciled"], json!(true), "the hand-off is marked");
-        // A later live snapshot is not the catch-up.
+        assert_eq!(handed["provenance"]["kind"], json!("handoff"), "the hand-off is marked");
+        assert!(handed.get("ask").is_none(), "the hand-off answers no ask: {handed}");
+        // A later live snapshot is the page's own answer.
+        bridge.subscribe(seat(), true, false);
         sent(
             &bridge,
             snapshot(json!({
                 "header": { "context": { "percent": 0.2 } },
                 "conversation": { "turns": [], "cursor": null },
             })),
-        );
+        )
+        .await;
         let ClientEvent::Inbound(later) = event(&mut rx, is_inbound_kind("snapshot")).await else {
             unreachable!("filtered to inbound");
         };
-        assert!(later.get("reconciled").is_none(), "the flag was spent by the hand-off: {later}");
+        assert_eq!(
+            later["provenance"]["kind"],
+            json!("page"),
+            "the later answer is the page's, not the hand-off's: {later}"
+        );
     }
 
     /// **The catch-up says how far the fold reached.** The page discards an
@@ -5132,7 +7761,8 @@ mod tests {
                 "header": { "turn_in_flight": true, "seq": 1 },
                 "conversation": { "turns": [], "compaction_count": 0 },
             })),
-        );
+        )
+        .await;
         event(&mut rx, is_inbound()).await;
         let _ = event(&mut rx, |event| matches!(event, ClientEvent::Framed { .. })).await;
         drain(&mut rx);
@@ -5149,7 +7779,8 @@ mod tests {
                 "span": 3,
                 "update": { "turn_complete": { "key": seat()["session"] } },
             }),
-        );
+        )
+        .await;
         drain(&mut rx);
         bridge.heartbeat(Some(true));
 
@@ -5187,7 +7818,8 @@ mod tests {
                 "conversation": { "turns": [], "compaction_count": 0 },
                 "state": { "queue": [] },
             })),
-        );
+        )
+        .await;
         event(&mut rx, is_inbound()).await;
         let _ = event(&mut rx, |event| matches!(event, ClientEvent::Framed { .. })).await;
         drain(&mut rx);
@@ -5206,7 +7838,8 @@ mod tests {
                     },
                 },
             }),
-        );
+        )
+        .await;
         drain(&mut rx);
         bridge.heartbeat(Some(true));
 
@@ -5236,7 +7869,7 @@ mod tests {
         let server = stub().await;
         bridge.connect(server.url.clone());
         bridge.subscribe(seat(), true, false);
-        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } }))).await;
         event(&mut rx, is_inbound()).await;
         park(&bridge);
         let releasing = json!({
@@ -5247,8 +7880,8 @@ mod tests {
             "kind": "update",
             "update": { "chat_appended": { "msg": { "type": "user" }, "key": seat()["session"] } },
         });
-        sent(&bridge, releasing.clone());
-        sent(&bridge, chat);
+        sent(&bridge, releasing.clone()).await;
+        sent(&bridge, chat).await;
         assert_eq!(bridge.lock().parked.len(), 1, "the chat is rebuilt; only the release is held");
         bridge.heartbeat(Some(true));
         let ClientEvent::Inbound(first) = event(&mut rx, is_inbound()).await else {
@@ -5279,7 +7912,8 @@ mod tests {
                 "header": { "turn_in_flight": true },
                 "conversation": { "turns": [], "cursor": "7" },
             })),
-        );
+        )
+        .await;
         event(&mut rx, is_inbound()).await;
         drain(&mut rx);
         park(&bridge);
@@ -5290,7 +7924,7 @@ mod tests {
             "reread": true,
             "turns": [{ "key": "t1", "messages": [] }],
         });
-        sent(&bridge, delta.clone());
+        sent(&bridge, delta.clone()).await;
         {
             let state = bridge.lock();
             assert_eq!(state.suppressed, 1, "the delta was counted, not forwarded");
@@ -5319,9 +7953,9 @@ mod tests {
         };
         assert_eq!(second["kind"], json!("snapshot"), "then the record's catch-up follows");
         assert_eq!(
-            second["reconciled"],
-            json!(true),
-            "the return is the record's catch-up snapshot"
+            second["provenance"]["kind"],
+            json!("handoff"),
+            "the return is the record's hand-off snapshot"
         );
     }
 
@@ -5336,14 +7970,14 @@ mod tests {
         bridge.subscribe(seat(), true, false);
         bridge.subscribe(seat(), true, false);
         bridge.showing(Some(slot()));
-        sent(&bridge, snapshot(json!({ "a": 1 })));
+        sent(&bridge, snapshot(json!({ "a": 1 }))).await;
         event(&mut rx, is_inbound()).await;
         // Both readers reached the wire as their own subscribe.
         server.heard_until(|v| v["kind"] == "subscribe").await;
         server.heard_until(|v| v["kind"] == "subscribe").await;
         bridge.unsubscribe(&seat());
         park(&bridge);
-        sent(&bridge, context_usage(0.2));
+        sent(&bridge, context_usage(0.2)).await;
         bridge.heartbeat(Some(true));
         let ClientEvent::Inbound(caught) = event(&mut rx, is_inbound_kind("snapshot")).await else {
             unreachable!("filtered to inbound");
@@ -5358,10 +7992,10 @@ mod tests {
             "the last reader released the record"
         );
         park(&bridge);
-        sent(&bridge, context_usage(0.3));
+        sent(&bridge, context_usage(0.3)).await;
         bridge.heartbeat(Some(true));
-        while let Ok(event) = rx.try_recv() {
-            if let ClientEvent::Inbound(message) = event {
+        while let Ok(tagged) = rx.try_recv() {
+            if let ClientEvent::Inbound(message) = tagged.event {
                 assert_ne!(
                     message["kind"],
                     json!("snapshot"),
@@ -5372,7 +8006,8 @@ mod tests {
     }
 
     /// A refused subscribe reaches the page with the core's own words, under
-    /// the key the shim's store is held at.
+    /// the key the shim's store is held at. An ask the ledger does not track
+    /// (a refusal whose origin is not the page's) carries no ask id.
     #[tokio::test]
     async fn a_refused_subscribe_reaches_the_page() {
         let (bridge, mut rx) = bridge();
@@ -5380,17 +8015,277 @@ mod tests {
         let id = bridge.lock().socket_id;
         bridge.socket_event(
             id,
-            SocketEvent::Refused { key: key.to_owned(), why: "no session there".to_owned() },
+            SocketEvent::Refused {
+                key: key.to_owned(),
+                why: "no session there".to_owned(),
+                ask: 99,
+            },
         );
-        let ClientEvent::Refused { key: seen, why } = event(&mut rx, |_| true).await else {
+        let ClientEvent::Refused { key: seen, why, ask } = event(&mut rx, |_| true).await else {
             unreachable!("the first event is the refusal");
         };
         assert_eq!(seen, key);
         assert_eq!(why, "no session there");
+        assert_eq!(ask, None, "an untracked refusal carries no page ask");
         assert!(
             matches!(bridge.lock().records.read(key), Some(Err("no session there"))),
             "the record holds the refusal for the reconcile too"
         );
+    }
+
+    /// **A shell-origin refusal carries no page ask, and a page refusal
+    /// carries its own.** A replacement read's refusal makes the page refuse
+    /// the record without an ask-lost for an ask it never minted; the page's
+    /// own refused ask names its mark.
+    #[tokio::test]
+    async fn a_shell_refusal_carries_no_ask_and_a_page_refusal_carries_its_own() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        let _ = heard_quiet(&mut server).await;
+        drain(&mut rx);
+        let key = records::subject_key(&seat());
+
+        // A numbered seal issues the shell's replacement read.
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 2,
+                "span": 1,
+                "update": { "session_replaced": { "key": slot(), "session_id": "occ-2" } },
+            }),
+        )
+        .await;
+        let replacement_ask = wait_for_ask(&bridge, &key).await;
+        let _ = heard_quiet(&mut server).await;
+        drain(&mut rx);
+        let id = bridge.lock().socket_id;
+        bridge.socket_event(
+            id,
+            SocketEvent::Refused {
+                key: key.clone(),
+                why: "no such seat".to_owned(),
+                ask: replacement_ask,
+            },
+        );
+        let mut lost = false;
+        let mut refused = None;
+        while let Ok(tagged) = rx.try_recv() {
+            match tagged.event {
+                ClientEvent::AskLost { .. } => lost = true,
+                ClientEvent::Refused { key, why, ask } => refused = Some((key, why, ask)),
+                _ => {}
+            }
+        }
+        assert!(!lost, "a shell refusal is not an ask-lost for the page");
+        let (refused_key, why, ask) = refused.expect("the refusal reached the page");
+        assert_eq!(refused_key, key);
+        assert_eq!(why, "no such seat");
+        assert_eq!(ask, None, "a shell refusal carries no page ask");
+        assert!(
+            matches!(bridge.lock().records.read(&key), Some(Err("no such seat"))),
+            "the page still refuses the record",
+        );
+
+        // The page's own ask is refused: the page hears its ask id.
+        bridge.subscribe(seat(), true, false);
+        let page_ask = wait_for_ask(&bridge, &key).await;
+        let _ = heard_quiet(&mut server).await;
+        drain(&mut rx);
+        bridge.socket_event(
+            id,
+            SocketEvent::Refused { key: key.clone(), why: "not running".to_owned(), ask: page_ask },
+        );
+        let ClientEvent::Refused { ask, why, .. } =
+            event(&mut rx, |event| matches!(event, ClientEvent::Refused { .. })).await
+        else {
+            unreachable!("filtered to refused");
+        };
+        assert_eq!(why, "not running");
+        assert_eq!(ask, Some(page_ask), "a page refusal carries its ask mark");
+    }
+
+    /// **`known` shrinks with the ledger.** A duplicate Ask event for an
+    /// outstanding ask cannot re-record or replace its ledger entry, and once
+    /// the ask is answered or refused its id leaves both maps.
+    #[tokio::test]
+    async fn an_answered_ask_leaves_known_and_a_replayed_ask_cannot_re_add_it() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        let key = records::subject_key(&seat());
+        let ask = wait_for_ask(&bridge, &key).await;
+        assert!(bridge.lock().known.contains(&ask), "the ask is recorded at issue");
+        {
+            let mut state = bridge.lock();
+            state.runs.insert(key.clone(), 7);
+        }
+        // A replayed Ask event for the recorded ask cannot replace its entry.
+        let id = bridge.lock().socket_id;
+        bridge
+            .socket_event(id, SocketEvent::Ask { key: key.clone(), ask, origin: AskOrigin::Page });
+        {
+            let state = bridge.lock();
+            assert_eq!(state.asks.len(), 1, "the replayed ask added a ledger entry");
+            assert_eq!(
+                state.asks.get(&ask).map(|wire| wire.run),
+                Some(0),
+                "the replayed ask replaced the recorded entry",
+            );
+        }
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } }))).await;
+        {
+            let state = bridge.lock();
+            assert!(!state.asks.contains_key(&ask), "the answer took the ask off the ledger");
+            assert!(!state.known.contains(&ask), "the answered ask stayed in known");
+        }
+        // A duplicate Ask event for the answered ask cannot re-add it, nor
+        // announce a page mark for an id whose answer already landed.
+        drain(&mut rx);
+        bridge
+            .socket_event(id, SocketEvent::Ask { key: key.clone(), ask, origin: AskOrigin::Page });
+        let mut announced = Vec::new();
+        while let Ok(tagged) = rx.try_recv() {
+            if let ClientEvent::Ask { ask, .. } = tagged.event {
+                announced.push(ask);
+            }
+        }
+        assert!(
+            announced.is_empty(),
+            "a replayed ask for an answered ask was announced: {announced:?}",
+        );
+        {
+            let state = bridge.lock();
+            assert!(state.asks.is_empty(), "the replayed ask re-added a ledger entry");
+            assert!(!state.known.contains(&ask), "the replay left the id in known");
+        }
+
+        // A refusal prunes both maps the same way.
+        bridge.subscribe(seat(), true, false);
+        let refused = wait_for_ask(&bridge, &key).await;
+        assert_ne!(refused, ask);
+        drain(&mut rx);
+        bridge.socket_event(
+            id,
+            SocketEvent::Refused { key: key.clone(), why: "not running".to_owned(), ask: refused },
+        );
+        bridge.socket_event(
+            id,
+            SocketEvent::Ask { key: key.clone(), ask: refused, origin: AskOrigin::Page },
+        );
+        let mut announced = Vec::new();
+        while let Ok(tagged) = rx.try_recv() {
+            if let ClientEvent::Ask { ask, .. } = tagged.event {
+                announced.push(ask);
+            }
+        }
+        assert!(
+            announced.is_empty(),
+            "a replayed ask for a refused ask was announced: {announced:?}",
+        );
+        let state = bridge.lock();
+        assert!(!state.asks.contains_key(&refused), "the refusal took the ask off the ledger");
+        assert!(!state.known.contains(&refused), "the refused ask stayed in known");
+    }
+
+    /// **A page's own ask is announced to the page; a shell read's is not.**
+    /// The page's ordering layers mark its subscribe and range asks, while a
+    /// replacement or catch-up read answers by provenance and carries no page
+    /// mark.
+    #[tokio::test]
+    async fn only_page_origin_asks_are_announced() {
+        let (bridge, mut rx) = bridge();
+        let key = records::subject_key(&seat());
+        let id = bridge.lock().socket_id;
+        for (ask, origin, kind) in
+            [(1, AskOrigin::Page, "subscribe"), (2, AskOrigin::Range, "range")]
+        {
+            bridge.socket_event(id, SocketEvent::Ask { key: key.clone(), ask, origin });
+            let ClientEvent::Ask { seat: asked_seat, ask: asked, kind: asked_kind } =
+                event(&mut rx, |event| matches!(event, ClientEvent::Ask { .. })).await
+            else {
+                unreachable!("filtered to ask");
+            };
+            assert_eq!(asked_seat, slot(), "the ask names the seat slot");
+            assert_eq!(asked, ask);
+            assert_eq!(asked_kind, kind);
+        }
+        drain(&mut rx);
+        for (ask, origin) in [
+            (3, AskOrigin::Replacement { occupant: Some("occ".to_owned()) }),
+            (4, AskOrigin::CatchUp),
+        ] {
+            bridge.socket_event(id, SocketEvent::Ask { key: key.clone(), ask, origin });
+        }
+        let mut announced = Vec::new();
+        while let Ok(tagged) = rx.try_recv() {
+            if let ClientEvent::Ask { ask, .. } = tagged.event {
+                announced.push(ask);
+            }
+        }
+        assert!(
+            announced.is_empty(),
+            "a shell read's ask was announced as a page mark: {announced:?}",
+        );
+    }
+
+    /// **The retired-ask window is bounded and evicted oldest-first.** Past
+    /// [`RETIRED_ASKS`] the earliest answer or refusal drops off so a long
+    /// connection does not grow the set without bound.
+    #[test]
+    fn retire_ask_keeps_a_bounded_window() {
+        let mut retired = VecDeque::new();
+        let last = u64::try_from(RETIRED_ASKS).expect("fits") + 2;
+        for ask in 1..=last {
+            retire_ask(&mut retired, ask);
+        }
+        assert_eq!(retired.len(), RETIRED_ASKS, "the retired window is bounded");
+        assert_eq!(retired.front().copied(), Some(3), "the two oldest ids were evicted");
+        assert_eq!(retired.back().copied(), Some(last), "the newest id stays");
+        assert!(!retired.contains(&1), "the oldest evicted id left the window");
+        assert!(!retired.contains(&2), "the second-oldest evicted id left the window");
+    }
+
+    /// **A new connection clears the retired window.** A connect and a status
+    /// transition both start from no retired ids, so the new socket's ask ids
+    /// (which continue upward) are never mistaken for a retired one.
+    #[tokio::test]
+    async fn a_connection_reset_clears_the_retired_ask_window() {
+        let (bridge, _rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        let key = records::subject_key(&seat());
+        let ask = wait_for_ask(&bridge, &key).await;
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } }))).await;
+        assert!(bridge.lock().retired.contains(&ask), "the answered ask was retired");
+
+        let live = bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        assert!(bridge.lock().retired.is_empty(), "connect kept the retired window");
+
+        retire_ask(&mut bridge.lock().retired, 77);
+        bridge.socket_event(live, SocketEvent::Status(Status::Closed));
+        assert!(bridge.lock().retired.is_empty(), "a drop kept the retired window");
+
+        retire_ask(&mut bridge.lock().retired, 78);
+        bridge.socket_event(live, SocketEvent::Status(Status::Open));
+        assert!(bridge.lock().retired.is_empty(), "an open kept the retired window");
     }
 
     /// **A stale heartbeat reconciles the DRAWN seat even with NOTHING
@@ -5403,7 +8298,7 @@ mod tests {
         let server = stub().await;
         bridge.connect(server.url.clone());
         bridge.subscribe(seat(), true, false);
-        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } }))).await;
         event(&mut rx, is_inbound()).await;
         bridge.showing(Some(slot()));
         drain(&mut rx);
@@ -5432,7 +8327,7 @@ mod tests {
         bridge.connect(server.url.clone());
         bridge.subscribe(seat(), true, false);
         bridge.showing(Some(slot()));
-        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } }))).await;
         event(&mut rx, is_inbound()).await;
         drain(&mut rx);
         // The page goes hidden; its throttled beat arrives after a spell with
@@ -5444,14 +8339,16 @@ mod tests {
                 "kind": "update",
                 "update": { "tasks_changed": { "key": seat()["session"], "tasks": [] } },
             }),
-        );
+        )
+        .await;
         sent(
             &bridge,
             json!({
                 "kind": "update",
                 "update": { "service_status": { "severity": "warning", "message": "a line" } },
             }),
-        );
+        )
+        .await;
         bridge.heartbeat(Some(false));
         assert!(
             replayed(&mut rx).is_empty(),
@@ -5480,7 +8377,7 @@ mod tests {
         bridge.connect(server.url.clone());
         bridge.subscribe(seat(), true, false);
         bridge.showing(Some(slot()));
-        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } }))).await;
         event(&mut rx, is_inbound()).await;
         drain(&mut rx);
         park(&bridge);
@@ -5490,7 +8387,8 @@ mod tests {
                 "kind": "update",
                 "update": { "releasing": { "key": seat()["session"] } },
             }),
-        );
+        )
+        .await;
         bridge.heartbeat(Some(false));
         let ClientEvent::Inbound(first) = event(&mut rx, is_inbound()).await else {
             unreachable!("filtered to inbound");
@@ -5503,6 +8401,1715 @@ mod tests {
         assert!(replayed(&mut rx).is_empty(), "and no record comes with it");
     }
 
+    /// Every inbound frame queued so far, in emission order. The bridge emits
+    /// synchronously, so a burst is already queued when the call returns.
+    fn inbound_frames(rx: &mut mpsc::UnboundedReceiver<Emitted>) -> Vec<Value> {
+        let mut frames = Vec::new();
+        while let Ok(tagged) = rx.try_recv() {
+            if let ClientEvent::Inbound(message) = tagged.event {
+                frames.push(message);
+            }
+        }
+        frames
+    }
+
+    /// **No parked `update` envelope carries its seat-stream `seq`.** A
+    /// numbered non-chat update crosses the park with its envelope `seq`
+    /// removed, a numbered chat and the folded frames of a repair answer are
+    /// withheld, and the records keep the numbers. The hidden beat flushes
+    /// the stripped frame, and the visible return emits the resume anchors
+    /// first, then the catch-up snapshot.
+    #[tokio::test]
+    async fn a_parked_numbered_update_crosses_without_its_number() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+
+        park(&bridge);
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 5,
+                "span": 1,
+                "update": {
+                    "context_usage_snapshot": { "percentage": 0.5, "key": seat()["session"] },
+                },
+            }),
+        )
+        .await;
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 6,
+                "span": 1,
+                "update": {
+                    "chat_appended": {
+                        "msg": { "type": "user", "uuid": "u6" },
+                        "key": seat()["session"],
+                    },
+                },
+            }),
+        )
+        .await;
+        sent(
+            &bridge,
+            json!({
+                "kind": "seat_frames",
+                "slot": slot(),
+                "epoch": "occ",
+                "frames": [{
+                    "seq": 4,
+                    "update": {
+                        "chat_appended": {
+                            "msg": { "type": "user", "uuid": "u4" },
+                            "key": seat()["session"],
+                        },
+                    },
+                }],
+            }),
+        )
+        .await;
+        assert!(rx.try_recv().is_err(), "nothing reaches a parked page");
+        {
+            let state = bridge.lock();
+            assert_eq!(state.parked.len(), 1, "only the non-chat update is parked");
+            assert!(
+                state.parked[0].0["update"].get("context_usage_snapshot").is_some(),
+                "the parked frame is the non-chat update: {:?}",
+                state.parked[0],
+            );
+            assert!(
+                state.parked[0].0.get("seq").is_none(),
+                "the parked frame carries no seat number: {:?}",
+                state.parked[0],
+            );
+            let record = state
+                .records
+                .read("session:Busytools\u{0}forge\u{0}orchestrator")
+                .expect("the seat's record is held")
+                .expect("the record was seeded");
+            assert_eq!(
+                record["header"]["seq"],
+                json!(7),
+                "the records folded every parked and withheld number: {record}",
+            );
+            assert!(state.stream_gap, "a numbered frame crossed the park, so anchors are owed");
+        }
+
+        bridge.heartbeat(Some(false));
+        let ClientEvent::Inbound(flushed) = event(&mut rx, is_inbound()).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert!(flushed.get("seq").is_none(), "the hidden-beat flush carries no number: {flushed}");
+        assert_eq!(
+            flushed["update"]["context_usage_snapshot"]["percentage"],
+            json!(0.5),
+            "the non-chat update crosses the hidden beat: {flushed}",
+        );
+
+        bridge.heartbeat(Some(true));
+        let inbound = inbound_frames(&mut rx);
+        assert_eq!(
+            inbound.first().map(|frame| frame["kind"].clone()),
+            Some(json!("seat_anchors")),
+            "the first inbound frame is the resume anchors: {inbound:?}",
+        );
+        let seats = inbound[0]["seats"].as_array().expect("the anchors carry seats");
+        assert_eq!(seats.len(), 1, "one held seat is anchored: {inbound:?}");
+        assert_eq!(seats[0]["slot"], slot());
+        assert_eq!(seats[0]["session_id"], json!("occ"));
+        assert_eq!(seats[0]["seq"], json!(7));
+        let at = inbound
+            .iter()
+            .position(|frame| frame["kind"] == json!("snapshot"))
+            .expect("the hand-off snapshot follows the anchors");
+        assert_eq!(inbound[at]["subject"], seat());
+        assert_eq!(inbound[at]["provenance"]["kind"], json!("handoff"));
+        for frame in &inbound[1..at] {
+            assert!(
+                frame.get("seq").and_then(Value::as_u64).is_none(),
+                "no frame between the anchors and the snapshot carries a number: {frame}",
+            );
+        }
+    }
+
+    /// **A numbered seal behind a parked page crosses unnumbered.** The
+    /// seal's page effect is a replacer branch, so it is not withheld; its
+    /// envelope number is stripped, the record stays readable until the
+    /// replacement read answers, and the return emits the anchors before the
+    /// flushed seal.
+    #[tokio::test]
+    async fn a_parked_numbered_seal_crosses_unnumbered_behind_the_anchors() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.heartbeat(Some(true));
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ-a", "seq": 1, "context": { "percent": 0.1 } },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+
+        park(&bridge);
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 2,
+                "span": 1,
+                "update": {
+                    "session_replaced": {
+                        "key": seat()["session"],
+                        "session_id": "occ-b",
+                    },
+                },
+            }),
+        )
+        .await;
+        let key = records::subject_key(&seat());
+        let replacement_ask = wait_for_ask(&bridge, &key).await;
+        {
+            let state = bridge.lock();
+            assert_eq!(state.parked.len(), 1, "the seal parks: {:?}", state.parked);
+            assert_eq!(state.parked[0].0["kind"], json!("update"));
+            assert!(
+                state.parked[0].0.get("seq").is_none(),
+                "the parked seal carries no envelope seq: {:?}",
+                state.parked[0],
+            );
+            assert_eq!(
+                state.parked[0].0["update"]["session_replaced"]["session_id"],
+                json!("occ-b"),
+                "the seal's payload rides intact: {:?}",
+                state.parked[0],
+            );
+            assert!(state.stream_gap, "the numbered seal owes resume anchors");
+            assert!(
+                matches!(
+                    state.asks.get(&replacement_ask).map(|wire| &wire.origin),
+                    Some(AskOrigin::Replacement { occupant })
+                        if occupant.as_deref() == Some("occ-b")
+                ),
+                "the seal asked for the replacement read",
+            );
+            let record = state.records.read(&key).expect("held").expect("seeded");
+            assert_eq!(
+                record["header"]["session_id"],
+                json!("occ-a"),
+                "the previous occupant's record stands until the read answers: {record}",
+            );
+            assert_eq!(record["header"]["seq"], json!(1), "the seal recorded no number: {record}");
+        }
+        assert!(inbound_frames(&mut rx).is_empty(), "nothing reaches a parked page live");
+
+        bridge.heartbeat(Some(true));
+        let inbound = inbound_frames(&mut rx);
+        let kinds: Vec<Value> = inbound.iter().map(|frame| frame["kind"].clone()).collect();
+        assert_eq!(
+            kinds,
+            vec![json!("seat_anchors"), json!("update"), json!("snapshot")],
+            "anchors, the stripped seal, then the catch-up: {inbound:?}",
+        );
+        let seats = inbound[0]["seats"].as_array().expect("the anchors carry seats");
+        assert_eq!(seats.len(), 1);
+        assert_eq!(seats[0]["slot"], slot());
+        assert_eq!(seats[0]["session_id"], json!("occ-a"));
+        assert_eq!(seats[0]["seq"], json!(1));
+        assert!(
+            inbound[1].get("seq").is_none(),
+            "the flushed seal is unnumbered: {:?}",
+            inbound[1],
+        );
+        assert_eq!(
+            inbound[1]["update"]["session_replaced"]["session_id"],
+            json!("occ-b"),
+            "the flushed seal is the seal itself",
+        );
+        assert_eq!(inbound[2]["provenance"]["kind"], json!("handoff"));
+    }
+
+    /// **A shell read issued before a park is stale after the return's
+    /// anchors.** The anchors bump the seat's run, so a replacement read
+    /// minted in the old run answers `fresh: false` even though no frame
+    /// folded past its count, and the folded record is kept.
+    #[tokio::test]
+    async fn a_shell_read_issued_before_a_park_is_stale_after_the_anchors() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.heartbeat(Some(true));
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ-a", "seq": 1, "context": { "percent": 0.1 } },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        let key = records::subject_key(&seat());
+
+        // A numbered seal starts the shell's replacement read before the park.
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 2,
+                "span": 1,
+                "update": {
+                    "session_replaced": { "key": seat()["session"], "session_id": "occ-b" },
+                },
+            }),
+        )
+        .await;
+        let replacement_ask = wait_for_ask(&bridge, &key).await;
+        {
+            let state = bridge.lock();
+            assert_eq!(state.runs.get(&key).copied().unwrap_or(0), 1, "the seal starts run 1");
+            assert!(
+                matches!(
+                    state.asks.get(&replacement_ask).map(|wire| &wire.origin),
+                    Some(AskOrigin::Replacement { occupant })
+                        if occupant.as_deref() == Some("occ-b")
+                ),
+                "the seal asked for its occupant",
+            );
+            assert_eq!(state.records.moved(&key), 0, "the replacement read is the first read");
+        }
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+
+        // The page parks and a numbered frame crosses, owing the anchors.
+        park(&bridge);
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 3,
+                "span": 1,
+                "update": {
+                    "context_usage_snapshot": { "percentage": 0.5, "key": seat()["session"] },
+                },
+            }),
+        )
+        .await;
+        assert!(bridge.lock().stream_gap, "precondition: the parked number owes anchors");
+        assert!(inbound_frames(&mut rx).is_empty(), "nothing reached the parked page");
+
+        // The return's anchors bump the run the replacement read was issued in.
+        bridge.heartbeat(Some(true));
+        let inbound = inbound_frames(&mut rx);
+        assert_eq!(
+            inbound.first().map(|frame| frame["kind"].clone()),
+            Some(json!("seat_anchors")),
+            "the return opens with anchors: {inbound:?}",
+        );
+        assert_eq!(
+            bridge.lock().runs.get(&key).copied().unwrap_or(0),
+            2,
+            "the anchors bumped the run",
+        );
+        assert!(
+            bridge.lock().asks.contains_key(&replacement_ask),
+            "precondition: the replacement read is still outstanding",
+        );
+
+        // Its answer now lands: issued in run 1, it is stale in run 2.
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ-b", "seq": 1 },
+                "conversation": { "turns": ["late"] },
+            })),
+        )
+        .await;
+        let ClientEvent::Inbound(late) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound")
+        };
+        assert_eq!(late["ask"], json!(replacement_ask));
+        assert_eq!(late["provenance"]["kind"], json!("replacement"));
+        assert_eq!(
+            late["provenance"]["fresh"],
+            json!(false),
+            "the anchors' run bump marked the pre-park read stale: {late}",
+        );
+        let state = bridge.lock();
+        let record = state.records.read(&key).expect("held").expect("record");
+        assert_eq!(
+            record["header"]["session_id"],
+            json!("occ-a"),
+            "the folded record was kept, not replaced: {record}",
+        );
+        assert_eq!(record["conversation"]["turns"], json!([]), "the folded frames stood: {record}");
+        assert_eq!(record["header"]["seq"], json!(4), "the folded number stood: {record}");
+        assert_eq!(record["header"]["context"]["percent"], json!(0.5));
+    }
+
+    /// **An unnumbered update is parked as it is.** A voice clip and a take
+    /// frame carry no seat number to strip, so the hidden beat flushes them
+    /// with their payloads intact and the park owes no anchors.
+    #[tokio::test]
+    async fn a_parked_voice_and_take_update_is_parked_as_it_is() {
+        let (bridge, mut rx) = bridge();
+        park(&bridge);
+        let voice = json!({
+            "kind": "update",
+            "update": {
+                "voice_audio": {
+                    "key": seat()["session"],
+                    "seq": 7,
+                    "sample_rate": 24_000,
+                    "pcm": [1, 2],
+                },
+            },
+        });
+        let take = json!({
+            "kind": "update",
+            "update": {
+                "dictate_ended": {
+                    "key": seat()["session"],
+                    "outcome": "cancelled",
+                    "generation": 3,
+                },
+            },
+        });
+        sent(&bridge, voice.clone()).await;
+        sent(&bridge, take.clone()).await;
+        {
+            let state = bridge.lock();
+            assert_eq!(state.parked.len(), 2, "both unnumbered frames are parked");
+            assert_eq!(state.parked[0].0, voice, "the voice clip is parked unchanged");
+            assert_eq!(state.parked[1].0, take, "the take update is parked unchanged");
+            assert!(state.parked[0].0.get("seq").is_none(), "no envelope number is added");
+            assert!(state.parked[1].0.get("seq").is_none(), "no envelope number is added");
+            assert!(!state.stream_gap, "no numbered frame, so no gap is owed");
+        }
+
+        bridge.heartbeat(Some(false));
+        let ClientEvent::Inbound(first) = event(&mut rx, is_inbound()).await else {
+            unreachable!("filtered to inbound");
+        };
+        let ClientEvent::Inbound(second) = event(&mut rx, is_inbound()).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(first, voice, "the hidden beat flushes the voice clip intact");
+        assert_eq!(second, take, "and the take update intact");
+        assert_eq!(bridge.lock().parked.len(), 0, "the hidden beat drained the ring");
+    }
+
+    /// **A parked seat's snapshot is withheld, not parked.** The shell's
+    /// folded record already holds it and the catch-up hands it to the shown
+    /// seat; flushing the snapshot after the resume anchors would land a
+    /// pre-resume record after the anchor.
+    #[tokio::test]
+    async fn a_parked_seat_snapshot_is_withheld_and_the_catch_up_carries_it() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.heartbeat(Some(true));
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1, "context": { "percent": 0.1 } },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+
+        // A read the page asked for before the park: its answer is the
+        // snapshot the park withholds.
+        bridge.relist(seat(), true, false);
+        park(&bridge);
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 4, "context": { "percent": 0.9 } },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        assert!(inbound_frames(&mut rx).is_empty(), "a parked seat snapshot is not emitted");
+        let key = records::subject_key(&seat());
+        {
+            let state = bridge.lock();
+            assert_eq!(state.suppressed, 1, "the parked snapshot was counted");
+            assert!(state.parked.is_empty(), "the seat snapshot is withheld, not parked");
+            assert!(state.stream_gap, "the withheld snapshot owes resume anchors");
+            assert!(
+                state.withheld_snapshots.contains(&key),
+                "the withheld snapshot is marked for the return",
+            );
+        }
+
+        bridge.heartbeat(Some(true));
+        let inbound = inbound_frames(&mut rx);
+        assert_eq!(
+            inbound.iter().map(|frame| frame["kind"].clone()).collect::<Vec<_>>(),
+            vec![json!("seat_anchors"), json!("snapshot")],
+            "anchors then the catch-up, with the withheld snapshot not flushed: {inbound:?}",
+        );
+        let seats = inbound[0]["seats"].as_array().expect("the anchors carry seats");
+        assert_eq!(seats.len(), 1);
+        assert_eq!(seats[0]["session_id"], json!("occ"));
+        assert_eq!(seats[0]["seq"], json!(4), "the folded record carries the withheld snapshot");
+        assert_eq!(inbound[1]["subject"], seat());
+        assert_eq!(inbound[1]["provenance"]["kind"], json!("handoff"));
+        assert!(
+            inbound[1].get("restarted").is_none(),
+            "the hand-off is the record, not a restart mark: {inbound:?}",
+        );
+        assert_eq!(
+            inbound[1]["data"]["header"]["context"]["percent"],
+            json!(0.9),
+            "the catch-up carries the record the withheld snapshot seeded: {inbound:?}",
+        );
+        assert!(
+            !bridge.lock().withheld_snapshots.contains(&key),
+            "the hand-off spends the withheld mark",
+        );
+    }
+
+    /// **A page ask's answer withheld from a parked page still releases the
+    /// page's mark.** The snapshot never reaches the page, so an AskLost for
+    /// its ask keeps the page's gate marks from orphaning while the snapshot
+    /// itself stays withheld.
+    #[tokio::test]
+    async fn a_withheld_page_answer_releases_the_page_ask() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.heartbeat(Some(true));
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        let _ = heard_quiet(&mut server).await;
+        drain(&mut rx);
+        let key = records::subject_key(&seat());
+
+        // A page ask answers while the page is parked.
+        park(&bridge);
+        bridge.subscribe(seat(), true, false);
+        let ask = wait_for_ask(&bridge, &key).await;
+        let _ = heard_quiet(&mut server).await;
+        drain(&mut rx);
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 2 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        let mut lost = Vec::new();
+        let mut snapshots = 0;
+        while let Ok(tagged) = rx.try_recv() {
+            match tagged.event {
+                ClientEvent::AskLost { ask: lost_ask, kind, .. } => lost.push((lost_ask, kind)),
+                ClientEvent::Inbound(message) if message["kind"] == json!("snapshot") => {
+                    snapshots += 1;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(lost, vec![(ask, "subscribe")], "the withheld page answer released its mark");
+        assert_eq!(snapshots, 0, "the parked page was handed the snapshot");
+        assert!(
+            bridge.lock().withheld_snapshots.contains(&key),
+            "the withheld snapshot is marked for the return",
+        );
+    }
+
+    /// **A withheld replacement snapshot emits no page ask-lost.** The page
+    /// never minted the replacement read's mark, so withholding its answer
+    /// must not announce `AskLost`; the page-origin positive is pinned
+    /// elsewhere.
+    #[tokio::test]
+    async fn a_withheld_replacement_snapshot_emits_no_ask_lost() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.heartbeat(Some(true));
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ-a", "seq": 1, "context": { "percent": 0.1 } },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        let key = records::subject_key(&seat());
+
+        // A numbered seal asks the shell's replacement read.
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 2,
+                "span": 1,
+                "update": { "session_replaced": { "key": slot(), "session_id": "occ-b" } },
+            }),
+        )
+        .await;
+        let replacement_ask = wait_for_ask(&bridge, &key).await;
+        let _ = heard_quiet(&mut server).await;
+        drain(&mut rx);
+
+        // The answer lands while the page is parked and is withheld.
+        park(&bridge);
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ-b", "seq": 1, "context": { "percent": 0.2 } },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        let mut lost = Vec::new();
+        let mut snapshots = 0;
+        while let Ok(tagged) = rx.try_recv() {
+            match tagged.event {
+                ClientEvent::AskLost { ask, .. } => lost.push(ask),
+                ClientEvent::Inbound(message) if message["kind"] == json!("snapshot") => {
+                    snapshots += 1;
+                }
+                _ => {}
+            }
+        }
+        assert!(lost.is_empty(), "a withheld replacement snapshot announced ask-lost: {lost:?}");
+        assert_eq!(snapshots, 0, "the parked page was handed the replacement snapshot");
+        assert!(
+            !bridge.lock().asks.contains_key(&replacement_ask),
+            "the withheld answer took its ask off the ledger",
+        );
+        assert!(
+            bridge.lock().withheld_snapshots.contains(&key),
+            "precondition: the replacement snapshot was withheld",
+        );
+    }
+
+    /// **A withheld catch-up snapshot emits no page ask-lost.** The catch-up
+    /// read is the shell's own ask; withholding its answer leaves the page's
+    /// marks alone.
+    #[tokio::test]
+    async fn a_withheld_catch_up_snapshot_emits_no_ask_lost() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(&bridge, snapshot(conversation_of(CATCH_UP_BOUND_BYTES + 1024))).await;
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        let key = records::subject_key(&seat());
+        // A frame lands, so the return below reads the over-bound seat.
+        bridge.lock().catch_up_interval = Duration::ZERO;
+        sent(&bridge, context_usage(0.2)).await;
+        drain(&mut rx);
+        park(&bridge);
+        bridge.heartbeat(Some(true));
+        let _ = heard_quiet(&mut server).await;
+        let catch_up_ask = bridge
+            .lock()
+            .asks
+            .iter()
+            .find(|(_, wire)| wire.key == key && matches!(wire.origin, AskOrigin::CatchUp))
+            .map(|(ask, _)| *ask)
+            .expect("precondition: the catch-up read's ask is in the ledger");
+        drain(&mut rx);
+
+        // The catch-up answer lands while the page is parked again and is withheld.
+        park(&bridge);
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 2, "context": { "percent": 0.2 } },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        let mut lost = Vec::new();
+        let mut snapshots = 0;
+        while let Ok(tagged) = rx.try_recv() {
+            match tagged.event {
+                ClientEvent::AskLost { ask, .. } => lost.push(ask),
+                ClientEvent::Inbound(message) if message["kind"] == json!("snapshot") => {
+                    snapshots += 1;
+                }
+                _ => {}
+            }
+        }
+        assert!(lost.is_empty(), "a withheld catch-up snapshot announced ask-lost: {lost:?}");
+        assert_eq!(snapshots, 0, "the parked page was handed the catch-up snapshot");
+        assert!(
+            !bridge.lock().asks.contains_key(&catch_up_ask),
+            "the withheld answer took its ask off the ledger",
+        );
+        assert!(
+            bridge.lock().withheld_snapshots.contains(&key),
+            "precondition: the catch-up snapshot was withheld",
+        );
+    }
+
+    /// **A released sentence names the ask it is for, not the oldest out.**
+    /// Two page asks are out; the NEWER one is released, and only its mark is
+    /// lost while the older ask stays outstanding. A real refusal naming a
+    /// newer ask removes only that ask too.
+    #[tokio::test]
+    async fn a_released_sentence_spends_only_the_newer_ask() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+
+        bridge.subscribe(seat(), true, false);
+        bridge.subscribe(seat(), true, false);
+        let key = records::subject_key(&seat());
+        let mut asks: Vec<u64> = bridge
+            .lock()
+            .asks
+            .iter()
+            .filter(|(_, wire)| wire.key == key && matches!(wire.origin, AskOrigin::Page))
+            .map(|(ask, _)| *ask)
+            .collect();
+        asks.sort_unstable();
+        assert_eq!(asks.len(), 2, "precondition: two page asks are out");
+        let (older, newer) = (asks[0], asks[1]);
+        let _ = heard_quiet(&mut server).await;
+        drain(&mut rx);
+
+        let id = bridge.lock().socket_id;
+        bridge.socket_event(
+            id,
+            SocketEvent::Refused {
+                key: key.clone(),
+                why: RELEASED_BEFORE_ANSWER.to_owned(),
+                ask: newer,
+            },
+        );
+        let mut lost = Vec::new();
+        let mut refused = false;
+        while let Ok(tagged) = rx.try_recv() {
+            match tagged.event {
+                ClientEvent::AskLost { ask, kind, .. } => lost.push((ask, kind)),
+                ClientEvent::Refused { .. } => refused = true,
+                _ => {}
+            }
+        }
+        assert!(!refused, "the released sentence draws no refusal on the page");
+        assert_eq!(lost, vec![(newer, "subscribe")], "only the newer ask is lost");
+        {
+            let state = bridge.lock();
+            assert!(state.asks.contains_key(&older), "the older page ask stays outstanding");
+            assert!(!state.asks.contains_key(&newer), "the newer ask left the ledger");
+        }
+
+        // A real refusal naming a newer ask removes only that ask too.
+        bridge.subscribe(seat(), true, false);
+        let latest = bridge
+            .lock()
+            .asks
+            .iter()
+            .filter(|(_, wire)| wire.key == key && matches!(wire.origin, AskOrigin::Page))
+            .map(|(ask, _)| *ask)
+            .max()
+            .expect("the new page ask is in the ledger");
+        assert_ne!(latest, older, "precondition: the refusal names the new ask");
+        let _ = heard_quiet(&mut server).await;
+        drain(&mut rx);
+        bridge.socket_event(
+            id,
+            SocketEvent::Refused { key: key.clone(), why: "no".to_owned(), ask: latest },
+        );
+        let ClientEvent::Refused { ask, why, .. } =
+            event(&mut rx, |event| matches!(event, ClientEvent::Refused { .. })).await
+        else {
+            unreachable!("filtered to refused");
+        };
+        assert_eq!(why, "no");
+        assert_eq!(ask, Some(latest), "the refusal names the newer ask");
+        let state = bridge.lock();
+        assert!(state.asks.contains_key(&older), "the older page ask stays after the refusal");
+        assert!(!state.asks.contains_key(&latest), "the refused ask left the ledger");
+    }
+
+    /// **A released Replacement read leaves `replace_owed` standing, and the
+    /// owed read goes when the next answer for the key lands.** A REPLACES
+    /// frame for a different occupant arrives while a replacement read is in
+    /// flight; its released sentence touches no other ask, and a later page
+    /// answer asks the owed occupant.
+    #[tokio::test]
+    async fn a_released_replacement_read_keeps_replace_owed() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        let key = records::subject_key(&seat());
+
+        // A numbered seal issues the shell's replacement read for occ-1.
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 2,
+                "span": 1,
+                "update": { "session_replaced": { "key": slot(), "session_id": "occ-1" } },
+            }),
+        )
+        .await;
+        let in_flight = wait_for_ask(&bridge, &key).await;
+        let _ = heard_quiet(&mut server).await;
+        // A REPLACES frame for another occupant is owed behind it.
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "update": { "session_replaced": { "key": slot(), "session_id": "occ-2" } },
+            }),
+        )
+        .await;
+        let extra = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&extra, &seat()), 0, "the owed read waited: {extra:?}");
+        assert_eq!(
+            bridge.lock().held.get(&key).and_then(|watch| watch.replace_owed.clone()),
+            Some(Some("occ-2".to_owned())),
+            "precondition: the replacement is owed",
+        );
+        drain(&mut rx);
+
+        // The in-flight read is released: the owed replacement survives.
+        let id = bridge.lock().socket_id;
+        bridge.socket_event(
+            id,
+            SocketEvent::Refused {
+                key: key.clone(),
+                why: RELEASED_BEFORE_ANSWER.to_owned(),
+                ask: in_flight,
+            },
+        );
+        let mut refused = false;
+        let mut lost = 0;
+        while let Ok(tagged) = rx.try_recv() {
+            match tagged.event {
+                ClientEvent::Refused { .. } => refused = true,
+                ClientEvent::AskLost { .. } => lost += 1,
+                _ => {}
+            }
+        }
+        assert!(!refused, "the released sentence draws no refusal on the page");
+        assert_eq!(lost, 0, "a released replacement ask is not a page ask-lost");
+        {
+            let state = bridge.lock();
+            assert!(!state.asks.contains_key(&in_flight), "the released ask left the ledger");
+            assert_eq!(
+                state.held.get(&key).and_then(|watch| watch.replace_owed.clone()),
+                Some(Some("occ-2".to_owned())),
+                "the owed replacement survives the released sentence",
+            );
+        }
+
+        // The next answer for the key asks the owed replacement.
+        bridge.subscribe(seat(), true, false);
+        let page_ask = wait_for_ask(&bridge, &key).await;
+        let _ = heard_quiet(&mut server).await;
+        drain(&mut rx);
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 2 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        let ClientEvent::Inbound(answer) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(answer["ask"], json!(page_ask), "the page's answer landed first");
+        let after = heard_quiet(&mut server).await;
+        assert_eq!(reads_of(&after, &seat()), 1, "the owed replacement read went: {after:?}");
+        let state = bridge.lock();
+        assert!(
+            matches!(
+                state.asks.values().find(|wire| wire.key == key).map(|wire| &wire.origin),
+                Some(AskOrigin::Replacement { occupant }) if occupant.as_deref() == Some("occ-2")
+            ),
+            "the owed read names its occupant",
+        );
+        assert_eq!(
+            state.held.get(&key).and_then(|watch| watch.replace_owed.clone()),
+            None,
+            "the owed replacement was asked",
+        );
+    }
+
+    /// **A non-seat snapshot still parks.** Home, board and unheld subjects
+    /// are not rebuilt by a held seat record, so a snapshot for one keeps
+    /// ringing for the return.
+    #[tokio::test]
+    async fn a_parked_non_seat_snapshot_still_flushes() {
+        let (bridge, mut rx) = bridge();
+        bridge.subscribe(json!("home"), true, false);
+        bridge.showing(Some(slot()));
+
+        park(&bridge);
+        sent(&bridge, home_snapshot(json!({ "boot_id": "run-2", "agents": [] }))).await;
+        assert!(inbound_frames(&mut rx).is_empty(), "a parked home snapshot is not emitted live");
+        {
+            let state = bridge.lock();
+            assert_eq!(state.parked.len(), 1, "the non-seat snapshot parks as before");
+            assert_eq!(state.parked[0].0["subject"], json!("home"));
+            assert!(!state.stream_gap, "a non-seat snapshot is not a seat gap");
+        }
+        bridge.heartbeat(Some(true));
+        let inbound = inbound_frames(&mut rx);
+        assert_eq!(
+            inbound.first().map(|frame| frame["subject"].clone()),
+            Some(json!("home")),
+            "the parked home snapshot goes back on return: {inbound:?}",
+        );
+        assert_eq!(inbound[0]["data"]["boot_id"], json!("run-2"));
+    }
+
+    /// **A parked repair answer keeps only the frames the record cannot
+    /// rebuild.** The folded frame is withheld for the catch-up; a page-level
+    /// event in the same answer still reaches the page, as an unnumbered
+    /// `update`.
+    #[tokio::test]
+    async fn a_parked_repair_parks_only_its_unfolded_frames() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.heartbeat(Some(true));
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1, "context": { "percent": 0.1 } },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+
+        park(&bridge);
+        sent(
+            &bridge,
+            json!({
+                "kind": "seat_frames",
+                "slot": slot(),
+                "epoch": "occ",
+                "frames": [
+                    {
+                        "seq": 2,
+                        "update": {
+                            "context_usage_snapshot": {
+                                "percentage": 0.5,
+                                "key": seat()["session"],
+                            },
+                        },
+                    },
+                    {
+                        "seq": 3,
+                        "update": {
+                            "notice": {
+                                "key": seat()["session"],
+                                "id": "n1",
+                                "severity": "info",
+                                "text": "a line",
+                            },
+                        },
+                    },
+                ],
+            }),
+        )
+        .await;
+        assert!(inbound_frames(&mut rx).is_empty(), "nothing reaches a parked page");
+        let key = records::subject_key(&seat());
+        {
+            let state = bridge.lock();
+            assert_eq!(state.parked.len(), 1, "only the unfolded frame parks: {:?}", state.parked);
+            assert_eq!(state.parked[0].0["kind"], json!("update"));
+            assert!(state.parked[0].0["update"].get("notice").is_some());
+            assert!(state.parked[0].0["update"].get("context_usage_snapshot").is_none());
+            assert!(
+                state.parked[0].0.get("seq").is_none(),
+                "the parked update carries no seat number: {:?}",
+                state.parked[0],
+            );
+            assert!(state.stream_gap, "a parked repair answer owes resume anchors");
+            let record = state.records.read(&key).expect("held").expect("seeded");
+            assert_eq!(record["header"]["seq"], json!(4), "the repair's numbers folded: {record}");
+            assert_eq!(record["header"]["context"]["percent"], json!(0.5));
+            assert_eq!(state.records.moved(&key), 1, "only the folded frame moved the record");
+        }
+
+        bridge.heartbeat(Some(true));
+        let inbound = inbound_frames(&mut rx);
+        let kinds: Vec<Value> = inbound.iter().map(|frame| frame["kind"].clone()).collect();
+        assert_eq!(
+            kinds,
+            vec![json!("seat_anchors"), json!("update"), json!("snapshot")],
+            "anchors, the unfolded frame, then the catch-up: {inbound:?}",
+        );
+        let seats = inbound[0]["seats"].as_array().expect("anchors");
+        assert_eq!(seats[0]["seq"], json!(4));
+        assert_eq!(inbound[1]["update"]["notice"]["text"], json!("a line"));
+        assert!(inbound[1].get("seq").is_none(), "the flushed update is unnumbered");
+        assert!(
+            inbound[1]["update"].get("context_usage_snapshot").is_none(),
+            "the folded frame is withheld: {inbound:?}",
+        );
+        assert_eq!(inbound[2]["provenance"]["kind"], json!("handoff"));
+        assert_eq!(inbound[2]["data"]["header"]["context"]["percent"], json!(0.5));
+        assert_eq!(inbound[2]["data"]["header"]["seq"], json!(4));
+    }
+
+    /// **`connection_failed` is rebuilt by the record; only
+    /// `mcp_operation_error` still reaches a parked page from the folded
+    /// arms.** The record clears the queue and writes the `queue_ended`
+    /// ending line the page draws, so a parked repair withholds it like any
+    /// other record-rebuilt frame; `mcp_operation_error` is folded from the
+    /// frame and reset to null by a snapshot, so it parks as an unnumbered
+    /// update.
+    #[tokio::test]
+    async fn a_parked_repair_keeps_the_page_only_folded_frames() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.heartbeat(Some(true));
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1, "context": { "percent": 0.1 } },
+                "conversation": { "turns": [] },
+                "state": { "queue": [{ "uuid": "p1", "source": "you", "text": "one" }] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+
+        let failed = json!({
+            "connection_failed": { "key": seat()["session"], "message": "gone" },
+        });
+        let mcp = json!({
+            "mcp_operation_error": {
+                "key": seat()["session"],
+                "error": { "server_name": "srv", "operation": "status", "message": "timed out" },
+            },
+        });
+        park(&bridge);
+        sent(
+            &bridge,
+            json!({
+                "kind": "seat_frames",
+                "slot": slot(),
+                "epoch": "occ",
+                "frames": [
+                    { "seq": 2, "update": failed.clone() },
+                    { "seq": 3, "update": mcp.clone() },
+                    {
+                        "seq": 4,
+                        "update": {
+                            "context_usage_snapshot": {
+                                "percentage": 0.5,
+                                "key": seat()["session"],
+                            },
+                        },
+                    },
+                ],
+            }),
+        )
+        .await;
+        let key = records::subject_key(&seat());
+        {
+            let state = bridge.lock();
+            assert_eq!(
+                state.parked.len(),
+                1,
+                "only the page-only folded frame parks: {:?}",
+                state.parked,
+            );
+            assert_eq!(state.parked[0].0, json!({ "kind": "update", "update": mcp.clone() }));
+            for (frame, _) in &state.parked {
+                assert!(
+                    frame.get("seq").is_none(),
+                    "a parked update carries no envelope seq: {frame}",
+                );
+            }
+            let record = state.records.read(&key).expect("held").expect("seeded");
+            assert_eq!(
+                record["state"]["queue"],
+                json!([]),
+                "connection_failed cleared the queue: {record}",
+            );
+            assert_eq!(
+                record["state"]["queue_ended"],
+                json!({
+                    "text": "one",
+                    "state": "not_sent",
+                    "reason": "the session ended before this prompt ran",
+                    "source": "you",
+                }),
+                "and folded its ending line: {record}",
+            );
+            assert_eq!(
+                record["mcp_operation_error"]["server_name"],
+                json!("srv"),
+                "mcp_operation_error still landed: {record}",
+            );
+            assert_eq!(
+                record["header"]["context"]["percent"],
+                json!(0.5),
+                "the record-rebuilt frame folded too: {record}",
+            );
+            assert_eq!(record["header"]["seq"], json!(5), "every repair number folded: {record}");
+        }
+        assert!(inbound_frames(&mut rx).is_empty(), "nothing reaches a parked page live");
+
+        bridge.heartbeat(Some(false));
+        let flushed = inbound_frames(&mut rx);
+        assert_eq!(flushed.len(), 1, "the hidden beat hands the page-only frame over: {flushed:?}");
+        assert_eq!(flushed[0], json!({ "kind": "update", "update": mcp.clone() }));
+    }
+
+    /// **A repair answer carrying only unfolded frames still gaps and parks
+    /// them all unnumbered.** The record rebuilds none of them, so the page
+    /// must get every one back on return.
+    #[tokio::test]
+    async fn a_parked_repair_with_only_unfolded_frames_keeps_every_frame() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.heartbeat(Some(true));
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+
+        park(&bridge);
+        sent(
+            &bridge,
+            json!({
+                "kind": "seat_frames",
+                "slot": slot(),
+                "epoch": "occ",
+                "frames": [
+                    {
+                        "seq": 5,
+                        "update": {
+                            "notice": {
+                                "key": seat()["session"],
+                                "id": "n1",
+                                "severity": "info",
+                                "text": "one",
+                            },
+                        },
+                    },
+                    {
+                        "seq": 6,
+                        "update": {
+                            "peer_envelope_appended": {
+                                "key": seat()["session"],
+                                "wrapped": {},
+                                "uuid": "u1",
+                            },
+                        },
+                    },
+                ],
+            }),
+        )
+        .await;
+        {
+            let state = bridge.lock();
+            assert!(state.stream_gap, "a parked repair answer sets the gap");
+            assert_eq!(state.parked.len(), 2, "both unfolded frames park");
+            for (frame, _) in &state.parked {
+                assert_eq!(frame["kind"], json!("update"));
+                assert!(frame.get("seq").is_none(), "no envelope number is parked: {frame}");
+            }
+            assert!(state.parked[0].0["update"].get("notice").is_some());
+            assert!(state.parked[1].0["update"].get("peer_envelope_appended").is_some());
+        }
+        assert!(inbound_frames(&mut rx).is_empty());
+
+        bridge.heartbeat(Some(false));
+        let flushed = inbound_frames(&mut rx);
+        assert_eq!(flushed.len(), 2, "a hidden beat flushes both unfolded updates: {flushed:?}");
+        assert!(flushed.iter().all(|frame| frame.get("seq").is_none()));
+    }
+
+    /// **A live frame cannot overtake the parked ring.** A non-empty ring
+    /// keeps `forward_locked` parked even when the page reads fresh, so the
+    /// older frames go first; the visible beat drains the ring in the same
+    /// critical section that makes the page fresh.
+    #[test]
+    fn a_live_frame_cannot_overtake_the_parked_ring() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        park(&bridge);
+        let older = json!({
+            "kind": "update",
+            "update": { "tasks_changed": { "key": seat()["session"], "tasks": [] } },
+        });
+        let newer = json!({
+            "kind": "update",
+            "update": { "service_status": { "severity": "info", "message": "two" } },
+        });
+        deliver(&bridge, older.clone());
+        {
+            let mut state = bridge.lock();
+            assert_eq!(state.parked.len(), 1, "precondition: the older frame is parked");
+            // The page reads fresh while the ring still holds a frame.
+            state.visible = true;
+            state.last_beat = Some(Instant::now());
+            state.suppressed = 0;
+        }
+        deliver(&bridge, newer.clone());
+        assert!(
+            inbound_frames(&mut rx).is_empty(),
+            "a live frame was emitted ahead of the parked ring",
+        );
+        {
+            let state = bridge.lock();
+            assert_eq!(
+                state.parked.len(),
+                2,
+                "the live frame parked behind the older one: {:?}",
+                state.parked,
+            );
+            assert_eq!(state.parked[0].0, older, "the older frame stays first");
+            assert_eq!(state.parked[1].0, newer, "the live frame queues behind it");
+        }
+        bridge.heartbeat(Some(true));
+        let inbound = inbound_frames(&mut rx);
+        assert_eq!(
+            inbound,
+            vec![older, newer],
+            "the visible beat drains the ring in arrival order"
+        );
+        assert!(bridge.lock().parked.is_empty(), "the visible beat drained the ring");
+    }
+
+    /// **No anchors without a stream gap.** A park that held only an
+    /// unnumbered update crossed no numbered seat frame, `seat_frames` answer
+    /// or withheld held-seat snapshot, so the page owes no resume anchors;
+    /// the stale beat still reconciles the drawn seat.
+    #[tokio::test]
+    async fn no_anchors_without_a_stream_gap() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+
+        park(&bridge);
+        sent(&bridge, context_usage(0.5)).await;
+        assert!(!bridge.lock().stream_gap, "an unnumbered update opens no gap");
+        bridge.heartbeat(Some(true));
+        let inbound = inbound_frames(&mut rx);
+        assert!(
+            inbound.iter().all(|frame| frame["kind"] != json!("seat_anchors")),
+            "nothing numbered was parked, so no anchors are owed: {inbound:?}",
+        );
+        let caught = inbound
+            .iter()
+            .find(|frame| frame["kind"] == json!("snapshot"))
+            .expect("the stale beat still catches the drawn seat up");
+        assert_eq!(caught["subject"], seat());
+        assert_eq!(caught["provenance"]["kind"], json!("handoff"));
+    }
+
+    /// **An open socket while visible emits the anchors a park owed.** A
+    /// socket opening replays the ring without a visible heartbeat in
+    /// between, so the anchors go ahead of the drained frames; and a fresh
+    /// page instance (`connect`) owes no anchor for the old page's gap.
+    #[tokio::test]
+    async fn an_open_socket_while_visible_emits_the_anchors_a_park_owed() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+
+        // A numbered frame lands while the page is stale, so it goes into the
+        // parked ring stripped and opens the stream gap the open must answer.
+        park(&bridge);
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 2,
+                "span": 1,
+                "update": {
+                    "context_usage_snapshot": { "percentage": 0.25, "key": seat()["session"] },
+                },
+            }),
+        )
+        .await;
+        assert!(inbound_frames(&mut rx).is_empty(), "the parked update is held, not emitted");
+        {
+            let state = bridge.lock();
+            assert!(state.stream_gap, "the parked number owes anchors");
+            assert_eq!(state.parked.len(), 1, "the stripped update is in the ring");
+            assert!(state.parked[0].0.get("seq").is_none(), "the parked update is unnumbered");
+        }
+
+        let id = bridge.lock().socket_id;
+        bridge.socket_event(id, SocketEvent::Status(Status::Open));
+        let inbound = inbound_frames(&mut rx);
+        let kinds: Vec<Value> = inbound.iter().map(|frame| frame["kind"].clone()).collect();
+        assert_eq!(
+            kinds,
+            vec![json!("seat_anchors"), json!("update")],
+            "the anchors go ahead of the drained ring: {inbound:?}",
+        );
+        let seats = inbound[0]["seats"].as_array().expect("the anchors carry seats");
+        assert_eq!(seats.len(), 1, "one held seat is anchored: {inbound:?}");
+        assert_eq!(seats[0]["slot"], slot());
+        assert_eq!(seats[0]["session_id"], json!("occ"));
+        assert_eq!(seats[0]["seq"], json!(3), "the record folded the parked seq 2");
+        assert!(inbound[1].get("seq").is_none(), "the drained update carries no number");
+        assert_eq!(
+            inbound[1]["update"]["context_usage_snapshot"]["percentage"],
+            json!(0.25),
+            "the stripped update follows the anchors: {inbound:?}",
+        );
+        assert!(!bridge.lock().stream_gap, "the anchors spend the gap");
+
+        bridge.lock().stream_gap = true;
+        bridge.connect(server.url.clone());
+        assert!(
+            !bridge.lock().stream_gap,
+            "a new page instance owes no anchor for the old page's gap",
+        );
+    }
+
+    /// **A new page instance's connect clears the park's stream gap.** The
+    /// parked numbered frame owes anchors to the old page; the fresh
+    /// connection starts with none and its first beat emits no `seat_anchors`.
+    #[tokio::test]
+    async fn a_connect_clears_the_parked_stream_gap() {
+        let first = stub().await;
+        let second = stub().await;
+        let (bridge, mut rx) = bridge();
+        let old = bridge.connect(first.url.clone());
+        connected(&bridge).await;
+        bridge.heartbeat(Some(true));
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+
+        park(&bridge);
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 2,
+                "span": 1,
+                "update": {
+                    "context_usage_snapshot": { "percentage": 0.5, "key": seat()["session"] },
+                },
+            }),
+        )
+        .await;
+        assert!(bridge.lock().stream_gap, "precondition: the parked number set the gap");
+
+        let live = bridge.connect(second.url.clone());
+        connected(&bridge).await;
+        assert_ne!(old, live, "precondition: the connect replaced the socket");
+        assert!(!bridge.lock().stream_gap, "connect cleared the old page's stream gap");
+        drain(&mut rx);
+
+        bridge.heartbeat(Some(true));
+        let inbound = inbound_frames(&mut rx);
+        assert!(
+            inbound.iter().all(|frame| frame["kind"] != json!("seat_anchors")),
+            "a fresh connection's first beat owes no anchors: {inbound:?}",
+        );
+        assert!(!bridge.lock().stream_gap, "the beat did not reopen the gap");
+    }
+
+    /// **The anchors go out before the parked ring and the catch-up.** A
+    /// direct visible beat after a park emits `seat_anchors`, then the
+    /// stripped parked frame, then the reconciled snapshot.
+    #[tokio::test]
+    async fn anchors_go_out_before_the_parked_ring_and_the_catch_up() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+
+        park(&bridge);
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 2,
+                "span": 1,
+                "update": {
+                    "context_usage_snapshot": { "percentage": 0.25, "key": seat()["session"] },
+                },
+            }),
+        )
+        .await;
+        bridge.heartbeat(Some(true));
+        let inbound = inbound_frames(&mut rx);
+        let kinds: Vec<Value> = inbound.iter().map(|frame| frame["kind"].clone()).collect();
+        assert_eq!(
+            kinds,
+            vec![json!("seat_anchors"), json!("update"), json!("snapshot")],
+            "anchors, the stripped frame, then the catch-up: {inbound:?}",
+        );
+        let seats = inbound[0]["seats"].as_array().expect("the anchors carry seats");
+        assert_eq!(seats.len(), 1);
+        assert_eq!(seats[0]["session_id"], json!("occ"));
+        assert_eq!(seats[0]["seq"], json!(3), "the record folded the seq 2 frame");
+        assert!(inbound[1].get("seq").is_none(), "the flushed frame carries no number");
+        assert_eq!(inbound[1]["update"]["context_usage_snapshot"]["percentage"], json!(0.25));
+        assert_eq!(inbound[2]["provenance"]["kind"], json!("handoff"));
+    }
+
+    /// **Every held seat with a numbered record is anchored; non-seats and
+    /// seq-less records are skipped.** `session_id` is null when the record's
+    /// header has none.
+    #[tokio::test]
+    async fn seat_anchors_carry_every_numbered_held_seat_and_skip_the_rest() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        let other =
+            json!({ "session": { "org": "Busytools", "project": "forge", "label": "other" } });
+        let bare =
+            json!({ "session": { "org": "Busytools", "project": "forge", "label": "bare" } });
+        bridge.heartbeat(Some(true));
+        bridge.subscribe(seat(), true, false);
+        bridge.subscribe(other.clone(), true, false);
+        bridge.subscribe(json!("home"), true, false);
+        bridge.subscribe(bare.clone(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": {
+                    "session_id": "occ-a",
+                    "seq": 5,
+                    "context": { "percent": 0.1 },
+                },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        sent(
+            &bridge,
+            json!({
+                "kind": "snapshot",
+                "subject": other,
+                "data": {
+                    "header": { "seq": 9 },
+                    "conversation": { "turns": [] },
+                },
+            }),
+        )
+        .await;
+        sent(&bridge, home_snapshot(json!({ "boot_id": "run-1", "agents": [] }))).await;
+        sent(
+            &bridge,
+            json!({
+                "kind": "snapshot",
+                "subject": bare,
+                "data": { "header": { "seq": null }, "conversation": { "turns": [] } },
+            }),
+        )
+        .await;
+        drain(&mut rx);
+
+        park(&bridge);
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 5,
+                "span": 1,
+                "update": {
+                    "context_usage_snapshot": { "percentage": 0.25, "key": seat()["session"] },
+                },
+            }),
+        )
+        .await;
+        bridge.heartbeat(Some(true));
+        let inbound = inbound_frames(&mut rx);
+        let anchors = inbound
+            .iter()
+            .find(|frame| frame["kind"] == json!("seat_anchors"))
+            .expect("the park owed anchors");
+        let seats = anchors["seats"].as_array().expect("the anchors carry seats");
+        assert_eq!(seats.len(), 2, "only the two numbered seats anchor: {anchors}");
+        assert_eq!(
+            seats[0],
+            json!({ "slot": slot(), "session_id": "occ-a", "seq": 6 }),
+            "the first seat carries its record's session_id and folded seq",
+        );
+        assert_eq!(
+            seats[1],
+            json!({ "slot": other["session"], "session_id": null, "seq": 9 }),
+            "a header with no session_id anchors null",
+        );
+    }
+
+    /// **The gap is spent by the first return.** A second visible heartbeat
+    /// after anchors and catch-up emits neither a second anchors frame nor a
+    /// second snapshot.
+    #[tokio::test]
+    async fn a_second_visible_beat_spends_the_gap_without_another_hand_off() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.heartbeat(Some(true));
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": {
+                    "session_id": "occ",
+                    "seq": 1,
+                    "context": { "percent": 0.1 },
+                },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+
+        park(&bridge);
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 1,
+                "span": 1,
+                "update": {
+                    "context_usage_snapshot": { "percentage": 0.5, "key": seat()["session"] },
+                },
+            }),
+        )
+        .await;
+        bridge.heartbeat(Some(true));
+        let first = inbound_frames(&mut rx);
+        let kinds: Vec<Value> = first.iter().map(|frame| frame["kind"].clone()).collect();
+        assert_eq!(
+            kinds.first().cloned(),
+            Some(json!("seat_anchors")),
+            "the return opens with anchors: {first:?}",
+        );
+        assert!(
+            first.iter().any(|frame| frame["kind"] == json!("snapshot")),
+            "and hands the drawn seat its catch-up: {first:?}",
+        );
+        assert!(!bridge.lock().stream_gap, "the return spent the gap");
+
+        bridge.heartbeat(Some(true));
+        let second = inbound_frames(&mut rx);
+        assert!(
+            second.iter().all(|frame| frame["kind"] != json!("seat_anchors")),
+            "a second beat emits no second anchors: {second:?}",
+        );
+        assert!(
+            second.iter().all(|frame| frame["kind"] != json!("snapshot")),
+            "and no second catch-up snapshot: {second:?}",
+        );
+    }
+
+    /// **A hidden reconnect then a quick return still reconciles.** The open
+    /// stamps the pulse and clears `suppressed`, so a visible beat inside
+    /// `FRESH_MS` sees neither a spell nor a wake's count; the parked stream
+    /// gap alone forces the anchors and the catch-up snapshot.
+    #[tokio::test]
+    async fn a_hidden_reconnect_then_a_quick_return_still_reconciles() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+
+        park(&bridge);
+        bridge.heartbeat(Some(false));
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 2,
+                "span": 1,
+                "update": {
+                    "context_usage_snapshot": { "percentage": 0.25, "key": seat()["session"] },
+                },
+            }),
+        )
+        .await;
+        assert!(bridge.lock().stream_gap, "the parked number set the gap");
+        let id = bridge.lock().socket_id;
+        bridge.socket_event(id, SocketEvent::Status(Status::Open));
+        {
+            let state = bridge.lock();
+            assert!(state.stream_gap, "a hidden open leaves the gap for the return");
+            assert_eq!(state.suppressed, 0, "the open cleared the count");
+            assert!(
+                state.last_beat.is_some_and(|at| at.elapsed() < Duration::from_millis(FRESH_MS)),
+                "the open stamped the pulse, so the beat is not a spell",
+            );
+        }
+        drain(&mut rx);
+
+        bridge.heartbeat(Some(true));
+        let inbound = inbound_frames(&mut rx);
+        assert_eq!(
+            inbound.first().map(|frame| frame["kind"].clone()),
+            Some(json!("seat_anchors")),
+            "the gap still emits the anchors: {inbound:?}",
+        );
+        let seats = inbound[0]["seats"].as_array().expect("the anchors carry seats");
+        assert_eq!(seats.len(), 1);
+        assert_eq!(seats[0]["session_id"], json!("occ"));
+        assert_eq!(seats[0]["seq"], json!(3));
+        let caught = inbound
+            .iter()
+            .find(|frame| frame["kind"] == json!("snapshot"))
+            .expect("the gap forces the hand-off snapshot after the anchors");
+        assert_eq!(caught["subject"], seat());
+        assert_eq!(caught["provenance"]["kind"], json!("handoff"));
+    }
+
     /// **An older page's beat still reconciles.** The visibility flag is new,
     /// and a page that does not send it must not be parked for ever: absent
     /// means visible, which is the behaviour every build had before it.
@@ -5513,7 +10120,7 @@ mod tests {
         bridge.connect(server.url.clone());
         bridge.subscribe(seat(), true, false);
         bridge.showing(Some(slot()));
-        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } }))).await;
         event(&mut rx, is_inbound()).await;
         drain(&mut rx);
         park(&bridge);
@@ -5539,7 +10146,7 @@ mod tests {
         bridge.subscribe(seat(), true, false);
         bridge.subscribe(other.clone(), true, false);
         // Both seats hold a record the reconcile could replay.
-        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } }))).await;
         sent(
             &bridge,
             json!({
@@ -5547,7 +10154,8 @@ mod tests {
                 "subject": other,
                 "data": { "conversation": { "turns": [] } },
             }),
-        );
+        )
+        .await;
         bridge.showing(Some(slot()));
         drain(&mut rx);
         park(&bridge);
@@ -5573,7 +10181,7 @@ mod tests {
             json!({ "session": { "org": "Busytools", "project": "forge", "label": "other" } });
         bridge.subscribe(seat(), true, false);
         bridge.subscribe(other.clone(), true, false);
-        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } }))).await;
         sent(
             &bridge,
             json!({
@@ -5581,7 +10189,8 @@ mod tests {
                 "subject": other,
                 "data": { "conversation": { "turns": [] } },
             }),
-        );
+        )
+        .await;
         // The page is on a route with no seat on it.
         bridge.showing(None);
         drain(&mut rx);
@@ -5618,12 +10227,16 @@ mod tests {
             "a draw that found nothing does not spend the mark"
         );
 
-        // The record lands, and the next draw hands it over.
-        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        // The record lands: its answer spends the mark, and a draw after it
+        // hands nothing over - the page's own answer was the record.
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } }))).await;
         drain(&mut rx);
+        assert!(!bridge.lock().behind.contains(&key), "the answer spends the mark");
         bridge.showing(Some(slot()));
-        assert_eq!(replayed(&mut rx), vec![seat()], "the record is handed once it exists");
-        assert!(!bridge.lock().behind.contains(&key), "and the mark goes with it");
+        assert!(
+            replayed(&mut rx).is_empty(),
+            "the page's own answer was the record, not a second hand-off"
+        );
 
         // Released outright, and then by its last reader: either way the
         // record the mark was about is gone. **No seat is drawn**, so the
@@ -5657,7 +10270,7 @@ mod tests {
             json!({ "session": { "org": "Busytools", "project": "forge", "label": "other" } });
         bridge.subscribe(seat(), true, false);
         bridge.subscribe(other.clone(), true, false);
-        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } }))).await;
         sent(
             &bridge,
             json!({
@@ -5668,7 +10281,8 @@ mod tests {
                     "conversation": { "turns": [] },
                 },
             }),
-        );
+        )
+        .await;
         bridge.showing(Some(slot()));
         drain(&mut rx);
         // The page goes away, and a frame for the seat it is NOT drawing
@@ -5684,7 +10298,8 @@ mod tests {
                     "context_usage_snapshot": { "percentage": 0.5, "key": other["session"] },
                 },
             }),
-        );
+        )
+        .await;
         sent(
             &bridge,
             json!({
@@ -5703,7 +10318,8 @@ mod tests {
                     },
                 },
             }),
-        );
+        )
+        .await;
         bridge.heartbeat(Some(true));
         assert!(
             !replayed(&mut rx).contains(&other),
@@ -5721,7 +10337,11 @@ mod tests {
             json!(0.5),
             "with the parked frame folded into the record it hands over"
         );
-        assert_eq!(caught["reconciled"], json!(true), "the snapshot is the catch-up it is");
+        assert_eq!(
+            caught["provenance"]["kind"],
+            json!("handoff"),
+            "the snapshot is the hand-off it is"
+        );
         assert_eq!(
             caught["data"]["conversation"]["turns"][0]["messages"][0]["uuid"],
             json!("u1"),
@@ -5750,7 +10370,8 @@ mod tests {
                 "conversation": { "turns": [] },
                 "reviews": { "threads": { "state": "read", "value": [] } },
             })),
-        );
+        )
+        .await;
         bridge.showing(Some(slot()));
         drain(&mut rx);
 
@@ -5771,7 +10392,8 @@ mod tests {
                     },
                 },
             }),
-        );
+        )
+        .await;
         bridge.heartbeat(Some(true));
         let ClientEvent::Inbound(caught) = event(&mut rx, is_inbound_kind("snapshot")).await else {
             unreachable!("filtered to inbound");
@@ -5794,7 +10416,7 @@ mod tests {
         bridge.connect(server.url.clone());
         bridge.subscribe(seat(), false, false);
         let _ = server.heard_until(|v| v["kind"] == "subscribe").await;
-        sent(&bridge, snapshot(json!({ "a": 1 })));
+        sent(&bridge, snapshot(json!({ "a": 1 }))).await;
         event(&mut rx, is_inbound()).await;
         // A REPLACES frame: the seat is asked for again.
         sent(
@@ -5803,11 +10425,240 @@ mod tests {
                 "kind": "update",
                 "update": { "session_replaced": { "key": seat()["session"] } },
             }),
-        );
+        )
+        .await;
         let _ = server.heard_until(|v| v["kind"] == "unsubscribe").await;
         let again = server.heard_until(|v| v["kind"] == "subscribe").await;
         assert_eq!(again["what"], seat(), "the same subject comes back");
         assert_eq!(again["answering"], false, "with the declaration it was held under");
+    }
+
+    /// **A refresh for an unkeyable subject is dropped whole and answers
+    /// false.** A malformed subject keys empty, and minting an ask for a
+    /// frame the socket will drop would leave a ledger entry nothing ever
+    /// answers; the false return lets the page stop re-arming its read bound,
+    /// and the WARN names the bounded subject and the page instance. A keyed
+    /// refresh still answers true and records its ask.
+    #[tokio::test]
+    async fn an_empty_key_refresh_records_no_ask() {
+        let mut server = stub().await;
+        let (bridge, _rx) = bridge();
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        let live = bridge.lock().socket_id;
+        let before = {
+            let state = bridge.lock();
+            (state.asks.len(), state.known.len())
+        };
+        let long = json!({ "session": { "org": "o".repeat(500) } });
+        let logged: Vec<String> = {
+            let _held = crate::log_capture::capture();
+            assert_eq!(
+                bridge.refresh(&json!(""), None),
+                RefreshOutcome::EmptyKey,
+                "an empty-key refresh reported an ask went",
+            );
+            assert_eq!(
+                bridge.refresh(&json!({}), None),
+                RefreshOutcome::EmptyKey,
+                "a keyless refresh reported an ask went",
+            );
+            assert!(
+                !crate::commands::refresh_and_log(&bridge, &json!(""), None, Some(live)),
+                "an empty-key refresh answered the page true",
+            );
+            assert!(
+                !crate::commands::refresh_and_log(&bridge, &long, None, None),
+                "a long keyless refresh answered the page true",
+            );
+            crate::log_capture::lines()
+                .into_iter()
+                .filter(|line| line.contains("event_name bridge_refresh_empty_key"))
+                .collect()
+        };
+        let after = {
+            let state = bridge.lock();
+            (state.asks.len(), state.known.len())
+        };
+        assert_eq!(after, before, "an empty-key refresh grew the ask ledger");
+        assert_eq!(logged.len(), 2, "each dropped refresh logged once: {logged:?}");
+        assert!(
+            logged.iter().all(|line| line.contains("subject")),
+            "the warning names the subject: {logged:?}",
+        );
+        assert!(
+            logged.iter().any(|line| line.contains(&format!("instance Some({live})"))),
+            "the warning names the page instance: {logged:?}",
+        );
+        assert!(
+            logged.iter().any(|line| line.contains("instance None")),
+            "the warning names an absent instance: {logged:?}",
+        );
+        assert!(
+            logged.iter().all(|line| line.len() < 400),
+            "the malformed subject is bounded: {logged:?}",
+        );
+        assert!(
+            logged.iter().all(|line| !line.contains(&"o".repeat(201))),
+            "the raw unbounded subject reached the log: {logged:?}",
+        );
+        assert!(
+            logged.iter().any(|line| line.contains("...")),
+            "a bounded subject says it was cut: {logged:?}",
+        );
+        let heard = heard_quiet(&mut server).await;
+        assert!(heard.is_empty(), "an empty-key refresh crossed the wire: {heard:?}");
+        assert_eq!(
+            bridge.refresh(&seat(), None),
+            RefreshOutcome::Sent,
+            "a keyed refresh reported its ask went",
+        );
+        assert!(
+            bridge.lock().asks.values().any(|wire| wire.key == records::subject_key(&seat())),
+            "a keyed refresh recorded its ask",
+        );
+    }
+
+    /// **A refresh answers the cause it was dropped for**: `Sent` for the
+    /// live socket, `StaleInstance` for a replaced page instance, `EmptyKey`
+    /// for a subject naming nothing, and `NoSocket` when no connection is
+    /// open. Only `Sent` is the bool the page receives.
+    #[tokio::test]
+    async fn refresh_answers_the_cause_it_dropped_for() {
+        let offline = bridge().0;
+        assert_eq!(
+            offline.refresh_if(None, &json!("home"), None),
+            RefreshOutcome::NoSocket,
+            "a refresh with no socket is named no-socket",
+        );
+        assert_eq!(
+            offline.refresh_if(Some(9), &json!("home"), None),
+            RefreshOutcome::StaleInstance,
+            "a refresh naming an instance with no live socket is stale",
+        );
+        assert_eq!(
+            offline.refresh(&json!(""), None),
+            RefreshOutcome::EmptyKey,
+            "an unkeyable refresh is named empty-key",
+        );
+        assert_eq!(offline.refresh(&json!("home"), None), RefreshOutcome::NoSocket);
+        assert!(!RefreshOutcome::NoSocket.sent(), "only Sent is the page's true");
+        assert!(!RefreshOutcome::StaleInstance.sent());
+        assert!(!RefreshOutcome::EmptyKey.sent());
+        assert!(RefreshOutcome::Sent.sent());
+
+        let server = stub().await;
+        let (bridge, _rx) = bridge();
+        let live = bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        assert_eq!(
+            bridge.refresh_if(Some(live), &json!("home"), None),
+            RefreshOutcome::Sent,
+            "the live instance's refresh is sent",
+        );
+        assert_eq!(
+            bridge.refresh_if(Some(live.wrapping_add(1)), &json!("home"), None),
+            RefreshOutcome::StaleInstance,
+            "a replaced instance's refresh is named stale",
+        );
+        assert_eq!(
+            bridge.refresh(&json!(""), None),
+            RefreshOutcome::EmptyKey,
+            "an unkeyable refresh is named empty-key",
+        );
+        assert_eq!(
+            bridge.refresh(&json!("home"), None),
+            RefreshOutcome::Sent,
+            "a keyed refresh on an open socket is sent",
+        );
+    }
+
+    /// **Each dropped refresh cause logs as itself with its instance**: a
+    /// stale instance and an absent socket at `debug` on the bridge target
+    /// (kept readable in `forge.log`), an unkeyable subject at `warn`; a
+    /// sent refresh logs no drop line and answers the page true.
+    #[tokio::test]
+    async fn refresh_causes_log_distinctly_and_answer_the_page_bool() {
+        let offline = bridge().0;
+        let server = stub().await;
+        let (bridge, _rx) = bridge();
+        let live = bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        let records: Vec<crate::log_capture::Line> = {
+            let _held = crate::log_capture::capture();
+            assert!(
+                crate::commands::refresh_and_log(&bridge, &json!("home"), None, Some(live)),
+                "a sent refresh answered the page false",
+            );
+            assert!(
+                !crate::commands::refresh_and_log(
+                    &bridge,
+                    &json!("home"),
+                    None,
+                    Some(live.wrapping_add(1)),
+                ),
+                "a stale refresh answered the page true",
+            );
+            assert!(
+                !crate::commands::refresh_and_log(&offline, &json!("home"), None, None),
+                "a no-socket refresh answered the page true",
+            );
+            assert!(
+                !crate::commands::refresh_and_log(&offline, &json!(""), None, None),
+                "an empty-key refresh answered the page true",
+            );
+            crate::log_capture::records()
+        };
+        let refresh_lines: Vec<&crate::log_capture::Line> = records
+            .iter()
+            .filter(|line| {
+                line.message.contains("client_refresh_") || line.message.contains("bridge_refresh_")
+            })
+            .collect();
+        assert_eq!(
+            refresh_lines.len(),
+            3,
+            "sent logs nothing and each drop logs one line: {records:?}",
+        );
+        let stale = refresh_lines
+            .iter()
+            .find(|line| line.message.contains("event_name client_refresh_stale"))
+            .unwrap_or_else(|| panic!("the stale cause is missing: {records:?}"));
+        assert_eq!(stale.level, tauri_plugin_log::log::Level::Debug, "a replaced page is debug");
+        assert!(
+            stale.message.contains(&format!("instance Some({})", live.wrapping_add(1))),
+            "the stale line names the page instance: {}",
+            stale.message,
+        );
+        let no_socket = refresh_lines
+            .iter()
+            .find(|line| line.message.contains("event_name client_refresh_no_socket"))
+            .unwrap_or_else(|| panic!("the no-socket cause is missing: {records:?}"));
+        assert_eq!(no_socket.level, tauri_plugin_log::log::Level::Debug);
+        assert!(
+            no_socket.message.contains("instance None"),
+            "the no-socket line names the page instance: {}",
+            no_socket.message,
+        );
+        let empty = refresh_lines
+            .iter()
+            .find(|line| line.message.contains("event_name bridge_refresh_empty_key"))
+            .unwrap_or_else(|| panic!("the empty-key cause is missing: {records:?}"));
+        assert_eq!(
+            empty.level,
+            tauri_plugin_log::log::Level::Warn,
+            "an unkeyable subject is the actionable drop",
+        );
+        assert!(
+            empty.message.contains("instance None"),
+            "the empty-key line names the page instance: {}",
+            empty.message,
+        );
+        assert!(
+            empty.message.contains("subject"),
+            "the empty-key line names the dropped subject: {}",
+            empty.message,
+        );
     }
 
     /// **An ask frame is answered by the home patch, not by a whole roster
@@ -5829,7 +10680,7 @@ mod tests {
         bridge.heartbeat(Some(true));
 
         // The launch's own read seeds and announces nothing.
-        sent(&bridge, home_snapshot(json!({ "boot_id": "run-1", "agents": [] })));
+        sent(&bridge, home_snapshot(json!({ "boot_id": "run-1", "agents": [] }))).await;
         assert!(recorded.take().is_empty(), "launch is not news");
 
         sent(
@@ -5844,7 +10695,8 @@ mod tests {
                     }
                 },
             }),
-        );
+        )
+        .await;
         assert!(
             tokio::time::timeout(Duration::from_millis(200), server.heard.recv()).await.is_err(),
             "the ask frame asks for no whole roster read",
@@ -5864,7 +10716,8 @@ mod tests {
                     },
                 }],
             })),
-        );
+        )
+        .await;
         assert_eq!(
             recorded.take(),
             vec![(
@@ -5897,11 +10750,11 @@ mod tests {
         connected(&bridge).await;
         bridge.subscribe(json!("home"), true, false);
         let _ = server.heard_until(|v| v["kind"] == "subscribe").await;
-        sent(&bridge, home_snapshot(json!({ "boot_id": "run-1", "agents": [] })));
+        sent(&bridge, home_snapshot(json!({ "boot_id": "run-1", "agents": [] }))).await;
 
         let unreadable = || home_patch(&json!({ "agents": [{ "op": "weird", "id": slot() }] }));
-        sent(&bridge, unreadable());
-        sent(&bridge, unreadable());
+        sent(&bridge, unreadable()).await;
+        sent(&bridge, unreadable()).await;
         let _ = server.heard_until(|v| v["kind"] == "unsubscribe").await;
         let again = server.heard_until(|v| v["kind"] == "subscribe").await;
         assert_eq!(again["what"], json!("home"), "the patch that could not be folded is re-read");
@@ -5912,8 +10765,8 @@ mod tests {
 
         // **The answer takes the mark off.** A gap after it is a fresh read,
         // which is what proves the coalescing cannot strand its mark.
-        sent(&bridge, home_snapshot(json!({ "boot_id": "run-1", "agents": [] })));
-        sent(&bridge, unreadable());
+        sent(&bridge, home_snapshot(json!({ "boot_id": "run-1", "agents": [] }))).await;
+        sent(&bridge, unreadable()).await;
         let _ = server.heard_until(|v| v["kind"] == "unsubscribe").await;
         let third = server.heard_until(|v| v["kind"] == "subscribe").await;
         assert_eq!(third["what"], json!("home"), "the gap after the answer is read anew");
@@ -5934,10 +10787,60 @@ mod tests {
         bridge.subscribe(seat(), false, false);
         let _ = server.heard_until(|v| v["kind"] == "subscribe").await;
 
-        sent(&bridge, home_patch(&json!({ "agents": [{ "op": "weird", "id": slot() }] })));
+        sent(&bridge, home_patch(&json!({ "agents": [{ "op": "weird", "id": slot() }] }))).await;
         assert!(
             tokio::time::timeout(Duration::from_millis(200), server.heard.recv()).await.is_err(),
             "a screen holding no home asks for no read",
+        );
+    }
+
+    /// **A gap read is pinned to the socket the patch arrived on.** The arm
+    /// re-checks the connection under the same guard that mints the ask, so
+    /// a connect swap between the fold and the read can no longer put a home
+    /// subscribe on the fresh connection for a patch the old one carried.
+    #[tokio::test]
+    async fn a_superseded_sockets_home_patch_gap_mints_no_read() {
+        let first = stub().await;
+        let mut second = stub().await;
+        let (bridge, mut rx) = bridge();
+        let old = bridge.connect(first.url.clone());
+        connected(&bridge).await;
+        let live = bridge.connect(second.url.clone());
+        connected(&bridge).await;
+        assert_ne!(old, live, "precondition: the connect replaced the socket");
+        bridge.subscribe(json!("home"), true, false);
+        let _ = second.heard_until(|v| v["kind"] == "subscribe").await;
+        let ask = wait_for_ask(&bridge, "home").await;
+        let mut answer = home_snapshot(json!({ "boot_id": "run-1", "agents": [] }));
+        answer["ask"] = json!(ask);
+        sent(&bridge, answer).await;
+        drain(&mut rx);
+        let _ = heard_quiet(&mut second).await;
+        assert!(bridge.lock().asks.is_empty(), "precondition: no ask is outstanding");
+
+        {
+            let mut state = bridge.lock();
+            let minted = Bridge::refresh_if_socket(&mut state, old, &json!("home"), None);
+            assert!(!minted, "a superseded socket's gap minted a read");
+            assert!(state.asks.is_empty(), "a superseded socket's gap recorded an ask");
+        }
+        let heard = heard_quiet(&mut second).await;
+        assert!(heard.is_empty(), "a superseded socket's gap crossed the live wire: {heard:?}");
+        assert!(inbound_frames(&mut rx).is_empty(), "a superseded socket's gap reached the page");
+
+        // The live socket's own gap read still goes.
+        {
+            let mut state = bridge.lock();
+            assert!(
+                Bridge::refresh_if_socket(&mut state, live, &json!("home"), None),
+                "the live gap read was dropped",
+            );
+        }
+        let heard = heard_quiet(&mut second).await;
+        assert_eq!(reads_of(&heard, &json!("home")), 1, "the live gap read crossed: {heard:?}");
+        assert!(
+            bridge.lock().asks.values().any(|wire| wire.key == "home"),
+            "the live gap recorded its ask",
         );
     }
 
@@ -5955,10 +10858,11 @@ mod tests {
         let _ = server.heard_until(|v| v["kind"] == "subscribe").await;
         bridge.heartbeat(Some(true));
 
-        sent(&bridge, home_snapshot(waiting_home(&json!([]))));
+        sent(&bridge, home_snapshot(waiting_home(&json!([])))).await;
         assert!(recorded.waits().is_empty(), "launch is not news");
 
-        sent(&bridge, board_frame("forge", &json!([{ "id": "t-1", "project_name": "forge" }])));
+        sent(&bridge, board_frame("forge", &json!([{ "id": "t-1", "project_name": "forge" }])))
+            .await;
         assert!(
             tokio::time::timeout(Duration::from_millis(200), server.heard.recv()).await.is_err(),
             "the task change asks for no whole roster read",
@@ -5976,7 +10880,8 @@ mod tests {
                     },
                 }],
             })),
-        );
+        )
+        .await;
         assert_eq!(
             recorded.waits(),
             vec![crate::asks::WaitNotice {
@@ -6005,13 +10910,14 @@ mod tests {
         let _ = server.heard_until(|v| v["kind"] == "subscribe").await;
 
         // The launch's own read seeds and announces nothing.
-        sent(&bridge, home_snapshot(json!({ "boot_id": "run-1", "agents": [] })));
+        sent(&bridge, home_snapshot(json!({ "boot_id": "run-1", "agents": [] }))).await;
         assert!(recorded.take().is_empty(), "launch is not news");
 
         sent(
             &bridge,
             home_snapshot(json!({ "boot_id": "run-1", "agents": [asking_row("w1", 1)] })),
-        );
+        )
+        .await;
         assert_eq!(
             recorded.take(),
             vec![(SessionSlot::thread("Busytools", "forge", "w1"), crate::asks::AskKind::Question)],
@@ -6062,13 +10968,14 @@ mod tests {
         bridge.subscribe(json!("home"), true, false);
         let _ = server.heard_until(|v| v["kind"] == "subscribe").await;
 
-        sent(&bridge, home_snapshot(waiting_home(&json!([]))));
+        sent(&bridge, home_snapshot(waiting_home(&json!([])))).await;
         assert!(recorded.waits().is_empty(), "launch is not news");
 
         sent(
             &bridge,
             home_snapshot(waiting_home(&json!([wait("t1", "orchestrator", "sign this off")]))),
-        );
+        )
+        .await;
         assert_eq!(
             recorded.waits(),
             vec![crate::asks::WaitNotice {
@@ -6082,7 +10989,8 @@ mod tests {
         sent(
             &bridge,
             home_snapshot(waiting_home(&json!([wait("t1", "orchestrator", "sign this off")]))),
-        );
+        )
+        .await;
         assert_eq!(recorded.waits().len(), 1, "the same wait is not news");
     }
 
@@ -6102,11 +11010,12 @@ mod tests {
             json!({ "org": "Busytools", "project": "forge", "label": "orchestrator" }),
         ));
 
-        sent(&bridge, home_snapshot(json!({ "boot_id": "run-1", "agents": [] })));
+        sent(&bridge, home_snapshot(json!({ "boot_id": "run-1", "agents": [] }))).await;
         sent(
             &bridge,
             home_snapshot(json!({ "boot_id": "run-1", "agents": [asking_row("orchestrator",1)] })),
-        );
+        )
+        .await;
         assert!(recorded.take().is_empty(), "looked at, not announced");
 
         bridge.showing(None);
@@ -6133,11 +11042,12 @@ mod tests {
             json!({ "org": "Busytools", "project": "forge", "label": "orchestrator" }),
         ));
 
-        sent(&bridge, home_snapshot(json!({ "boot_id": "run-1", "agents": [] })));
+        sent(&bridge, home_snapshot(json!({ "boot_id": "run-1", "agents": [] }))).await;
         sent(
             &bridge,
             home_snapshot(json!({ "boot_id": "run-1", "agents": [asking_row("orchestrator",1)] })),
-        );
+        )
+        .await;
         assert!(recorded.take().is_empty(), "looked at, not announced");
 
         bridge.review_asks(false);
@@ -6164,11 +11074,12 @@ mod tests {
             json!({ "org": "Busytools", "project": "forge", "label": "orchestrator" }),
         ));
 
-        sent(&bridge, home_snapshot(json!({ "boot_id": "run-1", "agents": [] })));
+        sent(&bridge, home_snapshot(json!({ "boot_id": "run-1", "agents": [] }))).await;
         sent(
             &bridge,
             home_snapshot(json!({ "boot_id": "run-1", "agents": [asking_row("orchestrator",1)] })),
-        );
+        )
+        .await;
         assert!(
             recorded.take().is_empty(),
             "no review_asks reached this bridge, so the seed alone keeps the looked-at seat silent",
@@ -6228,6 +11139,642 @@ mod tests {
         let state = bridge.lock();
         assert_eq!(state.generation, generation, "a replaced socket's open bumped the generation");
         assert_eq!(state.status, "open", "a replaced socket's drop moved the live connection");
+    }
+
+    /// **Events carry the connection epoch they were emitted under, and a
+    /// connect moves the fence past the queued ones.** A queued event from the
+    /// old connection keeps the old tag, so the pump drops it even though it
+    /// reached the channel; the new connection's events carry the new epoch.
+    #[tokio::test]
+    async fn a_connect_moves_the_event_fence_past_queued_events() {
+        let (bridge, mut rx) = bridge();
+        let first = bridge.lock().socket_id;
+        bridge.mic_frame(vec![1]);
+        let queued = rx.try_recv().expect("the event is queued");
+        assert_eq!(queued.epoch, Some(first), "the event carries the current epoch");
+        assert!(matches!(queued.event, ClientEvent::Mic(_)));
+
+        let server = stub().await;
+        let second = bridge.connect(server.url.clone());
+        let fence = bridge.epoch_fence();
+        assert_eq!(
+            fence.load(Ordering::Acquire),
+            second,
+            "connect moved the fence to the new socket",
+        );
+        assert_ne!(
+            queued.epoch,
+            Some(fence.load(Ordering::Acquire)),
+            "the queued event is superseded by the connect",
+        );
+        bridge.mic_frame(vec![2]);
+        let mut fresh = None;
+        while let Ok(tagged) = rx.try_recv() {
+            assert_eq!(
+                tagged.epoch,
+                Some(second),
+                "every post-connect event carries the new epoch",
+            );
+            if matches!(tagged.event, ClientEvent::Mic(_)) {
+                fresh = tagged.epoch;
+            }
+        }
+        assert_eq!(fresh, Some(second), "the new connection's event crossed under the new epoch");
+    }
+
+    /// **A parked ring frame survives a double connect.** The ring's hand-over
+    /// is emitted unfenced, so a second connect that moves the epoch fence
+    /// before the pump drains the queue cannot drop the parked frames
+    /// (page-only frames and patches among them), while the first connection's
+    /// own live events still drop.
+    #[tokio::test]
+    async fn a_double_connect_does_not_drop_the_parked_ring_handover() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        park(&bridge);
+        let releasing = json!({
+            "kind": "update",
+            "update": { "releasing": { "key": seat()["session"] } },
+        });
+        deliver(&bridge, releasing.clone());
+        assert_eq!(bridge.lock().parked.len(), 1, "precondition: the release is parked");
+        drain(&mut rx);
+
+        let first = stub().await;
+        let second = stub().await;
+        let first_id = bridge.connect(first.url.clone());
+        bridge.mic_frame(vec![1]);
+        let second_id = bridge.connect(second.url.clone());
+        assert_ne!(first_id, second_id, "precondition: the second connect moved the socket");
+        let fence = bridge.epoch_fence();
+        assert_eq!(fence.load(Ordering::Acquire), second_id);
+
+        let queued: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        let handed_over = queued.iter().any(|tagged| {
+            matches!(&tagged.event, ClientEvent::Inbound(message) if *message == releasing)
+        });
+        assert!(handed_over, "the first connect handed the parked frame over: {queued:?}");
+        let delivered: Vec<_> = queued
+            .into_iter()
+            .filter_map(|tagged| crate::commands::deliverable(tagged, &fence))
+            .collect();
+        assert!(
+            delivered.iter().any(|event| matches!(
+                event,
+                ClientEvent::Inbound(message) if *message == releasing
+            )),
+            "the parked frame was dropped after the second connect moved the fence",
+        );
+        assert!(
+            !delivered.iter().any(|event| matches!(event, ClientEvent::Mic(_))),
+            "an old connection's live event crossed the moved fence: {delivered:?}",
+        );
+    }
+
+    /// **An open socket's parked hand-over also crosses a later fence.** The
+    /// `Status::Open` drain emits the ring unfenced, so a connect that moves
+    /// the fence before the pump reads the frame does not drop it.
+    #[tokio::test]
+    async fn an_open_sockets_parked_handover_crosses_a_later_fence() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        drain(&mut rx);
+        park(&bridge);
+        let releasing = json!({
+            "kind": "update",
+            "update": { "releasing": { "key": seat()["session"] } },
+        });
+        deliver(&bridge, releasing.clone());
+        let id = bridge.lock().socket_id;
+        bridge.socket_event(id, SocketEvent::Status(Status::Open));
+        let queued: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+
+        let other = stub().await;
+        let live = bridge.connect(other.url.clone());
+        let fence = bridge.epoch_fence();
+        assert_eq!(fence.load(Ordering::Acquire), live);
+        let delivered: Vec<_> = queued
+            .into_iter()
+            .filter_map(|tagged| crate::commands::deliverable(tagged, &fence))
+            .collect();
+        assert!(
+            delivered.iter().any(|event| matches!(
+                event,
+                ClientEvent::Inbound(message) if *message == releasing
+            )),
+            "an open socket's parked frame was dropped after the fence moved: {delivered:?}",
+        );
+    }
+
+    /// **A visible beat's parked hand-over crosses a later fence.** The
+    /// heartbeat drains the ring unfenced (`emit_parked`), so a connect that
+    /// moves the fence before the pump reads the queued frames does not drop
+    /// them.
+    #[tokio::test]
+    async fn a_visible_beats_parked_handover_crosses_a_later_fence() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        park(&bridge);
+        let releasing = json!({
+            "kind": "update",
+            "update": { "releasing": { "key": seat()["session"] } },
+        });
+        deliver(&bridge, releasing.clone());
+        assert_eq!(bridge.lock().parked.len(), 1, "precondition: the release is parked");
+        drain(&mut rx);
+
+        bridge.heartbeat(Some(true));
+        let queued: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert!(
+            queued.iter().any(|tagged| {
+                tagged.epoch.is_none()
+                    && matches!(&tagged.event, ClientEvent::Inbound(message) if *message == releasing)
+            }),
+            "the visible beat handed the parked frame over fenced: {queued:?}",
+        );
+
+        let other = stub().await;
+        let live = bridge.connect(other.url.clone());
+        let fence = bridge.epoch_fence();
+        assert_eq!(fence.load(Ordering::Acquire), live);
+        let delivered: Vec<_> = queued
+            .into_iter()
+            .filter_map(|tagged| crate::commands::deliverable(tagged, &fence))
+            .collect();
+        assert!(
+            delivered.iter().any(|event| matches!(
+                event,
+                ClientEvent::Inbound(message) if *message == releasing
+            )),
+            "the visible beat's parked frame was dropped after the fence moved: {delivered:?}",
+        );
+    }
+
+    /// **A hidden beat's parked hand-over crosses a later fence.** The idle
+    /// flush (`flush_parked`) emits the ring unfenced, so a connect that
+    /// moves the fence before the pump reads the frames does not drop them.
+    #[tokio::test]
+    async fn a_hidden_beats_flush_crosses_a_later_fence() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        park(&bridge);
+        let releasing = json!({
+            "kind": "update",
+            "update": { "releasing": { "key": seat()["session"] } },
+        });
+        deliver(&bridge, releasing.clone());
+        assert_eq!(bridge.lock().parked.len(), 1, "precondition: the release is parked");
+        drain(&mut rx);
+
+        // Hidden and past the fresh window: the beat takes the spell's flush
+        // path.
+        bridge.heartbeat(Some(false));
+        let queued: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        assert!(
+            queued.iter().any(|tagged| {
+                tagged.epoch.is_none()
+                    && matches!(&tagged.event, ClientEvent::Inbound(message) if *message == releasing)
+            }),
+            "the hidden beat flushed the parked frame fenced: {queued:?}",
+        );
+
+        let other = stub().await;
+        let live = bridge.connect(other.url.clone());
+        let fence = bridge.epoch_fence();
+        assert_eq!(fence.load(Ordering::Acquire), live);
+        let delivered: Vec<_> = queued
+            .into_iter()
+            .filter_map(|tagged| crate::commands::deliverable(tagged, &fence))
+            .collect();
+        assert!(
+            delivered.iter().any(|event| matches!(
+                event,
+                ClientEvent::Inbound(message) if *message == releasing
+            )),
+            "the hidden beat's parked frame was dropped after the fence moved: {delivered:?}",
+        );
+    }
+
+    /// **A replaced socket's late snapshot, refusal or status cannot touch the
+    /// live connection's ledger or records.** The old socket's ask ids restart
+    /// under its own counter, so an old answer naming the new ledger's id must
+    /// not consume it, refuse the live seat, or write a record.
+    #[tokio::test]
+    async fn a_replaced_sockets_late_events_cannot_spend_the_live_ledger() {
+        let first = stub().await;
+        let mut second = stub().await;
+        let (bridge, mut rx) = bridge();
+        let old = bridge.connect(first.url.clone());
+        connected(&bridge).await;
+        bridge.connect(second.url.clone());
+        connected(&bridge).await;
+        let live = bridge.lock().socket_id;
+        assert_ne!(old, live, "precondition: the bridge swapped sockets");
+        let generation = bridge.lock().generation;
+        bridge.subscribe(seat(), true, false);
+        let key = records::subject_key(&seat());
+        let new_ask = wait_for_ask(&bridge, &key).await;
+        let frame = second.heard_until(|v| v["kind"] == "subscribe").await;
+        assert_eq!(frame["ask"], json!(new_ask), "the live ask reached the wire");
+        drain(&mut rx);
+
+        let mut answer = snapshot(json!({
+            "header": { "session_id": "occ", "seq": 4 },
+            "conversation": { "turns": ["old"] },
+        }));
+        answer["ask"] = json!(new_ask);
+        bridge.socket_event(old, SocketEvent::Message { value: answer, bytes: 10, parse_ms: 0.0 });
+        bridge.socket_event(
+            old,
+            SocketEvent::Refused { key: key.clone(), why: "no".to_owned(), ask: new_ask },
+        );
+        bridge.socket_event(old, SocketEvent::Status(Status::Open));
+        {
+            let state = bridge.lock();
+            assert!(
+                state.asks.contains_key(&new_ask),
+                "the old socket's snapshot consumed the live ask",
+            );
+            assert!(state.records.read(&key).is_none(), "the old socket's events wrote a record");
+            assert_eq!(
+                state.generation, generation,
+                "the old socket's open bumped the live generation",
+            );
+        }
+        while let Ok(tagged) = rx.try_recv() {
+            assert!(
+                !matches!(
+                    tagged.event,
+                    ClientEvent::Inbound(_) | ClientEvent::Refused { .. } | ClientEvent::Connection
+                ),
+                "an event from the replaced socket reached the page: {:?}",
+                tagged.event,
+            );
+        }
+    }
+
+    /// **A superseded socket's browser and terminal arms leave no trace.** An
+    /// old connection's late frame cannot write the view profile, reach the
+    /// page, or run a shell effect against the fresh connection.
+    #[tokio::test]
+    async fn a_superseded_sockets_browser_arms_leave_no_trace() {
+        let first = stub().await;
+        let second = stub().await;
+        let (bridge, mut rx) = bridge();
+        let old = bridge.connect(first.url.clone());
+        connected(&bridge).await;
+        let live = bridge.connect(second.url.clone());
+        connected(&bridge).await;
+        assert_ne!(old, live, "precondition: the connect replaced the socket");
+        bridge.lock().view_profile = Some("busy".to_owned());
+        drain(&mut rx);
+        for message in [
+            json!({ "kind": "browser_view", "id": 1, "tab": 2, "profile": "other" }),
+            json!({ "kind": "browser_tabs", "tabs": [] }),
+            json!({ "kind": "terminal_view", "id": 1 }),
+            json!({ "kind": "terminal_control", "id": 1, "take": true }),
+            json!({ "kind": "browser_nav_state", "can_back": true }),
+            json!({ "kind": "browser_download", "name": "a", "tab": 2 }),
+            json!({ "kind": "browser_file_dialog", "id": 9, "tab": 2 }),
+            json!({ "kind": "error", "what": "browser_view", "why": "no" }),
+            json!({ "kind": "browser_surface_failed", "id": 1, "tab": 2, "reason": "stopped" }),
+        ] {
+            bridge.message(old, message, 0, 0.0);
+        }
+        assert!(inbound_frames(&mut rx).is_empty(), "a superseded socket's arm reached the page");
+        assert_eq!(
+            bridge.lock().view_profile.as_deref(),
+            Some("busy"),
+            "a superseded frame wrote the live view profile",
+        );
+    }
+
+    /// **Each browser and terminal arm gates, takes its shell effect and
+    /// forwards under one state guard.** A dropped guard between the gate and
+    /// the effect is the window a connect swap can land in; the per-bridge
+    /// acquisition counter pins that the whole arm takes the lock once.
+    #[test]
+    fn the_browser_arms_gate_effect_and_forward_under_one_guard() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        let id = bridge.lock().socket_id;
+        // A browser_view push is only accepted while an attach is active.
+        bridge.lock().attach = Some(Attach { seat: seat(), tab: Some(2), page: None });
+        drain(&mut rx);
+        let cases = [
+            json!({ "kind": "browser_view", "id": 1, "tab": 2, "profile": "p" }),
+            json!({ "kind": "browser_tabs", "tabs": [] }),
+            json!({ "kind": "terminal_view", "id": 1 }),
+            json!({ "kind": "terminal_control", "id": 1, "take": true }),
+            json!({ "kind": "browser_nav_state", "can_back": true, "can_forward": false }),
+            json!({ "kind": "browser_download", "name": "a" }),
+            json!({ "kind": "browser_file_dialog", "id": 9 }),
+            json!({ "kind": "error", "what": "browser_view", "why": "no" }),
+            json!({ "kind": "browser_surface_failed", "id": 1, "tab": 2, "reason": "stopped" }),
+        ];
+        for message in &cases {
+            let before = bridge.locks.load(Ordering::Relaxed);
+            bridge.message(id, message.clone(), 0, 0.0);
+            assert_eq!(
+                bridge.locks.load(Ordering::Relaxed) - before,
+                1,
+                "the {} arm took more than one guard",
+                message["kind"],
+            );
+        }
+        let inbound = inbound_frames(&mut rx);
+        assert_eq!(inbound.len(), cases.len(), "each arm forwards its frame: {inbound:?}");
+    }
+
+    /// **Payload-sized browser and terminal frames still cross under one
+    /// guard.** The frame the page listens for is cloned or built before the
+    /// guard, so a large payload adds no second acquisition, and the whole
+    /// payload reaches both the shell event and the forwarded frame.
+    #[test]
+    fn payload_sized_browser_and_terminal_frames_cross_under_one_guard() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        let id = bridge.lock().socket_id;
+        // A browser_view push is only accepted while an attach is active.
+        bridge.lock().attach = Some(Attach { seat: seat(), tab: Some(2), page: None });
+        drain(&mut rx);
+        let big = "x".repeat(64 * 1024);
+        let cases = [
+            (
+                json!({ "kind": "browser_view", "id": 1, "tab": 2, "profile": "p", "pad": big }),
+                "browser_view",
+                true,
+            ),
+            (json!({ "kind": "browser_tabs", "tabs": [{ "pad": big }] }), "browser_tabs", true),
+            (json!({ "kind": "terminal_view", "id": 1, "screen": big }), "terminal_view", true),
+            (
+                json!({ "kind": "terminal_control", "id": 1, "take": true, "pad": big }),
+                "terminal_control",
+                true,
+            ),
+            (
+                json!({
+                    "kind": "browser_nav_state",
+                    "can_back": true,
+                    "can_forward": false,
+                    "pad": big,
+                }),
+                "browser_nav_state",
+                false,
+            ),
+            (
+                json!({
+                    "kind": "browser_surface_failed",
+                    "id": 1,
+                    "tab": 2,
+                    "reason": "stopped",
+                    "pad": big,
+                }),
+                "browser_surface_failed",
+                false,
+            ),
+            (
+                json!({ "kind": "error", "what": "browser_view", "why": "no", "pad": big }),
+                "browser_surface_failed",
+                false,
+            ),
+        ];
+        for (message, expected, mirrors) in &cases {
+            let before = bridge.locks.load(Ordering::Relaxed);
+            bridge.message(id, message.clone(), 0, 0.0);
+            assert_eq!(
+                bridge.locks.load(Ordering::Relaxed) - before,
+                1,
+                "the {} arm took more than one guard on a payload-sized frame",
+                message["kind"],
+            );
+            let shell = rx.try_recv().expect("the shell event crossed the sink");
+            match &shell.event {
+                ClientEvent::Shell { event, payload } => {
+                    assert_eq!(
+                        *event, *expected,
+                        "the arm's shell event is named: {}",
+                        message["kind"]
+                    );
+                    if *mirrors {
+                        assert_eq!(
+                            payload, message,
+                            "the {} arm's shell payload was altered",
+                            message["kind"],
+                        );
+                    }
+                }
+                other => panic!("expected a shell event, got {other:?}"),
+            }
+            let frame = rx.try_recv().expect("the frame crossed after the shell event");
+            match &frame.event {
+                ClientEvent::Inbound(forwarded) => assert_eq!(
+                    forwarded, message,
+                    "the {} arm altered its forwarded frame",
+                    message["kind"],
+                ),
+                other => panic!("expected an inbound frame, got {other:?}"),
+            }
+        }
+    }
+
+    /// **A shell event is queued under the connection epoch, not emitted
+    /// under the state guard.** The browser and terminal frames the page
+    /// listens for by name leave through the fenced sink: the guard only
+    /// takes the gate and moves the prebuilt payload, the pump emits it, and
+    /// a queued event from a replaced connection is dropped at the fence.
+    #[test]
+    fn a_shell_event_rides_the_fenced_sink_and_drops_with_its_epoch() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        let id = bridge.lock().socket_id;
+        let before = bridge.locks.load(Ordering::Relaxed);
+        bridge.message(
+            id,
+            json!({ "kind": "terminal_view", "id": 1, "screen": "x".repeat(2048) }),
+            0,
+            0.0,
+        );
+        assert_eq!(bridge.locks.load(Ordering::Relaxed) - before, 1, "the arm takes its one guard");
+        let shell = rx.try_recv().expect("the shell event crossed the sink");
+        let fence = bridge.epoch_fence();
+        let epoch = shell.epoch.expect("the shell event is fenced");
+        assert_eq!(epoch, fence.load(Ordering::Acquire), "the shell event carries the epoch");
+        match &shell.event {
+            ClientEvent::Shell { event, payload } => {
+                assert_eq!(*event, "terminal_view", "the page's shell event name");
+                assert_eq!(payload["screen"], json!("x".repeat(2048)), "the whole payload crosses");
+            }
+            other => panic!("expected a shell event, got {other:?}"),
+        }
+        let frame = rx.try_recv().expect("the frame crossed after the shell event");
+        assert!(
+            matches!(frame.event, ClientEvent::Inbound(_)),
+            "the frame follows the shell event"
+        );
+        fence.store(epoch.wrapping_add(1), Ordering::Release);
+        assert!(
+            crate::commands::deliverable(shell, &fence).is_none(),
+            "a shell event from a replaced connection was not dropped at the fence",
+        );
+
+        // A superseded socket's arm queues neither the shell event nor the frame.
+        bridge.message(id.wrapping_add(999), json!({ "kind": "terminal_view", "id": 1 }), 0, 0.0);
+        assert!(rx.try_recv().is_err(), "a superseded socket's shell event reached the sink");
+    }
+
+    /// **A replacement read from a superseded socket mints no ask on the
+    /// live connection.** An update arm that folded before a connect swap
+    /// calls `acted` after its guard dropped; the read re-checks the socket
+    /// id under the lock it issues the ask under.
+    #[tokio::test]
+    async fn a_superseded_sockets_acted_read_mints_no_replacement_ask() {
+        let first = stub().await;
+        let mut second = stub().await;
+        let (bridge, mut rx) = bridge();
+        let old = bridge.connect(first.url.clone());
+        connected(&bridge).await;
+        let live = bridge.connect(second.url.clone());
+        connected(&bridge).await;
+        assert_ne!(old, live, "precondition: the connect replaced the socket");
+        bridge.subscribe(seat(), true, false);
+        let key = records::subject_key(&seat());
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ-a", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+        let _ = heard_quiet(&mut second).await;
+        assert!(bridge.lock().asks.is_empty(), "precondition: no ask is outstanding");
+
+        bridge.acted(old, vec![key.clone()], Some("occ-2"));
+        assert!(bridge.lock().asks.is_empty(), "a superseded acted minted a replacement ask");
+        let heard = heard_quiet(&mut second).await;
+        assert!(
+            heard.iter().all(|frame| frame["kind"] != json!("subscribe")),
+            "the superseded read crossed the live socket: {heard:?}",
+        );
+
+        // The live socket still asks its replacement read.
+        bridge.acted(live, vec![key.clone()], Some("occ-2"));
+        assert!(
+            matches!(
+                bridge.lock().asks.values().find(|wire| wire.key == key).map(|wire| &wire.origin),
+                Some(AskOrigin::Replacement { occupant })
+                    if occupant.as_deref() == Some("occ-2")
+            ),
+            "the live acted read minted its replacement ask",
+        );
+        let heard = heard_quiet(&mut second).await;
+        assert_eq!(reads_of(&heard, &seat()), 1, "the live read crossed the wire: {heard:?}");
+    }
+
+    /// **Every direct arm rejects a superseded socket's frame.** After a
+    /// second connect, the old connection's snapshot, update, replacement,
+    /// repair, browser, status, liveness and progress calls leave the live
+    /// ledger, records, generation, replacement reads and event stream
+    /// untouched.
+    #[tokio::test]
+    async fn a_superseded_socket_id_leaves_every_arm_inert() {
+        let first = stub().await;
+        let mut second = stub().await;
+        let (bridge, mut rx) = bridge();
+        let old = bridge.connect(first.url.clone());
+        connected(&bridge).await;
+        let live = bridge.connect(second.url.clone());
+        connected(&bridge).await;
+        assert_ne!(old, live, "precondition: the connect replaced the socket");
+        bridge.subscribe(seat(), true, false);
+        let key = records::subject_key(&seat());
+        let ask = wait_for_ask(&bridge, &key).await;
+        let generation = bridge.lock().generation;
+        let _ = heard_quiet(&mut second).await;
+        drain(&mut rx);
+
+        let mut answer = snapshot(json!({
+            "header": { "session_id": "occ", "seq": 4 },
+            "conversation": { "turns": ["old"] },
+        }));
+        answer["ask"] = json!(ask);
+        bridge.message(old, answer, 0, 0.0);
+        bridge.message(old, context_usage(0.5), 0, 0.0);
+        bridge.message(
+            old,
+            json!({
+                "kind": "update",
+                "seq": 6,
+                "span": 1,
+                "update": {
+                    "session_replaced": { "key": slot(), "session_id": "occ-2" },
+                },
+            }),
+            0,
+            0.0,
+        );
+        bridge.message(
+            old,
+            json!({ "kind": "seat_frames", "slot": slot(), "epoch": "occ", "frames": [] }),
+            0,
+            0.0,
+        );
+        bridge.message(old, json!({ "kind": "browser_view", "id": 1, "tab": 2 }), 0, 0.0);
+        bridge.message(old, json!({ "kind": "error", "what": "browser_view" }), 0, 0.0);
+        bridge.status_moved(old, Status::Open);
+        bridge.alive(old);
+        bridge.progress(old);
+        bridge.acted(old, vec![key.clone()], Some("occ-2"));
+
+        {
+            let state = bridge.lock();
+            assert!(state.asks.contains_key(&ask), "the old socket consumed the live ask");
+            assert!(
+                !state
+                    .asks
+                    .values()
+                    .any(|wire| matches!(wire.origin, AskOrigin::Replacement { .. })),
+                "the old socket minted a replacement read",
+            );
+            assert!(state.records.read(&key).is_none(), "the old socket wrote the record");
+            assert_eq!(state.records.moved(&key), 0, "the old socket folded a frame");
+            assert_eq!(state.generation, generation, "the old socket bumped the generation");
+        }
+        assert!(inbound_frames(&mut rx).is_empty(), "an old socket's frame reached the page");
+        let heard = heard_quiet(&mut second).await;
+        assert!(
+            heard.iter().all(|frame| frame["kind"] != json!("subscribe")),
+            "an old socket's arm crossed the live wire: {heard:?}",
+        );
+    }
+
+    /// **Ask ids advance across sockets and are never reused.** The bridge
+    /// holds one counter for its life, so a new connection's first ask does
+    /// not restart at one and can never alias a page mark from the last one.
+    #[tokio::test]
+    async fn successive_connects_mint_increasing_ask_ids() {
+        let mut first = stub().await;
+        let mut second = stub().await;
+        let (bridge, _rx) = bridge();
+        bridge.connect(first.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        let one = first.heard_until(|v| v["kind"] == "subscribe").await;
+        let first_ask = one["ask"].as_u64().expect("the first socket's ask id");
+
+        bridge.connect(second.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        let two = second.heard_until(|v| v["kind"] == "subscribe").await;
+        let second_ask = two["ask"].as_u64().expect("the second socket's ask id");
+        assert!(
+            second_ask > first_ask,
+            "the connect reused an ask id: {first_ask} then {second_ask}",
+        );
     }
 
     /// **A page connection that has been replaced cannot close the one that
@@ -6628,17 +12175,18 @@ mod tests {
         let server = stub().await;
         bridge.connect(server.url.clone());
         bridge.subscribe(seat(), true, false);
-        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } }))).await;
         event(&mut rx, is_inbound()).await;
         bridge.heartbeat(Some(true));
         let deadline = tokio::time::Instant::now() + Duration::from_millis(300);
         while tokio::time::Instant::now() < deadline {
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
             match tokio::time::timeout(left, rx.recv()).await {
-                Ok(Some(ClientEvent::Inbound(message))) => {
-                    panic!("a record copy on a beat that found the page alive: {message}");
+                Ok(Some(tagged)) => {
+                    if let ClientEvent::Inbound(message) = tagged.event {
+                        panic!("a record copy on a beat that found the page alive: {message}");
+                    }
                 }
-                Ok(Some(_)) => {}
                 Ok(None) | Err(_) => break,
             }
         }
@@ -6659,7 +12207,8 @@ mod tests {
                     "kind": "update",
                     "update": { "releasing": { "key": seat()["session"], "at": at } },
                 }),
-            );
+            )
+            .await;
         }
         let state = bridge.lock();
         assert_eq!(state.parked.len(), PARKED_RING, "the cap holds");
@@ -6670,6 +12219,128 @@ mod tests {
                 .and_then(|(message, _)| message["update"]["releasing"]["at"].as_u64()),
             Some(1),
             "the oldest went, not the newest"
+        );
+    }
+
+    /// **One overflow warning per parked repair answer**, not one per dropped
+    /// frame: the drop account keeps the count and a bounded sample of what
+    /// went, and logs once for the whole answer.
+    #[test]
+    fn a_parked_repair_answer_logs_one_overflow_line() {
+        let _held = crate::log_capture::capture();
+        let (bridge, _rx) = bridge();
+        park(&bridge);
+        let frames: Vec<Value> = (0..=PARKED_RING)
+            .map(|at| {
+                json!({
+                    "seq": at + 1,
+                    "update": { "notice": {
+                        "key": seat()["session"],
+                        "id": format!("n{at}"),
+                        "severity": "info",
+                        "text": "a line",
+                    } },
+                })
+            })
+            .collect();
+        deliver(
+            &bridge,
+            json!({
+                "kind": "seat_frames",
+                "slot": slot(),
+                "epoch": "occ",
+                "frames": frames,
+            }),
+        );
+        let lines: Vec<String> = crate::log_capture::lines()
+            .into_iter()
+            .filter(|line| line.contains("bridge_parked_ring_full"))
+            .collect();
+        assert_eq!(lines.len(), 1, "one summary line for the whole answer: {lines:?}");
+        assert!(lines[0].contains("dropped 1"), "the line names the count: {lines:?}");
+    }
+
+    /// **The drop account is bounded**: an answer overflowing by several
+    /// frames logs one line naming the first three targets and the rest as a
+    /// count, rather than holding every evicted value until the loop ends.
+    #[test]
+    fn a_parked_repair_answer_overflow_keeps_a_bounded_sample() {
+        let _held = crate::log_capture::capture();
+        let (bridge, _rx) = bridge();
+        park(&bridge);
+        let frames: Vec<Value> = (0..PARKED_RING + 5)
+            .map(|at| {
+                json!({
+                    "seq": at + 1,
+                    "update": { "notice": {
+                        "key": seat()["session"],
+                        "id": format!("n{at}"),
+                        "severity": "info",
+                        "text": "a line",
+                    } },
+                })
+            })
+            .collect();
+        deliver(
+            &bridge,
+            json!({
+                "kind": "seat_frames",
+                "slot": slot(),
+                "epoch": "occ",
+                "frames": frames,
+            }),
+        );
+        let lines: Vec<String> = crate::log_capture::lines()
+            .into_iter()
+            .filter(|line| line.contains("bridge_parked_ring_full"))
+            .collect();
+        assert_eq!(lines.len(), 1, "one summary line for the whole answer: {lines:?}");
+        assert!(lines[0].contains("dropped 5"), "the line names the total: {lines:?}");
+        assert!(lines[0].contains("(+2 more)"), "only a sample is named: {lines:?}");
+        assert_eq!(
+            lines[0].matches("update notice").count(),
+            3,
+            "the sample is bounded to three targets: {lines:?}",
+        );
+    }
+
+    /// **The drop account is bounded in itself**, not only the line it logs:
+    /// recording more than three drops keeps the total and the first three
+    /// described targets, so an answer overflowing by thousands holds a few
+    /// strings rather than every evicted value until the loop ends. It calls
+    /// the bounded account directly, which the old unbounded drop list could
+    /// not satisfy.
+    #[test]
+    fn parked_drops_keeps_a_bounded_sample() {
+        let mut drops = ParkedDrops::new();
+        for at in 0..10 {
+            drops.record(&json!({
+                "kind": "update",
+                "update": { "notice": {
+                    "key": { "org": "Busytools", "project": "forge", "label": format!("s{at}") },
+                    "id": format!("n{at}"),
+                    "severity": "info",
+                    "text": "a line",
+                } },
+            }));
+        }
+        assert_eq!(drops.count, 10, "every drop is counted");
+        assert_eq!(drops.sample.len(), 3, "the sample is capped at three");
+        assert_eq!(drops.sample.len(), ParkedDrops::NAMED, "at its named bound");
+        assert!(
+            drops.sample[0].contains("slot Busytools/forge/s0"),
+            "the first drop is kept: {:?}",
+            drops.sample,
+        );
+        assert!(
+            drops.sample[2].contains("slot Busytools/forge/s2"),
+            "the third drop is kept: {:?}",
+            drops.sample,
+        );
+        assert!(
+            drops.sample.iter().all(|target| !target.contains("/s3")),
+            "drops past the bound are counted, not kept: {:?}",
+            drops.sample,
         );
     }
 
@@ -6692,7 +12363,7 @@ mod tests {
         let rows = "x".repeat(4 * 1024 * 1024);
         let _held = crate::log_capture::capture();
         for at in 0..9 {
-            sent(
+            deliver(
                 &bridge,
                 json!({
                     "kind": "settled_turns",
@@ -6757,7 +12428,7 @@ mod tests {
         // its length.
         let rows = "x".repeat(17 * 1024 * 1024);
         let _held = crate::log_capture::capture();
-        sent(
+        deliver(
             &bridge,
             json!({
                 "kind": "settled_turns",
@@ -6774,7 +12445,7 @@ mod tests {
             assert_eq!(state.parked_bytes, 0, "and the ring's byte total stays zero");
         }
         // A frame already in the ring is left intact by a later oversize drop.
-        sent(
+        deliver(
             &bridge,
             json!({
                 "kind": "update",
@@ -6786,7 +12457,7 @@ mod tests {
             assert_eq!(state.parked.len(), 1, "the small frame is parked");
             state.parked_bytes
         };
-        sent(
+        deliver(
             &bridge,
             json!({
                 "kind": "settled_turns",
@@ -6839,6 +12510,23 @@ mod tests {
             .expect("broadcast");
     }
 
+    /// One relayed browser frame on the socket's binary wire: the kind tag,
+    /// the host's header and the encoded pixels.
+    fn relayed_frame(profile: u16, tab: u16, seq: u32) -> Vec<u8> {
+        let mut bytes = vec![1_u8];
+        bytes.extend_from_slice(&profile.to_le_bytes());
+        bytes.extend_from_slice(&tab.to_le_bytes());
+        bytes.extend_from_slice(&seq.to_le_bytes());
+        bytes.extend_from_slice(&2_u16.to_le_bytes());
+        bytes.extend_from_slice(&2_u16.to_le_bytes());
+        bytes.push(1);
+        bytes.push(1);
+        bytes.extend_from_slice(&2_u16.to_le_bytes());
+        bytes.extend_from_slice(&2_u16.to_le_bytes());
+        bytes.extend_from_slice(&[4, 3, 2, 1]);
+        bytes
+    }
+
     /// **A live takeover's viewer dies with the socket it attached on.** The
     /// server drops a viewer with its connection, so a reconnect that said
     /// nothing left the surface drawing the page's last frame while every
@@ -6862,6 +12550,95 @@ mod tests {
         let again = server.heard_until(|v| v["kind"] == "browser_view").await;
         assert_eq!(again["seat"], seat(), "the same seat is asked for");
         assert_eq!(again["tab"], json!(4), "and the same tab");
+    }
+
+    /// **Every attach path stamps its claimed token into the viewer before
+    /// its push goes out.** The viewer's own token is what refuses a stale
+    /// lower while the attach is in flight, so a path that skipped the claim
+    /// would leave the old viewer's token standing until the push lands.
+    #[tokio::test]
+    async fn browser_view_stamps_its_claimed_token_before_the_push() {
+        let (bridge, _rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        let opening = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(4)).await }
+        });
+        let sent = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let generation = bridge.lock().attach_generation;
+        assert_eq!(
+            *bridge.claims.lock().unwrap_or_else(PoisonError::into_inner),
+            vec![generation],
+            "browser_view did not stamp its claimed token before the push",
+        );
+        let id = sent["reply_to"].as_u64().expect("the asker minted a reply id");
+        let tab = sent["tab"].as_u64().unwrap_or(1);
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": id,
+                "body": { "ok": true, "profile": "Busytools/work", "tab": tab },
+            }))
+            .expect("broadcast");
+        opening.await.expect("the task joins").expect("the attach landed");
+    }
+
+    #[tokio::test]
+    async fn browser_view_page_stamps_its_claimed_token_before_the_push() {
+        let (bridge, _rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        let opening = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view_page(seat(), "https://example.test".to_owned()).await }
+        });
+        let sent = server.heard_until(|v| v["kind"] == "browser_view_page").await;
+        let generation = bridge.lock().attach_generation;
+        assert_eq!(
+            *bridge.claims.lock().unwrap_or_else(PoisonError::into_inner),
+            vec![generation],
+            "browser_view_page did not stamp its claimed token before the push",
+        );
+        let id = sent["reply_to"].as_u64().expect("the asker minted a reply id");
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": id,
+                "body": { "ok": true, "profile": "Busytools/work", "tab": 1 },
+            }))
+            .expect("broadcast");
+        opening.await.expect("the task joins").expect("the attach landed");
+    }
+
+    #[tokio::test]
+    async fn a_reconnect_reattach_stamps_its_claimed_token_before_the_push() {
+        let (bridge, _rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        let opening = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(4)).await }
+        });
+        answer_attach(&mut server).await;
+        opening.await.expect("the task joins").expect("the attach landed");
+        let before = bridge.claims.lock().unwrap_or_else(PoisonError::into_inner).len();
+
+        server.kill.send(()).expect("the stub drops its connections");
+        let again = server.heard_until(|v| v["kind"] == "browser_view").await;
+        assert_eq!(again["tab"], json!(4), "the re-attach asks for the landed tab");
+        let generation = bridge.lock().attach_generation;
+        let claims = bridge.claims.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert_eq!(claims.len(), before + 1, "the re-attach did not stamp a claimed token");
+        assert_eq!(
+            claims[before], generation,
+            "the re-attach did not stamp its claimed token before the push",
+        );
     }
 
     /// **A re-attach the server refuses fails the surface**, rather than
@@ -6897,6 +12674,381 @@ mod tests {
         assert!(
             bridge.lock().attach.is_none(),
             "a failed attach is not asked for again on the next reconnect"
+        );
+    }
+
+    /// **A re-attach pinned to a replaced socket touches nothing on the live
+    /// connection.** A connect that swapped the socket while an attach was in
+    /// flight owns the attachment: the old connection's refusal neither
+    /// clears nor fails the fresh attachment, and the live socket's own
+    /// re-attach still fails the surface when refused.
+    #[tokio::test]
+    async fn a_reattach_on_a_superseded_socket_leaves_the_live_connection_alone() {
+        let mut first = stub().await;
+        let mut second = stub().await;
+        let (bridge, mut rx) = bridge();
+        let old = bridge.connect(first.url.clone());
+        connected(&bridge).await;
+        let opening = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(4)).await }
+        });
+        answer_attach(&mut first).await;
+        opening.await.expect("the task joins").expect("the attach landed");
+
+        let live = bridge.connect(second.url.clone());
+        connected(&bridge).await;
+        assert_ne!(old, live, "precondition: the connect replaced the socket");
+        // The fresh connection's open re-attaches the recorded viewer by tab.
+        let asked = second.heard_until(|v| v["kind"] == "browser_view").await;
+        assert_eq!(asked["seat"], seat(), "the re-attach asked for the recorded seat");
+        assert_eq!(asked["tab"], json!(4), "and the tab it landed on");
+        drain(&mut rx);
+        let generation = bridge.lock().attach_generation;
+        bridge.reattach_failed(old, generation, "the browser could not be attached");
+        bridge.reattach_failed(
+            live,
+            generation.wrapping_sub(1),
+            "the browser could not be attached",
+        );
+        assert!(inbound_frames(&mut rx).is_empty(), "a superseded re-attach reached the page");
+        {
+            let state = bridge.lock();
+            assert_eq!(
+                state.attach.as_ref().and_then(|attach| attach.tab),
+                Some(4),
+                "a superseded re-attach cleared the live attach",
+            );
+            assert_eq!(
+                state.attach_generation, generation,
+                "a superseded re-attach moved the generation",
+            );
+        }
+
+        // The live socket's own re-attach still fails the surface when refused.
+        let id = asked["reply_to"].as_u64().expect("the asker minted a reply id");
+        second
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": id,
+                "body": { "ok": false, "why": "the browser could not be attached" },
+            }))
+            .expect("broadcast");
+        let ClientEvent::Inbound(frame) =
+            event(&mut rx, is_inbound_kind("browser_surface_failed")).await
+        else {
+            unreachable!("filtered to inbound")
+        };
+        assert_eq!(frame["reason"], json!("the browser could not be attached"));
+        assert!(bridge.lock().attach.is_none(), "the refused live attach was kept");
+    }
+
+    /// **A refusal for a superseded attach generation neither lowers nor
+    /// fails the surface now up.** The failure is pinned to the socket and
+    /// attach token the re-attach started under: the check, the shell event
+    /// and the frame share the one guard, while the lower runs after it,
+    /// pinned to the same token in the viewer's own state.
+    #[test]
+    fn a_superseded_reattach_failure_leaves_the_live_attach_alone() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        {
+            let mut state = bridge.lock();
+            state.socket_id = 42;
+            state.attach = Some(Attach { seat: seat(), tab: Some(7), page: None });
+            state.attach_generation = 4;
+        }
+        bridge.reattach_failed(42, 3, "the browser could not be attached");
+        bridge.reattach_failed(41, 4, "the browser could not be attached");
+        {
+            let state = bridge.lock();
+            assert_eq!(
+                state.attach.as_ref().and_then(|attach| attach.tab),
+                Some(7),
+                "a superseded re-attach's refusal cleared the live attach",
+            );
+            assert_eq!(state.attach_generation, 4, "a superseded refusal moved the generation");
+        }
+        assert!(rx.try_recv().is_err(), "a superseded refusal queued a shell event or a frame");
+
+        let before = bridge.locks.load(Ordering::Relaxed);
+        bridge.reattach_failed(42, 4, "the browser could not be attached");
+        assert_eq!(bridge.locks.load(Ordering::Relaxed) - before, 1, "the refusal takes one guard");
+        {
+            let state = bridge.lock();
+            assert!(state.attach.is_none(), "the live refusal kept the dead attach");
+            assert_eq!(state.attach_in_flight, None, "the refusal left an attach in flight");
+            assert_eq!(state.attach_generation, 4, "the live refusal moved the generation");
+        }
+        let shell = rx.try_recv().expect("the failure's shell event crossed the sink");
+        match &shell.event {
+            ClientEvent::Shell { event, payload } => {
+                assert_eq!(*event, "browser_surface_failed", "the failure reaches the shell");
+                assert_eq!(payload["id"], Value::Null, "a refused re-attach names no tab");
+                assert_eq!(payload["tab"], Value::Null, "a refused re-attach names no tab");
+                assert_eq!(
+                    payload["reason"],
+                    json!("the browser could not be attached"),
+                    "the shell event carries the refusal's reason",
+                );
+            }
+            other => panic!("expected a shell event, got {other:?}"),
+        }
+        let frames = inbound_frames(&mut rx);
+        assert_eq!(frames.len(), 1, "the live refusal reaches the page once: {frames:?}");
+        assert_eq!(frames[0]["kind"], json!("browser_surface_failed"));
+        assert_eq!(frames[0]["reason"], json!("the browser could not be attached"));
+    }
+
+    /// **Overlapping attach answers answered in request order keep the last
+    /// attach.** Each attach claims a fresh token when it starts, so the
+    /// earlier answer is already superseded when it lands and cannot leave
+    /// the bridge recording the earlier tab while the page shows the later.
+    #[tokio::test]
+    async fn overlapping_in_order_attach_answers_keep_the_last_attach() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        let generation = bridge.lock().attach_generation;
+        drain(&mut rx);
+
+        let early = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(4)).await }
+        });
+        let asked = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let early_id = asked["reply_to"].as_u64().expect("the early asker minted a reply id");
+        let late = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(7)).await }
+        });
+        let asked = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let late_id = asked["reply_to"].as_u64().expect("the late asker minted a reply id");
+        assert_eq!(
+            asked["tab"],
+            json!(7),
+            "the wire order follows the generation order: the later request went out second",
+        );
+
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": early_id,
+                "body": { "ok": true, "profile": "Busytools/work", "tab": 4 },
+            }))
+            .expect("broadcast");
+        early.await.expect("the task joins").expect("the early attach answered");
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": late_id,
+                "body": { "ok": true, "profile": "Busytools/work", "tab": 7 },
+            }))
+            .expect("broadcast");
+        late.await.expect("the late task joins").expect("the late attach landed");
+        {
+            let state = bridge.lock();
+            assert_eq!(
+                state.attach.as_ref().and_then(|attach| attach.tab),
+                Some(7),
+                "the earlier answer overwrote the later attach",
+            );
+            assert_eq!(
+                state.attach_generation,
+                generation + 2,
+                "both starts claimed a token and the last one owns the surface",
+            );
+            assert_eq!(state.attach_in_flight, None, "the landed attach left a mark in flight");
+        }
+        assert!(inbound_frames(&mut rx).is_empty(), "a landed attach emitted a failure");
+    }
+
+    /// **An earlier refused attach does not clear or lower a later one.** The
+    /// later attach claimed a newer token, so the earlier refusal is stale:
+    /// it clears nothing, lowers nothing and reaches no page.
+    #[tokio::test]
+    async fn a_refused_early_attach_does_not_clear_a_later_one() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        drain(&mut rx);
+
+        let early = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(4)).await }
+        });
+        let asked = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let early_id = asked["reply_to"].as_u64().expect("the early asker minted a reply id");
+        let late = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(7)).await }
+        });
+        let asked = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let late_id = asked["reply_to"].as_u64().expect("the late asker minted a reply id");
+
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": early_id,
+                "body": { "ok": false, "why": "tab 4 is not open" },
+            }))
+            .expect("broadcast");
+        assert!(
+            early.await.expect("the task joins").is_err(),
+            "the refusal is the caller's answer",
+        );
+        assert!(
+            inbound_frames(&mut rx).is_empty(),
+            "a superseded attach's refusal reached the page",
+        );
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": late_id,
+                "body": { "ok": true, "profile": "Busytools/work", "tab": 7 },
+            }))
+            .expect("broadcast");
+        late.await.expect("the task joins").expect("the late attach landed");
+        {
+            let state = bridge.lock();
+            assert_eq!(
+                state.attach.as_ref().and_then(|attach| attach.tab),
+                Some(7),
+                "the earlier refusal cleared the later attach",
+            );
+            assert_eq!(state.attach_in_flight, None, "the landed attach left a mark in flight");
+        }
+        assert!(inbound_frames(&mut rx).is_empty(), "the refused attach reached the page");
+    }
+
+    /// **A stale re-attach answer sends no detach.** The server's
+    /// `BrowserDetach` detaches the whole connection's viewer; a re-attach
+    /// whose answer lands after a newer attach owns the socket must leave it
+    /// alone, since the newer attach's request is already ordered behind it
+    /// on the wire.
+    #[tokio::test]
+    async fn a_stale_reattach_answer_does_not_detach_a_newer_attach() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        let opening = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(4)).await }
+        });
+        answer_attach(&mut server).await;
+        opening.await.expect("the task joins").expect("the attach landed");
+
+        server.kill.send(()).expect("the stub drops its connections");
+        let reattached = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let reattach_id = reattached["reply_to"].as_u64().expect("the re-attach minted a reply id");
+        assert_eq!(reattached["tab"], json!(4), "the reconnect re-attached the recorded tab");
+
+        let newer = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(7)).await }
+        });
+        let asked = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let newer_id = asked["reply_to"].as_u64().expect("the newer asker minted a reply id");
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": newer_id,
+                "body": { "ok": true, "profile": "Busytools/work", "tab": 7 },
+            }))
+            .expect("broadcast");
+        newer.await.expect("the task joins").expect("the newer attach landed");
+        drain(&mut rx);
+
+        let before = bridge.locks.load(Ordering::Relaxed);
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": reattach_id,
+                "body": { "ok": true, "profile": "Busytools/work", "tab": 4 },
+            }))
+            .expect("broadcast");
+        past_lock(&bridge, before).await;
+        let heard = heard_quiet(&mut server).await;
+        assert!(
+            heard.iter().all(|frame| frame["kind"] != json!("browser_detach")),
+            "a stale re-attach answer detached the newer viewer: {heard:?}",
+        );
+        assert_eq!(
+            bridge.lock().attach.as_ref().and_then(|attach| attach.tab),
+            Some(7),
+            "a stale re-attach answer overwrote the newer attach",
+        );
+        assert!(inbound_frames(&mut rx).is_empty(), "a stale re-attach answer reached the page");
+    }
+
+    /// **A superseded re-attach failure does not fail the surface a later
+    /// re-attach restored.** Each re-attach claims a fresh token when it
+    /// starts, so the earlier failure holds an older token and reaches
+    /// nothing.
+    #[tokio::test]
+    async fn a_superseded_reattach_failure_leaves_the_restored_surface_alone() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        let opening = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(4)).await }
+        });
+        answer_attach(&mut server).await;
+        opening.await.expect("the task joins").expect("the attach landed");
+
+        server.kill.send(()).expect("the stub drops its connections");
+        let first = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let first_id = first["reply_to"].as_u64().expect("the first re-attach minted a reply id");
+        let live = bridge.lock().socket_id;
+        bridge.socket_event(live, SocketEvent::Status(Status::Open));
+        let second = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let second_id = second["reply_to"].as_u64().expect("the later re-attach minted a reply id");
+
+        let before = bridge.locks.load(Ordering::Relaxed);
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": second_id,
+                "body": { "ok": true, "profile": "Busytools/work", "tab": 4 },
+            }))
+            .expect("broadcast");
+        past_lock(&bridge, before).await;
+        drain(&mut rx);
+
+        let before = bridge.locks.load(Ordering::Relaxed);
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": first_id,
+                "body": { "ok": false, "why": "the browser could not be attached" },
+            }))
+            .expect("broadcast");
+        past_lock(&bridge, before).await;
+        {
+            let state = bridge.lock();
+            assert_eq!(
+                state.attach.as_ref().and_then(|attach| attach.tab),
+                Some(4),
+                "a superseded re-attach's failure cleared the restored attach",
+            );
+        }
+        assert!(
+            inbound_frames(&mut rx).is_empty(),
+            "a superseded re-attach's failure reached the page",
         );
     }
 
@@ -6939,6 +13091,526 @@ mod tests {
         let ClientEvent::Inbound(frame) = caught else { unreachable!("filtered to inbound") };
         assert_eq!(frame["reason"], json!("tab 9 is not open"));
         assert!(bridge.lock().attach.is_none(), "the dead tab is not asked for again");
+    }
+
+    /// **An attach answer belongs to the connection and attach generation it
+    /// started under.** Two raises in flight, the later's answer landing
+    /// first: the earlier answer must not overwrite the attachment the later
+    /// one owns, though its caller still receives its own answer.
+    #[tokio::test]
+    async fn an_attach_answer_is_pinned_to_the_generation_it_started_under() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        let generation = bridge.lock().attach_generation;
+        drain(&mut rx);
+
+        let early = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(4)).await }
+        });
+        let asked = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let early_id = asked["reply_to"].as_u64().expect("the early asker minted a reply id");
+        let late = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(7)).await }
+        });
+        let asked = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let late_id = asked["reply_to"].as_u64().expect("the late asker minted a reply id");
+
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": late_id,
+                "body": { "ok": true, "profile": "Busytools/work", "tab": 7 },
+            }))
+            .expect("broadcast");
+        late.await.expect("the late task joins").expect("the late attach landed");
+        {
+            let state = bridge.lock();
+            assert_eq!(
+                state.attach.as_ref().and_then(|attach| attach.tab),
+                Some(7),
+                "the late attach landed its own tab",
+            );
+            assert_eq!(
+                state.attach_generation,
+                generation + 2,
+                "each attach claimed a token when it started; the later one owns the surface",
+            );
+        }
+
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": early_id,
+                "body": { "ok": true, "profile": "Busytools/work", "tab": 4 },
+            }))
+            .expect("broadcast");
+        let answered =
+            early.await.expect("the early task joins").expect("the early attach answered");
+        assert_eq!(answered["tab"], json!(4), "the caller still receives its own answer");
+        {
+            let state = bridge.lock();
+            assert_eq!(
+                state.attach.as_ref().and_then(|attach| attach.tab),
+                Some(7),
+                "a superseded attach answer overwrote the live attach",
+            );
+            assert_eq!(
+                state.attach_generation,
+                generation + 2,
+                "a superseded attach answer moved the generation",
+            );
+        }
+    }
+
+    /// **A refused attach belongs to the connection and attach generation it
+    /// started under.** A refusal for a superseded generation, or one naming
+    /// a superseded socket, must not clear the live attach, move its
+    /// generation, lower the overlay or reach the page.
+    #[tokio::test]
+    async fn a_refused_attach_is_pinned_to_its_socket_and_generation() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        let generation = bridge.lock().attach_generation;
+        drain(&mut rx);
+
+        let early = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(4)).await }
+        });
+        let asked = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let early_id = asked["reply_to"].as_u64().expect("the early asker minted a reply id");
+        let late = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(7)).await }
+        });
+        let asked = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let late_id = asked["reply_to"].as_u64().expect("the late asker minted a reply id");
+
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": late_id,
+                "body": { "ok": true, "profile": "Busytools/work", "tab": 7 },
+            }))
+            .expect("broadcast");
+        late.await.expect("the late task joins").expect("the late attach landed");
+        drain(&mut rx);
+
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": early_id,
+                "body": { "ok": false, "why": "tab 4 is not open" },
+            }))
+            .expect("broadcast");
+        assert!(
+            early.await.expect("the early task joins").is_err(),
+            "the refusal is the caller's answer",
+        );
+        {
+            let state = bridge.lock();
+            assert_eq!(
+                state.attach.as_ref().and_then(|attach| attach.tab),
+                Some(7),
+                "a superseded attach's refusal cleared the live attach",
+            );
+            assert_eq!(
+                state.attach_generation,
+                generation + 2,
+                "a superseded attach's refusal moved the generation",
+            );
+        }
+        assert!(
+            inbound_frames(&mut rx).is_empty(),
+            "a superseded attach's refusal reached the page",
+        );
+
+        let live = bridge.lock().socket_id;
+        let token = bridge.lock().attach_generation;
+        bridge.drop_attach(live.wrapping_add(999), token, "the old socket went");
+        {
+            let state = bridge.lock();
+            assert_eq!(
+                state.attach.as_ref().and_then(|attach| attach.tab),
+                Some(7),
+                "a superseded socket's refusal cleared the live attach",
+            );
+            assert_eq!(
+                state.attach_generation,
+                generation + 2,
+                "a superseded socket's refusal moved the generation",
+            );
+        }
+        assert!(
+            inbound_frames(&mut rx).is_empty(),
+            "a superseded socket's refusal reached the page",
+        );
+    }
+
+    /// **A refused attach clears the attach and fails the surface under one
+    /// guard; the lower sits outside it.** The state change and the failure
+    /// frame share the guard, while the viewer's state lock and the overlay
+    /// draw the lower takes are never held under the bridge lock.
+    #[test]
+    fn a_refused_attach_clears_and_fails_under_one_guard() {
+        let (bridge, mut rx) = bridge();
+        {
+            let mut state = bridge.lock();
+            state.socket_id = 7;
+            state.attach = Some(Attach { seat: seat(), tab: Some(2), page: None });
+            state.attach_generation = 3;
+            state.attach_in_flight = Some(AttachOp::Attach);
+        }
+        let before = bridge.locks.load(Ordering::Relaxed);
+        bridge.drop_attach(7, 3, "tab 2 is not open");
+        assert_eq!(
+            bridge.locks.load(Ordering::Relaxed) - before,
+            1,
+            "the refusal's state change takes one guard; the lower is not behind a second",
+        );
+        {
+            let state = bridge.lock();
+            assert!(state.attach.is_none(), "the refused attach was kept");
+            assert!(state.attach_in_flight.is_none(), "the refused attach stayed in flight");
+            assert_eq!(state.attach_generation, 3, "the refusal moved its own token");
+        }
+        let frames = inbound_frames(&mut rx);
+        assert_eq!(frames.len(), 1, "the refusal reaches the page once: {frames:?}");
+        assert_eq!(frames[0]["kind"], json!("browser_surface_failed"));
+        assert_eq!(frames[0]["reason"], json!("tab 2 is not open"));
+    }
+
+    /// **A refused attach pins its lower to its own token in the viewer's
+    /// state.** The bridge releases its guard before lowering, so the token
+    /// travels to the viewer's own check; a newer attach's viewer is never
+    /// cleared by an earlier refusal.
+    #[test]
+    fn a_refused_attach_pins_its_lower_to_its_own_token() {
+        let (bridge, _rx) = bridge();
+        {
+            let mut state = bridge.lock();
+            state.socket_id = 7;
+            state.attach = Some(Attach { seat: seat(), tab: Some(2), page: None });
+            state.attach_generation = 3;
+            state.attach_in_flight = Some(AttachOp::Attach);
+        }
+        bridge.drop_attach(7, 3, "tab 2 is not open");
+        assert_eq!(
+            *bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner),
+            vec![ViewerLower::IfToken(3)],
+            "the refusal asks the viewer to lower pinned to its own token",
+        );
+
+        // A superseded refusal reaches the viewer no further.
+        bridge.lock().attach_generation = 4;
+        bridge.drop_attach(7, 3, "tab 2 is not open");
+        assert_eq!(
+            bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner).len(),
+            1,
+            "a superseded refusal asked the viewer to lower",
+        );
+    }
+
+    /// **Every browser failure path lowers the viewer off the bridge guard.**
+    /// The viewer lower takes the viewer's surface lock, and a main-thread
+    /// layout (`surface::attach` in `show`/`set_rect`) can hold it; a lower
+    /// under the bridge guard would stall every bridge user behind it. The
+    /// viewer's state lock is released before every surface call. Each path
+    /// also carries the attach token it read under the guard.
+    #[test]
+    fn the_browser_failure_lowers_run_off_the_bridge_guard() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        {
+            let mut state = bridge.lock();
+            state.socket_id = 7;
+            state.attach = Some(Attach { seat: seat(), tab: Some(2), page: None });
+            state.attach_generation = 3;
+            state.attach_in_flight = Some(AttachOp::Attach);
+        }
+        let before = bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner).len();
+        let before_unlocked = bridge.lowers_unlocked.load(Ordering::Relaxed);
+
+        bridge.drop_attach(7, 3, "tab 2 is not open");
+        {
+            let mut state = bridge.lock();
+            state.attach = Some(Attach { seat: seat(), tab: Some(2), page: None });
+            state.attach_generation = 4;
+        }
+        bridge.reattach_failed(7, 4, "the browser could not be attached");
+        deliver(&bridge, json!({ "kind": "error", "what": "browser_view", "why": "no" }));
+        deliver(
+            &bridge,
+            json!({
+                "kind": "browser_surface_failed",
+                "id": 1,
+                "tab": 2,
+                "reason": "stopped",
+            }),
+        );
+        drain(&mut rx);
+
+        let lowers = bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert_eq!(
+            &lowers[before..],
+            &[
+                ViewerLower::IfToken(3),
+                ViewerLower::IfToken(4),
+                ViewerLower::IfToken(4),
+                ViewerLower::For { id: Some(1), tab: Some(2), token: 4 },
+            ],
+            "each failure path pins its lower to the attach token it read under the guard",
+        );
+        assert_eq!(
+            bridge.lowers_unlocked.load(Ordering::Relaxed) - before_unlocked,
+            4,
+            "a browser failure lowered the viewer under the bridge guard",
+        );
+    }
+
+    /// **A failure processed after a new claim pins its lower to the
+    /// generation that installed the pair the viewer still shows, not the
+    /// freshly claimed one.** The pump and the attach command run
+    /// concurrently: an old pair's failure read after the next attach
+    /// claimed its token must not name the new generation, or the claimed
+    /// attach's viewer is lowered.
+    #[test]
+    fn a_failure_after_a_new_claim_pins_the_installed_pairs_generation() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        {
+            let mut state = bridge.lock();
+            state.socket_id = 7;
+            state.attach = Some(Attach { seat: seat(), tab: Some(2), page: None });
+            state.attach_generation = 3;
+        }
+        deliver(&bridge, json!({ "kind": "browser_view", "id": 5, "tab": 2, "profile": "p" }));
+        let pair = bridge.lock().viewer_pair;
+        assert_eq!(pair, Some((5, 2)), "the push named the viewed pair");
+        drain(&mut rx);
+
+        let claimed = {
+            let mut state = bridge.lock();
+            claim_attach(&mut state, AttachOp::Attach, Some(3))
+        };
+        assert_eq!(claimed, 4, "the new attach claimed the next generation");
+        assert_eq!(bridge.lock().viewer_pair, None, "the claim clears the pending pair");
+
+        let before = bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner).len();
+        deliver(
+            &bridge,
+            json!({ "kind": "browser_surface_failed", "id": 5, "tab": 2, "reason": "stopped" }),
+        );
+        deliver(&bridge, json!({ "kind": "error", "what": "browser_view", "why": "no" }));
+        drain(&mut rx);
+        let lowers = bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert_eq!(
+            &lowers[before..],
+            &[ViewerLower::For { id: Some(5), tab: Some(2), token: 3 }, ViewerLower::IfToken(3)],
+            "a failure after a new claim pinned its lower to the freshly claimed generation",
+        );
+    }
+
+    /// **A detach keeps the installed pair's generation for a stale
+    /// failure's lower.** The viewer still holds the old pair and token after
+    /// the takeover lowers, so a failure processed after the next attach
+    /// claimed a fresh generation pins to the installed pair's generation
+    /// instead. The genuine refusals still lower: the pushed pair's own
+    /// failure, the claimed attach's reply-routed refusal, and an
+    /// identity-less failure once no newer claim is pending (the refusal
+    /// cleared the installed generation, or no pair was installed). While a
+    /// newer claim is pending, an identity-less failure pins to the
+    /// installed pair's generation and is refused by the viewer's token pin,
+    /// leaving the claimed viewer to the claim's own resolution.
+    #[test]
+    fn a_detach_keeps_the_installed_pairs_generation_for_a_stale_failure() {
+        let (bridge, mut rx) = bridge();
+        bridge.heartbeat(Some(true));
+        {
+            let mut state = bridge.lock();
+            state.socket_id = 7;
+            state.attach = Some(Attach { seat: seat(), tab: Some(2), page: None });
+            state.attach_generation = 3;
+        }
+        deliver(&bridge, json!({ "kind": "browser_view", "id": 5, "tab": 2, "profile": "p" }));
+        assert_eq!(
+            bridge.lock().viewer_pair_generation,
+            Some(3),
+            "the push records the generation that installed the pair",
+        );
+        drain(&mut rx);
+
+        bridge.browser_detach();
+        assert_eq!(bridge.lock().attach_generation, 4, "the detach bumps the generation");
+        assert_eq!(
+            bridge.lock().viewer_pair_generation,
+            Some(3),
+            "the detach dropped the installed pair's generation while the viewer kept the pair",
+        );
+        let claimed = {
+            let mut state = bridge.lock();
+            claim_attach(&mut state, AttachOp::Attach, Some(2))
+        };
+        assert_eq!(claimed, 5, "the new attach claimed the next generation");
+
+        let before = bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner).len();
+        deliver(&bridge, json!({ "kind": "error", "what": "browser_view", "why": "no" }));
+        deliver(
+            &bridge,
+            json!({ "kind": "browser_surface_failed", "id": 5, "tab": 2, "reason": "stopped" }),
+        );
+        drain(&mut rx);
+        let lowers = bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert_eq!(
+            &lowers[before..],
+            &[ViewerLower::IfToken(3), ViewerLower::For { id: Some(5), tab: Some(2), token: 3 }],
+            "a stale failure after a detach pinned its lower to the freshly claimed generation",
+        );
+
+        // While the claim is still pending, an identity-less failure is not
+        // filtered by the pair check but still pins to the installed pair's
+        // generation, which the viewer's token pin refuses.
+        let before = lowers.len();
+        deliver(&bridge, json!({ "kind": "browser_surface_failed", "reason": "stopped" }));
+        drain(&mut rx);
+        let lowers = bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert_eq!(
+            &lowers[before..],
+            &[ViewerLower::For { id: None, tab: None, token: 3 }],
+            "an identity-less failure during the claim did not pin to the installed pair's generation",
+        );
+
+        // The claimed attach's push names its pair, and that pair's own
+        // failure lowers it.
+        let before = lowers.len();
+        deliver(&bridge, json!({ "kind": "browser_view", "id": 5, "tab": 2, "profile": "p" }));
+        assert_eq!(
+            bridge.lock().viewer_pair_generation,
+            Some(5),
+            "the claimed attach's push replaced the installed pair's generation",
+        );
+        deliver(
+            &bridge,
+            json!({ "kind": "browser_surface_failed", "id": 5, "tab": 2, "reason": "stopped" }),
+        );
+        drain(&mut rx);
+        let lowers = bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert_eq!(
+            &lowers[before..],
+            &[ViewerLower::For { id: Some(5), tab: Some(2), token: 5 }],
+            "the pushed pair's own failure did not lower at its generation",
+        );
+
+        // A reply-routed refused attach clears the pair generation and lowers
+        // pinned to the claimed token.
+        let before = lowers.len();
+        bridge.drop_attach(7, 5, "tab 2 is not open");
+        assert_eq!(
+            bridge.lock().viewer_pair_generation,
+            None,
+            "the refused attach kept the pair generation",
+        );
+        let lowers = bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert_eq!(
+            &lowers[before..],
+            &[ViewerLower::IfToken(5)],
+            "the refused attach did not lower pinned to its claimed token",
+        );
+
+        // With the refusal cleared the installed pair's generation and no
+        // newer claim pending, an identity-less failure pins to the attach
+        // generation and lowers.
+        let before = lowers.len();
+        deliver(&bridge, json!({ "kind": "browser_surface_failed", "reason": "stopped" }));
+        drain(&mut rx);
+        let lowers = bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert_eq!(
+            &lowers[before..],
+            &[ViewerLower::For { id: None, tab: None, token: 5 }],
+            "an identity-less failure did not pin to the attach generation",
+        );
+    }
+
+    /// **A connect keeps the installed pair's generation for a stale
+    /// failure's lower.** The viewer still holds the old pair and token
+    /// across the reconnect; the open claims the next generation for the
+    /// re-attach, and a stale failure before the push pins to the installed
+    /// pair's generation rather than the claimed one. While that claim is
+    /// pending, an identity-less failure pins to the installed pair's
+    /// generation too and is refused by the viewer's token pin, leaving the
+    /// claimed viewer to the claim's own resolution.
+    #[tokio::test]
+    async fn a_connect_keeps_the_installed_pairs_generation_for_a_stale_failure() {
+        let (bridge, mut rx) = bridge();
+        let server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.heartbeat(Some(true));
+        {
+            let mut state = bridge.lock();
+            state.attach = Some(Attach { seat: seat(), tab: Some(2), page: None });
+            state.attach_generation = 3;
+        }
+        deliver(&bridge, json!({ "kind": "browser_view", "id": 5, "tab": 2, "profile": "p" }));
+        assert_eq!(
+            bridge.lock().viewer_pair_generation,
+            Some(3),
+            "the push records the generation that installed the pair",
+        );
+        drain(&mut rx);
+
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        {
+            let state = bridge.lock();
+            assert_eq!(
+                state.attach_generation, 4,
+                "the open claimed the next generation for the re-attach",
+            );
+            assert_eq!(state.viewer_pair, None, "the connect cleared the pending pair");
+            assert_eq!(
+                state.viewer_pair_generation,
+                Some(3),
+                "the connect dropped the installed pair's generation while the viewer kept the pair",
+            );
+        }
+        drain(&mut rx);
+
+        let before = bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner).len();
+        deliver(&bridge, json!({ "kind": "error", "what": "browser_view", "why": "no" }));
+        deliver(
+            &bridge,
+            json!({ "kind": "browser_surface_failed", "id": 5, "tab": 2, "reason": "stopped" }),
+        );
+        drain(&mut rx);
+        let lowers = bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert_eq!(
+            &lowers[before..],
+            &[ViewerLower::IfToken(3), ViewerLower::For { id: Some(5), tab: Some(2), token: 3 }],
+            "a stale failure after a connect pinned its lower to the freshly claimed generation",
+        );
+
+        // While the re-attach's claim is still pending, an identity-less
+        // failure pins to the installed pair's generation too.
+        let before = lowers.len();
+        deliver(&bridge, json!({ "kind": "browser_surface_failed", "reason": "stopped" }));
+        drain(&mut rx);
+        let lowers = bridge.lowers.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert_eq!(
+            &lowers[before..],
+            &[ViewerLower::For { id: None, tab: None, token: 3 }],
+            "an identity-less failure during the re-attach claim did not pin to the installed pair's generation",
+        );
     }
 
     /// **A lowered takeover stays lowered across a reconnect.** The re-attach
@@ -6995,6 +13667,218 @@ mod tests {
         assert!(take_attach(&mut bridge.lock()).is_none(), "the second finds nothing");
     }
 
+    /// **The lower takes one guard and sends the detach under it.** The
+    /// socket post is non-blocking, so holding the state guard across it pins
+    /// the lower between the attach it took and the wire: a newer attach
+    /// cannot slip in between and be detached by this lower.
+    #[tokio::test]
+    async fn a_lower_takes_one_guard_and_sends_its_detach_under_it() {
+        let (bridge, _rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        let opening = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(4)).await }
+        });
+        answer_attach(&mut server).await;
+        opening.await.expect("the task joins").expect("the attach landed");
+
+        let before = bridge.locks.load(Ordering::Relaxed);
+        bridge.browser_detach();
+        assert_eq!(
+            bridge.locks.load(Ordering::Relaxed) - before,
+            1,
+            "the lower takes one guard and posts the detach under it",
+        );
+        server.heard_until(|v| v["kind"] == "browser_detach").await;
+        assert!(bridge.lock().attach.is_none(), "the lower kept the attach");
+    }
+
+    /// **A lower during an in-flight attach is ordered behind it on the wire
+    /// and its landing does not bring the attach back.** The attach request
+    /// went out under its own guard, the detach posts behind it, and the
+    /// attach's late answer holds a superseded token.
+    #[tokio::test]
+    async fn a_lower_during_an_attach_detaches_it_and_discards_its_answer() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        drain(&mut rx);
+        let opening = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(5)).await }
+        });
+        let asked = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let id = asked["reply_to"].as_u64().expect("the asker minted a reply id");
+
+        let before = bridge.locks.load(Ordering::Relaxed);
+        bridge.browser_detach();
+        assert_eq!(
+            bridge.locks.load(Ordering::Relaxed) - before,
+            1,
+            "the lower takes one guard and posts the detach under it",
+        );
+        let sent = server.heard_until(|v| v["kind"] == "browser_detach").await;
+        assert_eq!(sent["kind"], json!("browser_detach"), "the in-flight attach is detached");
+
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": id,
+                "body": { "ok": true, "profile": "Busytools/work", "tab": 5 },
+            }))
+            .expect("broadcast");
+        let landed =
+            opening.await.expect("the task joins").expect("the late answer is still the caller's");
+        assert_eq!(landed["tab"], json!(5), "the caller receives its own answer");
+        assert!(bridge.lock().attach.is_none(), "a lowered attach came back");
+        assert!(inbound_frames(&mut rx).is_empty(), "a lowered attach reached the page");
+    }
+
+    /// **A lowered attach's late push and kept frame are dropped.** The
+    /// server sends its `browser_view` push and the kept frame before the
+    /// reply; a lower that landed while the attach was in flight owns the
+    /// viewer, so both are dropped even though they arrive before the reply.
+    #[tokio::test]
+    async fn a_lowered_attachs_push_and_kept_frame_are_dropped() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        drain(&mut rx);
+        let opening = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(4)).await }
+        });
+        let asked = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let id = asked["reply_to"].as_u64().expect("the asker minted a reply id");
+        bridge.browser_detach();
+        server.heard_until(|v| v["kind"] == "browser_detach").await;
+
+        server
+            .say
+            .send(json!({
+                "kind": "browser_view",
+                "id": 1,
+                "tab": 4,
+                "profile": "Busytools/work",
+                "controller": null,
+                "viewers": 1,
+                "viewer": 1,
+                "editable": false,
+            }))
+            .expect("broadcast");
+        server.send_binary(&relayed_frame(1, 4, 1));
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": id,
+                "body": { "ok": true, "profile": "Busytools/work", "tab": 4 },
+            }))
+            .expect("broadcast");
+        // A later push is the pump's barrier: everything the socket read
+        // before it has been processed once this reaches the page.
+        server.say.send(json!({ "kind": "browser_tabs", "tabs": [] })).expect("broadcast");
+        let landed =
+            opening.await.expect("the task joins").expect("the reply is still the caller's");
+        assert_eq!(landed["tab"], json!(4), "the caller receives its own answer");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut seen = Vec::new();
+        loop {
+            let tagged = tokio::time::timeout_at(deadline, rx.recv())
+                .await
+                .expect("an event within the bound")
+                .expect("the bridge still feeding");
+            if matches!(
+                &tagged.event,
+                ClientEvent::Inbound(message) if message["kind"] == json!("browser_tabs")
+            ) {
+                break;
+            }
+            seen.push(tagged.event);
+        }
+        assert!(
+            seen.iter().all(|event| {
+                !matches!(
+                    event,
+                    ClientEvent::Inbound(message) if message["kind"] == json!("browser_view")
+                ) && !matches!(
+                    event,
+                    ClientEvent::Shell { event, .. } if *event == "browser_view"
+                )
+            }),
+            "a lowered attach's push reached the page: {seen:?}",
+        );
+        assert_eq!(
+            bridge.frames_passed.load(Ordering::Relaxed),
+            0,
+            "a lowered attach's kept frame passed the attach gate",
+        );
+        assert!(bridge.lock().attach.is_none(), "a lowered attach came back");
+    }
+
+    /// **A live attach accepts the push and kept frame that precede its
+    /// reply.** The push names the requested tab and the kept frame belongs
+    /// to it, so both pass the attach gate while the attach is in flight.
+    #[tokio::test]
+    async fn a_live_attach_accepts_its_push_and_kept_frame_before_the_reply() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        drain(&mut rx);
+        let opening = tokio::spawn({
+            let bridge = Arc::clone(&bridge);
+            async move { bridge.browser_view(seat(), Some(4)).await }
+        });
+        let asked = server.heard_until(|v| v["kind"] == "browser_view").await;
+        let id = asked["reply_to"].as_u64().expect("the asker minted a reply id");
+        server
+            .say
+            .send(json!({
+                "kind": "browser_view",
+                "id": 1,
+                "tab": 4,
+                "profile": "Busytools/work",
+                "controller": null,
+                "viewers": 1,
+                "viewer": 1,
+                "editable": false,
+            }))
+            .expect("broadcast");
+        server.send_binary(&relayed_frame(1, 4, 1));
+        let caught = event(&mut rx, is_inbound_kind("browser_view")).await;
+        let ClientEvent::Inbound(frame) = caught else { unreachable!("filtered to inbound") };
+        assert_eq!(frame["tab"], json!(4), "the push names the attached tab");
+        // The kept frame is read on the socket task before the barrier push
+        // that follows it, so by the time the barrier lands the gate has run.
+        server.say.send(json!({ "kind": "browser_tabs", "tabs": [] })).expect("broadcast");
+        let _ = event(&mut rx, is_inbound_kind("browser_tabs")).await;
+        assert_eq!(
+            bridge.frames_passed.load(Ordering::Relaxed),
+            1,
+            "the kept frame passed the attach gate",
+        );
+        server
+            .say
+            .send(json!({
+                "kind": "reply",
+                "reply_to": id,
+                "body": { "ok": true, "profile": "Busytools/work", "tab": 4 },
+            }))
+            .expect("broadcast");
+        opening.await.expect("the task joins").expect("the attach landed");
+        assert_eq!(
+            bridge.lock().attach.as_ref().and_then(|attach| attach.tab),
+            Some(4),
+            "the attach landed its tab",
+        );
+    }
+
     /// **A download or a file ask belongs to the tab on screen.** The shell
     /// forwards another tab's to the page so a strip can draw it, but opening
     /// the save dialog or the picker would take over the person's view of a
@@ -7003,12 +13887,21 @@ mod tests {
     fn a_message_for_another_tab_is_not_the_viewed_pages() {
         let (bridge, _rx) = bridge();
         bridge.lock().attach = Some(Attach { seat: seat(), tab: Some(2), page: None });
-        assert!(bridge.for_viewed_tab(&json!({ "tab": 2 })), "the viewed tab's message");
-        assert!(!bridge.for_viewed_tab(&json!({ "tab": 3 })), "another tab's is not the page's");
-        assert!(bridge.for_viewed_tab(&json!({})), "a message that names no tab is not filtered");
+        assert!(
+            viewed_tab_allows(&bridge.lock(), &json!({ "tab": 2 })),
+            "the viewed tab's message",
+        );
+        assert!(
+            !viewed_tab_allows(&bridge.lock(), &json!({ "tab": 3 })),
+            "another tab's is not the page's",
+        );
+        assert!(
+            viewed_tab_allows(&bridge.lock(), &json!({})),
+            "a message that names no tab is not filtered",
+        );
         bridge.lock().attach = Some(Attach { seat: seat(), tab: None, page: None });
         assert!(
-            bridge.for_viewed_tab(&json!({ "tab": 3 })),
+            viewed_tab_allows(&bridge.lock(), &json!({ "tab": 3 })),
             "before an attach names its tab, nothing is another tab's",
         );
     }
@@ -7152,7 +14045,7 @@ mod tests {
         connected(&bridge).await;
         bridge.subscribe(seat(), true, false);
         bridge.showing(Some(slot()));
-        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } }))).await;
         event(&mut rx, is_inbound()).await;
         drain(&mut rx);
         server.heard_until(|frame| frame["kind"] == "subscribe").await;
@@ -7171,7 +14064,8 @@ mod tests {
                     },
                 },
             }),
-        );
+        )
+        .await;
         assert_eq!(bridge.lock().suppressed, 1, "the frame was counted");
 
         // A wake is the same return: the record goes back, and the server is
@@ -7196,7 +14090,7 @@ mod tests {
         bridge.subscribe(json!("home"), true, false);
         bridge.subscribe(json!("board"), true, false);
         bridge.showing(Some(slot()));
-        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } }))).await;
         event(&mut rx, is_inbound()).await;
         drain(&mut rx);
         for _ in 0..3 {
@@ -7209,7 +14103,7 @@ mod tests {
                 "kind": "update",
                 "update": { "connected": { "key": seat()["session"], "session_id": "a-new-occupant" } },
             }),
-        );
+        ).await;
 
         let heard = heard_quiet(&mut server).await;
         assert_eq!(reads_of(&heard, &seat()), 1, "one replacement is one seat read: {heard:?}");
@@ -7229,7 +14123,7 @@ mod tests {
         connected(&bridge).await;
         bridge.subscribe(seat(), true, false);
         bridge.showing(Some(slot()));
-        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } }))).await;
         event(&mut rx, is_inbound()).await;
         drain(&mut rx);
         server.heard_until(|frame| frame["kind"] == "subscribe").await;
@@ -7241,7 +14135,7 @@ mod tests {
                     "kind": "update",
                     "update": { name: { "key": seat()["session"], "session_id": "a-new-occupant" } },
                 }),
-            );
+            ).await;
         }
 
         let heard = heard_quiet(&mut server).await;
@@ -7262,7 +14156,7 @@ mod tests {
         connected(&bridge).await;
         bridge.subscribe(seat(), true, false);
         server.heard_until(|frame| frame["kind"] == "subscribe").await;
-        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } }))).await;
         event(&mut rx, is_inbound()).await;
         drain(&mut rx);
 
@@ -7280,7 +14174,8 @@ mod tests {
                     },
                 },
             }),
-        );
+        )
+        .await;
         let first = heard_quiet(&mut server).await;
         assert_eq!(reads_of(&first, &seat()), 1, "spawning asks one read: {first:?}");
 
@@ -7291,12 +14186,12 @@ mod tests {
             "seq": 5,
             "update": { "connected": { "key": seat()["session"], "session_id": "occ-1" } },
         });
-        sent(&bridge, connected_frame.clone());
-        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        sent(&bridge, connected_frame.clone()).await;
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } }))).await;
         event(&mut rx, is_inbound()).await;
         drain(&mut rx);
 
-        sent(&bridge, connected_frame);
+        sent(&bridge, connected_frame).await;
         let replay = heard_quiet(&mut server).await;
         assert_eq!(
             reads_of(&replay, &seat()),
@@ -7318,7 +14213,7 @@ mod tests {
         connected(&bridge).await;
         bridge.subscribe(seat(), true, false);
         server.heard_until(|frame| frame["kind"] == "subscribe").await;
-        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } }))).await;
         event(&mut rx, is_inbound()).await;
         drain(&mut rx);
 
@@ -7327,10 +14222,10 @@ mod tests {
             "seq": 4,
             "update": { "connected": { "key": seat()["session"], "session_id": "occ-1" } },
         });
-        sent(&bridge, connected_frame.clone());
+        sent(&bridge, connected_frame.clone()).await;
         let first = heard_quiet(&mut server).await;
         assert_eq!(reads_of(&first, &seat()), 1, "connected asks one read: {first:?}");
-        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } }))).await;
         event(&mut rx, is_inbound()).await;
         drain(&mut rx);
 
@@ -7342,7 +14237,8 @@ mod tests {
                 "seq": 5,
                 "update": { "connected": { "key": seat()["session"], "session_id": "occ-1" } },
             }),
-        );
+        )
+        .await;
         let second = heard_quiet(&mut server).await;
         assert_eq!(
             reads_of(&second, &seat()),
@@ -7362,7 +14258,7 @@ mod tests {
         connected(&bridge).await;
         bridge.subscribe(seat(), true, false);
         server.heard_until(|frame| frame["kind"] == "subscribe").await;
-        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } }))).await;
         event(&mut rx, is_inbound()).await;
         drain(&mut rx);
 
@@ -7373,10 +14269,11 @@ mod tests {
                 "seq": 4,
                 "update": { "connected": { "key": seat()["session"], "session_id": "occ-1" } },
             }),
-        );
+        )
+        .await;
         let first = heard_quiet(&mut server).await;
         assert_eq!(reads_of(&first, &seat()), 1, "the first occupant asks: {first:?}");
-        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } }))).await;
         event(&mut rx, is_inbound()).await;
         drain(&mut rx);
 
@@ -7387,7 +14284,8 @@ mod tests {
                 "seq": 5,
                 "update": { "connected": { "key": seat()["session"], "session_id": "occ-2" } },
             }),
-        );
+        )
+        .await;
         let second = heard_quiet(&mut server).await;
         assert_eq!(reads_of(&second, &seat()), 1, "a new occupant asks anew: {second:?}");
     }
@@ -7411,7 +14309,8 @@ mod tests {
                 "conversation": { "turns": [], "compaction_count": 0 },
                 "state": { "queue": [] },
             })),
-        );
+        )
+        .await;
         event(&mut rx, is_inbound()).await;
         let _ = event(&mut rx, |event| matches!(event, ClientEvent::Framed { .. })).await;
         drain(&mut rx);
@@ -7434,7 +14333,8 @@ mod tests {
                     },
                 }],
             }),
-        );
+        )
+        .await;
         drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
@@ -7472,7 +14372,8 @@ mod tests {
                 "conversation": { "turns": [], "compaction_count": 0 },
                 "state": { "queue": [] },
             })),
-        );
+        )
+        .await;
         event(&mut rx, is_inbound()).await;
         let _ = event(&mut rx, |event| matches!(event, ClientEvent::Framed { .. })).await;
         drain(&mut rx);
@@ -7493,8 +14394,8 @@ mod tests {
         });
         // The first delivery fills the gap; the second is a replay of the
         // same number and must be a no-op.
-        sent(&bridge, repair.clone());
-        sent(&bridge, repair);
+        sent(&bridge, repair.clone()).await;
+        sent(&bridge, repair).await;
         drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
@@ -7524,7 +14425,8 @@ mod tests {
                 "conversation": { "turns": [], "compaction_count": 0 },
                 "state": { "queue": [] },
             })),
-        );
+        )
+        .await;
         event(&mut rx, is_inbound()).await;
         let _ = event(&mut rx, |event| matches!(event, ClientEvent::Framed { .. })).await;
         drain(&mut rx);
@@ -7538,8 +14440,9 @@ mod tests {
                     "key": seat()["session"], "uuid": "p1", "text": "one", "source": "you",
                 }}),
             ),
-        );
-        sent(&bridge, live(2, json!({ "connection_failed": { "key": seat()["session"] } })));
+        )
+        .await;
+        sent(&bridge, live(2, json!({ "connection_failed": { "key": seat()["session"] } }))).await;
         sent(
             &bridge,
             live(
@@ -7548,7 +14451,8 @@ mod tests {
                     "key": seat()["session"], "uuid": "p2", "text": "two", "source": "you",
                 }}),
             ),
-        );
+        )
+        .await;
         drain(&mut rx);
 
         // The page asks for its gap: the answer replays the failure at 2.
@@ -7563,7 +14467,8 @@ mod tests {
                     "update": { "connection_failed": { "key": seat()["session"] } },
                 }],
             }),
-        );
+        )
+        .await;
         drain(&mut rx);
         park(&bridge);
         bridge.heartbeat(Some(true));
@@ -7580,6 +14485,154 @@ mod tests {
             caught["data"]["header"]["seq"],
             json!(4),
             "and the covered replay did not move the count: {caught}",
+        );
+    }
+
+    /// **A `seat_frames` repair folds with the live stream's rules.** A
+    /// numbered connected seal in the repair bumps the seat's run (so an
+    /// in-flight shell read answers stale and the folded record is kept), and
+    /// a REPLACES frame in the repair asks its replacement read just as a
+    /// live one does.
+    #[tokio::test]
+    async fn a_repaired_seal_bumps_the_run_and_asks_its_replacement_read() {
+        let (bridge, mut rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        drain(&mut rx);
+        let _ = heard_quiet(&mut server).await;
+        let key = records::subject_key(&seat());
+
+        // A live numbered seal asks the replacement read for its occupant.
+        sent(
+            &bridge,
+            json!({
+                "kind": "update",
+                "seq": 2,
+                "span": 1,
+                "update": { "session_replaced": { "key": slot(), "session_id": "occ" } },
+            }),
+        )
+        .await;
+        let replacement_ask = wait_for_ask(&bridge, &key).await;
+        let _ = heard_quiet(&mut server).await;
+        assert_eq!(bridge.lock().runs.get(&key).copied().unwrap_or(0), 1);
+
+        // A repair carrying a numbered connected seal bumps the run again.
+        sent(
+            &bridge,
+            json!({
+                "kind": "seat_frames",
+                "slot": slot(),
+                "epoch": null,
+                "frames": [{
+                    "seq": 3,
+                    "update": { "connected": { "key": slot(), "session_id": "occ" } },
+                }],
+            }),
+        )
+        .await;
+        assert_eq!(
+            bridge.lock().runs.get(&key).copied().unwrap_or(0),
+            2,
+            "the repaired numbered seal bumped the run",
+        );
+        // The in-flight replacement read's answer is now stale by the run.
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 2 },
+                "conversation": { "turns": ["stale"] },
+            })),
+        )
+        .await;
+        let ClientEvent::Inbound(stale) = event(&mut rx, is_inbound_kind("snapshot")).await else {
+            unreachable!("filtered to inbound");
+        };
+        assert_eq!(stale["ask"], json!(replacement_ask));
+        assert_eq!(stale["provenance"]["kind"], json!("replacement"));
+        assert_eq!(
+            stale["provenance"]["fresh"],
+            json!(false),
+            "the run mismatch marked the answer stale: {stale}",
+        );
+        let record = bridge.lock().records.read(&key).expect("held").expect("record").clone();
+        assert_eq!(
+            record["header"]["seq"],
+            json!(1),
+            "the folded record kept its own count: {record}",
+        );
+        assert_eq!(
+            record["conversation"]["turns"],
+            json!([]),
+            "the folded record kept its own frames: {record}",
+        );
+    }
+
+    /// **A repaired REPLACES frame asks its replacement read.** The repair
+    /// fold runs the same `acted` call the live update arm does, so a
+    /// `connected` frame delivered through `seat_frames` fetches the occupant
+    /// it named.
+    #[tokio::test]
+    async fn a_repaired_replaces_frame_asks_its_replacement_read() {
+        let (bridge, _rx) = bridge();
+        let mut server = stub().await;
+        bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        bridge.subscribe(seat(), true, false);
+        bridge.showing(Some(slot()));
+        sent(
+            &bridge,
+            snapshot(json!({
+                "header": { "session_id": "occ", "seq": 1 },
+                "conversation": { "turns": [] },
+            })),
+        )
+        .await;
+        let _ = heard_quiet(&mut server).await;
+        let key = records::subject_key(&seat());
+        sent(
+            &bridge,
+            json!({
+                "kind": "seat_frames",
+                "slot": slot(),
+                "epoch": null,
+                "frames": [{
+                    "seq": 2,
+                    "update": { "connected": { "key": slot(), "session_id": "occ-2" } },
+                }],
+            }),
+        )
+        .await;
+        let heard = heard_quiet(&mut server).await;
+        assert_eq!(
+            reads_of(&heard, &seat()),
+            1,
+            "the repaired REPLACES asks its replacement read: {heard:?}",
+        );
+        let ask = wait_for_ask(&bridge, &key).await;
+        let state = bridge.lock();
+        assert!(
+            matches!(
+                state.asks.get(&ask).map(|wire| &wire.origin),
+                Some(AskOrigin::Replacement { occupant }) if occupant.as_deref() == Some("occ-2")
+            ),
+            "the repaired seal asked for its occupant",
+        );
+        assert_eq!(
+            state.runs.get(&key).copied().unwrap_or(0),
+            1,
+            "the numbered seal bumped the run",
         );
     }
 
@@ -7604,7 +14657,7 @@ mod tests {
 
         // The review read's answer lands, and the seal the transport held
         // behind it follows.
-        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } }))).await;
         event(&mut rx, is_inbound()).await;
         let _ = event(&mut rx, |event| matches!(event, ClientEvent::Framed { .. })).await;
         drain(&mut rx);
@@ -7620,7 +14673,8 @@ mod tests {
                     },
                 },
             }),
-        );
+        )
+        .await;
 
         let heard = heard_quiet(&mut server).await;
         assert_eq!(reads_of(&heard, &seat()), 1, "the seal is one read: {heard:?}");
@@ -7689,7 +14743,7 @@ mod tests {
         connected(&bridge).await;
         bridge.subscribe(seat(), true, false);
         bridge.showing(Some(slot()));
-        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } }))).await;
         event(&mut rx, is_inbound()).await;
         drain(&mut rx);
 
@@ -7702,7 +14756,8 @@ mod tests {
                 "kind": "update",
                 "update": { "releasing": { "key": seat()["session"] } },
             }),
-        );
+        )
+        .await;
         sent(
             &bridge,
             json!({
@@ -7714,7 +14769,8 @@ mod tests {
                     },
                 },
             }),
-        );
+        )
+        .await;
         assert_eq!(bridge.lock().suppressed, 2, "both frames were counted");
         drain(&mut rx);
 
@@ -7747,7 +14803,7 @@ mod tests {
         connected(&bridge).await;
         bridge.subscribe(seat(), true, false);
         bridge.showing(Some(slot()));
-        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } }))).await;
         event(&mut rx, is_inbound()).await;
         drain(&mut rx);
 
@@ -7776,7 +14832,7 @@ mod tests {
         bridge.subscribe(json!("home"), true, false);
         bridge.subscribe(json!("board"), true, false);
         bridge.showing(Some(slot()));
-        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } })));
+        sent(&bridge, snapshot(json!({ "conversation": { "turns": [] } }))).await;
         event(&mut rx, is_inbound()).await;
         drain(&mut rx);
         for _ in 0..3 {
@@ -7801,7 +14857,8 @@ mod tests {
                 "kind": "update",
                 "update": { "service_status": { "severity": "warning", "message": "a line" } },
             }),
-        );
+        )
+        .await;
         assert!(rx.try_recv().is_err(), "a hidden page is not handed a frame live");
 
         // The wake flushes the ring, and no beat after it reads anything: the
@@ -7977,8 +15034,8 @@ mod tests {
         // forward is synchronous per frame, so a duplicate from that path is
         // queued here now; the Framed records behind the snapshots are
         // skipped.
-        while let Ok(event) = rx.try_recv() {
-            if let ClientEvent::Inbound(message) = event {
+        while let Ok(tagged) = rx.try_recv() {
+            if let ClientEvent::Inbound(message) = tagged.event {
                 panic!("an answer waited behind the three first answers: {message}");
             }
         }
@@ -7990,7 +15047,9 @@ mod tests {
         match tokio::time::timeout(Duration::from_millis(200), async {
             loop {
                 match rx.recv().await {
-                    Some(ClientEvent::Inbound(message)) => return Some(message),
+                    Some(Emitted { event: ClientEvent::Inbound(message), .. }) => {
+                        return Some(message);
+                    }
                     Some(_) => {}
                     None => return None,
                 }
@@ -8066,7 +15125,11 @@ mod tests {
         // The record the old page folded, which the spend must take with the
         // watch: a stale copy could otherwise be handed to the new page as
         // its catch-up.
-        server.say.send(snapshot(json!({ "header": {} }))).expect("the stub feeds");
+        let ask =
+            oldest_ask(&bridge.lock().asks, &key).expect("the subscribe's ask is in the ledger");
+        let mut reply = snapshot(json!({ "header": {} }));
+        reply["ask"] = json!(ask);
+        server.say.send(reply).expect("the stub feeds");
         for _ in 0..100 {
             if bridge.lock().records.read(&key).is_some() {
                 break;
@@ -8197,13 +15260,25 @@ mod tests {
             bridge.lock().held.get("home").is_some_and(|watch| watch.review),
             "a pre-dial declare did not land",
         );
-        assert!(!bridge.refresh_if(Some(stale), &json!("home"), None));
+        assert_eq!(
+            bridge.refresh_if(Some(stale), &json!("home"), None),
+            RefreshOutcome::StaleInstance,
+            "a stale instance's refresh is named stale",
+        );
         let heard = heard_quiet(&mut server).await;
         assert!(heard.is_empty(), "a stale declare or refresh crossed the wire: {heard:?}");
-        assert!(bridge.refresh_if(Some(live), &json!("home"), None));
+        assert_eq!(
+            bridge.refresh_if(Some(live), &json!("home"), None),
+            RefreshOutcome::Sent,
+            "the live instance's refresh is sent",
+        );
         let heard = heard_quiet(&mut server).await;
         assert!(!heard.is_empty(), "the live refresh crossed nothing");
-        assert!(bridge.refresh_if(None, &json!("home"), None), "a pre-dial refresh is taken");
+        assert_eq!(
+            bridge.refresh_if(None, &json!("home"), None),
+            RefreshOutcome::Sent,
+            "a pre-dial refresh is taken",
+        );
         let heard = heard_quiet(&mut server).await;
         assert!(!heard.is_empty(), "a pre-dial refresh crossed nothing: {heard:?}");
 
@@ -8277,5 +15352,69 @@ mod tests {
         );
         let heard = heard_quiet(&mut server).await;
         assert_eq!(reads_of(&heard, &json!("home")), 1, "the live ask crossed once: {heard:?}");
+    }
+
+    /// **The refresh command answers the page with the outcome's bool**:
+    /// true only when the ask went on the wire, false for a stale instance
+    /// or an unkeyable subject.
+    #[tokio::test]
+    async fn the_client_refresh_command_answers_the_page_bool() {
+        use tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
+
+        let server = stub().await;
+        let (bridge, _rx) = bridge();
+        let live = bridge.connect(server.url.clone());
+        connected(&bridge).await;
+        let app = mock_builder()
+            .manage(Arc::clone(&bridge))
+            .invoke_handler(tauri::generate_handler![crate::commands::client_refresh])
+            .build(mock_context(noop_assets()))
+            .expect("a mock app builds");
+        let webview = tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
+            .build()
+            .expect("a mock window builds")
+            .as_ref()
+            .clone();
+
+        let refresh = |what: Value, instance: u64| -> Value {
+            let answered = Arc::new(Mutex::new(None));
+            let captured = Arc::clone(&answered);
+            let responder: Box<tauri::ipc::OwnedInvokeResponder<MockRuntime>> =
+                Box::new(move |_webview, _cmd, response, _callback, _error| {
+                    *captured.lock().unwrap_or_else(PoisonError::into_inner) = Some(response);
+                });
+            webview.clone().on_message(
+                tauri::webview::InvokeRequest {
+                    cmd: "client_refresh".into(),
+                    callback: tauri::ipc::CallbackFn(0),
+                    error: tauri::ipc::CallbackFn(1),
+                    url: "tauri://localhost".parse().expect("a local url"),
+                    body: tauri::ipc::InvokeBody::Json(json!({
+                        "what": what,
+                        "review": null,
+                        "instance": instance,
+                    })),
+                    headers: tauri::http::HeaderMap::default(),
+                    invoke_key: tauri::test::INVOKE_KEY.to_string(),
+                },
+                responder,
+            );
+            let response = answered.lock().unwrap_or_else(PoisonError::into_inner).take();
+            match response {
+                Some(tauri::ipc::InvokeResponse::Ok(tauri::ipc::InvokeResponseBody::Json(
+                    payload,
+                ))) => serde_json::from_str(&payload).expect("the command answered json"),
+                other => panic!("expected a json answer, got {other:?}"),
+            }
+        };
+
+        let _held = crate::log_capture::capture();
+        assert_eq!(refresh(json!("home"), live), json!(true), "a sent refresh answers true");
+        assert_eq!(
+            refresh(json!("home"), live.wrapping_add(1)),
+            json!(false),
+            "a stale instance answers false",
+        );
+        assert_eq!(refresh(json!(""), live), json!(false), "an unkeyable subject answers false");
     }
 }

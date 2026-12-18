@@ -398,20 +398,21 @@ fn keeps_kept(kept: Option<&serde_json::Value>, id: u16, tab: u16) -> bool {
     field("profile") == Some(u64::from(id)) && field("tab") == Some(u64::from(tab))
 }
 
-/// The server named the viewed profile's wire id and tab.
-pub fn attached(app: &tauri::AppHandle, id: u16, tab: u16) {
+/// The server named the viewed profile's wire id and tab under the bridge
+/// attach generation `token`.
+pub fn attached(app: &tauri::AppHandle, id: u16, tab: u16, token: u64) {
     // **The page's sound is this pair's**, on the platform where the page
     // plays it; another tab's packet is not this surface's to hear.
     *VIEWED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((id, tab));
     #[cfg(target_os = "macos")]
     {
         if let Some(viewer) = app.try_state::<std::sync::Arc<Viewer>>() {
-            viewer.attached(id, tab);
+            viewer.attached(id, tab, token);
         }
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = app;
+        let _ = (app, token);
         // **A new attach drops the previous tab's kept frame.** The canvas
         // mounts before the new `browser_view` lands, so without this it
         // could paint the last tab's picture under this one's name.
@@ -419,6 +420,22 @@ pub fn attached(app: &tauri::AppHandle, id: u16, tab: u16) {
         if !keeps_kept(kept.as_ref(), id, tab) {
             *kept = None;
         }
+    }
+}
+
+/// A new attach claimed the bridge attach generation `token`, before its
+/// `browser_view` push named the pair: advance the viewer's own token so a
+/// stale lower pinned to an older attach already sees the newer owner.
+pub fn attach_claimed(app: &tauri::AppHandle, token: u64) {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(viewer) = app.try_state::<std::sync::Arc<Viewer>>() {
+            viewer.attach_claimed(token);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, token);
     }
 }
 
@@ -439,16 +456,49 @@ pub fn lost(app: &tauri::AppHandle) {
     }
 }
 
+/// The viewed profile's browser stopped, pinned to the attach generation
+/// `token`: **a later attach's viewer is never cleared by an earlier
+/// refusal**. The pin lives in the viewer's own state, so a newer attach
+/// that installed after the bridge guard was released survives the lower.
+pub fn lost_if(app: &tauri::AppHandle, token: u64) {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(viewer) = app.try_state::<std::sync::Arc<Viewer>>() {
+            viewer.lost_if(token);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, token);
+    }
+}
+
 /// Lower the surface only when the failure names the pair it attached to.
 ///
 /// **A late failure for a superseded attach is not the current surface's**:
 /// its tab is not the one on screen, so lowering the overlay would take down
-/// a page that is alive. A frame with no identity (a refused attach) is not
-/// filtered, and neither is one that arrives before an attach named a pair.
-pub fn lost_for(app: &tauri::AppHandle, id: Option<u16>, tab: Option<u16>) {
-    let viewed = *VIEWED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if names_viewed(id, tab, viewed) {
-        lost(app);
+/// a page that is alive. A pair-named failure while a claim is pending also
+/// refuses: the viewer still holds the old pair until the push names the new
+/// one. A frame with no identity (a refused attach) is not filtered by the
+/// pair check, and neither is one that arrives before an attach named a
+/// pair, but both still obey the token pin: a lower pinned to a generation
+/// older than a pending claim is refused. The token pins the lower against
+/// a newer attach that installed after the failure was read, checked in the
+/// viewer's own state.
+pub fn lost_for(app: &tauri::AppHandle, id: Option<u16>, tab: Option<u16>, token: u64) {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(viewer) = app.try_state::<std::sync::Arc<Viewer>>() {
+            viewer.lost_for(id, tab, token);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let viewed = *VIEWED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if names_viewed(id, tab, viewed) {
+            lost(app);
+        }
+        let _ = token;
     }
 }
 

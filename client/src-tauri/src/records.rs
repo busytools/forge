@@ -37,7 +37,7 @@ use std::collections::HashMap;
 use forge_primitives::SessionSlot;
 use serde_json::{Map, Value, json};
 
-use crate::socket::Socket;
+use crate::socket::{AskOrigin, Socket};
 
 /// Whether one lifecycle state settles a queued-prompt row.
 ///
@@ -59,6 +59,18 @@ const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// a new occupant under the slot, or the first connect. Answering them is a
 /// fresh read, which the app half performs (a subscribe's own snapshot).
 const REPLACES: [&str; 3] = ["spawning", "connected", "session_replaced"];
+
+/// The REPLACES variants that reset the seat's stream run: a `connected` or
+/// `session_replaced` seal names a new occupant under the slot and restarts
+/// the server's counter at one. `spawning` names no occupant and resets
+/// nothing.
+const SEALS: [&str; 2] = ["connected", "session_replaced"];
+
+/// The fields a stale same-epoch answer still carries current values for:
+/// the read-only slices that move without seat frames. The composer is left
+/// out - it is the record's own, not a read-only view - and every other
+/// field is rebuilt by the folded frames the record already holds.
+const READ_ONLY_SLICES: [&str; 4] = ["diff", "reviews", "tree_reviews", "resume_sessions"];
 
 /// One subject's held state.
 pub enum Held {
@@ -128,13 +140,74 @@ impl Records {
     /// answer, which the shell's catch-up beat counts as that seat's read
     /// (see `Bridge`'s snapshot arm).
     pub fn snapshot(&mut self, subject: &Value, data: Value) -> bool {
+        self.adopt_snapshot(subject, data, true).0
+    }
+
+    /// Take one snapshot answer for a subject this side reads, answering
+    /// `(written, run_changed)`.
+    ///
+    /// **A fresh answer replaces the record**; a stale one keeps the folded
+    /// record, because frames the shell folded after the answer was encoded
+    /// are not in it, and taking the four read-only slices (`diff`,
+    /// `reviews`, `tree_reviews`, `resume_sessions`) when the answer names
+    /// the same occupant. The first bool is true only when a seat's record
+    /// was written; a non-seat subject (the home roster) is always written
+    /// and never counts as a seat write.
+    ///
+    /// **`run_changed` is the seat's run verdict on a fresh answer**: the
+    /// header's occupant differs from the held record's (`header.session_id`,
+    /// missing and null both read as none), or the same occupant's count
+    /// lowered (`header.seq` strictly below the held record's), which with
+    /// no folds since the ask is a server restart. A record this side does
+    /// not hold yet, a normal advance and a non-seat subject never change
+    /// the run.
+    pub fn adopt_snapshot(
+        &mut self,
+        subject: &Value,
+        mut data: Value,
+        fresh: bool,
+    ) -> (bool, bool) {
         let key = subject_key(subject);
         if key.is_empty() || (subject.get("session").is_none() && key != "home") {
-            return false;
+            return (false, false);
         }
-        let seat = subject.get("session").is_some();
+        if subject.get("session").is_none() {
+            self.subjects.insert(key, Held::Ready(data));
+            return (false, false);
+        }
+        if !fresh {
+            let same_epoch = matches!(
+                self.subjects.get(&key),
+                Some(Held::Ready(previous)) if epoch_of(previous) == epoch_of(&data)
+            );
+            if same_epoch
+                && let Some(Held::Ready(record)) = self.subjects.get_mut(&key)
+                && let (Some(record), Some(answer)) = (record.as_object_mut(), data.as_object_mut())
+            {
+                for field in READ_ONLY_SLICES {
+                    if let Some(value) = answer.remove(field) {
+                        record.insert(field.to_owned(), value);
+                    }
+                }
+            }
+            return (false, false);
+        }
+        let run_changed = match self.subjects.get(&key) {
+            Some(Held::Ready(previous)) => {
+                let epoch_changed = epoch_of(previous) != epoch_of(&data);
+                let lowered = matches!(
+                    (
+                        previous.pointer("/header/seq").and_then(Value::as_u64),
+                        data.pointer("/header/seq").and_then(Value::as_u64),
+                    ),
+                    (Some(held), Some(next)) if next < held
+                );
+                epoch_changed || lowered
+            }
+            _ => false,
+        };
         self.subjects.insert(key, Held::Ready(data));
-        seat
+        (true, run_changed)
     }
 
     /// A subscribe the core refused: the seat answers "refused" so a page
@@ -292,6 +365,64 @@ pub(crate) fn variant_name(update: &Value) -> Option<&str> {
     variant_of(update).map(|(name, _)| name)
 }
 
+/// Whether `seat_update` folds this update's variant into its seat record.
+///
+/// **A hand-kept list, kept in lockstep with `seat_update`'s match arms**
+/// except the page-only moment named below. A parked `seat_frames` answer
+/// withholds exactly these frames; any other variant still reaches the page
+/// through the parked ring, so a page-level event is never lost (rule 25).
+///
+/// **One folded arm is deliberately excluded.** `mcp_operation_error` is a
+/// moment the page folds from the frame itself, and a snapshot resets it to
+/// null; it parks unnumbered and reaches the page. `connection_failed` is
+/// rebuilt here (the record clears the queue and writes the `queue_ended`
+/// ending line), so it is withheld like the rest. The separate
+/// `bridge::rebuilt_by_records` names only the park's chat case, not this
+/// set.
+pub(crate) fn rebuilt_by_record(update: &Value) -> bool {
+    matches!(
+        variant_name(update),
+        Some(
+            "connection_failed"
+                | "machine_turn"
+                | "chat_appended"
+                | "hook_observation"
+                | "context_usage_snapshot"
+                | "mcp_snapshot"
+                | "work_changed"
+                | "monitors_changed"
+                | "background_tasks_changed"
+                | "processes_changed"
+                | "slash_commands_changed"
+                | "subagents_changed"
+                | "subagent_cards_changed"
+                | "file_index_changed"
+                | "permission_request"
+                | "question_request"
+                | "slack_post_pending"
+                | "browser_hand_off_pending"
+                | "terminal_hand_off_pending"
+                | "document_hand_off_pending"
+                | "terminal_changed"
+                | "settings_write_pending"
+                | "vault_ask_pending"
+                | "prompt_queued"
+                | "prompt_lifecycle"
+                | "prompt_cancel_resolved"
+                | "pending_interaction_resolved"
+                | "slack_draft_resolved"
+                | "browser_hand_off_resolved"
+                | "terminal_hand_off_resolved"
+                | "document_hand_off_resolved"
+                | "settings_write_resolved"
+                | "vault_ask_resolved"
+                | "turn_complete"
+                | "turn_cancelled"
+                | "turn_error"
+        )
+    )
+}
+
 /// A unit variant's payload, so `variant_of` hands one shape for both.
 static NO_PAYLOAD: Value = Value::Null;
 
@@ -308,7 +439,7 @@ fn variant_of(update: &Value) -> Option<(&str, &Value)> {
 /// The seat an update names, through its payload's own `key` - the one place
 /// that reaches into a variant's fields, exactly as `protocol.ts`'s
 /// `slotOf` does.
-fn seat_key_of(update: &Value) -> Option<String> {
+pub(crate) fn seat_key_of(update: &Value) -> Option<String> {
     let (_, payload) = variant_of(update)?;
     let key = payload.get("key")?;
     let (Some(org), Some(project), Some(label)) = (
@@ -319,6 +450,18 @@ fn seat_key_of(update: &Value) -> Option<String> {
         return None;
     };
     Some(slot_key(&SessionSlot::new(org, project, label)))
+}
+
+/// The occupant a seat record's header names; missing and null both read as
+/// none.
+fn epoch_of(record: &Value) -> Option<&str> {
+    record.pointer("/header/session_id").and_then(Value::as_str)
+}
+
+/// Whether a numbered update is a `connected` or `session_replaced` seal,
+/// which resets the seat's stream run.
+pub(crate) fn is_seal(update: &Value) -> bool {
+    variant_of(update).is_some_and(|(name, _)| SEALS.contains(&name))
 }
 
 /// A subject as the TS side keys it, mirroring `protocol.ts`'s `subjectKey`.
@@ -436,13 +579,29 @@ fn seat_update(record: &mut Value, name: &str, payload: &Value) -> bool {
     let Some(record) = record.as_object_mut() else { return false };
     match name {
         "connection_failed" => {
-            // The CLI the rows were written to is gone, so the pile goes. The
-            // ending a foot draws is this view's own observation and is NOT
-            // written here: the page holds that line from the same frame.
-            if queue_of(record).is_empty() {
+            // The CLI the rows were written to is gone, so the pile goes and
+            // the last row leaves the ending line the page draws, exactly as
+            // `apply.ts` folds it: the snapshot a returning page reads has no
+            // frame left to carry the line.
+            let queue = queue_of(record);
+            if queue.is_empty() {
                 return false;
             }
             set_queue(record, Vec::new());
+            if let Some(last) = queue.last() {
+                let state = record.entry("state".to_owned()).or_insert_with(|| json!({}));
+                if let Some(state) = state.as_object_mut() {
+                    state.insert(
+                        "queue_ended".to_owned(),
+                        json!({
+                            "text": last.get("text").cloned().unwrap_or(Value::Null),
+                            "state": "not_sent",
+                            "reason": "the session ended before this prompt ran",
+                            "source": last.get("source").cloned().unwrap_or(Value::Null),
+                        }),
+                    );
+                }
+            }
             true
         }
         // **The machine turn, as the core announces it.** A handoff displaces
@@ -751,6 +910,9 @@ fn seat_update(record: &mut Value, name: &str, payload: &Value) -> bool {
         // it. All three settle the turn; only `turn_error` reaches the wire
         // today.
         "turn_complete" | "turn_cancelled" | "turn_error" => settled(record),
+        // **A new arm here belongs in `rebuilt_by_record` and its test too**
+        // when the record rebuilds its page effect; an arm whose page effect
+        // the record does not rebuild is excluded there and named.
         _ => false,
     }
 }
@@ -1103,9 +1265,15 @@ fn clear_ask(record: &mut Map<String, Value>, id: Option<&Value>, prefix: &str) 
 /// answer with a snapshot rather than a delta. **The declaration is the
 /// caller's**: a refresh with flags of its own would escalate a seat watched
 /// without them, and the core parks turns on whatever answered.
-pub fn refresh(socket: &Socket, subject: &Value, answering: bool, review: bool) {
+pub fn refresh(
+    socket: &Socket,
+    subject: &Value,
+    answering: bool,
+    review: bool,
+    origin: AskOrigin,
+) -> u64 {
     socket.unsubscribe(subject.clone());
-    socket.subscribe(subject.clone(), answering, review);
+    socket.subscribe_with_origin(subject.clone(), answering, review, origin)
 }
 
 #[cfg(test)]
@@ -1184,6 +1352,194 @@ mod tests {
 
         records.snapshot(&seat(), record());
         assert!(records.read(key()).is_some(), "a seat's record is the mirror's own");
+    }
+
+    /// **A fresh snapshot reports the seat's run verdict.** The first answer,
+    /// a normal advance and an equal count leave the run alone; a changed
+    /// occupant (`header.session_id`, missing and null both reading as none)
+    /// or a same-occupant lowering is a new run; a non-seat subject never
+    /// changes one. A folded seal is the bridge's own run bump, not this
+    /// fold's: a fresh answer after a `connected` frame at the same occupant
+    /// is an ordinary write.
+    #[test]
+    fn adopt_snapshot_marks_run_changes_on_a_fresh_answer() {
+        let mut records = Records::new();
+        let first = json!({ "header": { "session_id": "a", "seq": 5 } });
+        assert_eq!(
+            records.adopt_snapshot(&seat(), first, true),
+            (true, false),
+            "the first snapshot is not a run change"
+        );
+
+        let ahead = json!({ "header": { "session_id": "a", "seq": 8 } });
+        assert_eq!(
+            records.adopt_snapshot(&seat(), ahead, true),
+            (true, false),
+            "a normal advance is not a run change"
+        );
+
+        let lower = json!({ "header": { "session_id": "a", "seq": 3 } });
+        assert_eq!(
+            records.adopt_snapshot(&seat(), lower, true),
+            (true, true),
+            "a same-epoch lowering is a restart"
+        );
+
+        let equal = json!({ "header": { "session_id": "a", "seq": 3 } });
+        assert_eq!(
+            records.adopt_snapshot(&seat(), equal, true),
+            (true, false),
+            "an equal count is not a lowering"
+        );
+
+        assert_eq!(
+            records.apply(&seated("spawning", json!({}))),
+            vec![key().to_owned()],
+            "a spawning frame still asks for a fresh read"
+        );
+        let after_spawn = json!({ "header": { "session_id": "a", "seq": 4 } });
+        assert_eq!(
+            records.adopt_snapshot(&seat(), after_spawn, true),
+            (true, false),
+            "spawning names no occupant and changes no run"
+        );
+
+        assert_eq!(
+            records.apply(&seated("connected", json!({ "session_id": "a" }))),
+            vec![key().to_owned()],
+            "a connected seal asks for a fresh read"
+        );
+        let sealed = json!({ "header": { "session_id": "a", "seq": 5 } });
+        assert_eq!(
+            records.adopt_snapshot(&seat(), sealed, true),
+            (true, false),
+            "a fresh answer after a seal at the same occupant is an ordinary write"
+        );
+
+        assert_eq!(
+            records.apply(&seated("session_replaced", json!({ "session_id": "a" }))),
+            vec![key().to_owned()],
+            "a session_replaced seal asks for a fresh read"
+        );
+
+        let changed = json!({ "header": { "session_id": "b", "seq": 9 } });
+        assert_eq!(
+            records.adopt_snapshot(&seat(), changed, true),
+            (true, true),
+            "a changed epoch is a run change"
+        );
+
+        let absent = json!({ "header": { "seq": 10 } });
+        assert_eq!(
+            records.adopt_snapshot(&seat(), absent, true),
+            (true, true),
+            "a missing epoch reads as none and differs from the held one"
+        );
+
+        let null = json!({ "header": { "session_id": null, "seq": 11 } });
+        assert_eq!(
+            records.adopt_snapshot(&seat(), null, true),
+            (true, false),
+            "missing and null are the same None epoch"
+        );
+
+        assert_eq!(
+            records.adopt_snapshot(&json!("home"), json!({ "header": { "seq": 5 } }), true),
+            (false, false),
+            "a non-seat subject never changes a run"
+        );
+        assert_eq!(
+            records.adopt_snapshot(&json!("home"), json!({ "header": { "seq": 1 } }), true),
+            (false, false),
+            "a lowered non-seat count is not a run change either"
+        );
+    }
+
+    /// **A stale answer keeps the folded record and takes the four read-only
+    /// slices.** Frames folded after the answer was encoded are not in it, so
+    /// the record stays; the slices that move without seat frames are taken
+    /// when the answer names the same occupant, and never across an epoch.
+    #[test]
+    fn a_stale_answer_keeps_the_folded_record_and_takes_the_read_only_slices() {
+        let mut records = Records::new();
+        let seed = json!({
+            "header": { "session_id": "a", "seq": 2 },
+            "conversation": { "turns": [] },
+            "composer": { "machine": null },
+            "diff": { "old": true },
+        });
+        assert_eq!(records.adopt_snapshot(&seat(), seed, true), (true, false));
+        let frame = update(json!({ "msg": words("hi"), "key": seat()["session"] }));
+        records.apply(&frame);
+        records.reached(&frame, 5, 3);
+        assert_eq!(held(&records)["header"]["seq"], json!(8), "the fold outran the answer");
+
+        let stale = json!({
+            "header": { "session_id": "a", "seq": 4 },
+            "conversation": { "turns": ["stale"] },
+            "composer": { "machine": { "name": "stale" } },
+            "diff": { "fresh": true },
+            "reviews": { "r": 1 },
+            "tree_reviews": { "t": 1 },
+            "resume_sessions": [1],
+        });
+        assert_eq!(
+            records.adopt_snapshot(&seat(), stale, false),
+            (false, false),
+            "a stale answer writes no record and changes no run"
+        );
+        let kept = held(&records);
+        assert_eq!(kept["header"]["seq"], json!(8), "the folded count stands: {kept}");
+        assert_eq!(
+            kept["conversation"]["turns"][0]["messages"][0]["message"]["content"][0]["text"],
+            json!("hi"),
+            "the folded conversation stands: {kept}"
+        );
+        assert_eq!(
+            kept["composer"]["machine"],
+            Value::Null,
+            "the composer is not one of the read-only slices: {kept}"
+        );
+        assert_eq!(kept["diff"], json!({ "fresh": true }), "the diff slice is taken: {kept}");
+        assert_eq!(kept["reviews"], json!({ "r": 1 }), "the reviews slice is taken: {kept}");
+        assert_eq!(kept["tree_reviews"], json!({ "t": 1 }), "{kept}");
+        assert_eq!(kept["resume_sessions"], json!([1]), "{kept}");
+
+        // A stale answer for another occupant takes nothing.
+        let other = json!({
+            "header": { "session_id": "b", "seq": 9 },
+            "diff": { "other": true },
+        });
+        assert_eq!(records.adopt_snapshot(&seat(), other, false), (false, false));
+        assert_eq!(
+            held(&records)["diff"],
+            json!({ "fresh": true }),
+            "an epoch-crossing stale answer takes no slice"
+        );
+
+        // A fresh answer writes whole and reports the run change.
+        let fresh = json!({ "header": { "session_id": "b", "seq": 9 }, "diff": { "new": true } });
+        assert_eq!(records.adopt_snapshot(&seat(), fresh, true), (true, true));
+        assert_eq!(held(&records)["diff"], json!({ "new": true }), "a fresh answer replaces");
+        assert_eq!(held(&records)["header"]["session_id"], json!("b"));
+    }
+
+    /// **A release forgets the held record**, so the next fresh answer for
+    /// the seat starts from scratch and changes no run.
+    #[test]
+    fn a_release_forgets_the_held_record() {
+        let mut records = open();
+        records.adopt_snapshot(&seat(), json!({ "header": { "session_id": "a", "seq": 1 } }), true);
+        records.release(key());
+        assert_eq!(
+            records.adopt_snapshot(
+                &seat(),
+                json!({ "header": { "session_id": "b", "seq": 1 } }),
+                true
+            ),
+            (true, false),
+            "a released seat's next snapshot is a first snapshot"
+        );
     }
 
     /// A snapshot is what a reader gets, and a seat update patches it in
@@ -1660,6 +2016,42 @@ mod tests {
         );
     }
 
+    /// **A dead connection clears the pile and leaves the last row's ending
+    /// line**, matching `apply.ts`: the row that never ran is drawn where the
+    /// cards were, because the snapshot a returning page reads has no frame
+    /// left to carry the line. An empty queue moves nothing.
+    #[test]
+    fn connection_failed_folds_the_last_rows_ending_line() {
+        let mut records = open();
+        records.apply(&seated(
+            "prompt_queued",
+            json!({ "uuid": "u1", "text": "one", "source": "you" }),
+        ));
+        records.apply(&seated(
+            "prompt_queued",
+            json!({ "uuid": "u2", "text": "two", "source": "forge" }),
+        ));
+        records.apply(&seated("connection_failed", json!({ "message": "gone" })));
+        let seen = held(&records);
+        assert_eq!(seen["state"]["queue"], json!([]), "the pile went: {seen}");
+        assert_eq!(
+            seen["state"]["queue_ended"],
+            json!({
+                "text": "two",
+                "state": "not_sent",
+                "reason": "the session ended before this prompt ran",
+                "source": "forge",
+            }),
+            "the last row leaves its ending line: {seen}",
+        );
+
+        let mut empty = open();
+        let before = empty.moved(key());
+        empty.apply(&seated("connection_failed", json!({ "message": "gone" })));
+        assert_eq!(empty.moved(key()), before, "an empty queue is not news");
+        assert!(held(&empty)["state"].get("queue_ended").is_none(), "and writes no ending");
+    }
+
     /// A REPLACES update is a fresh read, not a patch: the caller is told to
     /// ask again, and the record held now stays readable until the answer
     /// lands - never an empty seat.
@@ -1820,5 +2212,87 @@ mod tests {
 
         records.apply(&seated("document_hand_off_resolved", json!({ "id": "d1" })));
         assert_eq!(held(&records)["pending_asks"], json!([]), "and its own id clears it");
+    }
+
+    /// **The record-rebuilt set covers the record-rebuildable fold arms.**
+    /// This is a hand-kept list kept in lockstep with `seat_update`'s match
+    /// arms except the page-only exclusion: a parked `seat_frames` answer
+    /// withholds exactly the updates `seat_update` rebuilds, save the one
+    /// arm whose page effect the record does not rebuild; every other
+    /// variant still reaches the page through the ring.
+    #[test]
+    fn rebuilt_by_record_covers_the_record_rebuildable_fold_arms() {
+        for variant in [
+            "connection_failed",
+            "chat_appended",
+            "hook_observation",
+            "context_usage_snapshot",
+            "mcp_snapshot",
+            "work_changed",
+            "monitors_changed",
+            "background_tasks_changed",
+            "processes_changed",
+            "slash_commands_changed",
+            "subagents_changed",
+            "subagent_cards_changed",
+            "file_index_changed",
+            "permission_request",
+            "question_request",
+            "slack_post_pending",
+            "browser_hand_off_pending",
+            "terminal_hand_off_pending",
+            "document_hand_off_pending",
+            "terminal_changed",
+            "settings_write_pending",
+            "vault_ask_pending",
+            "prompt_queued",
+            "prompt_lifecycle",
+            "prompt_cancel_resolved",
+            "pending_interaction_resolved",
+            "slack_draft_resolved",
+            "browser_hand_off_resolved",
+            "terminal_hand_off_resolved",
+            "document_hand_off_resolved",
+            "settings_write_resolved",
+            "vault_ask_resolved",
+            "turn_complete",
+            "turn_cancelled",
+            "turn_error",
+            "machine_turn",
+        ] {
+            let update = seated(variant, json!({}));
+            assert!(rebuilt_by_record(&update), "{variant} is folded by seat_update");
+        }
+        for variant in [
+            "notice",
+            "review_activity_notice",
+            "set_mode_failed",
+            "set_model_failed",
+            "tasks_changed",
+            "task_detail",
+            "cron_schedules_changed",
+            "connector_subscriptions_changed",
+            "peer_envelope_appended",
+            "gotify_notification_appended",
+            "slack_message_appended",
+            "voice_mode_state",
+            "releasing",
+            "dictate_started",
+            "dictate_ended",
+            "voice_audio",
+            "spawning",
+            "connected",
+            "session_replaced",
+            "something_new",
+        ] {
+            let update = seated(variant, json!({}));
+            assert!(!rebuilt_by_record(&update), "{variant} is not folded by seat_update");
+        }
+        let update = seated("mcp_operation_error", json!({}));
+        assert!(
+            !rebuilt_by_record(&update),
+            "mcp_operation_error folds the record, but its page effect is not rebuilt by a snapshot",
+        );
+        assert!(!rebuilt_by_record(&json!(null)), "a non-update folds nothing");
     }
 }

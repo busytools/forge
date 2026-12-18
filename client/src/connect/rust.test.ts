@@ -46,13 +46,35 @@ vi.mock('../perf', async (importOriginal) => {
 import { clearAsks, noteSnapshot, noteSubscribeWritten, peekAsk } from '../perf';
 import { noteAsk } from '../ask-ledger';
 import { pendingAsksFor } from '../ask-ledger.testing';
-import { subjectKey, type Command, type ServerMessage, type Subject } from '../protocol';
-import { onRefusal, NOT_SENT, type Refusal } from '../refusals';
 import { openJournal, takeJournal } from '../eviction-journal';
+import {
+  subjectKey,
+  type AskEvent,
+  type Command,
+  type ServerMessage,
+  type Subject,
+} from '../protocol';
+import { onRefusal, NOT_SENT, type Refusal } from '../refusals';
+import { variantOf } from '../session/apply';
+import { rereadSeat, watchSession } from '../session/live';
+import type { StreamGate } from '../session/stream';
 import { SILENCE_MS, silenceOf } from '../silence';
 import { ANSWERS_THROUGH_A_REPLY, type BrowserFrame, type Connection } from '../socket';
 import { DEFAULT_SETTINGS, type SessionSlot } from '../wire/types';
-import { connectRust } from './rust';
+import { connectRust as connectRustForTest, STATE_READ_BOUND_MS } from './rust';
+
+/**
+ * Connections a case started, closed when it ends so no read bound or beat
+ * outlives it and fires into the next case.
+ */
+const started = new Set<Connection>();
+
+/** The desktop connection to `url`, remembered for the case's teardown. */
+function connectRust(url: string, boundMs?: number): Connection {
+  const connection = connectRustForTest(url, boundMs);
+  started.add(connection);
+  return connection;
+}
 
 const slot: SessionSlot = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
 const subject = { session: slot };
@@ -73,7 +95,7 @@ function fire(name: string, payload: unknown): void {
 }
 
 /** A connection with its listeners in place and the shell's calls answered. */
-async function opened(state: State = OPEN, expected = 10, boundMs?: number): Promise<Connection> {
+async function opened(state: State = OPEN, expected = 12, boundMs?: number): Promise<Connection> {
   invoke.mockImplementation((command: string) => {
     if (command === 'client_state') return Promise.resolve(state);
     // The shell's own id for the connection it opened, which `close` names.
@@ -81,12 +103,12 @@ async function opened(state: State = OPEN, expected = 10, boundMs?: number): Pro
     return Promise.resolve(undefined);
   });
   const connection = connectRust('ws://127.0.0.1:7777/socket', boundMs);
-  // Ten: the connection, the server's frames, the terminal's bytes (the
+  // Twelve: the connection, the server's frames, the terminal's bytes (the
   // connection's half of a binary frame), the shell's own liveness beat,
-  // its byte-progress report, the refusals, the browser's own frames for the
-  // page's canvas and its audio packets, and #2513's frame facts and
-  // subscribe writes - and, under a shell, the phone's resume (`expected`,
-  // 11 there).
+  // its byte-progress report, the refusals, the ask and ask-lost events, the
+  // browser's own frames for the page's canvas and its audio packets, and
+  // #2513's frame facts and subscribe writes - and, under a shell, the
+  // phone's resume (`expected`, 13 there).
   await vi.waitFor(() => expect(handlers.size).toBe(expected));
   await vi.waitFor(() =>
     expect(invoke).toHaveBeenCalledWith('client_connect', { url: 'ws://127.0.0.1:7777/socket' }),
@@ -119,13 +141,15 @@ function dialed(state: State = OPEN): {
 
 /** Every listener in place and the dial asked, its answer still pending. */
 async function listening(): Promise<void> {
-  await vi.waitFor(() => expect(handlers.size).toBe(10));
+  await vi.waitFor(() => expect(handlers.size).toBe(12));
   await vi.waitFor(() =>
     expect(invoke).toHaveBeenCalledWith('client_connect', { url: 'ws://127.0.0.1:7777/socket' }),
   );
 }
 
 afterEach(() => {
+  for (const connection of started) connection.close();
+  started.clear();
   invoke.mockReset();
   handlers.clear();
   listen.mockClear();
@@ -204,7 +228,7 @@ describe('what the shell is told', () => {
       return Promise.resolve(undefined);
     });
     const connection = connectRust('ws://127.0.0.1:7777/socket');
-    await vi.waitFor(() => expect(handlers.size).toBe(10));
+    await vi.waitFor(() => expect(handlers.size).toBe(12));
     await vi.waitFor(() =>
       expect(invoke).toHaveBeenCalledWith('client_connect', { url: 'ws://127.0.0.1:7777/socket' }),
     );
@@ -1315,6 +1339,7 @@ describe('frames from the bridge', () => {
       connection.dispatch({ read_call_output: { key: slot, call_id: 'c1' } }),
       'and a command still crosses after a frame',
     ).resolves.toBeNull();
+    connection.close();
   });
 
   /**
@@ -1351,14 +1376,16 @@ describe('frames from the bridge', () => {
 
   it('a stale answer does not rewind the count on this transport', async () => {
     // **The desktop gate orders with the websocket's rule**, so the mark a
-    // subscribe went out at has to reach this gate too: without it every
-    // settled answer rewinds onto numbers every reader holds.
+    // subscribe went out at has to reach this gate too: the shell reports
+    // each wire ask through `client://ask`, and the answer echoes its id.
     const connection = await opened();
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
     connection.subscribe(subject);
-    const answer = (seq: number): void => {
+    const answer = (seq: number, ask: number): void => {
       fire('client://inbound', {
         kind: 'snapshot',
         subject,
+        ask,
         data: { header: { session_id: 'occ', seq } },
       });
     };
@@ -1375,14 +1402,16 @@ describe('frames from the bridge', () => {
         },
       });
     };
-    answer(1);
+    fire('client://ask', { seat: slot, ask: 1, kind: 'subscribe' });
+    answer(1, 1);
     frame(1);
     frame(2);
     // A second subscribe asks again, and live frames land while the answer is
     // out - the outrun case.
     connection.subscribe(subject);
+    fire('client://ask', { seat: slot, ask: 2, kind: 'subscribe' });
     frame(3);
-    answer(2);
+    answer(2, 2);
     invoke.mockClear();
     frame(4);
     expect(
@@ -1398,12 +1427,1102 @@ describe('frames from the bridge', () => {
     ).toHaveLength(1);
   });
 
+  /**
+   * **A refused seat ask drops its pending mark by its ask id**, and the
+   * refusal frame carries the ask id. An answer naming that dropped ask is
+   * untracked and ignored on the anchored run.
+   */
+  it('drops a refused ask mark by its id', async () => {
+    const connection = await opened();
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    connection.subscribe(subject);
+    // The anchor sets the run at 6; a refresh asks after it (ask 2).
+    fire('client://inbound', {
+      kind: 'seat_anchors',
+      seats: [{ slot, session_id: 'occ', seq: 6 }],
+    });
+    const events: AskEvent[] = [];
+    connection.onAsk((event) => events.push(event));
+    const seen: ServerMessage[] = [];
+    connection.onMessage((message) => seen.push(message));
+    connection.refresh(subject);
+    fire('client://ask', { seat: slot, ask: 2, kind: 'subscribe' });
+    // The refusal names that ask: its mark drops, and the store is refused.
+    fire('client://refused', { key: subjectKey(subject), why: 'no session there', ask: 2 });
+    expect(connection.store(subject)?.state()).toEqual({
+      kind: 'refused',
+      why: 'no session there',
+    });
+    expect(events).toEqual([
+      { seat: slot, ask: 2, kind: 'subscribe', state: 'sent' },
+      { seat: slot, ask: 2, kind: 'subscribe', state: 'lost' },
+    ]);
+    expect(seen.at(-1), 'the refusal frame did not carry its ask id').toEqual({
+      kind: 'error',
+      what: 'subscribe',
+      why: 'no session there',
+      seat: slot,
+      subject,
+      ask: 2,
+    });
+    // The mark is gone: a snapshot naming that ask is untracked and ignored on
+    // the anchored run, so a following frame opens no hole.
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 2,
+      data: { header: { session_id: 'occ', seq: 1 } },
+    });
+    invoke.mockClear();
+    fire('client://inbound', {
+      kind: 'update',
+      seq: 2,
+      span: 1,
+      update: {
+        chat_appended: {
+          key: slot,
+          msg: { type: 'user', uuid: 'u2', message: { role: 'user', content: 'm2' } },
+        },
+      },
+    });
+    expect(
+      invoke.mock.calls.filter(([command]) => command === 'client_seat_range'),
+      'the refused ask mark still judged a later answer',
+    ).toEqual([]);
+  });
+
+  /**
+   * **A shell-origin refusal names no ask.** The shell's own replacement read
+   * refused before the page ever asked sends no `ask` key, and a value that
+   * is not a number names no ask either: the store is still refused and the
+   * error frame still reaches the page, without an `ask` and without an
+   * ask-lost event or a gate mark dropped for an ask the page never minted.
+   */
+  it('refuses a shell-origin or ask-less refusal without touching an ask', async () => {
+    const payloads: Record<string, unknown>[] = [
+      { key: subjectKey(subject), why: 'no session there' },
+      { key: subjectKey(subject), why: 'no session there', ask: null },
+      { key: subjectKey(subject), why: 'no session there', ask: 'four' },
+    ];
+    for (const payload of payloads) {
+      const connection = await opened();
+      await vi.waitFor(() => expect(connection.status()).toBe('open'));
+      const store = connection.subscribe(subject);
+      // The gate anchors, then receives a mark for an ask the page tracks.
+      fire('client://inbound', {
+        kind: 'seat_anchors',
+        seats: [{ slot, session_id: 'occ', seq: 6 }],
+      });
+      const events: AskEvent[] = [];
+      connection.onAsk((event) => events.push(event));
+      const seen: ServerMessage[] = [];
+      connection.onMessage((message) => seen.push(message));
+      fire('client://ask', { seat: slot, ask: 4, kind: 'subscribe' });
+      const before = events.length;
+
+      fire('client://refused', payload);
+
+      expect(store.state(), 'the refusal did not refuse its store').toEqual({
+        kind: 'refused',
+        why: 'no session there',
+      });
+      const frame = seen.at(-1);
+      expect(frame, 'the refusal frame did not reach the page').toEqual({
+        kind: 'error',
+        what: 'subscribe',
+        why: 'no session there',
+        seat: slot,
+        subject,
+      });
+      expect(frame !== undefined && 'ask' in frame, 'the error frame carried an ask').toBe(false);
+      expect(events.slice(before), 'an ask-lost event was emitted').toEqual([]);
+
+      // The ask 4 mark is still in the gate: an answer naming it is tracked,
+      // and a lowering answer with no frame moved since the ask restarts the
+      // run, which a later frame above the hole reads as a missing stretch.
+      invoke.mockClear();
+      fire('client://inbound', {
+        kind: 'snapshot',
+        subject,
+        ask: 4,
+        data: { header: { session_id: 'occ', seq: 1 } },
+      });
+      fire('client://inbound', {
+        kind: 'update',
+        seq: 2,
+        span: 1,
+        update: {
+          chat_appended: {
+            key: slot,
+            msg: { type: 'user', uuid: 'u2', message: { role: 'user', content: 'm2' } },
+          },
+        },
+      });
+      expect(
+        invoke.mock.calls.filter(([command]) => command === 'client_seat_range'),
+        'the refusal dropped the gate mark for ask 4',
+      ).toEqual([['client_seat_range', { slot, epoch: 'occ', from: 1, to: 1 }]]);
+      connection.close();
+    }
+  });
+
+  /**
+   * **The shell reports every wire ask through `client://ask` / `client://ask_lost`.**
+   * A tracked answer ahead of the held count is adopted and fills the stretch;
+   * a lost ask's answer is untracked and leaves the hole open.
+   */
+  it('drives the gate marks from the shell ask events', async () => {
+    const connection = await opened();
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    connection.subscribe(subject);
+    const events: AskEvent[] = [];
+    connection.onAsk((event) => events.push(event));
+    const answer = (seq: number, ask: number): void => {
+      fire('client://inbound', {
+        kind: 'snapshot',
+        subject,
+        ask,
+        data: { header: { session_id: 'occ', seq } },
+      });
+    };
+    const frame = (seq: number): void => {
+      fire('client://inbound', {
+        kind: 'update',
+        seq,
+        span: 1,
+        update: {
+          chat_appended: {
+            key: slot,
+            msg: { type: 'user', uuid: `u${seq}`, message: { role: 'user', content: 'x' } },
+          },
+        },
+      });
+    };
+    const rangeCalls = (): unknown[] =>
+      invoke.mock.calls.filter(([command]) => command === 'client_seat_range');
+
+    fire('client://ask', { seat: slot, ask: 1, kind: 'subscribe' });
+    answer(1, 1);
+    frame(1);
+    // A tracked ask whose answer is ahead of the held count fills the stretch.
+    fire('client://ask', { seat: slot, ask: 2, kind: 'subscribe' });
+    answer(5, 2);
+    invoke.mockClear();
+    frame(5);
+    expect(
+      rangeCalls(),
+      'a tracked answer ahead of the held count did not fill the stretch',
+    ).toEqual([]);
+
+    // The same answer after its ask was marked lost is untracked: the frame
+    // above it opens a hole and asks for it.
+    fire('client://ask', { seat: slot, ask: 3, kind: 'subscribe' });
+    fire('client://ask_lost', { seat: slot, ask: 3, kind: 'subscribe' });
+    answer(9, 3);
+    frame(9);
+    expect(rangeCalls(), 'the lost ask still judged its answer as tracked').toEqual([
+      ['client_seat_range', { slot, epoch: 'occ', from: 6, to: 8 }],
+    ]);
+    expect(events).toEqual([
+      { seat: slot, ask: 1, kind: 'subscribe', state: 'sent' },
+      { seat: slot, ask: 2, kind: 'subscribe', state: 'sent' },
+      { seat: slot, ask: 3, kind: 'subscribe', state: 'sent' },
+      { seat: slot, ask: 3, kind: 'subscribe', state: 'lost' },
+    ]);
+    connection.close();
+  });
+
+  /**
+   * **Every `seat_range` frame carries the ask id the shell reports through
+   * `client://ask`.** The ordering gate's own ask and a caller's direct
+   * `seatRange` each mint an ask id, the page hears of each as sent, and a
+   * refusal naming a post-anchor ask is active: the gate clears its anchor so
+   * the next frame of the new run passes straight through.
+   */
+  it('judges a seat_range refusal by the ask id the shell reported', async () => {
+    const connection = await opened();
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const events: AskEvent[] = [];
+    connection.onAsk((event) => events.push(event));
+    connection.subscribe(subject);
+    const answer = (seq: number, ask: number): void => {
+      fire('client://inbound', {
+        kind: 'snapshot',
+        subject,
+        ask,
+        data: { header: { session_id: 'occ', seq } },
+      });
+    };
+    const chat = (seq: number): void => {
+      fire('client://inbound', {
+        kind: 'update',
+        seq,
+        span: 1,
+        update: {
+          chat_appended: {
+            key: slot,
+            msg: { type: 'user', uuid: `u${seq}`, message: { role: 'user', content: `m${seq}` } },
+          },
+        },
+      });
+    };
+    const rangeCalls = (): unknown[] =>
+      invoke.mock.calls.filter(([command]) => command === 'client_seat_range');
+    fire('client://ask', { seat: slot, ask: 1, kind: 'subscribe' });
+    answer(1, 1);
+    chat(1);
+    fire('client://inbound', {
+      kind: 'seat_anchors',
+      seats: [{ slot, session_id: 'occ', seq: 6 }],
+    });
+    chat(9);
+    expect(rangeCalls(), 'precondition: the gate sent one range ask').toHaveLength(1);
+    expect(rangeCalls()[0]).toEqual(['client_seat_range', { slot, epoch: 'occ', from: 6, to: 8 }]);
+    fire('client://ask', { seat: slot, ask: 2, kind: 'range' });
+    expect(connection.seatRange(slot, 'occ', 2, 5)).toBe(true);
+    expect(rangeCalls()).toHaveLength(2);
+    fire('client://ask', { seat: slot, ask: 3, kind: 'range' });
+    // The post-anchor direct ask makes the refusal active: the gate clears
+    // its anchor, so the next frame of the new run passes straight through.
+    fire('client://inbound', {
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed since those numbers were minted",
+      seat: slot,
+      ask: 3,
+    });
+    const seen: ServerMessage[] = [];
+    connection.onMessage((message) => seen.push(message));
+    chat(10);
+    expect(
+      seen.some((message) => message.kind === 'update'),
+      'the refusal was treated as spent and the gate stayed anchored',
+    ).toBe(true);
+    expect(events).toEqual([
+      { seat: slot, ask: 1, kind: 'subscribe', state: 'sent' },
+      { seat: slot, ask: 2, kind: 'range', state: 'sent' },
+      { seat: slot, ask: 3, kind: 'range', state: 'sent' },
+    ]);
+  });
+
+  /**
+   * **Two asks for one range in flight share one shell invoke.** The gate
+   * and the seat store can both ask for the identical stretch; the second
+   * request rides the first ask's answer and reports no ask of its own, and
+   * the same range goes to the shell again once that answer lands.
+   */
+  it('coalesces an identical range ask in flight and asks again after its answer', async () => {
+    const connection = await opened();
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const events: AskEvent[] = [];
+    connection.onAsk((event) => events.push(event));
+    const rangeCalls = (): unknown[] =>
+      invoke.mock.calls.filter(([command]) => command === 'client_seat_range');
+
+    expect(connection.seatRange(slot, 'occ', 3, 4)).toBe(true);
+    expect(
+      connection.seatRange(slot, 'occ', 3, 4),
+      'the identical range ask in flight was refused',
+    ).toBe(true);
+    expect(rangeCalls(), 'two identical range asks in flight invoked the shell twice').toEqual([
+      ['client_seat_range', { slot, epoch: 'occ', from: 3, to: 4 }],
+    ]);
+    // The shell reports the ask only once the frame is on the wire; the
+    // page hears the single ask the coalesced pair shares.
+    fire('client://ask', { seat: slot, ask: 2, kind: 'range' });
+    expect(events, 'the coalesced ask was reported as sent').toEqual([
+      { seat: slot, ask: 2, kind: 'range', state: 'sent' },
+    ]);
+
+    // An answer for a different ask on the seat settles nothing.
+    fire('client://inbound', { kind: 'seat_frames', slot, epoch: 'occ', frames: [], ask: 99 });
+    expect(connection.seatRange(slot, 'occ', 3, 4)).toBe(true);
+    expect(rangeCalls(), 'an answer for another ask cleared the in-flight range').toHaveLength(1);
+
+    // The matching answer settles the ask, so the range goes out again.
+    fire('client://inbound', { kind: 'seat_frames', slot, epoch: 'occ', frames: [], ask: 2 });
+    expect(connection.seatRange(slot, 'occ', 3, 4)).toBe(true);
+    expect(rangeCalls(), 'the range was not asked again after its answer').toHaveLength(2);
+  });
+
+  /**
+   * **A refused or lost range ask stops coalescing.** A `seat_range` error
+   * or an ask reported lost spends the in-flight entry, so a later ask for
+   * the same stretch reaches the shell again.
+   */
+  it('clears a coalesced range ask when the repair is refused or lost', async () => {
+    const connection = await opened();
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const rangeCalls = (): unknown[] =>
+      invoke.mock.calls.filter(([command]) => command === 'client_seat_range');
+
+    expect(connection.seatRange(slot, 'occ', 3, 4)).toBe(true);
+    fire('client://ask', { seat: slot, ask: 2, kind: 'range' });
+    fire('client://inbound', {
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed since those numbers were minted",
+      seat: slot,
+      ask: 2,
+    });
+    expect(rangeCalls()).toHaveLength(1);
+    expect(connection.seatRange(slot, 'occ', 3, 4)).toBe(true);
+    expect(rangeCalls(), 'the refused range ask was still treated as in flight').toHaveLength(2);
+
+    fire('client://ask', { seat: slot, ask: 3, kind: 'range' });
+    fire('client://ask_lost', { seat: slot, ask: 3, kind: 'range' });
+    expect(connection.seatRange(slot, 'occ', 3, 4)).toBe(true);
+    expect(rangeCalls(), 'a lost range ask was still treated as in flight').toHaveLength(3);
+  });
+
+  /**
+   * **A socket drop stops coalescing.** The in-flight range ask went with
+   * the socket that carried it, so the reconnect may ask the same range
+   * again.
+   */
+  it('clears a coalesced range ask when the connection drops', async () => {
+    const state: State = { status: 'open', generation: 1, connection: 1, greeting: null };
+    const connection = await opened(state);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const rangeCalls = (): unknown[] =>
+      invoke.mock.calls.filter(([command]) => command === 'client_seat_range');
+
+    expect(connection.seatRange(slot, 'occ', 3, 4)).toBe(true);
+    fire('client://ask', { seat: slot, ask: 2, kind: 'range' });
+    expect(rangeCalls()).toHaveLength(1);
+
+    state.status = 'connecting';
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('connecting'));
+    state.status = 'open';
+    state.generation = 2;
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+
+    expect(connection.seatRange(slot, 'occ', 3, 4)).toBe(true);
+    expect(rangeCalls(), 'the drop left the range ask coalescing').toHaveLength(2);
+  });
+
+  /**
+   * **A desktop socket drop clears the seat's marks and range asks.** The
+   * live seat drops its mark queue and range-ask entries on a non-open
+   * status, the gate drops its own, and a latched wanted read is served after
+   * reconnect rather than staying blocked behind an orphan mark.
+   */
+  it('clears the seat marks and range asks on a socket drop and serves a latched read after reconnect', async () => {
+    const state: State = { status: 'open', generation: 1, connection: 1, greeting: null };
+    const connection = await opened(state);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    // A second seat (not watched by the live page) gives the gate's own
+    // marks and range-ask entries a subject the live seat does not share.
+    const probeSlot: SessionSlot = { org: 'Busytools', project: 'forge', label: 'probe' };
+    const probeSubject = { session: probeSlot };
+    connection.subscribe(probeSubject);
+    const gate = (connection as unknown as { gate: StreamGate }).gate;
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject: probeSubject,
+      ask: 100,
+      data: { header: { session_id: 'probe-occ', seq: 5 } },
+    });
+    fire('client://ask', { seat: probeSlot, ask: 101, kind: 'subscribe' });
+    fire('client://ask', { seat: probeSlot, ask: 102, kind: 'range' });
+    expect(gate.generation(probeSlot), 'precondition: the gate is at generation 0').toBe(0);
+
+    const view = watchSession(connection, slot, false);
+    const stopView = view.subscribe(() => {});
+    // The page's seat subscribed; the shell reports the wire ask.
+    fire('client://ask', { seat: slot, ask: 2, kind: 'subscribe' });
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 2,
+      data: { slot, state: { scan_cwd: '/tmp' }, header: { session_id: 'occ', seq: 1 } },
+    });
+    // A refresh read is in flight (ask 3) with a range ask beside it (ask 4),
+    // and a review read latches behind the in-flight one.
+    rereadSeat(connection, slot);
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_refresh', {
+        what: subject,
+        review: false,
+        instance: SOCKET,
+      }),
+    );
+    fire('client://ask', { seat: slot, ask: 3, kind: 'subscribe' });
+    fire('client://ask', { seat: slot, ask: 4, kind: 'range' });
+    invoke.mockClear();
+    rereadSeat(connection, slot, { review: true });
+    expect(
+      invoke.mock.calls.filter(([command]) => command === 'client_refresh'),
+      'a latched read went out before the answer',
+    ).toEqual([]);
+
+    // The socket drops and the shell replaces it with a new socket.
+    state.status = 'connecting';
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('connecting'));
+
+    // The gate's own mark and range-ask entry went with the socket: a
+    // pre-drop range refusal is spent and a pre-drop mark judges nothing.
+    fire('client://inbound', {
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed since those numbers were minted",
+      seat: probeSlot,
+      ask: 102,
+    });
+    expect(gate.generation(probeSlot), 'the drop left a range ask in the gate').toBe(0);
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject: probeSubject,
+      ask: 101,
+      data: { header: { session_id: 'probe-occ', seq: 4 } },
+    });
+    expect(gate.generation(probeSlot), 'the drop left a subscribe mark in the gate').toBe(0);
+
+    state.status = 'open';
+    state.generation = 2;
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_relist', {
+        what: subject,
+        answering: false,
+        review: true,
+        instance: SOCKET,
+      }),
+    );
+
+    // A pre-drop range refusal is spent: it resets nothing and buys no read.
+    fire('client://inbound', {
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed since those numbers were minted",
+      seat: slot,
+      ask: 4,
+    });
+    expect(
+      invoke.mock.calls.filter(([command]) => command === 'client_refresh'),
+      'a pre-drop range refusal bought a read',
+    ).toEqual([]);
+
+    // The reconnect's relist ask is reported sent and then lost; the latched
+    // review read is still served, not blocked behind the old marks.
+    fire('client://ask', { seat: slot, ask: 5, kind: 'subscribe' });
+    fire('client://ask_lost', { seat: slot, ask: 5, kind: 'subscribe' });
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_refresh', {
+        what: subject,
+        review: true,
+        instance: SOCKET,
+      }),
+    );
+    stopView();
+    connection.close();
+  });
+
+  /**
+   * **A fresh open clears the gate marks and range asks it inherited, and
+   * still re-arms the read bound.** An ask event can leak in before the
+   * socket opens; moving to open wipes those stale entries, then re-arms a
+   * loading subject whose bound expired while connecting.
+   */
+  it('clears gate marks and range asks on open and still rearms a loading bound', async () => {
+    vi.useFakeTimers();
+    const state: State = { status: 'connecting', generation: 1, connection: 1, greeting: null };
+    const connection = await opened(state, 12, 1_000);
+    const store = connection.subscribe(subject);
+    const LOADING: Subject = 'extensions';
+    const loading = connection.subscribe(LOADING);
+    const gate = (connection as unknown as { gate: StreamGate }).gate;
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 1,
+      data: { header: { session_id: 'occ', seq: 5 } },
+    });
+    expect(store.state(), 'precondition: the snapshot seeded the store').toEqual({
+      kind: 'ready',
+    });
+    fire('client://ask', { seat: slot, ask: 9, kind: 'subscribe' });
+    fire('client://ask', { seat: slot, ask: 10, kind: 'range' });
+    expect(gate.generation(slot), 'precondition: the gate is at generation 0').toBe(0);
+
+    // The loading subject's bound expires while connecting: its refresh
+    // cannot go, so the timer dies.
+    vi.advanceTimersByTime(1_000);
+    await vi.waitFor(() =>
+      expect(invoke).not.toHaveBeenCalledWith('client_refresh', {
+        what: LOADING,
+        instance: SOCKET,
+      }),
+    );
+
+    state.status = 'open';
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+
+    // The stale entries are gone: a pre-open range refusal is spent and a
+    // pre-open subscribe mark judges nothing.
+    fire('client://inbound', {
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed since those numbers were minted",
+      seat: slot,
+      ask: 10,
+    });
+    expect(gate.generation(slot), 'a pre-open range ask was still active').toBe(0);
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 9,
+      data: { header: { session_id: 'occ', seq: 4 } },
+    });
+    expect(gate.generation(slot), 'a pre-open subscribe mark still judged an answer').toBe(0);
+
+    // The open re-armed the still-loading read: its bound asks again now the
+    // socket is open.
+    vi.advanceTimersByTime(1_000);
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_refresh', {
+        what: LOADING,
+        instance: SOCKET,
+      }),
+    );
+    expect(loading.state(), 'nothing has answered the loading subject').toEqual({
+      kind: 'loading',
+    });
+  });
+
+  /**
+   * **Marks the shell reports after a connection notice belong to the socket
+   * the notice is about.** On a reconnect the shell emits its connection
+   * notice (status `open`) and then its re-ask loop reports the asks it
+   * wrote, while the page's state read (`client_state`) is still out: a mark
+   * reported in that gap must survive the state move, or its snapshot is
+   * judged untracked and the next live frame opens a hole over the stretch
+   * it covered. A mark reported before the notice - one the new connection
+   * will never answer - is still dropped, and the greeting notice that
+   * follows with no state change behind it leaves the fresh marks alone.
+   */
+  it('keeps a mark reported after the connection notice and drops one from before it', async () => {
+    const shell: State = { status: 'open', generation: 1, connection: 1, greeting: null };
+    const connection = await opened(shell);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    connection.subscribe(subject);
+    const gate = (connection as unknown as { gate: StreamGate }).gate;
+    // Anchor the gate at the next number owed 4, so a later answer's seq
+    // moves it and the live frame after that proves whether it was taken.
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 1,
+      data: { header: { session_id: 'occ', seq: 4 } },
+    });
+    expect(gate.generation(slot), 'precondition: the gate is at generation 0').toBe(0);
+
+    // The socket drops and the page sees it; the gate keeps its anchor.
+    shell.status = 'connecting';
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('connecting'));
+
+    // A range ask reported while the socket is down, before the open notice:
+    // the new connection will never answer it.
+    fire('client://ask', { seat: slot, ask: 2, kind: 'range' });
+
+    // The socket opens: the notice is handled, and the shell's re-ask event
+    // lands before the state read resolves.
+    shell.status = 'open';
+    shell.generation = 2;
+    fire('client://connection', undefined);
+    fire('client://ask', { seat: slot, ask: 3, kind: 'subscribe' });
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+
+    // The greeting also emits a connection notice; it changes nothing and
+    // must not wipe the fresh mark ask 3.
+    const reads = (): number =>
+      invoke.mock.calls.filter(([command]) => command === 'client_state').length;
+    const beforeGreeting = reads();
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(reads()).toBeGreaterThan(beforeGreeting));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Ask 3's answer covers frames through 5, so live frame 6 is contiguous
+    // with it; an untracked answer would leave the gate at 4 and open a hole
+    // over 4..5.
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 3,
+      data: { header: { session_id: 'occ', seq: 6 } },
+    });
+    invoke.mockClear();
+    fire('client://inbound', {
+      kind: 'update',
+      seq: 6,
+      span: 1,
+      update: {
+        chat_appended: {
+          key: slot,
+          msg: { type: 'user', uuid: 'u6', message: { role: 'user', content: 'm6' } },
+        },
+      },
+    });
+    expect(
+      invoke.mock.calls.filter(([command]) => command === 'client_seat_range'),
+      'the fresh mark was wiped and its answer judged untracked',
+    ).toEqual([]);
+
+    // The pre-notice range ask's refusal is spent: a refusal naming it does
+    // not reset the run.
+    fire('client://inbound', {
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed since those numbers were minted",
+      seat: slot,
+      ask: 2,
+    });
+    expect(gate.generation(slot), 'a pre-notice range ask was still active').toBe(0);
+    connection.close();
+  });
+
+  /**
+   * **The connection-notice fence tells the seat store which marks it dropped.**
+   * On a reconnect flap the page stays `connecting` while a brief open lands
+   * between two connects: an ask reported around the brief open sits in the
+   * seat store's marks at the current generation, and the notice fence clears
+   * the gate's marks and `sentAsks` without a status move to clear the store.
+   * Left reported, the orphan mark blocks `serveWanted`, so a read latched
+   * behind the dropped ask never goes out after reconnect.
+   */
+  it('reports an ask lost when the connection fence drops it, so a latched read is served after reconnect', async () => {
+    const shell: State = { status: 'open', generation: 1, connection: 1, greeting: null };
+    const connection = await opened(shell);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const view = watchSession(connection, slot, false);
+    const stopView = view.subscribe(() => {});
+    const events: AskEvent[] = [];
+    connection.onAsk((event) => events.push(event));
+    // The page's seat subscribed; the shell reports the wire ask and seeds it.
+    fire('client://ask', { seat: slot, ask: 1, kind: 'subscribe' });
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 1,
+      data: { slot, state: { scan_cwd: '/tmp' }, header: { session_id: 'occ', seq: 1 } },
+    });
+    await vi.waitFor(() => expect(connection.store(subject)?.state()).toEqual({ kind: 'ready' }));
+
+    // A review refresh is in flight and a second read latches behind it.
+    rereadSeat(connection, slot);
+    fire('client://ask', { seat: slot, ask: 2, kind: 'subscribe' });
+    rereadSeat(connection, slot, { review: true });
+    invoke.mockClear();
+
+    // The socket drops; the page moves to connecting and keeps the latched want.
+    shell.status = 'connecting';
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('connecting'));
+
+    // A brief open between two connects: the shell reports an ask on it while
+    // the page stays connecting, then the next notice replaces the socket
+    // before the state read ever sees open.
+    fire('client://ask', { seat: slot, ask: 3, kind: 'subscribe' });
+    fire('client://connection', undefined);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(events, 'the fence did not tell the seat store the ask it dropped').toContainEqual({
+      seat: slot,
+      ask: 3,
+      kind: 'subscribe',
+      state: 'lost',
+    });
+
+    // Reconnect: the relist ask is reported and lost; the latched review read
+    // is served rather than blocked behind the leaked mark.
+    shell.status = 'open';
+    shell.generation = 2;
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_relist', {
+        what: subject,
+        answering: false,
+        review: true,
+        instance: SOCKET,
+      }),
+    );
+    fire('client://ask', { seat: slot, ask: 4, kind: 'subscribe' });
+    fire('client://ask_lost', { seat: slot, ask: 4, kind: 'subscribe' });
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_refresh', {
+        what: subject,
+        review: true,
+        instance: SOCKET,
+      }),
+    );
+    stopView();
+    connection.close();
+  });
+
+  /**
+   * **A mark reported after the notice keeps its mark.** The fence clears what
+   * was reported before the notice; an ask reported after it belongs to the
+   * arriving socket, so its mark survives the notice's state read and its
+   * snapshot is adopted.
+   */
+  it('keeps a post-notice fresh ask and adopts its snapshot', async () => {
+    const shell: State = { status: 'open', generation: 1, connection: 1, greeting: null };
+    const connection = await opened(shell);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const view = watchSession(connection, slot, false);
+    const stopView = view.subscribe(() => {});
+    const events: AskEvent[] = [];
+    connection.onAsk((event) => events.push(event));
+    fire('client://ask', { seat: slot, ask: 1, kind: 'subscribe' });
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 1,
+      data: { slot, state: { scan_cwd: '/tmp' }, header: { session_id: 'occ', seq: 1 } },
+    });
+    await vi.waitFor(() => expect(connection.store(subject)?.state()).toEqual({ kind: 'ready' }));
+
+    // The page is connecting; a pre-notice ask is reported and dropped at the
+    // notice, and a fresh ask reported after it belongs to the next socket.
+    shell.status = 'connecting';
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('connecting'));
+    fire('client://ask', { seat: slot, ask: 2, kind: 'subscribe' });
+    fire('client://connection', undefined);
+    fire('client://ask', { seat: slot, ask: 3, kind: 'subscribe' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // The fresh ask's answer is tracked and adopted; the dropped one was told lost.
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 3,
+      data: { slot, state: { scan_cwd: '/tmp' }, header: { session_id: 'occ', seq: 2 } },
+    });
+    await vi.waitFor(() =>
+      expect(connection.store(subject)?.snapshot()).toMatchObject({
+        header: { session_id: 'occ', seq: 2 },
+      }),
+    );
+    expect(events.filter((event) => event.ask === 2 && event.state === 'lost')).toHaveLength(1);
+    expect(events.filter((event) => event.ask === 3 && event.state === 'lost')).toEqual([]);
+    stopView();
+    connection.close();
+  });
+
+  /**
+   * **A notice clears the gate synchronously while the page is connecting,
+   * even when the state read confirms nothing changed.** The state-move fence
+   * drops earlier marks only when the read confirms a socket change; on a
+   * connecting notice whose read reports no change, the synchronous notice
+   * clear is the only one. A range ask reported before the notice must
+   * already be gone, or its refusal would reset the run, while a range ask
+   * reported after the notice stands.
+   */
+  it('clears pre-notice marks synchronously when a connecting notice reports no change', async () => {
+    const shell: State = { status: 'open', generation: 1, connection: 1, greeting: null };
+    const connection = await opened(shell);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    connection.subscribe(subject);
+    const gate = (connection as unknown as { gate: StreamGate }).gate;
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 1,
+      data: { header: { session_id: 'occ', seq: 4 } },
+    });
+    expect(gate.generation(slot), 'precondition: the gate is at generation 0').toBe(0);
+
+    // The socket drops and the page moves to connecting.
+    shell.status = 'connecting';
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('connecting'));
+
+    // A range ask reported while connecting, before the next notice. The
+    // state read below reports no change, so only the notice's synchronous
+    // clear can drop it.
+    fire('client://ask', { seat: slot, ask: 2, kind: 'range' });
+
+    const reads = (): number =>
+      invoke.mock.calls.filter(([command]) => command === 'client_state').length;
+    const beforeNotice = reads();
+    fire('client://connection', undefined);
+    // Before the state read settles, the pre-notice entry must be gone: an
+    // active entry would let this refusal reset the run.
+    fire('client://inbound', {
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed since those numbers were minted",
+      seat: slot,
+      ask: 2,
+    });
+    expect(gate.generation(slot), 'a pre-notice range ask survived the notice clear').toBe(0);
+
+    // A range ask reported after the notice belongs to the arriving socket
+    // and survives the unchanged read.
+    fire('client://ask', { seat: slot, ask: 3, kind: 'range' });
+    await vi.waitFor(() => expect(reads()).toBeGreaterThan(beforeNotice));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(connection.status(), 'the unchanged read moved the page').toBe('connecting');
+    fire('client://inbound', {
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed since those numbers were minted",
+      seat: slot,
+      ask: 3,
+    });
+    expect(gate.generation(slot), 'the post-notice range ask did not survive').toBe(1);
+    connection.close();
+  });
+
+  /**
+   * **A failed connecting state read does not skip the synchronous notice
+   * clear.** The notice still drops the pre-notice marks before its read
+   * rejects, so a later refusal for one is spent, while a mark reported after
+   * the notice survives the failed read.
+   */
+  it('clears pre-notice marks synchronously when the connecting state read rejects', async () => {
+    const shell: State = { status: 'open', generation: 1, connection: 1, greeting: null };
+    const connection = await opened(shell);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    connection.subscribe(subject);
+    const gate = (connection as unknown as { gate: StreamGate }).gate;
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 1,
+      data: { header: { session_id: 'occ', seq: 4 } },
+    });
+    expect(gate.generation(slot), 'precondition: the gate is at generation 0').toBe(0);
+
+    shell.status = 'connecting';
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('connecting'));
+
+    fire('client://ask', { seat: slot, ask: 2, kind: 'range' });
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      invoke.mockImplementation((command: string) => {
+        if (command === 'client_state') return Promise.reject(new Error('no state'));
+        return Promise.resolve(undefined);
+      });
+      fire('client://connection', undefined);
+      fire('client://inbound', {
+        kind: 'error',
+        what: 'seat_range',
+        why: "the seat's occupant has changed since those numbers were minted",
+        seat: slot,
+        ask: 2,
+      });
+      expect(gate.generation(slot), 'a pre-notice range ask survived the notice clear').toBe(0);
+
+      fire('client://ask', { seat: slot, ask: 3, kind: 'range' });
+      await vi.waitFor(() =>
+        expect(warned, 'the failed read was not reported').toHaveBeenCalledWith(
+          'forge client: a connection state read failed',
+          expect.any(Error),
+        ),
+      );
+      expect(connection.status(), 'a failed read moved the page').toBe('connecting');
+      fire('client://inbound', {
+        kind: 'error',
+        what: 'seat_range',
+        why: "the seat's occupant has changed since those numbers were minted",
+        seat: slot,
+        ask: 3,
+      });
+      expect(gate.generation(slot), 'the post-notice range ask did not survive').toBe(1);
+    } finally {
+      warned.mockRestore();
+    }
+    connection.close();
+  });
+
+  /**
+   * **A dropped ask is reported lost once.** The fence reports its own drop and
+   * the shell may report the same ask again through `ask_lost`; a second lost
+   * event would reach the seat store's lost handler twice.
+   */
+  it('does not report a fenced ask lost twice', async () => {
+    const shell: State = { status: 'open', generation: 1, connection: 1, greeting: null };
+    const connection = await opened(shell);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const events: AskEvent[] = [];
+    connection.onAsk((event) => events.push(event));
+
+    // A pre-notice ask dropped by the state read's epoch fence, then reported
+    // lost by the shell after.
+    fire('client://ask', { seat: slot, ask: 1, kind: 'subscribe' });
+    shell.status = 'connecting';
+    fire('client://connection', undefined);
+    await vi.waitFor(() => expect(connection.status()).toBe('connecting'));
+    fire('client://ask_lost', { seat: slot, ask: 1, kind: 'subscribe' });
+    expect(events.filter((event) => event.ask === 1 && event.state === 'lost')).toHaveLength(1);
+
+    // A pre-notice ask dropped synchronously by the next notice while still
+    // connecting, then reported lost by the shell after.
+    fire('client://ask', { seat: slot, ask: 2, kind: 'subscribe' });
+    fire('client://connection', undefined);
+    fire('client://ask_lost', { seat: slot, ask: 2, kind: 'subscribe' });
+    expect(events.filter((event) => event.ask === 2 && event.state === 'lost')).toHaveLength(1);
+    connection.close();
+  });
+
+  /**
+   * **A refused ask is reported lost after the refusal lands.** A seat with
+   * a review read latched behind the in-flight ask keys off the refused
+   * store in its error arm; if the ask_lost event lands first, the lost
+   * handler serves that want as a fresh read into the refused seat - one
+   * extra refused round trip per refusal. The refusal frame reaches the page
+   * first, so the want is cleared rather than served.
+   */
+  it('applies a refusal before reporting its ask lost, so a latched want is not served', async () => {
+    const connection = await opened();
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const view = watchSession(connection, slot, false);
+    const stopView = view.subscribe(() => {});
+    const events: AskEvent[] = [];
+    connection.onAsk((event) => events.push(event));
+    fire('client://ask', { seat: slot, ask: 2, kind: 'subscribe' });
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 2,
+      data: { slot, state: { scan_cwd: '/tmp' }, header: { session_id: 'occ', seq: 1 } },
+    });
+    await vi.waitFor(() => expect(connection.store(subject)?.state()).toEqual({ kind: 'ready' }));
+
+    // A refresh is in flight (ask 3), and a review read latches behind it.
+    rereadSeat(connection, slot);
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_refresh', {
+        what: subject,
+        review: false,
+        instance: SOCKET,
+      }),
+    );
+    fire('client://ask', { seat: slot, ask: 3, kind: 'subscribe' });
+    rereadSeat(connection, slot, { review: true });
+    invoke.mockClear();
+
+    // The server refuses ask 3: the store is refused before the loss is
+    // reported, so the latched want is cleared rather than served.
+    fire('client://refused', { key: subjectKey(subject), why: 'no session there', ask: 3 });
+    expect(connection.store(subject)?.state(), 'the refusal did not land').toEqual({
+      kind: 'refused',
+      why: 'no session there',
+    });
+    await Promise.resolve();
+    expect(
+      invoke.mock.calls.filter(([command]) => command === 'client_refresh'),
+      'a latched want was served into the refused seat',
+    ).toEqual([]);
+    expect(events.at(-1)).toEqual({ seat: slot, ask: 3, kind: 'subscribe', state: 'lost' });
+
+    // A released ask is still reported lost without refusing its seat.
+    const otherSlot: SessionSlot = { org: 'Busytools', project: 'forge', label: 'other' };
+    const other: Subject = { session: otherSlot };
+    const otherStore = connection.subscribe(other);
+    fire('client://ask', { seat: otherSlot, ask: 4, kind: 'subscribe' });
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject: other,
+      ask: 4,
+      data: { header: { session_id: 'other-occ', seq: 1 } },
+    });
+    await vi.waitFor(() => expect(otherStore.state()).toEqual({ kind: 'ready' }));
+    connection.refresh(other);
+    fire('client://ask', { seat: otherSlot, ask: 5, kind: 'subscribe' });
+    fire('client://ask_lost', { seat: otherSlot, ask: 4, kind: 'subscribe' });
+    expect(otherStore.state(), 'a released ask refused its seat').toEqual({ kind: 'ready' });
+    expect(events.at(-1)).toEqual({ seat: otherSlot, ask: 4, kind: 'subscribe', state: 'lost' });
+
+    stopView();
+    connection.close();
+  });
+
+  describe('the parked stream resumed with anchors', () => {
+    const answer = (seq: number, ask: number): void => {
+      fire('client://inbound', {
+        kind: 'snapshot',
+        subject,
+        ask,
+        data: { header: { session_id: 'occ', seq } },
+      });
+    };
+    const chat = (seq: number): void => {
+      fire('client://inbound', {
+        kind: 'update',
+        seq,
+        span: 1,
+        update: {
+          chat_appended: {
+            key: slot,
+            msg: { type: 'user', uuid: `u${seq}`, message: { role: 'user', content: `m${seq}` } },
+          },
+        },
+      });
+    };
+    const rangeCalls = (): unknown[] =>
+      invoke.mock.calls.filter(([command]) => command === 'client_seat_range');
+
+    it('a parked stream resumed with anchors sends no seat_range ask', async () => {
+      const connection = await opened();
+      await vi.waitFor(() => expect(connection.status()).toBe('open'));
+      connection.subscribe(subject);
+      fire('client://ask', { seat: slot, ask: 1, kind: 'subscribe' });
+      answer(1, 1);
+      chat(1);
+      invoke.mockClear();
+      // a parked non-chat update crosses sequence-free (the shell stripped seq)
+      fire('client://inbound', {
+        kind: 'update',
+        update: { context_usage_snapshot: { percentage: 0.5, key: slot } },
+      });
+      fire('client://inbound', {
+        kind: 'seat_anchors',
+        seats: [{ slot, session_id: 'occ', seq: 6 }],
+      });
+      chat(6);
+      expect(rangeCalls(), 'anchors leave nothing to ask').toEqual([]);
+      const tail = connection.store(subject)?.updates() ?? [];
+      const delivered = tail.map((update) => {
+        const [name, payload] = variantOf(update);
+        if (name !== 'chat_appended') return name;
+        const msg = payload['msg'] as { uuid?: string } | undefined;
+        return `chat ${msg?.uuid ?? ''}`;
+      });
+      expect(
+        delivered,
+        'the parked update must arrive between the two chat frames, before the anchored one',
+      ).toEqual(['chat u1', 'context_usage_snapshot', 'chat u6']);
+    });
+
+    it('without the anchor the parked jump asks for the missing stretch', async () => {
+      const connection = await opened();
+      await vi.waitFor(() => expect(connection.status()).toBe('open'));
+      connection.subscribe(subject);
+      fire('client://ask', { seat: slot, ask: 1, kind: 'subscribe' });
+      answer(1, 1);
+      chat(1);
+      invoke.mockClear();
+      chat(6);
+      expect(rangeCalls()).toEqual([['client_seat_range', { slot, epoch: 'occ', from: 2, to: 5 }]]);
+    });
+  });
+
   it('a snapshot seeds its store, and a refusal lands in it and reaches the page', async () => {
     const connection = await opened();
     const store = connection.subscribe(subject);
     const seen: unknown[] = [];
     connection.onMessage((message) => seen.push(message));
-    fire('client://inbound', { kind: 'snapshot', subject, data: { header: {} } });
+    fire('client://inbound', { kind: 'snapshot', subject, ask: 1, data: { header: {} } });
     expect(store.snapshot()).toEqual({ header: {} });
     expect(store.state()).toEqual({ kind: 'ready' });
     fire('client://refused', { key: subjectKey(subject), why: 'no session there' });
@@ -1425,6 +2544,289 @@ describe('frames from the bridge', () => {
   });
 
   /**
+   * **A stale shell answer naming another occupant merges nothing.** The
+   * shell folds a record only when the answer's header names the same
+   * occupant, and the page's store holds the same line: the four read-only
+   * slices of another occupant are not merged over this record, and the
+   * record stays exactly as it was.
+   */
+  it('does not merge read-only slices from a stale answer naming another occupant', async () => {
+    const connection = await opened();
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const store = connection.subscribe(subject);
+    const held = {
+      header: { session_id: 'occ', seq: 4 },
+      conversation: { turns: [{ key: 'current' }], cursor: null },
+      branch: 'feat/current',
+      diff: { files: [{ path: 'current.ts' }] },
+      reviews: [],
+      tree_reviews: { threads: { outcome: 'read', value: [] } },
+      resume_sessions: null,
+    };
+    fire('client://inbound', { kind: 'snapshot', subject, ask: 1, version: 7, data: held });
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 99,
+      version: 1,
+      provenance: { kind: 'catch_up', fresh: false },
+      data: {
+        header: { session_id: 'other', seq: 1 },
+        conversation: { turns: [{ key: 'older' }], cursor: null },
+        branch: 'feat/other',
+        diff: { files: [{ path: 'other.ts' }] },
+        reviews: [{ id: 'other-review' }],
+        tree_reviews: { threads: { outcome: 'read', value: ['other-tree'] } },
+        resume_sessions: [{ session_id: 'another' }],
+      },
+    });
+    expect(store.snapshot(), 'another occupant slices were merged into the record').toEqual(held);
+    connection.close();
+  });
+
+  /**
+   * **A stale shell answer does not replace the record or disarm its bound.**
+   * The shell forwards its own over-bound catch-up or replacement read with
+   * `provenance.fresh === false` when the frames have outrun it. The record
+   * the page holds is newer than that answer, so only the four read-only
+   * slices - which no frame carries - are merged into the held snapshot; the
+   * record, the update tail, held patches, state, version and the read bound
+   * stay. The store's snapshot is what `session/live.ts`'s `absorbReadOnly`
+   * reads, so the merge is how live sees the newer slices without the older
+   * record.
+   */
+  it('keeps the held record on a stale shell snapshot and merges only the read-only slices', async () => {
+    vi.useFakeTimers();
+    const connection = await opened(OPEN, 12, 1_000);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const store = connection.subscribe(subject);
+    const S = {
+      header: { session_id: 'occ', seq: 4, turn_in_flight: true },
+      conversation: { turns: [{ key: 'current' }], cursor: null },
+      branch: 'feat/current',
+      diff: { files: [{ path: 'current.ts' }] },
+      reviews: [],
+      tree_reviews: { threads: { outcome: 'read', value: [] } },
+      resume_sessions: null,
+    };
+    fire('client://inbound', { kind: 'snapshot', subject, ask: 1, version: 7, data: S });
+    expect(store.state()).toEqual({ kind: 'ready' });
+    expect(store.version()).toBe(7);
+
+    // An update tail U and an unplaced patch P held with the store.
+    const update = { turn_error: { key: slot } };
+    const P = { composer: { machine: 'compacting', bind: 'hold', mode: 'toggle' } };
+    fire('client://inbound', { kind: 'update', update });
+    store.unplaced(P);
+    // A refresh arms the bound again while the store already holds its record.
+    expect(connection.refresh(subject)).toBe(true);
+    const timersBefore = vi.getTimerCount();
+
+    const stale = {
+      header: { session_id: 'occ', seq: 1, turn_in_flight: false },
+      conversation: { turns: [{ key: 'older' }], cursor: null },
+      branch: 'feat/older',
+      diff: { files: [{ path: 'newer.ts' }] },
+      reviews: [{ id: 'newer-review' }],
+      tree_reviews: { threads: { outcome: 'read', value: ['newer-tree'] } },
+      resume_sessions: [{ session_id: 'another' }],
+    };
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 99,
+      version: 3,
+      provenance: { kind: 'catch_up', fresh: false },
+      data: stale,
+    });
+
+    expect(store.snapshot(), 'the stale answer replaced the held record').toEqual({
+      ...S,
+      diff: stale.diff,
+      reviews: stale.reviews,
+      tree_reviews: stale.tree_reviews,
+      resume_sessions: stale.resume_sessions,
+    });
+    expect(store.updates(), 'the update tail was cleared').toEqual([update]);
+    expect(store.unexpected(), 'the held patch was dropped').toEqual([P]);
+    expect(store.version(), 'the stale answer moved the version').toBe(7);
+    expect(store.state(), 'the store state moved').toEqual({ kind: 'ready' });
+    expect(vi.getTimerCount(), 'the stale answer disarmed the read bound').toBe(timersBefore);
+
+    // A fresh shell answer still seeds the store whole and clears the bound.
+    const FRESH = {
+      header: { session_id: 'occ', seq: 9 },
+      conversation: { turns: [{ key: 'fresh' }], cursor: null },
+      branch: 'feat/fresh',
+      diff: [],
+      reviews: [],
+      tree_reviews: { threads: { outcome: 'read', value: [] } },
+      resume_sessions: [],
+    };
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 100,
+      version: 9,
+      provenance: { kind: 'catch_up', fresh: true },
+      data: FRESH,
+    });
+    expect(store.snapshot()).toEqual(FRESH);
+    expect(store.updates()).toEqual([]);
+    expect(store.unexpected()).toEqual([]);
+    expect(store.version()).toBe(9);
+    expect(vi.getTimerCount(), 'the fresh answer did not clear the bound').toBe(timersBefore - 1);
+
+    // A wire answer with no provenance seeds whole the same way.
+    const nextUpdate = { turn_error: { key: slot } };
+    fire('client://inbound', { kind: 'update', update: nextUpdate });
+    store.unplaced(P);
+    const WIRE = {
+      header: { session_id: 'occ', seq: 11 },
+      conversation: { turns: [{ key: 'wire' }], cursor: null },
+      branch: 'feat/wire',
+      diff: [],
+      reviews: [],
+      tree_reviews: { threads: { outcome: 'read', value: [] } },
+      resume_sessions: [],
+    };
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 101,
+      version: 11,
+      data: WIRE,
+    });
+    expect(store.snapshot(), 'an answer without provenance did not seed whole').toEqual(WIRE);
+    expect(store.updates()).toEqual([]);
+    expect(store.unexpected()).toEqual([]);
+    expect(store.version()).toBe(11);
+  });
+
+  /**
+   * **A page-origin answer the shell judged stale takes the stale path.** The
+   * shell forwards its page ask's answer with `provenance: { kind: 'page',
+   * fresh: false }` when the frames have outrun it: the held record, its
+   * update tail, unplaced patches, version and read bound stay, and the four
+   * read-only slices of the same occupant merge in. A page answer judged
+   * fresh still seeds the store whole.
+   */
+  it('keeps the held record on a stale page-provenance snapshot and seeds on a fresh one', async () => {
+    vi.useFakeTimers();
+    const connection = await opened(OPEN, 12, 1_000);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const store = connection.subscribe(subject);
+    const held = {
+      header: { session_id: 'occ', seq: 4, turn_in_flight: true },
+      conversation: { turns: [{ key: 'current' }], cursor: null },
+      branch: 'feat/current',
+      diff: { files: [{ path: 'current.ts' }] },
+      reviews: [],
+      tree_reviews: { threads: { outcome: 'read', value: [] } },
+      resume_sessions: null,
+    };
+    fire('client://inbound', { kind: 'snapshot', subject, ask: 1, version: 7, data: held });
+    const update = { turn_error: { key: slot } };
+    const patch = { composer: { machine: 'compacting', bind: 'hold', mode: 'toggle' } };
+    fire('client://inbound', { kind: 'update', update });
+    store.unplaced(patch);
+    expect(connection.refresh(subject)).toBe(true);
+    const timersBefore = vi.getTimerCount();
+
+    const stale = {
+      header: { session_id: 'occ', seq: 1, turn_in_flight: false },
+      conversation: { turns: [{ key: 'older' }], cursor: null },
+      branch: 'feat/older',
+      diff: { files: [{ path: 'newer.ts' }] },
+      reviews: [{ id: 'newer-review' }],
+      tree_reviews: { threads: { outcome: 'read', value: ['newer-tree'] } },
+      resume_sessions: [{ session_id: 'another' }],
+    };
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 42,
+      version: 3,
+      provenance: { kind: 'page', fresh: false },
+      data: stale,
+    });
+    expect(store.snapshot(), 'the stale page answer replaced the held record').toEqual({
+      ...held,
+      diff: stale.diff,
+      reviews: stale.reviews,
+      tree_reviews: stale.tree_reviews,
+      resume_sessions: stale.resume_sessions,
+    });
+    expect(store.updates(), 'the update tail was cleared').toEqual([update]);
+    expect(store.unexpected(), 'the held patch was dropped').toEqual([patch]);
+    expect(store.version(), 'the stale answer moved the version').toBe(7);
+    expect(store.state()).toEqual({ kind: 'ready' });
+    expect(vi.getTimerCount(), 'the stale page answer disarmed the bound').toBe(timersBefore);
+
+    const fresh = {
+      header: { session_id: 'occ', seq: 9 },
+      conversation: { turns: [{ key: 'fresh' }], cursor: null },
+      branch: 'feat/fresh',
+      diff: [],
+      reviews: [],
+      tree_reviews: { threads: { outcome: 'read', value: [] } },
+      resume_sessions: [],
+    };
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 43,
+      version: 9,
+      provenance: { kind: 'page', fresh: true },
+      data: fresh,
+    });
+    expect(store.snapshot(), 'the fresh page answer did not seed the store').toEqual(fresh);
+    expect(store.updates()).toEqual([]);
+    expect(store.unexpected()).toEqual([]);
+    expect(store.version()).toBe(9);
+    expect(store.state()).toEqual({ kind: 'ready' });
+    expect(vi.getTimerCount(), 'the fresh page answer did not clear the bound').toBe(
+      timersBefore - 1,
+    );
+  });
+
+  /**
+   * **A stale shell answer leaves a loading store loading**, so its read
+   * bound still asks again: the fresh answer comes from that read or the next
+   * reply, never from the stale record.
+   */
+  it('leaves a loading store untouched on a stale shell snapshot and keeps its bound armed', async () => {
+    vi.useFakeTimers();
+    const connection = await opened(OPEN, 12, 1_000);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const store = connection.subscribe(subject);
+    const timersBefore = vi.getTimerCount();
+    fire('client://inbound', {
+      kind: 'snapshot',
+      subject,
+      ask: 99,
+      version: 3,
+      provenance: { kind: 'replacement', fresh: false },
+      data: {
+        header: { session_id: 'occ', seq: 1 },
+        conversation: { turns: [{ key: 'older' }], cursor: null },
+        diff: { files: [] },
+        reviews: [],
+        tree_reviews: { threads: { outcome: 'read', value: [] } },
+        resume_sessions: [],
+      },
+    });
+    expect(store.state(), 'a stale answer answered a loading store').toEqual({ kind: 'loading' });
+    expect(store.snapshot(), 'a stale answer seeded a loading store').toBeNull();
+    expect(vi.getTimerCount(), 'the stale answer disarmed the loading bound').toBe(timersBefore);
+
+    vi.advanceTimersByTime(1_000);
+    await vi.waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith('client_refresh', { what: subject, instance: SOCKET }),
+    );
+  });
+
+  /**
    * **A patch the shell forwards lands in its store.** The shell's socket
    * applies nothing; it hands the page every frame it reads, patch frames
    * included, and this page is where a patch is placed. Without this path the
@@ -1437,6 +2839,7 @@ describe('frames from the bridge', () => {
     fire('client://inbound', {
       kind: 'snapshot',
       subject: 'extensions',
+      ask: 1,
       version: 1,
       data: { lsp: [], update_run: null },
     });
@@ -1468,6 +2871,7 @@ describe('frames from the bridge', () => {
     fire('client://inbound', {
       kind: 'snapshot',
       subject: 'extensions',
+      ask: 1,
       version: 1,
       data: { lsp: [], update_run: null },
     });
@@ -1522,6 +2926,7 @@ describe('frames from the bridge', () => {
     fire('client://inbound', {
       kind: 'snapshot',
       subject: BOARD,
+      ask: 1,
       version: 2,
       data: { projects: [] },
     });
@@ -1554,7 +2959,7 @@ describe('frames from the bridge', () => {
       'a seat read already in flight was asked for again',
     ).toEqual([]);
 
-    fire('client://inbound', { kind: 'snapshot', subject, data: { header: {} } });
+    fire('client://inbound', { kind: 'snapshot', subject, ask: 1, data: { header: {} } });
     expect(store.state().kind).toBe('ready');
     expect(store.unexpected(), 'the answer did not spend the held seat patch').toEqual([]);
     expect(
@@ -1575,6 +2980,7 @@ describe('frames from the bridge', () => {
     fire('client://inbound', {
       kind: 'snapshot',
       subject: 'extensions',
+      ask: 1,
       version: 1,
       data: { lsp: [], update_run: null },
     });
@@ -1595,6 +3001,7 @@ describe('frames from the bridge', () => {
     fire('client://inbound', {
       kind: 'snapshot',
       subject: 'extensions',
+      ask: 1,
       version: 1,
       data: { lsp: [], update_run: null },
     });
@@ -1664,7 +3071,7 @@ describe('frames from the bridge', () => {
     expect(store.state(), 'nothing has answered it').toEqual({ kind: 'loading' });
 
     // And an answer clears it: a read that landed owes no re-ask.
-    fire('client://inbound', { kind: 'snapshot', subject, data: { header: {} } });
+    fire('client://inbound', { kind: 'snapshot', subject, ask: 1, data: { header: {} } });
     await vi.waitFor(() => expect(store.state().kind).toBe('ready'));
     invoke.mockClear();
     vi.advanceTimersByTime(5_000);
@@ -1690,7 +3097,7 @@ describe('frames from the bridge', () => {
     const connection = connectRust('ws://127.0.0.1:7777/socket', 1_000);
     await vi.waitFor(() => expect(connection.status()).toBe('open'));
     const store = connection.subscribe(subject);
-    fire('client://inbound', { kind: 'snapshot', subject, data: { header: {} } });
+    fire('client://inbound', { kind: 'snapshot', subject, ask: 1, data: { header: {} } });
     await vi.waitFor(() => expect(store.state().kind).toBe('ready'));
 
     // **The occupant is replaced**, which puts the store back to loading. The
@@ -1747,6 +3154,120 @@ describe('frames from the bridge', () => {
         { what: subject, instance: SOCKET },
       ),
     );
+  });
+
+  /**
+   * **A refresh the shell did not issue stops the retry.** `client_refresh`
+   * answers `false` when no ask went out (a stale instance, an unkeyable
+   * subject or no socket); nothing is coming for that read, so the bound must
+   * not re-arm on a beat for the connection's life. An older shell answering
+   * no boolean keeps today's behaviour, and one answering `true` keeps asking.
+   */
+  it('stops the read bound when the shell reports a refresh was not issued', async () => {
+    vi.useFakeTimers();
+    invoke.mockImplementation((command: string) => {
+      if (command === 'client_state') return Promise.resolve(OPEN);
+      if (command === 'client_connect') return Promise.resolve(SOCKET);
+      if (command === 'client_refresh') return Promise.resolve(false);
+      return Promise.resolve(undefined);
+    });
+    const connection = connectRust('ws://127.0.0.1:7777/socket', 1_000);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const store = connection.subscribe(subject);
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const refreshes = (): number =>
+        invoke.mock.calls.filter(
+          ([command, args]) =>
+            command === 'client_refresh' &&
+            (args as { what?: unknown } | undefined)?.what === subject,
+        ).length;
+
+      vi.advanceTimersByTime(1_000);
+      expect(refreshes(), 'the bound did not ask again').toBe(1);
+      // Let the shell's `false` resolve and clear the bound.
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(warned, 'the declined refresh is reported neutrally').toHaveBeenCalledWith(
+        'forge client: the shell declined the refresh (stale instance, unkeyable subject, or no socket)',
+        subject,
+      );
+      vi.advanceTimersByTime(60_000);
+      expect(refreshes(), 'a refresh the shell did not issue kept retrying').toBe(1);
+      expect(store.state(), 'nothing has answered it').toEqual({ kind: 'loading' });
+    } finally {
+      warned.mockRestore();
+    }
+    connection.close();
+  });
+
+  it('keeps the read bound when a shell answers true or no boolean', async () => {
+    vi.useFakeTimers();
+    for (const answer of [true, undefined]) {
+      invoke.mockReset();
+      invoke.mockImplementation((command: string) => {
+        if (command === 'client_state') return Promise.resolve(OPEN);
+        if (command === 'client_connect') return Promise.resolve(SOCKET);
+        if (command === 'client_refresh') return Promise.resolve(answer);
+        return Promise.resolve(undefined);
+      });
+      const connection = connectRust('ws://127.0.0.1:7777/socket', 1_000);
+      await vi.waitFor(() => expect(connection.status()).toBe('open'));
+      connection.subscribe(subject);
+      const refreshes = (): number =>
+        invoke.mock.calls.filter(
+          ([command, args]) =>
+            command === 'client_refresh' &&
+            (args as { what?: unknown } | undefined)?.what === subject,
+        ).length;
+      vi.advanceTimersByTime(1_000);
+      expect(refreshes(), `${String(answer)}: the bound did not ask again`).toBe(1);
+      await Promise.resolve();
+      await Promise.resolve();
+      vi.advanceTimersByTime(60_000);
+      expect(refreshes(), `${String(answer)}: the bound stopped re-asking`).toBe(2);
+      connection.close();
+    }
+  });
+
+  /**
+   * **An explicit refresh is bounded the same way.** A refresh the shell
+   * answers `false` for issued no ask, so its bound is cleared like the
+   * bound's own retry, and the decline is reported with all three causes.
+   */
+  it('clears the bound when an explicit refresh is answered false', async () => {
+    vi.useFakeTimers();
+    invoke.mockImplementation((command: string) => {
+      if (command === 'client_state') return Promise.resolve(OPEN);
+      if (command === 'client_connect') return Promise.resolve(SOCKET);
+      if (command === 'client_refresh') return Promise.resolve(false);
+      return Promise.resolve(undefined);
+    });
+    const connection = connectRust('ws://127.0.0.1:7777/socket', 1_000);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    connection.subscribe(subject);
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(connection.refresh(subject)).toBe(true);
+      const refreshes = (): number =>
+        invoke.mock.calls.filter(
+          ([command, args]) =>
+            command === 'client_refresh' &&
+            (args as { what?: unknown } | undefined)?.what === subject,
+        ).length;
+      expect(refreshes()).toBe(1);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(warned, 'the declined refresh is reported neutrally').toHaveBeenCalledWith(
+        'forge client: the shell declined the refresh (stale instance, unkeyable subject, or no socket)',
+        subject,
+      );
+      vi.advanceTimersByTime(60_000);
+      expect(refreshes(), 'a manual refresh the shell dropped kept its bound retrying').toBe(1);
+    } finally {
+      warned.mockRestore();
+    }
+    connection.close();
   });
 
   /**
@@ -2061,12 +3582,131 @@ describe("the connection's own facts", () => {
       return Promise.resolve(undefined);
     });
     const connection = connectRust('ws://127.0.0.1:7777/socket');
-    await vi.waitFor(() => expect(handlers.size).toBe(10));
+    await vi.waitFor(() => expect(handlers.size).toBe(12));
     const moves: string[] = [];
     connection.onStatus((next) => moves.push(next));
     status = 'open';
     fire('client://connection', undefined);
     await vi.waitFor(() => expect(moves).toEqual(['open']));
+  });
+
+  /**
+   * **One failed state read does not skip the notices queued behind it.**
+   * Notices chain their reads in order; a rejection from the first must not
+   * poison the chain a second notice waits on, or every notice behind the
+   * failure would silently lose its status move.
+   */
+  it('runs the next notice after a failed state read and reports the failure', async () => {
+    const shell: State = { status: 'open', generation: 1, connection: 1, greeting: null };
+    const connection = await opened(shell);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      let rejectState: (why: Error) => void = () => {};
+      let stateCalls = 0;
+      invoke.mockImplementation((command: string) => {
+        if (command === 'client_state') {
+          stateCalls += 1;
+          if (stateCalls === 1) {
+            return new Promise<unknown>((_resolve, reject) => {
+              rejectState = reject;
+            });
+          }
+          return Promise.resolve({ ...shell, status: 'connecting' });
+        }
+        return Promise.resolve(undefined);
+      });
+      // Two notices: the second queues behind the first's pending read.
+      fire('client://connection', undefined);
+      fire('client://connection', undefined);
+      await vi.waitFor(() => expect(stateCalls).toBe(1));
+      rejectState(new Error('the shell could not read its state'));
+      await vi.waitFor(() =>
+        expect(warned, 'the failed read was not reported').toHaveBeenCalledWith(
+          'forge client: a connection state read failed',
+          expect.any(Error),
+        ),
+      );
+      // The notice queued behind the failed one still reads state and moves.
+      await vi.waitFor(() => expect(connection.status()).toBe('connecting'));
+      expect(stateCalls, 'the queued notice never read state').toBe(2);
+    } finally {
+      warned.mockRestore();
+    }
+    connection.close();
+  });
+
+  /**
+   * **A rejected state read at open is handled too.** Nothing awaits the
+   * connection's opening state read; its rejection must be reported rather
+   * than left as an unhandled rejection that also strands the chain.
+   */
+  it('reports a failed opening state read and still handles the next notice', async () => {
+    let stateCalls = 0;
+    const state: State = { status: 'connecting', generation: 1, connection: 1, greeting: null };
+    invoke.mockImplementation((command: string) => {
+      if (command === 'client_state') {
+        stateCalls += 1;
+        if (stateCalls === 1) return Promise.reject(new Error('no state at open'));
+        return Promise.resolve(state);
+      }
+      if (command === 'client_connect') return Promise.resolve(SOCKET);
+      return Promise.resolve(undefined);
+    });
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const connection = connectRust('ws://127.0.0.1:7777/socket');
+      await vi.waitFor(() => expect(handlers.size).toBe(12));
+      await vi.waitFor(() =>
+        expect(warned, 'the opening failure was not reported').toHaveBeenCalledWith(
+          'forge client: a connection state read failed',
+          expect.any(Error),
+        ),
+      );
+      state.status = 'open';
+      fire('client://connection', undefined);
+      await vi.waitFor(() => expect(connection.status()).toBe('open'));
+      connection.close();
+    } finally {
+      warned.mockRestore();
+    }
+  });
+
+  /**
+   * **A hung state read is bounded.** An `invoke` that never answers must not
+   * stall every notice queued behind it for the connection's life: the read
+   * times out, reports, and the next notice proceeds.
+   */
+  it('bounds a hung state read and lets a later notice proceed', async () => {
+    const shell: State = { status: 'open', generation: 1, connection: 1, greeting: null };
+    const connection = await opened(shell);
+    await vi.waitFor(() => expect(connection.status()).toBe('open'));
+    vi.useFakeTimers();
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      let hang = true;
+      invoke.mockImplementation((command: string) => {
+        if (command === 'client_state') {
+          if (hang) return new Promise<unknown>(() => {});
+          return Promise.resolve({ ...shell, status: 'connecting' });
+        }
+        return Promise.resolve(undefined);
+      });
+      fire('client://connection', undefined);
+      await vi.advanceTimersByTimeAsync(STATE_READ_BOUND_MS);
+      await vi.waitFor(() =>
+        expect(warned, 'the hung read was not reported').toHaveBeenCalledWith(
+          'forge client: a connection state read failed',
+          expect.any(Error),
+        ),
+      );
+      hang = false;
+      fire('client://connection', undefined);
+      await vi.waitFor(() => expect(connection.status()).toBe('connecting'));
+    } finally {
+      warned.mockRestore();
+    }
+    connection.close();
   });
 
   /**
@@ -2178,7 +3818,7 @@ describe("the connection's own facts", () => {
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
     (window as unknown as Record<string, unknown>)['__TAURI_INTERNALS__'] = {};
     try {
-      const connection = await opened(OPEN, 11);
+      const connection = await opened(OPEN, 13);
       fire('client://foreground', undefined);
       invoke.mockClear();
       await vi.advanceTimersByTimeAsync(5_000);
@@ -2267,7 +3907,7 @@ describe('a read on a delivering shell', () => {
   }
 
   it('leaves a loading read alone while frames keep arriving', async () => {
-    const connection = await opened(OPEN, 10, SHORT_READ_BOUND_MS);
+    const connection = await opened(OPEN, 12, SHORT_READ_BOUND_MS);
     await vi.waitFor(() => expect(connection.status()).toBe('open'));
     // **Both clocks are driven together**, so a loaded test process cannot
     // push a frame past the bound and read a delivering link as quiet.
@@ -2298,7 +3938,7 @@ describe('a read on a delivering shell', () => {
    * 186 KB on the wire was crossing.
    */
   it("treats the shell's byte progress as a delivering link", async () => {
-    const connection = await opened(OPEN, 10, SHORT_READ_BOUND_MS);
+    const connection = await opened(OPEN, 12, SHORT_READ_BOUND_MS);
     await vi.waitFor(() => expect(connection.status()).toBe('open'));
     vi.useFakeTimers();
     connection.subscribe(ARCHIVED);

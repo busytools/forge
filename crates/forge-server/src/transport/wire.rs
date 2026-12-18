@@ -702,17 +702,27 @@ pub struct SessionHeaderWire {
     /// The occupant's id, or `None` when there is no occupant to name:
     /// nothing started, nothing connected yet, or an id dropped since.
     ///
-    /// **This is the epoch [`Self::seq`] belongs to.** Every frame the seat's
-    /// stream carries is numbered, and a change of occupant starts the count
-    /// over at 1 - so a client that reads this id with the number below knows
-    /// which frames it missed and which it never had.
+    /// **This is the epoch [`Self::seq`] belongs to.** Every numbered frame
+    /// the seat's stream carries is numbered under this epoch, and a change
+    /// of occupant starts the count over at 1 - so a client that reads this
+    /// id with the number below knows which frames it missed and which it
+    /// never had.
     pub session_id: Option<forge_primitives::SessionId>,
-    /// The number the seat's next frame will carry.
+    /// The number the seat's next numbered frame will carry.
     ///
     /// A client that attaches mid-stream reads where the stream stands, so
-    /// the frames it hears from here continue the count it holds rather than
-    /// looking like a gap. It is the successor - never 0, never the last
-    /// number minted.
+    /// the numbered frames it hears from here continue the count it holds
+    /// rather than looking like a gap. It is the successor - never 0, never
+    /// the last number minted. The `voice_audio` clip and the forged
+    /// delivery turn (`chat_appended`, `seq: null`, `span: 0`) are
+    /// unsequenced seat-bearing frames on the seat's stream and carry no
+    /// seat number; the five take frames (`dictate_started`,
+    /// `dictate_level`, `dictate_transcribing`, `dictate_progress`,
+    /// `dictate_ended`) are unsequenced too, on the connection's `dictate`
+    /// subject and never a seat subscription. `dictate_overrides` is a seat
+    /// frame and takes a seat number like any other. The out-of-band
+    /// `read_call_output` answer (`call_output`, `seq: null`, `span: 1`)
+    /// names a seat but is unnumbered as well.
     pub seq: u64,
     pub model: Option<Value>,
     pub effort: Value,
@@ -3100,7 +3110,7 @@ fn slice_ms(at: std::time::Instant) -> f64 {
     at.elapsed().as_secs_f64() * 1000.0
 }
 
-/// A subject's wire form. The ONE place it is produced.
+/// A subject's wire form. The ONE place a full subject record is produced.
 ///
 /// Async because a session's git section is a filesystem read, so the
 /// working tree's state is awaited rather than guessed at.
@@ -3115,6 +3125,197 @@ fn slice_ms(at: std::time::Instant) -> f64 {
 /// store to keep one in.
 pub async fn encode_subject(state: &TransportState, subject: &Subject) -> Result<Value> {
     encode_subject_timed(state, subject, false).await.map(|(value, _)| value)
+}
+
+/// The patch fields of one seat, encoded without building the seat's record.
+///
+/// **A dirty seat patch carries only [`SEAT_PATCH_FIELDS`].** Encoding the
+/// whole record to project the patch fields built the conversation page, cut
+/// it at `first_frame_cap_kb` and capped every tool record in it, then threw
+/// the page away: in the 2026-12-15 lock window, seat-patch re-encodes
+/// accounted for 87 first-frame page cuts and 959 capped records. This reads
+/// the patch fields' own sources and nothing of the conversation.
+///
+/// **The answer is the patch projection, not a full record.** It carries
+/// exactly the fields in [`SEAT_PATCH_FIELDS`] and cannot stand in for
+/// [`encode_subject`]'s answer.
+///
+/// **It skips the record-open side effects.** A full record read asks for a
+/// context-usage reading and an MCP snapshot when the seat reports none
+/// (`request_context_usage_if_unreported`,
+/// `request_mcp_snapshot_if_unreported`), marks the seat's record read
+/// (`note_record_read`) for its watch, and reads the seat's file index and
+/// process store; this encode does none of those, leaving them to the record
+/// open.
+pub(crate) async fn encode_seat_patch(state: &TransportState, slot: &SessionSlot) -> Result<Value> {
+    let surface = &state.surface;
+    let Some(cwd) = surface.roster().cwd_for(slot) else {
+        anyhow::bail!("forge holds no session for {}", slot.display());
+    };
+    let held = surface.work(slot, &cwd, false).await;
+    let branch = work_from_scan(&held.diff, &held.cwd).branch.unwrap_or_default();
+    let reviews = surface.reviews(slot.project(), &branch);
+    let needs_content = needs_diff_content(
+        false,
+        reviews.threads.as_ref().ok().map(Vec::as_slice),
+        held.diff.default_branch.as_deref(),
+        held.diff.branch_ahead.is_populated(),
+    );
+    let (branch_scan, branch_entry) = if needs_content {
+        ordinary_branch_scan(state, slot, &held, None).await
+    } else {
+        (None, None)
+    };
+    let branch_files = match branch_scan.as_deref() {
+        Some(LayerState::Populated(files)) => Some(files.as_slice()),
+        Some(LayerState::Clean | LayerState::ScanFailed) | None => None,
+    };
+    let whole = match &reviews.threads {
+        Ok(threads) => {
+            whole_files_for(
+                &held.cwd,
+                surface.document_max_bytes(),
+                threads,
+                branch_files,
+                held.diff.default_branch.as_deref(),
+                None,
+                branch_entry.as_deref(),
+            )
+            .await
+        }
+        Err(_) => WholeFiles::new(),
+    };
+    let reviews =
+        branch_reviews_wire(reviews, branch_files, held.diff.default_branch.as_deref(), &whole);
+    let tree_reviews = seat_tree_reviews_wire(state, slot).await;
+    let resume_sessions = seat_resume_sessions_wire(surface, slot).await;
+    let composer = seat_composer_wire(state, surface, slot);
+    Ok(serde_json::json!({
+        "composer": composer,
+        "reviews": reviews,
+        "tree_reviews": tree_reviews,
+        "resume_sessions": resume_sessions,
+    }))
+}
+
+/// The branch-layer scan an ordinary read needs: reused from the seat's cached
+/// scan while the branch identity holds, else scanned fresh and stored. A
+/// read that needed no scan never calls this.
+async fn ordinary_branch_scan(
+    state: &TransportState,
+    slot: &SessionSlot,
+    held: &forge_workspace::work::WorkSnapshot,
+    base_ref: Option<&str>,
+) -> (Option<Arc<LayerState<Vec<FileContent>>>>, Option<Arc<BranchScanEntry>>) {
+    let entry = if let Some(held_entry) = state.branch_scans.cached(slot, held, base_ref) {
+        held_entry
+    } else {
+        note_branch_scan();
+        let scanned = Arc::new(scan_branch(&held.cwd, &held.diff, base_ref).await);
+        let key = BranchScanKey::of(held, base_ref);
+        state.branch_scans.store(slot, key, scanned)
+    };
+    (Some(Arc::clone(&entry.layer)), Some(entry))
+}
+
+/// The branch reviews as the wire carries them: each thread placed against the
+/// scanned branch-layer content, with the hunk excerpt around a placed line.
+fn branch_reviews_wire(
+    views: crate::surface::reviews::ReviewsView,
+    branch_files: Option<&[FileContent]>,
+    default_branch: Option<&str>,
+    whole: &WholeFiles,
+) -> ReviewsWire {
+    ReviewsWire {
+        threads: ReadWire::from(
+            views
+                .threads
+                .map(|threads| reviewed_threads(threads, branch_files, default_branch, whole)),
+        ),
+        reviews: ReadWire::from(views.reviews),
+    }
+}
+
+/// The seat's tree-scope reviews, read off the reactor like the file walks.
+///
+/// Zero tree threads means zero reads. A panicked read answers `Err`, so the
+/// record and the patch draw the failure as itself rather than as an empty
+/// review.
+async fn seat_tree_reviews_wire(state: &TransportState, slot: &SessionSlot) -> ReviewsWire {
+    let tree_reviews = {
+        let surface = std::sync::Arc::clone(&state.surface);
+        let seat = slot.clone();
+        tokio::task::spawn_blocking(move || surface.tree_reviews(&seat)).await.unwrap_or_else(
+            |error| {
+                tracing::warn!(
+                    event_name = "tree_reviews_read_failed",
+                    %error,
+                    slot = %slot.display(),
+                    "the seat-tree review read did not finish; the tree reviews answer the failure",
+                );
+                let why = "the seat tree's reviews could not be read".to_owned();
+                crate::surface::reviews::TreeReviewsView {
+                    scope: forge_primitives::review::tree_scope_ref(slot),
+                    threads: Err(why.clone()),
+                    reviews: Err(why),
+                }
+            },
+        )
+    };
+    ReviewsWire {
+        threads: ReadWire::from(tree_reviews.threads.map(|threads| {
+            threads
+                .into_iter()
+                .map(|held| ReviewedThreadWire {
+                    thread: held.thread,
+                    resolution: held.placement.map(placement_wire),
+                    excerpt: None,
+                })
+                .collect()
+        })),
+        reviews: ReadWire::from(tree_reviews.reviews),
+    }
+}
+
+/// `/resume`'s list, on the record with the composer's other sources.
+async fn seat_resume_sessions_wire(
+    surface: &ViewSurface,
+    slot: &SessionSlot,
+) -> Vec<ResumableSessionWire> {
+    surface
+        .resumable_sessions(slot)
+        .await
+        .into_iter()
+        .map(|info| ResumableSessionWire { session_id: info.session_id, summary: info.summary })
+        .collect()
+}
+
+/// The composer's resolved facts and the landed dictation it re-hands.
+fn seat_composer_wire(
+    state: &TransportState,
+    surface: &ViewSurface,
+    slot: &SessionSlot,
+) -> ComposerWire {
+    let live = crate::live::Live::lock(&state.live).snapshot();
+    let composer = &live.composer;
+    ComposerWire {
+        machine: crate::surface::machine_turn(
+            surface.handoff_in_flight(slot),
+            composer.compacting(slot),
+        ),
+        bind: surface.dictate_bind().label().to_owned(),
+        mode: surface.dictate_mode().label().to_owned(),
+        notice: composer.landed(slot).map(|landed| {
+            serde_json::json!({
+                "kind": "landed",
+                "text": landed.text,
+                "truncated": landed.truncated,
+                "generation": landed.generation,
+                "carried": true,
+                "surface": landed.surface,
+            })
+        }),
+    }
 }
 
 /// [`encode_subject`], carrying the session's own open timings.
@@ -4656,15 +4857,8 @@ async fn session(
             let diff = scan_content(&held.cwd, &held.diff, base, base_ref, base_error).await;
             (Some(diff), None, None)
         } else {
-            let entry = if let Some(held_entry) = state.branch_scans.cached(slot, &held, base_ref) {
-                held_entry
-            } else {
-                note_branch_scan();
-                let scanned = Arc::new(scan_branch(&held.cwd, &held.diff, base_ref).await);
-                let key = BranchScanKey::of(&held, base_ref);
-                state.branch_scans.store(slot, key, scanned)
-            };
-            (None, Some(Arc::clone(&entry.layer)), Some(entry))
+            let (scan, entry) = ordinary_branch_scan(state, slot, &held, base_ref).await;
+            (None, scan, entry)
         }
     } else {
         (None, None, None)
@@ -4712,32 +4906,13 @@ async fn session(
         }
         Err(_) => WholeFiles::new(),
     };
+    let reviews =
+        branch_reviews_wire(reviews, branch_files, held.diff.default_branch.as_deref(), &whole);
     timings.reviews_ms = reviews_read_ms + slice_ms(at);
     // The seat's tree half, placed against the working files: the reads
     // are files off disk, so they run off the reactor like the walk below.
-    // Zero tree threads means zero reads. A panicked read answers Err, so
-    // the page draws the failure as itself rather than as an empty review.
     let at = std::time::Instant::now();
-    let tree_reviews = {
-        let surface = std::sync::Arc::clone(&state.surface);
-        let seat = slot.clone();
-        tokio::task::spawn_blocking(move || surface.tree_reviews(&seat)).await.unwrap_or_else(
-            |error| {
-                tracing::warn!(
-                    event_name = "tree_reviews_read_failed",
-                    %error,
-                    slot = %slot.display(),
-                    "the seat-tree review read did not finish; the record answers the failure",
-                );
-                let why = "the seat tree's reviews could not be read".to_owned();
-                crate::surface::reviews::TreeReviewsView {
-                    scope: forge_primitives::review::tree_scope_ref(slot),
-                    threads: Err(why.clone()),
-                    reviews: Err(why),
-                }
-            },
-        )
-    };
+    let tree_reviews = seat_tree_reviews_wire(state, slot).await;
     timings.tree_reviews_ms = slice_ms(at);
     let at = std::time::Instant::now();
     let state_at = surface.session(slot, cwd);
@@ -4769,12 +4944,7 @@ async fn session(
     // filesystem work both ways, so it is timed like the other reads and kept
     // out of the tail slice.
     let resume_at = std::time::Instant::now();
-    let resume_sessions = surface
-        .resumable_sessions(slot)
-        .await
-        .into_iter()
-        .map(|info| ResumableSessionWire { session_id: info.session_id, summary: info.summary })
-        .collect();
+    let resume_sessions = seat_resume_sessions_wire(surface, slot).await;
     timings.resume_ms = slice_ms(resume_at);
 
     let wire = SessionWire {
@@ -4810,25 +4980,8 @@ async fn session(
             engine: header.engine,
             turn_in_flight: header.turn_in_flight,
         },
-        reviews: ReviewsWire {
-            threads: ReadWire::from(reviews.threads.map(|threads| {
-                reviewed_threads(threads, branch_files, held.diff.default_branch.as_deref(), &whole)
-            })),
-            reviews: ReadWire::from(reviews.reviews),
-        },
-        tree_reviews: ReviewsWire {
-            threads: ReadWire::from(tree_reviews.threads.map(|threads| {
-                threads
-                    .into_iter()
-                    .map(|held| ReviewedThreadWire {
-                        thread: held.thread,
-                        resolution: held.placement.map(placement_wire),
-                        excerpt: None,
-                    })
-                    .collect()
-            })),
-            reviews: ReadWire::from(tree_reviews.reviews),
-        },
+        reviews,
+        tree_reviews,
         state: SessionStateWire {
             slot: state_at.slot,
             scan_cwd: state_at.scan_cwd,
@@ -4836,28 +4989,7 @@ async fn session(
             queue_ended: state_at.queue_ended,
             voice_listeners: state_at.voice_listeners,
         },
-        composer: {
-            let live = crate::live::Live::lock(&state.live).snapshot();
-            let composer = &live.composer;
-            ComposerWire {
-                machine: crate::surface::machine_turn(
-                    surface.handoff_in_flight(slot),
-                    composer.compacting(slot),
-                ),
-                bind: surface.dictate_bind().label().to_owned(),
-                mode: surface.dictate_mode().label().to_owned(),
-                notice: composer.landed(slot).map(|landed| {
-                    serde_json::json!({
-                        "kind": "landed",
-                        "text": landed.text,
-                        "truncated": landed.truncated,
-                        "generation": landed.generation,
-                        "carried": true,
-                        "surface": landed.surface,
-                    })
-                }),
-            }
-        },
+        composer: seat_composer_wire(state, surface, slot),
         work,
         git,
         pr: held.diff.pr,
@@ -8023,6 +8155,226 @@ mod tests {
             .hold_conversation(&state, "TestOrg", "proj", "orchestrator")
             .expect("the fixture's conversation is held");
         state
+    }
+
+    /// [`fixture_state`] with every field a seat patch carries populated: a
+    /// branch review thread, a tree-scope review thread, a resumable session
+    /// and a landed composer notice, so the lockstep test pins real values in
+    /// all four fields rather than an empty shape.
+    async fn fixture_state_patch_seeded(root: &Path) -> TransportState {
+        let state = fixture_state_seeded(root, |fleet| {
+            let thread =
+                |id: &str, path: &str, text: &str| forge_primitives::review::ReviewThread {
+                    id: id.to_owned(),
+                    anchor: forge_primitives::review::ReviewAnchor {
+                        path: path.to_owned(),
+                        side: forge_primitives::review::ReviewSide::New,
+                        line: 1,
+                        content_hash: forge_workspace::env::git_diff::resolver::anchor_hash(text),
+                        context: Vec::new(),
+                        base_ref: "main".to_owned(),
+                    },
+                    comments: vec![forge_primitives::review::ReviewComment {
+                        author: forge_primitives::review::ReviewAuthor::User,
+                        text: "c".to_owned(),
+                        at: "2026-01-01T00:00:00Z".to_owned(),
+                        review_id: None,
+                    }],
+                    status: forge_primitives::review::ReviewStatus::Open,
+                    created_at: "2026-01-01T00:00:00Z".to_owned(),
+                    updated_at: "2026-01-01T00:00:00Z".to_owned(),
+                    commit: None,
+                };
+            assert!(
+                fleet.workspace().upsert_review_thread(
+                    "proj",
+                    "worktree-pr",
+                    thread("branch-thread", "branch.txt", "committed on the branch"),
+                ),
+                "the branch review thread stores",
+            );
+            assert!(
+                fleet.workspace().upsert_review_thread(
+                    "proj",
+                    &forge_primitives::review::tree_scope_ref(&fixture_seat()),
+                    thread("tree-thread", "kept.txt", "one"),
+                ),
+                "the tree review thread stores",
+            );
+        })
+        .await;
+        // A session the seat can resume, written where the CLI leaves the
+        // transcripts and under an id other than the live occupant's.
+        let cwd = state
+            .surface
+            .roster()
+            .cwd_for(&fixture_seat())
+            .expect("the fixture seat has a directory");
+        let cwd = cwd.to_str().expect("a utf-8 fixture path");
+        let key = forge_workspace::userdata::catalog::scan::project_key_for_directory(Some(cwd));
+        let project_dir = root.join("projects").join(key);
+        std::fs::create_dir_all(&project_dir).expect("the project's transcripts");
+        std::fs::write(
+            project_dir.join("aaaa-0000.jsonl"),
+            format!(
+                "{{\"type\":\"user\",\"cwd\":\"{cwd}\",\"message\":{{\"content\":\"a session before\"}}}}\n"
+            ),
+        )
+        .expect("write the resumable transcript");
+        crate::live::Live::lock(&state.live).landed(&crate::SessionUpdate::DictateEnded {
+            key: fixture_seat(),
+            outcome: crate::surface::DictateOutcome::Landed {
+                text: "the seeded landing".to_owned(),
+                truncated: false,
+            },
+            generation: 3,
+            surface: Some("composer".to_owned()),
+            initiator: Some(u64::MAX),
+        });
+        state
+    }
+
+    /// **A seat patch encodes the four projected fields and nothing of the
+    /// record**, and it is in lockstep with the full encode's projection.
+    ///
+    /// The fixture's held copy is dropped first, so only the full record's
+    /// read would seed one from the seated transcript - the patch encode must
+    /// leave the seat with no copy.
+    #[tokio::test]
+    async fn a_seat_patch_matches_the_record_projection_without_seeding_the_conversation() {
+        let dir = fixture_dir();
+        let mut state = fixture_state_patch_seeded(dir.path()).await;
+        state.conversations = Arc::new(crate::transport::conversation::Conversations::new());
+        assert!(
+            state.conversations.get(&fixture_seat()).is_none(),
+            "precondition: the fixture holds no conversation copy for the seat",
+        );
+
+        let patch = encode_seat_patch(&state, &fixture_seat()).await.expect("patch");
+        assert!(
+            state.conversations.get(&fixture_seat()).is_none(),
+            "the patch encode seeded a conversation copy from the transcript",
+        );
+        let array = |field: &str, path: &[&str]| -> usize {
+            let mut held = &patch[field];
+            for step in path {
+                held = &held[*step];
+            }
+            held.as_array().expect("an array").len()
+        };
+        assert!(
+            array("reviews", &["threads", "value"]) > 0,
+            "precondition: the fixture seeds a branch review thread: {patch}",
+        );
+        assert!(
+            array("tree_reviews", &["threads", "value"]) > 0,
+            "precondition: the fixture seeds a tree review thread: {patch}",
+        );
+        assert!(
+            array("resume_sessions", &[]) > 0,
+            "precondition: the fixture seeds a resumable session: {patch}",
+        );
+        assert!(
+            patch["composer"]["notice"].is_object(),
+            "precondition: the fixture seeds a landed composer notice: {patch}",
+        );
+
+        let full = encode_subject(&state, &Subject::Session(fixture_seat())).await.expect("encode");
+        assert!(
+            state.conversations.get(&fixture_seat()).is_some(),
+            "precondition: the full record encode seeds a conversation copy from the transcript",
+        );
+        assert_eq!(
+            patch,
+            patch_projection(&Subject::Session(fixture_seat()), &full),
+            "the patch encode and the full record's projection drifted apart",
+        );
+        let keys: BTreeSet<&str> =
+            patch.as_object().expect("a patch is an object").keys().map(String::as_str).collect();
+        let expected: BTreeSet<&str> = SEAT_PATCH_FIELDS.iter().copied().collect();
+        assert_eq!(keys, expected, "the patch carries exactly the seat patch fields");
+    }
+
+    /// **A seat patch skips the record-open side effects.** Opening the full
+    /// record asks the agent for context usage and an MCP snapshot when the
+    /// seat reports none, marks the record read for the held watch, and reads
+    /// the file index; the patch encode does none of those.
+    #[tokio::test]
+    async fn a_seat_patch_leaves_the_record_open_side_effects_untaken() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        fleet.start("TestOrg", "proj").expect("the project starts");
+        let mut commands = fleet.install_agent("TestOrg", "proj", "orchestrator");
+        fleet.seed_view_facts(
+            &fixture_seat(),
+            ViewFacts {
+                session_id: Some(forge_primitives::SessionId::new("d4f70669-1f2a")),
+                ..ViewFacts::default()
+            },
+        );
+        let state = TransportState {
+            surface: fleet.surface(),
+            work: Arc::new(WorkCache::new()),
+            conversations: Arc::new(crate::transport::conversation::Conversations::new()),
+            live: Mutex::new(crate::live::Live::new()),
+            conversation_reads: TransportState::reads_for(fleet.workspace()),
+            uploads: TransportState::no_uploads(),
+            settings: crate::transport::settings_channel(),
+            browser_host: None,
+            branch_scans: Arc::new(crate::transport::wire::BranchScanCache::new()),
+            heartbeat: Heartbeat::default(),
+        };
+        let workspace = fleet.workspace();
+        state.surface.hold_seat(&fixture_seat());
+        let pass =
+            workspace.watch_pass_done_for_test(&fixture_seat()).expect("the held seat's watch");
+
+        let _ = encode_seat_patch(&state, &fixture_seat()).await.expect("patch");
+
+        assert!(
+            commands.try_recv().is_err(),
+            "the patch encode asked the agent for context usage or an MCP snapshot",
+        );
+        assert!(
+            state.surface.file_index(&fixture_seat()).is_none(),
+            "the patch encode walked the file index",
+        );
+        assert!(
+            !workspace.watch_record_read_marked(&fixture_seat()),
+            "the patch encode marked the record read for the held watch",
+        );
+
+        // Positive control: the full record encode takes every one of them.
+        let _ = encode_subject(&state, &Subject::Session(fixture_seat())).await.expect("encode");
+        assert!(
+            workspace.watch_record_read_marked(&fixture_seat()),
+            "the full record encode takes the record-read mark",
+        );
+        let mut asked = Vec::new();
+        while let Ok(command) = commands.try_recv() {
+            asked.push(command);
+        }
+        assert!(
+            asked.iter().any(|command| matches!(
+                command,
+                forge_primitives::AgentCommand::GetContextUsage { .. }
+            )),
+            "the full record encode asks for context usage: {asked:?}",
+        );
+        assert!(
+            asked.iter().any(|command| matches!(
+                command,
+                forge_primitives::AgentCommand::GetMcpSnapshot { .. }
+            )),
+            "and for an MCP snapshot: {asked:?}",
+        );
+        assert!(
+            state.surface.file_index(&fixture_seat()).is_some(),
+            "and walks and stores the file index",
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(10), pass.notified()).await.expect(
+            "the full record encode marks the record read and starts the watch's first pass",
+        );
     }
 
     /// **A board that could not load its durable table refuses its read.**

@@ -69,12 +69,13 @@ mod commands {
     )]
 
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     use serde_json::Value;
     use tauri::Emitter as _;
     use tauri::Manager as _;
 
-    use crate::bridge::{Bridge, ClientEvent};
+    use crate::bridge::{Bridge, ClientEvent, Emitted, RefreshOutcome};
 
     /// The `client://framed` payload: the frame facts the page's perf log
     /// reads, with the kind the frame carried (row 193d9eac).
@@ -96,10 +97,27 @@ mod commands {
         })
     }
 
+    /// One queued event's fate at the pump: dropped when a newer connection
+    /// has moved the fence since the event was emitted, delivered otherwise.
+    /// **A parked ring hand-over carries no epoch and is always delivered**:
+    /// the ring outlives the connection and its frames cannot all be rebuilt
+    /// from a record - page-only frames and patches among them.
+    pub(crate) fn deliverable(tagged: Emitted, fence: &AtomicU64) -> Option<ClientEvent> {
+        match tagged.epoch {
+            None => Some(tagged.event),
+            Some(epoch) => (epoch == fence.load(Ordering::Acquire)).then_some(tagged.event),
+        }
+    }
+
     /// Push the bridge's events to the page under their own names.
-    pub fn pump(app: tauri::AppHandle, mut rx: tokio::sync::mpsc::UnboundedReceiver<ClientEvent>) {
+    pub fn pump(
+        app: tauri::AppHandle,
+        mut rx: tokio::sync::mpsc::UnboundedReceiver<Emitted>,
+        fence: Arc<AtomicU64>,
+    ) {
         tauri::async_runtime::spawn(async move {
-            while let Some(event) = rx.recv().await {
+            while let Some(tagged) = rx.recv().await {
+                let Some(event) = deliverable(tagged, &fence) else { continue };
                 let _ = match event {
                     ClientEvent::Connection => app.emit("client://connection", ()),
                     ClientEvent::Alive => app.emit("client://alive", ()),
@@ -112,9 +130,24 @@ mod commands {
                         "client://written",
                         serde_json::json!({ "key": key, "declared": declared, "waited_ms": waited_ms }),
                     ),
-                    ClientEvent::Refused { key, why } => {
-                        app.emit("client://refused", serde_json::json!({ "key": key, "why": why }))
+                    ClientEvent::Ask { seat, ask, kind } => app.emit(
+                        "client://ask",
+                        serde_json::json!({ "seat": seat, "ask": ask, "kind": kind }),
+                    ),
+                    ClientEvent::AskLost { seat, ask, kind } => app.emit(
+                        "client://ask_lost",
+                        serde_json::json!({ "seat": seat, "ask": ask, "kind": kind }),
+                    ),
+                    ClientEvent::Refused { key, why, ask } => {
+                        let mut payload = serde_json::json!({ "key": key, "why": why });
+                        if let Some(ask) = ask
+                            && let Some(object) = payload.as_object_mut()
+                        {
+                            object.insert("ask".to_owned(), serde_json::json!(ask));
+                        }
+                        app.emit("client://refused", payload)
                     }
+                    ClientEvent::Shell { event, payload } => app.emit(event, payload),
                     ClientEvent::Mic(bytes) => app.emit("client://mic", bytes),
                 };
             }
@@ -124,7 +157,8 @@ mod commands {
     /// Build the bridge, manage it, and start its pump. Both arms call this.
     pub fn init(app: &tauri::AppHandle) {
         let (events, rx) = tokio::sync::mpsc::unbounded_channel();
-        let bridge = Bridge::new(Some(app.clone()), events);
+        let bridge = Bridge::new_fenced(Some(app.clone()), events);
+        let fence = bridge.epoch_fence();
         app.manage(Arc::clone(&bridge));
         let mic = Arc::new(crate::mic::Mic::default());
         app.manage(Arc::clone(&mic));
@@ -142,7 +176,7 @@ mod commands {
         // draws into: the phone paints the same frames in its page instead.
         #[cfg(target_os = "macos")]
         app.manage(crate::browser::Viewer::new(app.clone()));
-        pump(app.clone(), rx);
+        pump(app.clone(), rx, fence);
     }
 
     /// Dial the server. **`async`, though the body is sync**: a sync command
@@ -194,23 +228,67 @@ mod commands {
         }
     }
 
+    /// Run one stamped refresh, log the cause it was dropped for, and answer
+    /// the page's bool: `true` only when the ask went on the wire. The stale
+    /// instance and the absent socket are a session's own connection work
+    /// and log at `debug` on the bridge target, which keeps them readable in
+    /// `forge.log`; an unkeyable subject is a malformed shape to fix and
+    /// logs at `warn` with its bounded description and `instance`.
+    pub(crate) fn refresh_and_log(
+        bridge: &Bridge,
+        what: &Value,
+        review: Option<bool>,
+        instance: Option<u64>,
+    ) -> bool {
+        match bridge.refresh_if(instance, what, review) {
+            RefreshOutcome::Sent => true,
+            RefreshOutcome::StaleInstance => {
+                tauri_plugin_log::log::debug!(
+                    target: crate::bridge::LOG_TARGET,
+                    "client_refresh_stale (event_name client_refresh_stale, instance {instance:?})"
+                );
+                false
+            }
+            RefreshOutcome::EmptyKey => {
+                tauri_plugin_log::log::warn!(
+                    target: crate::bridge::LOG_TARGET,
+                    "a refresh for a subject with no key was dropped (event_name \
+                     bridge_refresh_empty_key, subject {}, instance {instance:?}): no ask can be \
+                     keyed or answered",
+                    crate::bridge::subject_summary(what),
+                );
+                false
+            }
+            RefreshOutcome::NoSocket => {
+                tauri_plugin_log::log::debug!(
+                    target: crate::bridge::LOG_TARGET,
+                    "client_refresh_no_socket (event_name client_refresh_no_socket, instance \
+                     {instance:?})"
+                );
+                false
+            }
+        }
+    }
+
     /// **Stamped like the other asks** (`instance` is `null` for a page
     /// that has not dialled yet): a refresh is not only a whole read - it
     /// re-subscribes on the live socket and leaves a held entry the socket
     /// re-asks on every retry - so a replaced page's late refresh is
     /// dropped rather than laid on the live connection.
+    ///
+    /// Answers whether the refresh ask went on the wire: `true` only when it
+    /// was sent, `false` when the instance is stale, the subject has no key,
+    /// or no socket is open. A `false` stops the page re-arming its read
+    /// bound, and each cause is logged under its own event name with
+    /// `instance`.
     #[tauri::command]
     pub fn client_refresh(
         bridge: tauri::State<'_, Arc<Bridge>>,
         what: Value,
         review: Option<bool>,
         instance: Option<u64>,
-    ) {
-        if !bridge.refresh_if(instance, &what, review) {
-            tauri_plugin_log::log::debug!(
-                "client_refresh_stale (event_name client_refresh_stale, instance {instance:?})"
-            );
-        }
+    ) -> bool {
+        refresh_and_log(bridge.inner().as_ref(), &what, review, instance)
     }
 
     /// Probe the link now: the page's half of a return from the background,
@@ -678,11 +756,16 @@ const DEBUG_LEVEL: tauri_plugin_log::log::LevelFilter = tauri_plugin_log::log::L
 /// The targets kept at [`DEBUG_LEVEL`]: the mic's press line and the
 /// biometric gate's answers are a session's own work rather than forge's, and
 /// they are what a slow open and a gesture that could not land are answered
-/// from. On macOS a refusal the person can act on is raised to `Info` at the
-/// keychain's own status line, so the demotion here never hides one; the
-/// phone's gate logs no status line, so there it stays `debug`, which this
-/// target keeps readable.
-pub(crate) const DEBUG_TARGETS: &[&str] = &[mic::LOG_TARGET, biometric::LOG_TARGET];
+/// from. The bridge's target keeps its debug-level parked-page diagnostics
+/// readable - anchor emission, the released ask, and a refused catch-up read -
+/// so what a parked page was anchored to or told stays answerable from
+/// `forge.log`; the parked ring's overflow warning is a `warn` at the baseline
+/// level and does not need this target. On macOS a refusal the person can
+/// act on is raised to `Info` at the keychain's own status line, so the
+/// demotion here never hides one; the phone's gate logs no status line, so
+/// there it stays `debug`, which this target keeps readable.
+pub(crate) const DEBUG_TARGETS: &[&str] =
+    &[mic::LOG_TARGET, biometric::LOG_TARGET, bridge::LOG_TARGET];
 
 /// The highest level any target is kept at. The logger's own facade filter
 /// must allow at least this much, or it drops a record [`keeps`] would keep -
@@ -1370,6 +1453,42 @@ mod tests {
         assert_eq!(MIC_AWAKE, "client://mic-awake");
     }
 
+    /// **An event a replaced connection queued never reaches the page.** A
+    /// tag older than the live epoch is dropped at the pump; the live
+    /// connection's own events still cross; and a parked ring hand-over, which
+    /// carries no epoch, crosses even after the fence has moved.
+    #[test]
+    fn a_queued_event_from_a_superseded_connection_is_dropped() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        use super::bridge::{ClientEvent, Emitted};
+        use super::commands::deliverable;
+
+        let fence = AtomicU64::new(7);
+        let stale = Emitted {
+            epoch: Some(6),
+            event: ClientEvent::Inbound(serde_json::json!({ "kind": "snapshot" })),
+        };
+        assert!(
+            deliverable(stale, &fence).is_none(),
+            "an event from a replaced connection was delivered",
+        );
+        let live =
+            Emitted { epoch: Some(fence.load(Ordering::Acquire)), event: ClientEvent::Alive };
+        assert!(
+            matches!(deliverable(live, &fence), Some(ClientEvent::Alive)),
+            "the live connection's event was dropped",
+        );
+        let parked = Emitted {
+            epoch: None,
+            event: ClientEvent::Inbound(serde_json::json!({ "kind": "update" })),
+        };
+        assert!(
+            matches!(deliverable(parked, &fence), Some(ClientEvent::Inbound(_))),
+            "a parked ring hand-over was dropped after the fence moved",
+        );
+    }
+
     /// **The framed payload names every field the page reads.** The page's
     /// `FramedPayload` reads `subject`, `bytes`, `parse_ms` and `kind`; the
     /// last degrades to `snapshot` when absent, so a rename on this side
@@ -1483,7 +1602,7 @@ mod tests {
         use tauri_plugin_log::log::{Level, Log as _, Metadata};
         use tauri_plugin_log::{Target, TargetKind};
 
-        use super::{LOG_MAX, biometric, client_logger, mic};
+        use super::{LOG_MAX, biometric, bridge, client_logger, mic};
 
         fn metadata(level: Level, target: &str) -> Metadata<'_> {
             let mut builder = Metadata::builder();
@@ -1509,6 +1628,10 @@ mod tests {
         assert!(
             logger.enabled(&metadata(Level::Debug, mic::LOG_TARGET)),
             "the press line is kept at `debug`",
+        );
+        assert!(
+            logger.enabled(&metadata(Level::Debug, bridge::LOG_TARGET)),
+            "the bridge's parked-page diagnostics are kept at `debug`",
         );
         assert!(
             logger.enabled(&metadata(Level::Debug, biometric::LOG_TARGET)),

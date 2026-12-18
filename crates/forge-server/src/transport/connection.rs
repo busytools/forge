@@ -35,8 +35,8 @@ use super::origin as origin_gate;
 use super::wire::{
     CopyEpoch, FileContentWire, NotReady, OpenTimings, ReviewedThreadWire, SettledRead,
     SettledSnapshot, StreamVersion, cap_message_record, cap_tool_records, catch_up,
-    conversation_for, copy_epoch_state, encode_subject, encode_subject_timed, floor_cursor,
-    page_within, patch_for_record, patch_projection, placement_wire, project_patch,
+    conversation_for, copy_epoch_state, encode_seat_patch, encode_subject, encode_subject_timed,
+    floor_cursor, page_within, patch_for_record, patch_projection, placement_wire, project_patch,
 };
 use super::{PROTOCOL_VERSION, TransportState, WRITE_BOUND, WriteStalled, write_within};
 use crate::live::Live;
@@ -1719,7 +1719,7 @@ impl Reads {
 /// that is still waiting - the seat the client is drawing.
 enum Queued {
     Ask(Instant, ClientMessage),
-    Withdrawn(Subject),
+    Withdrawn { what: Subject, ask: u64 },
 }
 
 /// Frames held for a seat whose record is being read. The record is encoded
@@ -1793,6 +1793,9 @@ struct ReadAnswer {
     /// The read this answer belongs to: the one [`Reads::one`] installed.
     generation: u64,
     subject: Subject,
+    /// The client-minted ask id the subscribe carried, echoed on the
+    /// snapshot or refusal this answer becomes.
+    ask: u64,
     seat: Option<SessionSlot>,
     peer: std::net::SocketAddr,
     /// When the subscribe that began this read was taken off the socket, and
@@ -1941,6 +1944,9 @@ struct Reading {
     /// may seed it.
     generation: u64,
     subject: Subject,
+    /// The client-minted ask id this read answers, echoed by a release that
+    /// withdraws it before the read lands.
+    ask: u64,
     frames: Vec<PendingUpdate>,
     /// Deltas that finished while this session read was in flight, deferred so
     /// the snapshot crosses first. They cross after the snapshot and before
@@ -1961,6 +1967,7 @@ struct ReadAnswerGuard {
     reply: mpsc::UnboundedSender<Answer>,
     generation: u64,
     subject: Subject,
+    ask: u64,
     seat: Option<SessionSlot>,
     peer: std::net::SocketAddr,
     open_at: Instant,
@@ -1977,6 +1984,7 @@ impl ReadAnswerGuard {
         let _ = self.reply.send(Answer::Read(Box::new(ReadAnswer {
             generation: self.generation,
             subject: self.subject.clone(),
+            ask: self.ask,
             seat: self.seat.clone(),
             peer: self.peer,
             open_at: self.open_at,
@@ -2117,9 +2125,21 @@ fn spawn_patch_cycle(
         for ask in asks {
             guard.begin();
             let (outcome, retry, timed_out) = if let Ok(outcome) =
-                tokio::time::timeout(READ_BOUND, encode_subject(&state, &ask.subject)).await
+                tokio::time::timeout(READ_BOUND, async {
+                    match &ask.subject {
+                        // **A dirty seat patch encodes only the patch
+                        // fields**: building the whole record would build a
+                        // conversation page the patch throws away
+                        // (`encode_seat_patch`).
+                        Subject::Session(slot) => encode_seat_patch(&state, slot).await,
+                        other => encode_subject(&state, other)
+                            .await
+                            .map(|record| project_patch(other, record)),
+                    }
+                })
+                .await
             {
-                (outcome.map(|record| project_patch(&ask.subject, record)), false, false)
+                (outcome, false, false)
             } else {
                 (Err(anyhow::anyhow!("the patch read did not finish inside its bound")), true, true)
             };
@@ -2547,8 +2567,8 @@ where
                         }
                         // Its turn at last: every ask ahead of it is answered,
                         // so this refusal lands on the ask it was made for.
-                        Queued::Withdrawn(what) => {
-                            send(socket, released_subscribe(&what))?;
+                        Queued::Withdrawn { what, ask } => {
+                            send(socket, released_subscribe(&what, ask))?;
                         }
                     }
                 }
@@ -2613,8 +2633,8 @@ where
                                     )
                                     .await?;
                                 }
-                                Queued::Withdrawn(what) => {
-                                    send(socket, released_subscribe(&what))?;
+                                Queued::Withdrawn { what, ask } => {
+                                    send(socket, released_subscribe(&what, ask))?;
                                 }
                             }
                         }
@@ -3325,6 +3345,7 @@ fn write_snapshot<S>(
     watching: &mut Watching,
     subject: Subject,
     data: serde_json::Value,
+    ask: u64,
     report: Option<OpenReport>,
 ) -> anyhow::Result<()>
 where
@@ -3354,8 +3375,11 @@ where
     // **The label is taken before the subject moves into the frame**: the log
     // line names the subject, and the frame consumes it.
     let subject_name = subject_label(&subject);
-    let write =
-        send_frame_timed(socket, ServerMessage::Snapshot { subject, version, data }, &SystemClock)?;
+    let write = send_frame_timed(
+        socket,
+        ServerMessage::Snapshot { subject, version, data, ask },
+        &SystemClock,
+    )?;
     if let Some(report) = report {
         log_open(&report, &write, &subject_name);
     }
@@ -3573,6 +3597,7 @@ where
                 watching,
                 done.subject,
                 data,
+                done.ask,
                 Some(OpenReport {
                     seat: done.seat,
                     peer: done.peer,
@@ -3626,6 +3651,8 @@ where
                     why: refusal.to_string(),
                     seat: done.seat.clone(),
                     dispatch_id: None,
+                    ask: Some(done.ask),
+                    epoch: None,
                 },
             )?;
             // A session read suppressed live forwarding while it ran; its
@@ -3692,6 +3719,8 @@ fn more_unanswered(why: ReadUnanswered, seat: &SessionSlot) -> ServerMessage {
         },
         seat: Some(seat.clone()),
         dispatch_id: None,
+        ask: None,
+        epoch: None,
     }
 }
 
@@ -3710,8 +3739,9 @@ fn more_unanswered(why: ReadUnanswered, seat: &SessionSlot) -> ServerMessage {
 fn seat_range_unanswered(
     slot: &SessionSlot,
     epoch: Option<&forge_primitives::SessionId>,
+    ask: u64,
 ) -> ServerMessage {
-    ServerMessage::SeatFrames { slot: slot.clone(), epoch: epoch.cloned(), frames: Vec::new() }
+    ServerMessage::SeatFrames { slot: slot.clone(), epoch: epoch.cloned(), frames: Vec::new(), ask }
 }
 
 /// A document read's refusal, in its family's own words.
@@ -3728,6 +3758,8 @@ fn document_read_unanswered(why: ReadUnanswered, session: &SessionSlot) -> Serve
         },
         seat: Some(session.clone()),
         dispatch_id: None,
+        ask: None,
+        epoch: None,
     }
 }
 
@@ -3811,9 +3843,10 @@ where
         // the tool behind it, wait for ever. Tagging a command frame as a
         // dispatch refusal is what draws the reason where the answer came
         // from instead.
-        let command = serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|frame| {
-            frame.get("kind").and_then(serde_json::Value::as_str) == Some("command")
-        });
+        let raw = serde_json::from_str::<serde_json::Value>(&text).ok();
+        let kind =
+            raw.as_ref().and_then(|frame| frame.get("kind")).and_then(serde_json::Value::as_str);
+        let command = kind == Some("command");
         let (what, why) = if command {
             (
                 "dispatch",
@@ -3822,25 +3855,49 @@ where
                  it answered is still waiting",
             )
         } else {
-            ("client_message", "that is not a message this server knows")
+            (
+                "client_message",
+                "that is not a message this server knows; if this client's build is older than \
+                 the server's, restart the client so both speak the same protocol",
+            )
         };
         // **The refusal is forge's own problem: two halves of one install
         // disagree.** The client draws the sentence, but the page reports it
         // only to its console, so the log is what tells an operator which
-        // build sent a frame this one cannot read - and which command.
-        let tag = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|frame| {
-            frame
-                .get("command")
-                .and_then(serde_json::Value::as_object)
-                .and_then(|held| held.keys().next().cloned())
-        });
-        tracing::warn!(
-            target: "forge_server::transport",
-            event_name = "command_unreadable",
-            client = me,
-            command = tag.as_deref().unwrap_or("<unreadable>"),
-            "a client command frame did not decode; the refusal names the restart",
-        );
+        // build sent a frame this one cannot read - and which command, or
+        // which frame kind when the frame was no command at all.
+        if command {
+            let tag = raw.as_ref().and_then(|frame| {
+                frame
+                    .get("command")
+                    .and_then(serde_json::Value::as_object)
+                    .and_then(|held| held.keys().next().cloned())
+            });
+            tracing::warn!(
+                target: "forge_server::transport",
+                event_name = "command_unreadable",
+                client = me,
+                command = tag.as_deref().unwrap_or("<unreadable>"),
+                "a client command frame did not decode; the refusal names the restart",
+            );
+        } else {
+            tracing::warn!(
+                target: "forge_server::transport",
+                event_name = "client_frame_unreadable",
+                client = me,
+                frame = kind.unwrap_or("<unreadable>"),
+                "a client frame did not decode; the refusal names the restart",
+            );
+        }
+        // **A non-command frame that named an ask has it echoed**, so the
+        // client attributes the refusal to the ask it sent rather than to
+        // the oldest one still awaiting. A command refusal answers through
+        // the dispatch path and carries none.
+        let ask = if command {
+            None
+        } else {
+            raw.as_ref().and_then(|frame| frame.get("ask")).and_then(serde_json::Value::as_u64)
+        };
         return send(
             socket,
             ServerMessage::Error {
@@ -3848,6 +3905,8 @@ where
                 why: why.to_owned(),
                 seat: None,
                 dispatch_id: None,
+                ask,
+                epoch: None,
             },
         );
     };
@@ -4078,6 +4137,8 @@ where
                         why,
                         seat: Some(seat),
                         dispatch_id: None,
+                        ask: None,
+                        epoch: None,
                     },
                 ),
             }
@@ -4111,7 +4172,7 @@ where
     let tabs = &mut browser.tabs;
     let me = caller.id;
     match client {
-        ClientMessage::Subscribe { what, answering, review } => {
+        ClientMessage::Subscribe { what, answering, review, ask } => {
             // **The open path's own clock (#2374).** From this message being
             // read to the snapshot being written - the span a client's seat
             // switch waits on this half for, whatever subject it names; the
@@ -4164,7 +4225,7 @@ where
                 }
                 reads.waiting.push_back(Queued::Ask(
                     arrived_at,
-                    ClientMessage::Subscribe { what, answering, review },
+                    ClientMessage::Subscribe { what, answering, review, ask },
                 ));
                 return Ok(());
             }
@@ -4253,6 +4314,7 @@ where
                     reply: reads.reply.clone(),
                     generation,
                     subject: what.clone(),
+                    ask,
                     seat,
                     peer: caller.peer,
                     open_at,
@@ -4267,6 +4329,7 @@ where
             reads.one = Some(Reading {
                 generation,
                 subject: what,
+                ask,
                 frames: Vec::new(),
                 deferred: Vec::new(),
                 _task: task,
@@ -4325,6 +4388,8 @@ where
                             why: "this command answers through `reply_to` and no update carries its outcome, so that field is required: without it a client cannot tell a refusal from success".to_owned(),
                             seat: None,
                             dispatch_id,
+                            ask: None,
+                            epoch: None,
                         },
                     )
                 }
@@ -4339,6 +4404,8 @@ where
                             why: "this command's outcome rides the subscription rather than a reply, so it is sent without `reply_to`: there is no message a reply for it would carry".to_owned(),
                             seat: None,
                             dispatch_id,
+                            ask: None,
+                            epoch: None,
                         },
                     )
                 }
@@ -4442,7 +4509,7 @@ where
         }
         // One stretch of a seat's own stream, for a client that read a gap in
         // the numbers.
-        ClientMessage::SeatRange { slot, epoch, from, to } => {
+        ClientMessage::SeatRange { slot, epoch, from, to, ask } => {
             // **Off the loop**: a range the window shed is read from the
             // transcript's file, so it answers through the lane (a40b8164).
             let seq = reads.next_ask();
@@ -4453,8 +4520,8 @@ where
                 seq,
                 Some(slot.clone()),
                 "seat_range",
-                move |_| seat_range_unanswered(&refused_slot, refused_epoch.as_ref()),
-                async move { seat_range(&state, slot, epoch, from, to).await },
+                move |_| seat_range_unanswered(&refused_slot, refused_epoch.as_ref(), ask),
+                async move { seat_range(&state, slot, epoch, from, to, ask).await },
             );
             Ok(())
         }
@@ -4547,6 +4614,8 @@ where
                         why,
                         seat: Some(seat),
                         dispatch_id: None,
+                        ask: None,
+                        epoch: None,
                     },
                 ),
             }
@@ -4581,6 +4650,8 @@ where
                         why: "this connection is not viewing that terminal".to_owned(),
                         seat: Some(seat),
                         dispatch_id: None,
+                        ask: None,
+                        epoch: None,
                     },
                 );
             }
@@ -4599,6 +4670,8 @@ where
                             why,
                             seat: Some(seat),
                             dispatch_id: None,
+                            ask: None,
+                            epoch: None,
                         },
                     );
                 }
@@ -4628,6 +4701,8 @@ where
                         why,
                         seat: Some(seat),
                         dispatch_id: None,
+                        ask: None,
+                        epoch: None,
                     },
                 ),
             }
@@ -4669,6 +4744,8 @@ where
                         why: why.to_owned(),
                         seat: None,
                         dispatch_id: None,
+                        ask: None,
+                        epoch: None,
                     },
                 );
             };
@@ -4702,6 +4779,8 @@ where
                             why,
                             seat: None,
                             dispatch_id: None,
+                            ask: None,
+                            epoch: None,
                         },
                     )
                 }
@@ -4727,6 +4806,8 @@ where
                         why: "this viewer is not the file chooser's to answer".to_owned(),
                         seat: None,
                         dispatch_id: None,
+                        ask: None,
+                        epoch: None,
                     },
                 );
             }
@@ -4749,6 +4830,8 @@ where
                             why: format!("a file answer's bytes are not base64: {why}"),
                             seat: None,
                             dispatch_id: None,
+                            ask: None,
+                            epoch: None,
                         },
                     );
                 }
@@ -4762,6 +4845,8 @@ where
                         why,
                         seat: None,
                         dispatch_id: None,
+                        ask: None,
+                        epoch: None,
                     },
                 ),
             }
@@ -4788,6 +4873,8 @@ where
                         why: why.to_owned(),
                         seat: None,
                         dispatch_id: None,
+                        ask: None,
+                        epoch: None,
                     },
                 );
             };
@@ -4834,6 +4921,8 @@ where
                             why,
                             seat: None,
                             dispatch_id: None,
+                            ask: None,
+                            epoch: None,
                         },
                     )
                 }
@@ -4862,6 +4951,8 @@ where
                         why,
                         seat: None,
                         dispatch_id: None,
+                        ask: None,
+                        epoch: None,
                     },
                 ),
             }
@@ -4961,7 +5052,7 @@ where
             // gone by then).
             if reads.one.as_ref().is_some_and(|read| read.subject == what) {
                 let released_session = matches!(what, Subject::Session(_));
-                let read = reads.one.take();
+                let Some(read) = reads.one.take() else { return Ok(()) };
                 watching.reading.remove(&what);
                 if let Subject::Session(slot) = &what {
                     holds.give_back(slot);
@@ -4979,44 +5070,42 @@ where
                         );
                     }
                 }
-                send(socket, released_subscribe(&what))?;
+                send(socket, released_subscribe(&what, read.ask))?;
                 // A delta whose outcome was deferred behind this read still
                 // owns its seat's in-flight mark: clear it and release the
                 // updates held behind it through the normal path, so no seat
                 // stays buffered for a read that was released.
-                if let Some(read) = read {
-                    let Reading { frames, deferred, .. } = read;
-                    for outcome in deferred {
-                        deliver_settle_outcome(
-                            socket,
-                            state,
-                            watching,
-                            held,
-                            seal_pending,
-                            settles,
-                            outcome,
-                        )
-                        .await?;
-                    }
-                    // **A released SESSION read's captured frames still go out
-                    // when a remaining watched subject covers them**, the same
-                    // rule the refusal path keeps. A non-session read (Home,
-                    // Board) forwarded its frames live while the read ran, so
-                    // replaying them here would duplicate every one.
-                    if released_session {
-                        for frame in frames {
-                            if watching.subjects.iter().any(|held| held.covers(&frame.update)) {
-                                pump_update(
-                                    socket,
-                                    state,
-                                    watching,
-                                    held,
-                                    seal_pending,
-                                    settles,
-                                    frame,
-                                )
-                                .await?;
-                            }
+                let Reading { frames, deferred, .. } = read;
+                for outcome in deferred {
+                    deliver_settle_outcome(
+                        socket,
+                        state,
+                        watching,
+                        held,
+                        seal_pending,
+                        settles,
+                        outcome,
+                    )
+                    .await?;
+                }
+                // **A released SESSION read's captured frames still go out
+                // when a remaining watched subject covers them**, the same
+                // rule the refusal path keeps. A non-session read (Home,
+                // Board) forwarded its frames live while the read ran, so
+                // replaying them here would duplicate every one.
+                if released_session {
+                    for frame in frames {
+                        if watching.subjects.iter().any(|held| held.covers(&frame.update)) {
+                            pump_update(
+                                socket,
+                                state,
+                                watching,
+                                held,
+                                seal_pending,
+                                settles,
+                                frame,
+                            )
+                            .await?;
                         }
                     }
                 }
@@ -5078,10 +5167,10 @@ where
             let mut kept = std::collections::VecDeque::with_capacity(reads.waiting.len());
             while let Some(entry) = reads.waiting.pop_front() {
                 match entry {
-                    Queued::Ask(_, ClientMessage::Subscribe { what: queued, .. })
+                    Queued::Ask(_, ClientMessage::Subscribe { what: queued, ask, .. })
                         if queued == what && !withdrawn =>
                     {
-                        kept.push_back(Queued::Withdrawn(what.clone()));
+                        kept.push_back(Queued::Withdrawn { what: what.clone(), ask });
                         withdrawn = true;
                     }
                     other => kept.push_back(other),
@@ -5128,7 +5217,7 @@ where
 
 /// The answer a subscribe owes when the subject it named was released before
 /// any read for it could land.
-fn released_subscribe(what: &Subject) -> ServerMessage {
+fn released_subscribe(what: &Subject, ask: u64) -> ServerMessage {
     ServerMessage::Error {
         what: "subscribe".to_owned(),
         why: forge_primitives::wire::RELEASED_BEFORE_ANSWER.to_owned(),
@@ -5137,6 +5226,8 @@ fn released_subscribe(what: &Subject) -> ServerMessage {
             _ => None,
         },
         dispatch_id: None,
+        ask: Some(ask),
+        epoch: None,
     }
 }
 
@@ -6615,7 +6706,14 @@ where
         (None, Ok(_)) => Ok(()),
         (None, Err(why)) => send(
             socket,
-            ServerMessage::Error { what: what.to_owned(), why, seat: None, dispatch_id: None },
+            ServerMessage::Error {
+                what: what.to_owned(),
+                why,
+                seat: None,
+                dispatch_id: None,
+                ask: None,
+                epoch: None,
+            },
         ),
     }
 }
@@ -6643,6 +6741,8 @@ where
                 why: why.to_owned(),
                 seat: Some(seat),
                 dispatch_id: None,
+                ask: None,
+                epoch: None,
             },
         ),
     }
@@ -7137,6 +7237,8 @@ fn document_answer(
                 why,
                 seat: Some(seat.clone()),
                 dispatch_id: None,
+                ask: None,
+                epoch: None,
             };
         }
     };
@@ -7154,6 +7256,8 @@ fn document_answer(
                 why: format!("the document's review could not be read: {why}"),
                 seat: Some(seat.clone()),
                 dispatch_id: None,
+                ask: None,
+                epoch: None,
             };
         }
     };
@@ -7270,6 +7374,8 @@ fn dispatch_refusal(refusal: &DispatchError, dispatch_id: Option<u64>) -> Server
         why: refusal.to_string(),
         seat: None,
         dispatch_id,
+        ask: None,
+        epoch: None,
     }
 }
 
@@ -7376,6 +7482,7 @@ async fn seat_range(
     epoch: Option<forge_primitives::SessionId>,
     from: u64,
     to: u64,
+    ask: u64,
 ) -> ServerMessage {
     #[cfg(any(test, feature = "testing"))]
     state.conversations.pass_the_read_hold().await;
@@ -7386,6 +7493,8 @@ async fn seat_range(
             why: format!("forge holds no session for {}", slot.display()),
             seat: Some(slot),
             dispatch_id: None,
+            ask: Some(ask),
+            epoch,
         };
     };
     // **The numbers belong to an occupant.** A seat whose occupant has
@@ -7398,6 +7507,8 @@ async fn seat_range(
             why: "the seat's occupant has changed since those numbers were minted".to_owned(),
             seat: Some(slot),
             dispatch_id: None,
+            ask: Some(ask),
+            epoch,
         };
     }
     let frames = match state.surface.seat_oldest_kept_seq(&slot) {
@@ -7423,7 +7534,7 @@ async fn seat_range(
         // The window has shed it, so the transcript answers.
         _ => transcript_frames(state, &slot, &cwd, from, to).await,
     };
-    ServerMessage::SeatFrames { slot, epoch, frames }
+    ServerMessage::SeatFrames { slot, epoch, frames, ask }
 }
 
 /// One document read, served off the connection loop.
@@ -7460,6 +7571,8 @@ async fn commit_diff(
             why: format!("forge holds no session for {}", session.display()),
             seat: Some(session),
             dispatch_id: None,
+            ask: None,
+            epoch: None,
         };
     };
     // A `sha` git cannot read answers the scan's own `scan_failed` layer, not
@@ -8339,6 +8452,8 @@ async fn more_page(
             // other seat.
             seat: Some(conversation),
             dispatch_id: None,
+            ask: None,
+            epoch: None,
         };
     };
     // The fold runs in a blocking task and NOT under the lock: the socket
@@ -8371,6 +8486,8 @@ async fn more_page(
             ),
             seat: Some(conversation),
             dispatch_id: None,
+            ask: None,
+            epoch: None,
         };
     };
     let seat = conversation.clone();
@@ -8411,6 +8528,8 @@ async fn more_page(
                 ),
                 seat: Some(conversation),
                 dispatch_id: None,
+                ask: None,
+                epoch: None,
             };
         }
     };
@@ -8448,6 +8567,8 @@ async fn more_page(
                             ),
                             seat: Some(conversation),
                             dispatch_id: None,
+                            ask: None,
+                            epoch: None,
                         };
                     }
                 }
@@ -8510,6 +8631,8 @@ async fn more_page(
                         ),
                         seat: Some(seat),
                         dispatch_id: None,
+                        ask: None,
+                        epoch: None,
                     };
                 }
                 BelowFloor::Empty => {
@@ -8595,6 +8718,8 @@ async fn more_page(
                 ),
                 seat: Some(seat),
                 dispatch_id: None,
+                ask: None,
+                epoch: None,
             };
         }
     };
@@ -9619,6 +9744,7 @@ mod tests {
             reply,
             generation: 0,
             subject: Subject::Home,
+            ask: 0,
             seat: None,
             peer: "127.0.0.1:1".parse().expect("a peer"),
             open_at: Instant::now(),
@@ -9648,6 +9774,7 @@ mod tests {
             reply,
             generation: 0,
             subject: Subject::Home,
+            ask: 0,
             seat: None,
             peer: "127.0.0.1:1".parse().expect("a peer"),
             open_at: Instant::now(),
@@ -10252,6 +10379,7 @@ mod tests {
                     what: Subject::Usage,
                     answering: false,
                     review: false,
+                    ask: 1,
                 })
                 .expect("the subscribe encodes")
                 .into(),
@@ -10446,6 +10574,7 @@ mod tests {
                     what: Subject::Home,
                     answering: false,
                     review: false,
+                    ask: 1,
                 })
                 .expect("the subscribe encodes")
                 .into(),
@@ -10472,6 +10601,7 @@ mod tests {
                     what: Subject::Session(seat.clone()),
                     answering: false,
                     review: false,
+                    ask: 1,
                 })
                 .expect("the fence subscribe encodes")
                 .into(),
@@ -10540,6 +10670,7 @@ mod tests {
                     what: Subject::Home,
                     answering: false,
                     review: false,
+                    ask: 1,
                 })
                 .expect("the subscribe encodes")
                 .into(),
@@ -10626,6 +10757,7 @@ mod tests {
                     what: Subject::Home,
                     answering: false,
                     review: false,
+                    ask: 1,
                 })
                 .expect("the subscribe encodes")
                 .into(),
@@ -10775,6 +10907,7 @@ mod tests {
                     what: Subject::Usage,
                     answering: false,
                     review: false,
+                    ask: 1,
                 })
                 .expect("the subscribe encodes")
                 .into(),
@@ -11019,7 +11152,7 @@ mod tests {
     #[tokio::test]
     async fn a_ping_is_answered_while_a_seat_range_read_runs() {
         a_ping_crosses_while_this_read_waits(
-            ClientMessage::SeatRange { slot: orchestrator(), epoch: None, from: 1, to: 2 },
+            ClientMessage::SeatRange { slot: orchestrator(), epoch: None, from: 1, to: 2, ask: 1 },
             "seat_range",
         )
         .await;
@@ -11193,6 +11326,7 @@ mod tests {
                     what: Subject::Session(orchestrator()),
                     answering: false,
                     review: false,
+                    ask: 1,
                 })
                 .expect("the subscribe encodes")
                 .into(),
@@ -11211,6 +11345,7 @@ mod tests {
             .send(Answer::Read(Box::new(ReadAnswer {
                 generation: u64::MAX,
                 subject: Subject::Session(orchestrator()),
+                ask: 0,
                 seat: Some(orchestrator()),
                 peer: attached_from(),
                 open_at: Instant::now(),
@@ -11298,6 +11433,7 @@ mod tests {
                     what: Subject::Session(orchestrator()),
                     answering: false,
                     review: false,
+                    ask: 1,
                 })
                 .expect("the subscribe encodes")
                 .into(),
@@ -11307,13 +11443,15 @@ mod tests {
             .await
             .expect("the read is in flight at its page hold");
         // An ask queued behind the read waits its turn; the refusal below is
-        // what frees it.
+        // what frees it. Its own ask is distinct from the bound read's, so
+        // neither answer can borrow the other's id.
         to_server
             .send(Message::Text(
                 serde_json::to_string(&ClientMessage::Subscribe {
                     what: Subject::Home,
                     answering: false,
                     review: false,
+                    ask: 2,
                 })
                 .expect("the queued subscribe encodes")
                 .into(),
@@ -11335,34 +11473,40 @@ mod tests {
                     };
                     refused |= matches!(
                         &message,
-                        ServerMessage::Error { what, seat: Some(slot), .. }
-                            if what == "subscribe" && slot == &orchestrator()
+                        ServerMessage::Error {
+                            what,
+                            ask: Some(1),
+                            seat: Some(slot),
+                            ..
+                        } if what == "subscribe" && slot == &orchestrator()
                     );
-                    served |=
-                        matches!(&message, ServerMessage::Snapshot { subject: Subject::Home, .. });
+                    served |= matches!(
+                        &message,
+                        ServerMessage::Snapshot { subject: Subject::Home, ask: 2, .. }
+                    );
                 }
                 refused && served
             },
-            "the bounded read was refused and the queued ask served",
+            "the bounded read was refused with its ask and the queued ask served with its own",
         )
         .await;
 
-        // **The refusal is the bound's own sentence**, not another cause's.
-        let refusal_why = {
-            let frames = fed.lock().expect("the frame log");
-            frames.iter().find_map(|frame| {
-                let Message::Text(text) = frame else { return None };
-                let message = serde_json::from_str::<ServerMessage>(text).ok()?;
-                match message {
-                    ServerMessage::Error { what, why, seat: Some(slot), .. }
-                        if what == "subscribe" && slot == orchestrator() =>
-                    {
-                        Some(why)
+        // **The refusal is the bound's own sentence**, not another cause's,
+        // and it echoes the bound read's ask.
+        let refusal_why =
+            {
+                let frames = fed.lock().expect("the frame log");
+                frames.iter().find_map(|frame| {
+                    let Message::Text(text) = frame else { return None };
+                    let message = serde_json::from_str::<ServerMessage>(text).ok()?;
+                    match message {
+                        ServerMessage::Error {
+                            what, why, ask: Some(1), seat: Some(slot), ..
+                        } if what == "subscribe" && slot == orchestrator() => Some(why),
+                        _ => None,
                     }
-                    _ => None,
-                }
-            })
-        };
+                })
+            };
         assert!(
             refusal_why.as_deref().is_some_and(|why| why.contains("did not finish")),
             "the bound's refusal names its own cause: {refusal_why:?}",
@@ -11401,6 +11545,7 @@ mod tests {
                     what,
                     answering: false,
                     review: false,
+                    ask: 1,
                 })
                 .expect("the subscribe encodes")
                 .into(),
@@ -11454,6 +11599,7 @@ mod tests {
                     what,
                     answering: false,
                     review: false,
+                    ask: 1,
                 })
                 .expect("the subscribe encodes")
                 .into(),
@@ -11609,6 +11755,7 @@ mod tests {
                     what,
                     answering: false,
                     review: false,
+                    ask: 1,
                 })
                 .expect("the subscribe encodes")
                 .into(),
@@ -11706,6 +11853,419 @@ mod tests {
             "the release took the completed subscription, not the queued ask",
         );
 
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A snapshot echoes the subscribe's ask**, so a client matches each
+    /// answer to the ask it minted by id rather than by position.
+    #[tokio::test]
+    async fn a_snapshot_echoes_the_subscribe_ask() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let (to_server, fed, driven) = a_driven_connection(&state);
+
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Home,
+                    answering: false,
+                    review: false,
+                    ask: 7,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the subscribe goes");
+        assert!(
+            until_frame(&fed, |message| matches!(
+                message,
+                ServerMessage::Snapshot { subject: Subject::Home, ask: 7, .. }
+            ))
+            .await,
+            "the home snapshot carried the subscribe's ask",
+        );
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A subscribe refusal echoes the subscribe's ask**, so a client drops
+    /// the refused ask by id rather than guessing which of its asks failed.
+    #[tokio::test]
+    async fn a_subscribe_refusal_echoes_the_subscribe_ask() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let (to_server, fed, driven) = a_driven_connection(&state);
+
+        let absent = SessionSlot::for_label("Nowhere", "nothing", Some("orchestrator"));
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what: Subject::Session(absent),
+                    answering: false,
+                    review: false,
+                    ask: 9,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            ))
+            .expect("the subscribe goes");
+        assert!(
+            until_frame(&fed, |message| matches!(
+                message,
+                ServerMessage::Error { what, ask: Some(9), epoch: None, .. }
+                    if what == "subscribe"
+            ))
+            .await,
+            "the refusal echoed the subscribe's ask and named no epoch",
+        );
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **An undecodable frame that names an ask echoes it on the refusal**,
+    /// so a client matches the refusal to the ask it sent even when the
+    /// frame's shape was one this server cannot decode. A v50 subscribe
+    /// names no ask and receives none; a command keeps none - its refusal
+    /// answers through the dispatch path.
+    #[tokio::test]
+    async fn an_undecodable_frame_echoes_the_ask_it_named() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let (to_server, fed, driven) = a_driven_connection(&state);
+
+        // A seat_range missing `to` cannot decode, but names its ask.
+        to_server
+            .send(Message::Text(
+                r#"{"kind":"seat_range","slot":{"org":"TestOrg","project":"proj","label":"orchestrator"},"epoch":null,"from":1,"ask":7}"#
+                    .to_owned()
+                    .into(),
+            ))
+            .expect("the malformed range ask goes");
+        assert!(
+            until_frame(&fed, |message| matches!(
+                message,
+                ServerMessage::Error { what, ask: Some(7), epoch: None, .. }
+                    if what == "client_message"
+            ))
+            .await,
+            "the undecodable frame's refusal echoed the ask it named",
+        );
+
+        // The v50 subscribe shape: no ask to echo.
+        to_server
+            .send(Message::Text(r#"{"kind":"subscribe","what":"home"}"#.to_owned().into()))
+            .expect("the v50 subscribe goes");
+        assert!(
+            until_frame(&fed, |message| matches!(
+                message,
+                ServerMessage::Error { what, ask: None, epoch: None, .. }
+                    if what == "client_message"
+            ))
+            .await,
+            "the v50 subscribe's refusal carried no ask",
+        );
+
+        // A command frame keeps its refusal on the dispatch path, with no
+        // ask echoed even when the raw frame names one.
+        to_server
+            .send(Message::Text(
+                r#"{"kind":"command","command":{"no_such_command":{}},"reply_to":null,"ask":9}"#
+                    .to_owned()
+                    .into(),
+            ))
+            .expect("the unreadable command goes");
+        assert!(
+            until_frame(&fed, |message| matches!(
+                message,
+                ServerMessage::Error { what, ask: None, epoch: None, .. }
+                    if what == "dispatch"
+            ))
+            .await,
+            "a command refusal echoed no ask",
+        );
+
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **An undecodable non-command frame logs as a frame, not a command**,
+    /// and the frame kind it named is on the record: at v51 the mixed-install
+    /// skew path sends a v50 subscribe or seat_range, and the log must not
+    /// call it a command. A command frame keeps its own event and tag.
+    #[tokio::test]
+    async fn an_undecodable_frame_logs_its_own_kind() {
+        let (written, _guard) = catch_records();
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let (to_server, fed, driven) = a_driven_connection(&state);
+
+        to_server
+            .send(Message::Text(r#"{"kind":"subscribe","what":"home"}"#.to_owned().into()))
+            .expect("the v50 subscribe goes");
+        assert!(
+            until_frame(&fed, |message| matches!(
+                message,
+                ServerMessage::Error { what, ask: None, .. } if what == "client_message"
+            ))
+            .await,
+            "the v50 subscribe was refused",
+        );
+        let line = record(&written, "client_frame_unreadable");
+        assert_eq!(line["level"], "WARN", "an unreadable frame is forge's own problem: {line}");
+        assert_eq!(line["frame"], "subscribe", "the record names the frame kind: {line}");
+        assert!(line["client"].as_u64().is_some(), "the record names the connection: {line}");
+        assert!(
+            line["message"].as_str().is_some_and(|message| !message.contains("command")),
+            "the record does not call a non-command frame a command: {line}",
+        );
+        assert!(
+            records(&written, "command_unreadable").is_empty(),
+            "a non-command frame writes no command_unreadable record",
+        );
+
+        // A command frame keeps the command event and its command tag.
+        to_server
+            .send(Message::Text(
+                r#"{"kind":"command","command":{"no_such_command":{}},"reply_to":null}"#
+                    .to_owned()
+                    .into(),
+            ))
+            .expect("the unreadable command goes");
+        assert!(
+            until_frame(&fed, |message| matches!(
+                message,
+                ServerMessage::Error { what, .. } if what == "dispatch"
+            ))
+            .await,
+            "the unreadable command was refused as a dispatch",
+        );
+        let command = record(&written, "command_unreadable");
+        assert_eq!(command["level"], "WARN", "{command}");
+        assert_eq!(command["command"], "no_such_command", "{command}");
+
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A queued ask and a withdrawn ask keep their own ids**, so the
+    /// ordered lane's answers each carry the ask they answer and a withdrawn
+    /// ask's released error is never attributed to the ask behind it.
+    #[tokio::test]
+    async fn a_queued_and_a_withdrawn_ask_keep_their_own_ids() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        state.conversations.insert(
+            &orchestrator(),
+            crate::transport::conversation::Conversation::new(Vec::new(), 0, 0),
+        );
+        let page_hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_the_page(&orchestrator(), Arc::clone(&page_hold));
+        let (to_server, fed, driven) = a_driven_connection(&state);
+        let subscribe = |what: Subject, ask: u64| {
+            Message::Text(
+                serde_json::to_string(&ClientMessage::Subscribe {
+                    what,
+                    answering: false,
+                    review: false,
+                    ask,
+                })
+                .expect("the subscribe encodes")
+                .into(),
+            )
+        };
+        let pongs = || {
+            let frames = fed.lock().expect("the frame log");
+            frames
+                .iter()
+                .filter(|frame| {
+                    matches!(
+                        frame,
+                        Message::Text(text)
+                            if serde_json::from_str::<ServerMessage>(text)
+                                .is_ok_and(|message| is_pong(&message))
+                    )
+                })
+                .count()
+        };
+        let ping = || {
+            Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            )
+        };
+        // The seat's read parks, so both home asks queue behind it.
+        to_server.send(subscribe(Subject::Session(orchestrator()), 10)).expect("the seat goes");
+        tokio::time::timeout(Duration::from_secs(10), page_hold.entered.notified())
+            .await
+            .expect("the seat read is in flight at its page hold");
+        to_server.send(subscribe(Subject::Home, 11)).expect("the first home ask goes");
+        to_server.send(subscribe(Subject::Home, 12)).expect("the second home ask goes");
+        // **A fence, not a pause**: a ping is answered in message order, so
+        // its pong proves both home asks were queued before the release.
+        let fenced = pongs();
+        to_server.send(ping()).expect("the fence goes");
+        until(|| pongs() > fenced, "both home asks were queued").await;
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Unsubscribe { what: Subject::Home })
+                    .expect("the release encodes")
+                    .into(),
+            ))
+            .expect("the release goes");
+        let fenced = pongs();
+        to_server.send(ping()).expect("the fence goes");
+        until(|| pongs() > fenced, "the release was taken").await;
+
+        // The seat's read frees the lane; the withdrawn ask answers in its
+        // turn, then the kept ask is served.
+        page_hold.release.add_permits(1);
+        until(
+            || {
+                let frames = fed.lock().expect("the frame log");
+                let seat = written_frame(&frames, |message| {
+                    matches!(
+                        message,
+                        ServerMessage::Snapshot { subject: Subject::Session(_), ask: 10, .. }
+                    )
+                });
+                let withdrawn = written_frame(&frames, |message| {
+                    matches!(
+                        message,
+                        ServerMessage::Error {
+                            what,
+                            why,
+                            ask: Some(11),
+                            epoch: None,
+                            ..
+                        } if what == "subscribe"
+                            && why == forge_primitives::wire::RELEASED_BEFORE_ANSWER
+                    )
+                });
+                let kept = written_frame(&frames, |message| {
+                    matches!(
+                        message,
+                        ServerMessage::Snapshot { subject: Subject::Home, ask: 12, .. }
+                    )
+                });
+                matches!((seat, withdrawn, kept), (Some(s), Some(w), Some(k)) if s < w && w < k)
+            },
+            "the seat, the withdrawn ask and the kept ask answered with their own ids in order",
+        )
+        .await;
+
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A seat_range error echoes the ask and the epoch that ask named**, so
+    /// the client attributes the refusal to the exact ask and judges whether
+    /// it is active by the range ask id's entry in its ledger (the generation
+    /// it was sent under); the echoed epoch is not consulted.
+    #[tokio::test]
+    async fn a_seat_range_error_echoes_its_ask_and_epoch() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        fleet.seed_view_facts(
+            &orchestrator(),
+            crate::testing::ViewFacts {
+                session_id: Some(forge_primitives::SessionId::from(
+                    "5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45",
+                )),
+                ..Default::default()
+            },
+        );
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let (to_server, fed, driven) = a_driven_connection(&state);
+
+        // The seat's occupant is one id, and the ask names another.
+        let asked_epoch = forge_primitives::SessionId::from("stale");
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::SeatRange {
+                    slot: orchestrator(),
+                    epoch: Some(asked_epoch.clone()),
+                    from: 1,
+                    to: 2,
+                    ask: 21,
+                })
+                .expect("the range ask encodes")
+                .into(),
+            ))
+            .expect("the range ask goes");
+        assert!(
+            until_frame(&fed, |message| matches!(
+                message,
+                ServerMessage::Error { what, ask: Some(21), epoch: Some(asked), .. }
+                    if what == "seat_range" && asked == &asked_epoch
+            ))
+            .await,
+            "the stale-epoch refusal echoed ask 21 and the epoch it named",
+        );
+
+        // A seat forge holds no session for names no epoch either.
+        let absent = SessionSlot::for_label("Nowhere", "nothing", Some("orchestrator"));
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::SeatRange {
+                    slot: absent,
+                    epoch: None,
+                    from: 1,
+                    to: 2,
+                    ask: 23,
+                })
+                .expect("the range ask encodes")
+                .into(),
+            ))
+            .expect("the absent-seat range ask goes");
+        assert!(
+            until_frame(&fed, |message| matches!(
+                message,
+                ServerMessage::Error { what, ask: Some(23), epoch: None, .. }
+                    if what == "seat_range"
+            ))
+            .await,
+            "the no-session refusal echoed ask 23 and no epoch",
+        );
+        drop(to_server);
+        let _ = driven.await;
+    }
+
+    /// **A seat_frames answer echoes the range ask's id**, so a client
+    /// matches the repaired stretch to the ask that asked for it.
+    #[tokio::test]
+    async fn a_seat_frames_answer_echoes_its_ask() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let (to_server, fed, driven) = a_driven_connection(&state);
+
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::SeatRange {
+                    slot: orchestrator(),
+                    epoch: None,
+                    from: 1,
+                    to: 1,
+                    ask: 22,
+                })
+                .expect("the range ask encodes")
+                .into(),
+            ))
+            .expect("the range ask goes");
+        assert!(
+            until_frame(&fed, |message| matches!(
+                message,
+                ServerMessage::SeatFrames { slot, epoch: None, ask: 22, .. }
+                    if slot == &orchestrator()
+            ))
+            .await,
+            "the repaired stretch echoed ask 22",
+        );
         drop(to_server);
         let _ = driven.await;
     }
@@ -11923,12 +12483,13 @@ mod tests {
         assert!(!truncated, "nothing was read, so nothing was withheld");
 
         let epoch = Some(forge_primitives::SessionId::from("5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45"));
-        let range = seat_range_unanswered(&seat, epoch.as_ref());
-        let ServerMessage::SeatFrames { slot, epoch: answered, frames } = range else {
+        let range = seat_range_unanswered(&seat, epoch.as_ref(), 31);
+        let ServerMessage::SeatFrames { slot, epoch: answered, frames, ask } = range else {
             panic!("a range refusal is an empty stretch, never the family's error");
         };
         assert_eq!(slot, seat, "the refusal names the seat it was asked for");
         assert_eq!(answered, epoch, "and the epoch the client asked about");
+        assert_eq!(ask, 31, "and the ask the client minted");
         assert!(frames.is_empty(), "nothing is claimed delivered for the range");
     }
 
@@ -11942,6 +12503,8 @@ mod tests {
             why: String::new(),
             seat: None,
             dispatch_id: None,
+            ask: None,
+            epoch: None,
         };
         let mut ordered = OrderedAnswers::default();
         assert!(ordered.push(2, frame(2)).is_ok(), "a held answer fits");
@@ -12049,6 +12612,8 @@ mod tests {
                     why: String::new(),
                     seat: None,
                     dispatch_id: None,
+                    ask: None,
+                    epoch: None,
                 },
                 async { ServerMessage::Pong },
             );
@@ -12075,6 +12640,8 @@ mod tests {
                 why: String::new(),
                 seat: None,
                 dispatch_id: None,
+                ask: None,
+                epoch: None,
             },
             async { ServerMessage::Pong },
         );
@@ -12178,6 +12745,8 @@ mod tests {
             why: String::new(),
             seat: None,
             dispatch_id: None,
+            ask: None,
+            epoch: None,
         };
         assert!(
             matches!(ordered.push(2, big), Err(OrderedBound::Bytes)),
@@ -12308,6 +12877,7 @@ mod tests {
                     what: Subject::Usage,
                     answering: false,
                     review: false,
+                    ask: 1,
                 })
                 .expect("the subscribe encodes")
                 .into(),
@@ -12405,6 +12975,7 @@ mod tests {
                     what: Subject::Usage,
                     answering: false,
                     review: false,
+                    ask: 1,
                 })
                 .expect("the subscribe encodes")
                 .into(),
@@ -12637,6 +13208,7 @@ mod tests {
                     what: Subject::Usage,
                     answering: false,
                     review: false,
+                    ask: 1,
                 })
                 .expect("the subscribe encodes")
                 .into(),
@@ -13041,6 +13613,7 @@ mod tests {
                     what: Subject::Usage,
                     answering: false,
                     review: false,
+                    ask: 1,
                 })
                 .expect("the subscribe encodes")
                 .into(),
@@ -13235,6 +13808,8 @@ mod tests {
             why: "a measured write".to_owned(),
             seat: None,
             dispatch_id: None,
+            ask: None,
+            epoch: None,
         }
     }
 
@@ -13270,6 +13845,7 @@ mod tests {
             subject: Subject::Home,
             version: StreamVersion(1),
             data: json!({ "padding": "x".repeat(100_000) }),
+            ask: 1,
         };
         let text = serde_json::to_string(&large).expect("the frame encodes").len();
         let clock = FakeClock { starts: std::cell::RefCell::new(Vec::new()), base: Instant::now() };
@@ -13303,6 +13879,7 @@ mod tests {
                 subject: Subject::Home,
                 version: StreamVersion(1),
                 data: json!({ "pad": "" }),
+                ask: 1,
             })
             .expect("the frame encodes")
             .len();
@@ -13311,6 +13888,7 @@ mod tests {
                 subject: Subject::Home,
                 version: StreamVersion(1),
                 data: json!({ "pad": pad }),
+                ask: 1,
             })
             .expect("the frame encodes");
             assert_eq!(text.len(), len, "precondition: the frame is exactly {len} bytes");
@@ -14035,7 +14613,7 @@ mod tests {
     #[test]
     fn a_refused_dispatch_echoes_the_dispatch_its_press_made() {
         let refused = dispatch_refusal(&DispatchError::PluginActionRunning, Some(41));
-        let ServerMessage::Error { what, why, seat, dispatch_id } = refused else {
+        let ServerMessage::Error { what, why, seat, dispatch_id, .. } = refused else {
             panic!("a refusal is an error frame")
         };
         assert_eq!(what, "dispatch", "the tag a client routes a refusal by");
@@ -15525,6 +16103,7 @@ mod tests {
                     what: Subject::Home,
                     answering: false,
                     review: false,
+                    ask: 1,
                 })
                 .expect("the subscribe encodes")
                 .into(),
@@ -15547,6 +16126,7 @@ mod tests {
                     what: Subject::Home,
                     answering: false,
                     review: false,
+                    ask: 1,
                 })
                 .expect("the subscribe encodes")
                 .into(),
@@ -15610,6 +16190,7 @@ mod tests {
                     what: Subject::Session(slot.clone()),
                     answering: false,
                     review: false,
+                    ask: 1,
                 })
                 .expect("the subscribe encodes")
                 .into(),
@@ -16874,6 +17455,7 @@ mod tests {
                         what: subject,
                         answering: false,
                         review: false,
+                        ask: 1,
                     })
                     .expect("the subscribe encodes")
                     .into(),
@@ -17368,6 +17950,7 @@ mod tests {
                     what: Subject::Home,
                     answering: false,
                     review: false,
+                    ask: 1,
                 })
                 .expect("the subscribe encodes")
                 .into(),
@@ -17423,6 +18006,7 @@ mod tests {
                     what: Subject::Home,
                     answering: false,
                     review: false,
+                    ask: 1,
                 })
                 .expect("the subscribe encodes")
                 .into(),
@@ -17505,6 +18089,7 @@ mod tests {
                     what: Subject::Home,
                     answering: false,
                     review: false,
+                    ask: 1,
                 })
                 .expect("the subscribe encodes")
                 .into(),
@@ -17573,6 +18158,7 @@ mod tests {
                     what: Subject::Home,
                     answering: false,
                     review: false,
+                    ask: 1,
                 })
                 .expect("the subscribe encodes")
                 .into(),
@@ -17638,6 +18224,7 @@ mod tests {
                     what: Subject::Home,
                     answering: false,
                     review: false,
+                    ask: 1,
                 })
                 .expect("the subscribe encodes")
                 .into(),
@@ -18037,6 +18624,7 @@ mod tests {
                     what: Subject::Home,
                     answering: false,
                     review: false,
+                    ask: 1,
                 })
                 .expect("the subscribe encodes")
                 .into(),
@@ -22293,6 +22881,7 @@ mod tests {
                     what: Subject::Session(seat.clone()),
                     answering: false,
                     review: false,
+                    ask: 1,
                 })
                 .expect("the subscribe encodes")
                 .into(),
@@ -22328,6 +22917,7 @@ mod tests {
                     what: Subject::Session(seat.clone()),
                     answering: false,
                     review: false,
+                    ask: 2,
                 })
                 .expect("the re-subscribe encodes")
                 .into(),
@@ -22349,6 +22939,7 @@ mod tests {
             .send(Answer::Read(Box::new(ReadAnswer {
                 generation: 1,
                 subject: Subject::Session(seat.clone()),
+                ask: 2,
                 seat: Some(seat.clone()),
                 peer: attached_from(),
                 open_at: Instant::now(),
@@ -22862,6 +23453,7 @@ mod tests {
                     what: subject.clone(),
                     answering: false,
                     review: false,
+                    ask: 1,
                 })
                 .expect("the subscribe encodes")
                 .into(),
@@ -22887,6 +23479,7 @@ mod tests {
                     what: subject.clone(),
                     answering: false,
                     review: false,
+                    ask: 1,
                 })
                 .expect("the re-subscribe encodes")
                 .into(),
@@ -22995,6 +23588,7 @@ mod tests {
                     what: Subject::Session(seat.clone()),
                     answering: false,
                     review: false,
+                    ask: 1,
                 })
                 .expect("the subscribe encodes")
                 .into(),
@@ -23471,6 +24065,7 @@ mod tests {
                     what: Subject::Session(seat.clone()),
                     answering: false,
                     review: false,
+                    ask: 1,
                 })
                 .expect("the subscribe encodes")
                 .into(),
@@ -23985,6 +24580,7 @@ mod tests {
                         what,
                         answering: false,
                         review: false,
+                        ask: 1,
                     })
                     .expect("the subscribe encodes")
                     .into(),

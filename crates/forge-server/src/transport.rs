@@ -558,10 +558,23 @@ pub mod wire;
 /// context; the review page's own review-scoped read still answers, beside
 /// the skew warning. `baselines/socket/55/` is the record a v55 server emits.
 ///
+/// **v56 is explicit ask identity.** `subscribe` and `seat_range` carry a
+/// client-minted `ask` id: unique among the asks the client mints and
+/// strictly increasing. A fresh client and a fresh web connection object
+/// start at 1; the web connection keeps one counter across its automatic
+/// redials, and the desktop shell keeps one bridge-wide counter across its
+/// reconnects. The server treats the id opaquely and echoes it: the
+/// `snapshot` and `seat_frames` answers carry it, and an `error` echoes it
+/// (`ask`) for a subscribe or `seat_range` refusal - beside the `epoch` a
+/// `seat_range` ask named. A v55 or older client carries no `ask` and no
+/// longer decodes; it is answered as a `client_message` refusal and the skew
+/// notice names the halves. `baselines/socket/56/` is the record a v56
+/// server emits.
+///
 /// **Additive fields do not bump.** `diff.base_error` is one, carried on the
 /// v16-era record: a client older than the field draws the vaguer line it
 /// always drew, and nothing it sends changes.
-pub const PROTOCOL_VERSION: u32 = 55;
+pub const PROTOCOL_VERSION: u32 = 56;
 
 /// The socket's keepalive: how often a connection is asked to prove it is
 /// still there, how long it may stay silent before it is reaped, and how long

@@ -24,7 +24,7 @@ import type { ClientSettings, SessionSlot } from './wire/types';
  * rail footer carries both halves' build and socket numbers, and a mismatch
  * raises the notice beside it. Nothing refuses a connection over it.
  */
-export const PROTOCOL_VERSION = 55;
+export const PROTOCOL_VERSION = 56;
 
 /**
  * The protocol that added `vault_enrolment_claim`.
@@ -35,6 +35,20 @@ export const PROTOCOL_VERSION = 55;
  * answer - so the claim waits for the greeting rather than the open.
  */
 export const VAULT_ENROLMENT_CLAIM_PROTOCOL = 40;
+
+/**
+ * The server's bookkeeping error for a read cancelled by an unsubscribe,
+ * matching `crates/forge-primitives/src/wire.rs`'s own constant.
+ *
+ * A refresh or an unsubscribe releases the ask already outstanding, and the
+ * server answers that superseded read with this sentence. It is bookkeeping
+ * rather than a fault of the subject: never a refusal of the seat the read
+ * was for, and the subject's own answer may still be on its way. Both
+ * transports and the page compare it: the shell filters it from its refusal
+ * path, and the web socket and the ordering layers treat it as bookkeeping
+ * rather than a refusal.
+ */
+export const RELEASED_BEFORE_ANSWER = 'the seat was released before its read answered';
 
 /**
  * The release this client was built from, baked in by the build.
@@ -253,6 +267,56 @@ export interface SeatFrame {
 }
 
 /**
+ * One seat's resume point: what the shell's copy of the seat record holds
+ * after a park - a park is the shell withholding a hidden or stale page's
+ * frames, and held seats are the seats the shell keeps a folded record for.
+ *
+ * `seq` is the record's `header.seq`: the NEXT number the seat's stream owes
+ * (one past the newest number the record includes), not the last delivered
+ * number.
+ *
+ * `session_id` is the occupant the record's header names, or `null` when it
+ * names no occupant yet; consumers adopt it as the epoch (`null` included)
+ * while still adopting `seq`.
+ */
+export interface SeatAnchor {
+  slot: SessionSlot;
+  session_id: string | null;
+  seq: number;
+}
+
+/**
+ * What a snapshot the desktop shell forwards is: the kind of read that
+ * answered it, and whether the answer is current or stale. The web build
+ * never sees it; the shell stamps it on every snapshot it forwards.
+ */
+export interface SnapshotProvenance {
+  kind: 'page' | 'replacement' | 'catch_up' | 'handoff';
+  /**
+   * Whether the answer is current or stale. Present for all shell-stamped
+   * origins, `page` included; absent on `handoff`, which carries the folded
+   * record itself. Alongside its ask marks, the page uses `fresh === false`
+   * to withhold store seeding, read-bound clearing and stale-record adoption.
+   */
+  fresh?: boolean;
+  /** For a replacement read: the occupant it was asked for (null for spawning). */
+  occupant?: string | null;
+}
+
+/**
+ * One subscribe or seat_range ask's lifecycle, reported by a transport to the
+ * ordering layers: `sent` when its wire frame is written, `lost` when the ask
+ * is cancelled or superseded before it is answered.
+ */
+export interface AskEvent {
+  seat: SessionSlot;
+  ask: number;
+  /** 'subscribe' asks get marks; 'range' asks get range-ask entries. */
+  kind: 'subscribe' | 'range';
+  state: 'sent' | 'lost';
+}
+
+/**
  * The seat an update is addressed to, or `null` for one addressed to no seat.
  *
  * This is the core's own `SessionUpdate::slot`, which is `Some(key)` for the
@@ -369,6 +433,14 @@ export type ClientMessage =
        * stores and never checks the base.
        */
       review: boolean;
+      /**
+       * Client-minted ask id: unique among the asks the client mints and
+       * strictly increasing. A fresh client and a fresh web connection object
+       * start at 1; the web connection keeps one counter across its automatic
+       * redials, and the desktop shell keeps one bridge-wide counter across
+       * its reconnects. The server treats the id opaquely and echoes it.
+       */
+      ask: number;
     }
   | { kind: 'unsubscribe'; what: Subject }
   /**
@@ -392,14 +464,26 @@ export type ClientMessage =
   /**
    * Ask for the frames a seat's stream emitted between two numbers.
    *
-   * **Every frame the workspace emits for a seat is numbered on that seat's
-   * own counter**, so a client that reads 5 and then 7 knows exactly one frame
+   * **Every numbered frame the workspace emits for a seat is numbered on that
+   * seat's own counter** (the `Dictate*` take family and `VoiceAudio` cross
+   * unsequenced), so a client that reads 5 and then 7 knows exactly one frame
    * went missing. `epoch` is the occupant those numbers belong to: a seat
    * whose occupant has changed has started counting again at 1, and a repair
    * across the two is refused rather than answered - so an `error` naming
    * `seat_range` means read the seat again.
    */
-  | { kind: 'seat_range'; slot: SessionSlot; epoch: string | null; from: number; to: number }
+  | {
+      kind: 'seat_range';
+      slot: SessionSlot;
+      epoch: string | null;
+      from: number;
+      to: number;
+      /**
+       * Client-minted ask id, from the same counter as `subscribe`'s:
+       * unique among the asks the client mints and strictly increasing.
+       */
+      ask: number;
+    }
   /**
    * One commit's own diff, for a review page's commit scopes.
    *
@@ -563,18 +647,25 @@ export type ServerMessage =
    * only a patch numbered `version + 1`, and treats anything else as a gap -
    * one more whole read, never a loop.
    *
-   * `reconciled` is the desktop's own mark: the Rust half's catch-up hands the
-   * drawn seat its whole record after a park, and the mark says the record's
-   * own page lands as the newest window whether or not the frames the page
-   * holds have outrun it - a park can kill an ask while its "in flight"
-   * bookkeeping survives, and an unmarked answer would be spliced as an older
-   * page or dropped as stale. The web build never sees it.
+   * `ask` is the wire ask id the subscribe carried, echoed so the page
+   * matches the answer to the ask it minted by id rather than by position.
+   * Every wire answer carries it; the desktop-only `handoff` snapshot carries
+   * none, because it hands over the shell's folded record rather than
+   * answering a subscribe - its `provenance.kind === 'handoff'` is checked
+   * before any ask is used.
+   *
+   * `provenance` is the desktop shell's own mark on a snapshot it forwards:
+   * the kind of read that answered (`page`, `replacement`, `catch_up` or
+   * `handoff`) and whether the answer is fresh or stale, on a shell-initiated
+   * read and on a page answer the shell judged for its folded record. The web
+   * build never sees it.
    */
   | {
       kind: 'snapshot';
       subject: Subject;
       version?: number;
-      reconciled?: boolean;
+      ask?: number;
+      provenance?: SnapshotProvenance;
       data: unknown;
     }
   /**
@@ -594,18 +685,35 @@ export type ServerMessage =
    * many of the seat's numbers the frame stands for: a run of token appends
    * crosses as the single frame they draw as, and counting only its oldest
    * would leave the client asking for numbers it had already drawn. `seq` is
-   * absent from a frame belonging to no seat, and `span` is 0 only on the
-   * turn the batch forges from a delivery - a frame with no number - and 1
-   * everywhere else, the out-of-band `read_call_output` answer included.
-   * Both are absent from a server older than the fields.
+   * absent or null for an unsequenced frame - the `Dictate*` take family,
+   * `VoiceAudio` - and for a frame belonging to no seat, and `span` is 0 only
+   * on the turn the batch forges from a delivery - a frame with no number -
+   * and 1 everywhere else, the out-of-band `read_call_output` answer
+   * included. Both are absent from a server older than the fields.
    */
   | { kind: 'update'; update: SessionUpdate; seq?: number | null; span?: number }
   /**
    * A repaired stretch, in answer to `seat_range`: the frames numbered in
    * `from..=to`, oldest first, each carrying the number it was minted under
-   * and the update in the same shape a live `update` carries.
+   * and the update in the same shape a live `update` carries. `ask` is the
+   * range ask's id, echoed so the page matches the answer to its ask.
    */
-  | { kind: 'seat_frames'; slot: SessionSlot; epoch: string | null; frames: SeatFrame[] }
+  | {
+      kind: 'seat_frames';
+      slot: SessionSlot;
+      epoch: string | null;
+      frames: SeatFrame[];
+      ask: number;
+    }
+  /**
+   * The desktop shell's resume anchors: after a park (the shell withholding a
+   * hidden or stale page's frames), each held seat (a seat the shell keeps a
+   * folded record for) names its `header.seq` - the NEXT number that seat's
+   * stream owes, one past the newest number the shell's copy of the record
+   * includes - so the ordering gate and the seat's held frames resume without
+   * asking for the frames the shell withheld. The web build never sees it.
+   */
+  | { kind: 'seat_anchors'; seats: SeatAnchor[] }
   /**
    * A page of one conversation, in answer to `more`, with the cursor for the
    * next.
@@ -722,6 +830,18 @@ export type ServerMessage =
        */
       subject?: Subject;
       dispatch_id?: number | null;
+      /**
+       * The ask id a subscribe or `seat_range` error answers, or a
+       * `client_message` decode-failure error echoing the raw frame's `ask`;
+       * absent when the frame named none and on every other error.
+       */
+      ask?: number;
+      /**
+       * For a `seat_range` error: the epoch the refused ask named. The key is
+       * omitted when the ask named none - the wire never sends `null` - and
+       * absent on every other error.
+       */
+      epoch?: string;
     }
   /**
    * A profile's viewer state: which viewer controls it, and how many are

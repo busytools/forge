@@ -1246,7 +1246,7 @@ describe('the models route as it draws', () => {
 
     expect(forge.subscribed, 'the route did not subscribe the catalogue').toEqual([MODELS]);
 
-    forge.arrive({ kind: 'snapshot', subject: MODELS, data: modelsWire });
+    forge.arrive({ kind: 'snapshot', subject: MODELS, ask: 1, data: modelsWire });
     await tick();
     expect(host.textContent, 'the snapshot never reached the page').toContain('update available');
 
@@ -1301,7 +1301,7 @@ describe('the models route as it draws', () => {
     vi.spyOn(Microphone, 'open').mockResolvedValue(mic as unknown as Microphone);
     const host = route(forge);
     await tick();
-    forge.arrive({ kind: 'snapshot', subject: MODELS, data: modelsWire });
+    forge.arrive({ kind: 'snapshot', subject: MODELS, ask: 1, data: modelsWire });
     await tick();
 
     const record = [...host.querySelectorAll<HTMLButtonElement>('button')].find(
@@ -1339,7 +1339,7 @@ describe('the models route as it draws', () => {
     const opened = vi.spyOn(Microphone, 'open').mockResolvedValue(mic as unknown as Microphone);
     const host = route(forge);
     await tick();
-    forge.arrive({ kind: 'snapshot', subject: MODELS, data: modelsWire });
+    forge.arrive({ kind: 'snapshot', subject: MODELS, ask: 1, data: modelsWire });
     await tick();
 
     const record = [...host.querySelectorAll<HTMLButtonElement>('button')].find(
@@ -1379,7 +1379,7 @@ describe('the models route as it draws', () => {
     const forge = fakeConnection();
     const host = route(forge);
     await tick();
-    forge.arrive({ kind: 'snapshot', subject: MODELS, data: modelsWire });
+    forge.arrive({ kind: 'snapshot', subject: MODELS, ask: 1, data: modelsWire });
     await tick();
 
     // The fixture has the recommended model installed, so the press is the
@@ -1411,7 +1411,12 @@ describe('the models route as it draws', () => {
     const forge = fakeConnection();
     const host = route(forge);
     await tick();
-    forge.arrive({ kind: 'snapshot', subject: MODELS, data: { ...modelsWire, installed: [] } });
+    forge.arrive({
+      kind: 'snapshot',
+      subject: MODELS,
+      ask: 1,
+      data: { ...modelsWire, installed: [] },
+    });
     await tick();
 
     const button = [...host.querySelectorAll<HTMLButtonElement>('button')].find((c) =>
@@ -1436,6 +1441,7 @@ describe('the models route as it draws', () => {
     forge.arrive({
       kind: 'snapshot',
       subject: MODELS,
+      ask: 1,
       data: { ...modelsWire, installed: [record] },
     });
     await tick();
@@ -1447,6 +1453,7 @@ describe('the models route as it draws', () => {
     forge.arrive({
       kind: 'snapshot',
       subject: MODELS,
+      ask: 1,
       data: {
         ...modelsWire,
         installed: [record],
@@ -1469,7 +1476,7 @@ describe('the models route as it draws', () => {
     const forge = fakeConnection();
     const host = route(forge);
     await tick();
-    forge.arrive({ kind: 'snapshot', subject: MODELS, data: modelsWire });
+    forge.arrive({ kind: 'snapshot', subject: MODELS, ask: 1, data: modelsWire });
     await tick();
 
     forge.arrive({
@@ -1523,7 +1530,7 @@ describe('the models route as it draws', () => {
     const host = route(forge);
     await tick();
     const withRow = { ...modelsWire, rows: [normRow('a/norm-a', 900)] };
-    forge.arrive({ kind: 'snapshot', subject: MODELS, data: withRow });
+    forge.arrive({ kind: 'snapshot', subject: MODELS, ask: 1, data: withRow });
     await tick();
 
     const button = [...host.querySelectorAll<HTMLButtonElement>('button')].find(
@@ -1536,6 +1543,7 @@ describe('the models route as it draws', () => {
     forge.arrive({
       kind: 'snapshot',
       subject: MODELS,
+      ask: 1,
       data: {
         ...withRow,
         installed: [...modelsWire.installed, recordFor('a/norm-a', 'a-norm-a-Q4_K_M.gguf')],
@@ -1545,6 +1553,7 @@ describe('the models route as it draws', () => {
     forge.arrive({
       kind: 'snapshot',
       subject: MODELS,
+      ask: 1,
       data: {
         ...withRow,
         installed: [...modelsWire.installed, recordFor('a/norm-a', 'a-norm-a-Q4_K_M.gguf')],
@@ -1587,6 +1596,7 @@ describe('the models route as it draws', () => {
     forge.arrive({
       kind: 'snapshot',
       subject: MODELS,
+      ask: 1,
       data: {
         ...modelsWire,
         rows: [],
@@ -1639,6 +1649,7 @@ describe('the models route as it draws', () => {
     forge.arrive({
       kind: 'snapshot',
       subject: MODELS,
+      ask: 1,
       data: { ...modelsWire, rows: [], bench: failing },
     });
     await tick();
@@ -1664,6 +1675,7 @@ describe('the models route as it draws', () => {
     forge.arrive({
       kind: 'snapshot',
       subject: MODELS,
+      ask: 1,
       data: { ...modelsWire, rows: [], bench: failing },
     });
     await tick();
@@ -1687,6 +1699,7 @@ describe('the models route as it draws', () => {
     forge.arrive({
       kind: 'snapshot',
       subject: MODELS,
+      ask: 1,
       data: {
         ...modelsWire,
         rows: [normRow('a/norm-a', 900)],
@@ -1721,7 +1734,7 @@ describe('the models route as it draws', () => {
     const forge = fakeConnection();
     const host = route(forge);
     await tick();
-    forge.arrive({ kind: 'snapshot', subject: MODELS, data: { ...modelsWire, rows: [] } });
+    forge.arrive({ kind: 'snapshot', subject: MODELS, ask: 1, data: { ...modelsWire, rows: [] } });
     await tick();
 
     const button = [...host.querySelectorAll<HTMLButtonElement>('button')].find(
@@ -1735,6 +1748,7 @@ describe('the models route as it draws', () => {
     forge.arrive({
       kind: 'snapshot',
       subject: MODELS,
+      ask: 1,
       data: {
         ...modelsWire,
         rows: [],
@@ -1760,6 +1774,7 @@ describe('the models route as it draws', () => {
     forge.arrive({
       kind: 'snapshot',
       subject: MODELS,
+      ask: 1,
       data: {
         ...modelsWire,
         rows: [],
@@ -1902,7 +1917,12 @@ describe('the models route as it draws', () => {
       'old',
     );
     stale.at = '2026-10-06T08:00:00Z';
-    forge.arrive({ kind: 'snapshot', subject: MODELS, data: { ...modelsWire, results: [stale] } });
+    forge.arrive({
+      kind: 'snapshot',
+      subject: MODELS,
+      ask: 1,
+      data: { ...modelsWire, results: [stale] },
+    });
     await tick();
 
     const button = [...host.querySelectorAll<HTMLButtonElement>('button')].find(
@@ -1928,6 +1948,7 @@ describe('the models route as it draws', () => {
     forge.arrive({
       kind: 'snapshot',
       subject: MODELS,
+      ask: 1,
       data: {
         ...modelsWire,
         results: [
@@ -2121,6 +2142,7 @@ describe('the models route as it draws', () => {
     forge.arrive({
       kind: 'snapshot',
       subject: MODELS,
+      ask: 1,
       data: { ...modelsWire, rows: [normRow('a/norm-a', 900)] },
     });
     await tick();
@@ -2143,7 +2165,7 @@ describe('the models route as it draws', () => {
 
     // A push lands mid-download with no record yet: the sweep waits on the
     // download rather than asking for it a second time.
-    forge.arrive({ kind: 'snapshot', subject: MODELS, data: withRow });
+    forge.arrive({ kind: 'snapshot', subject: MODELS, ask: 1, data: withRow });
     await tick();
     expect(forge.dispatched.filter((command) => typeof command !== 'string')).toEqual([
       { dictate_install: { variant: 'a/norm-a' } },
@@ -2160,6 +2182,7 @@ describe('the models route as it draws', () => {
     forge.arrive({
       kind: 'snapshot',
       subject: MODELS,
+      ask: 1,
       data: { ...withRow, installed: [...modelsWire.installed, record] },
     });
     await tick();
@@ -2184,6 +2207,7 @@ describe('the models route as it draws', () => {
       forge.arrive({
         kind: 'snapshot',
         subject: MODELS,
+        ask: 1,
         data: {
           ...withRow,
           installed: [...modelsWire.installed, record],
@@ -2209,6 +2233,7 @@ describe('the models route as it draws', () => {
     forge.arrive({
       kind: 'snapshot',
       subject: MODELS,
+      ask: 1,
       data: {
         ...withRow,
         installed: [...modelsWire.installed, record],

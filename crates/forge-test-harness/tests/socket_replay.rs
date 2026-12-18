@@ -937,6 +937,7 @@ fn frames_record() -> Value {
             subject: Subject::Home,
             version: StreamVersion(1),
             data: Value::Null,
+            ask: 1,
         },
         ServerMessage::Update {
             update: Box::new(SessionUpdate::CatalogLoaded),
@@ -959,6 +960,8 @@ fn frames_record() -> Value {
             // own.
             seat: Some(seat.clone()),
             dispatch_id: Some(1),
+            ask: None,
+            epoch: None,
         },
         ServerMessage::BrowserView {
             id: 1,
@@ -1038,7 +1041,7 @@ fn frames_record() -> Value {
     // **Every variant**, because they are cheap and the client writes these
     // tags by hand: nothing else in the tree would notice one moving.
     let client_messages = [
-        ClientMessage::Subscribe { what: Subject::Home, answering: false, review: false },
+        ClientMessage::Subscribe { what: Subject::Home, answering: false, review: false, ask: 1 },
         ClientMessage::Unsubscribe { what: Subject::Home },
         ClientMessage::Showing { seat: None },
         ClientMessage::Showing { seat: Some(seat.clone()) },
@@ -1047,7 +1050,7 @@ fn frames_record() -> Value {
             reply_to: None,
         },
         ClientMessage::More { conversation: seat.clone(), before: None, turns: 1 },
-        ClientMessage::SeatRange { slot: seat.clone(), epoch: None, from: 1, to: 2 },
+        ClientMessage::SeatRange { slot: seat.clone(), epoch: None, from: 1, to: 2, ask: 2 },
         ClientMessage::CommitDiff { session: seat.clone(), sha: "4f68708".to_owned() },
         ClientMessage::BrowserView { seat: seat.clone(), tab: Some(3), reply_to: None },
         ClientMessage::BrowserFileAnswer { id: 1, files: Vec::new() },
@@ -1115,14 +1118,17 @@ fn frames_record() -> Value {
     payload_sampled.insert("ChatAppended".to_owned(), shape_of(&an_update(update_sample)));
     // **The refusal's own id** (#1583): the page reads `dispatch_id` by hand
     // to mark the press a refusal names, so a rename would leave every refusal
-    // unattributed with both sides' suites green.
+    // unattributed with both sides' suites green. The ask/epoch echo a
+    // subscribe or seat_range refusal carries rides beside it (v51).
     payload_sampled.insert(
         "Error".to_owned(),
         shape_of(&ServerMessage::Error {
-            what: "dispatch".to_owned(),
-            why: "the session is not running".to_owned(),
-            seat: None,
+            what: "seat_range".to_owned(),
+            why: "the seat's occupant has changed since those numbers were minted".to_owned(),
+            seat: Some(seat.clone()),
             dispatch_id: Some(1),
+            ask: Some(2),
+            epoch: Some(forge_primitives::SessionId::from("5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45")),
         }),
     );
     // **The settings document's own field names.** The client parses this
@@ -1253,6 +1259,7 @@ fn frames_record() -> Value {
                     terminal_reason: None,
                 },
             }],
+            ask: 7,
         }),
     );
     // The greeting, because its settings gained the dictate axes a
@@ -1945,6 +1952,7 @@ fn frames_record() -> Value {
                 "../../forge-server/tests/wire_fixtures/home.json"
             ))
             .expect("the home fixture parses"),
+            ask: 1,
         }),
     );
     // **One delta, as the client will read it**: a home patch's outer shape
@@ -1997,6 +2005,7 @@ fn frames_record() -> Value {
                 "../../forge-server/tests/wire_fixtures/board.json"
             ))
             .expect("the board fixture parses"),
+            ask: 1,
         }),
     );
     // **The archived read, built from the server's own types.** Its rows are
@@ -2040,6 +2049,7 @@ fn frames_record() -> Value {
     let mut archived_sample = shape_of(&ServerMessage::Snapshot {
         subject: Subject::Archived,
         version: StreamVersion(1),
+        ask: 1,
         data: serde_json::to_value(ArchivedWire {
             projects: vec![ProjectArchivedWire {
                 project: ProjectIdentity { org: "TestOrg".to_owned(), name: "proj".to_owned() },
@@ -2083,6 +2093,7 @@ fn frames_record() -> Value {
         shape_of(&ServerMessage::Snapshot {
             subject: Subject::Extensions,
             version: StreamVersion(1),
+            ask: 1,
             data: serde_json::to_value(forge_server::transport::wire::ExtensionsWire {
                 snapshot: Some(PluginsInventorySnapshot {
                     installed: vec![InstalledPluginEntry {
@@ -2651,7 +2662,12 @@ fn client_sampled() -> BTreeMap<String, BTreeMap<String, Value>> {
     );
     sampled.insert(
         "Subscribe".to_owned(),
-        sample(ClientMessage::Subscribe { what: Subject::Home, answering: false, review: false }),
+        sample(ClientMessage::Subscribe {
+            what: Subject::Home,
+            answering: false,
+            review: false,
+            ask: 1,
+        }),
     );
     // The repair ask, for the subscribe's reason: a client writes these fields
     // by hand, and a rename fails nothing until a gap is never filled.
@@ -2662,6 +2678,7 @@ fn client_sampled() -> BTreeMap<String, BTreeMap<String, Value>> {
             epoch: Some(forge_primitives::SessionId::from("5b1c2d3e-4f50-4a61-b728-9c0d1e2f3a45")),
             from: 1,
             to: 4,
+            ask: 2,
         }),
     );
     // A document read's ask: the page writes these fields by hand, so a

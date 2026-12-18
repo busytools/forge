@@ -189,6 +189,7 @@ async fn the_fold_is_attached_before_the_first_connected() {
             what: Subject::Session(seat.clone()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -238,7 +239,12 @@ async fn snapshot_until(
     for _ in 0..200 {
         send(
             socket,
-            ClientMessage::Subscribe { what: subject.clone(), answering: true, review: false },
+            ClientMessage::Subscribe {
+                what: subject.clone(),
+                answering: true,
+                review: false,
+                ask: 1,
+            },
         )
         .await;
         let (_, data, _) = snapshot_answering(socket).await;
@@ -401,8 +407,11 @@ async fn await_work_changed(socket: &mut Client, seat: &SessionSlot) {
 /// Subscribe the home on this connection and wait for its snapshot, so the
 /// seat patch fence below diffs against a base it holds.
 async fn subscribe_home(socket: &mut Client) {
-    send(socket, ClientMessage::Subscribe { what: Subject::Home, answering: false, review: false })
-        .await;
+    send(
+        socket,
+        ClientMessage::Subscribe { what: Subject::Home, answering: false, review: false, ask: 1 },
+    )
+    .await;
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -654,7 +663,7 @@ async fn a_subscribe_is_answered_with_that_subjects_snapshot() {
     let mut socket = connected().await;
     send(
         &mut socket,
-        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false, ask: 1 },
     )
     .await;
 
@@ -677,7 +686,12 @@ async fn a_board_subscriber_hears_what_the_home_no_longer_carries() {
     for (socket, subject) in [(&mut board, board_subject("proj")), (&mut home, Subject::Home)] {
         send(
             socket,
-            ClientMessage::Subscribe { what: subject.clone(), answering: true, review: false },
+            ClientMessage::Subscribe {
+                what: subject.clone(),
+                answering: true,
+                review: false,
+                ask: 1,
+            },
         )
         .await;
         let (answered, ..) = snapshot_answering(socket).await;
@@ -728,7 +742,7 @@ async fn a_late_subscriber_sees_the_same_board_and_home() {
     for subject in [board_subject("proj"), Subject::Home] {
         send(
             &mut early,
-            ClientMessage::Subscribe { what: subject, answering: true, review: false },
+            ClientMessage::Subscribe { what: subject, answering: true, review: false, ask: 1 },
         )
         .await;
         snapshot_answering(&mut early).await;
@@ -757,7 +771,12 @@ async fn a_late_subscriber_sees_the_same_board_and_home() {
     let mut late = connect(&url).await;
     send(
         &mut late,
-        ClientMessage::Subscribe { what: board_subject("proj"), answering: true, review: false },
+        ClientMessage::Subscribe {
+            what: board_subject("proj"),
+            answering: true,
+            review: false,
+            ask: 1,
+        },
     )
     .await;
     let (_, late_board, _) = snapshot_answering(&mut late).await;
@@ -776,7 +795,7 @@ async fn a_late_subscriber_sees_the_same_board_and_home() {
     // And the home's total on a late connection matches the board's rows.
     send(
         &mut late,
-        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false, ask: 1 },
     )
     .await;
     let (_, late_home, _) = snapshot_answering(&mut late).await;
@@ -806,6 +825,7 @@ async fn a_board_subscriber_hears_only_its_own_project() {
                 what: board_subject(project),
                 answering: true,
                 review: false,
+                ask: 1,
             },
         )
         .await;
@@ -873,7 +893,7 @@ async fn showing_a_seat_that_spent_a_mark_patches_the_home_the_connection_holds(
     let mut socket = connect(&url).await;
     send(
         &mut socket,
-        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false, ask: 1 },
     )
     .await;
     let (subject, ..) = snapshot_answering(&mut socket).await;
@@ -902,6 +922,7 @@ async fn showing_a_seat_that_spent_a_mark_patches_the_home_the_connection_holds(
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -940,7 +961,7 @@ async fn showing_a_seat_that_spent_a_failure_mark_patches_the_home() {
     let mut socket = connect(&url).await;
     send(
         &mut socket,
-        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false, ask: 1 },
     )
     .await;
     let (subject, ..) = snapshot_answering(&mut socket).await;
@@ -952,6 +973,7 @@ async fn showing_a_seat_that_spent_a_failure_mark_patches_the_home() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -997,7 +1019,7 @@ async fn showing_a_seat_that_spent_a_death_patches_the_home() {
     let mut socket = connect(&url).await;
     send(
         &mut socket,
-        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false, ask: 1 },
     )
     .await;
     let (subject, ..) = snapshot_answering(&mut socket).await;
@@ -1023,6 +1045,7 @@ async fn showing_a_seat_that_spent_a_death_patches_the_home() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -1073,7 +1096,7 @@ async fn showing_a_seat_with_nothing_to_spend_leaves_the_home_alone() {
     let mut socket = connect(&url).await;
     send(
         &mut socket,
-        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false, ask: 1 },
     )
     .await;
     let (subject, ..) = snapshot_answering(&mut socket).await;
@@ -1085,6 +1108,7 @@ async fn showing_a_seat_with_nothing_to_spend_leaves_the_home_alone() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -1166,7 +1190,7 @@ async fn a_dictate_subscription_answers_null_and_hears_only_its_own_connections_
     let mut owner = connect(&url).await;
     send(
         &mut owner,
-        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false, ask: 1 },
     )
     .await;
     let (subject, data, _) = snapshot_answering(&mut owner).await;
@@ -1181,6 +1205,7 @@ async fn a_dictate_subscription_answers_null_and_hears_only_its_own_connections_
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -1190,7 +1215,7 @@ async fn a_dictate_subscription_answers_null_and_hears_only_its_own_connections_
     let mut other = connect(&url).await;
     send(
         &mut other,
-        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false, ask: 1 },
     )
     .await;
     let (subject, data, _) = snapshot_answering(&mut other).await;
@@ -1295,7 +1320,7 @@ async fn a_takes_start_overtakes_seat_bulk_queued_ahead_of_it() {
     // The eager dictate subscription a client takes at open.
     send(
         &mut client,
-        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false, ask: 1 },
     )
     .await;
     let _ = snapshot_answering(&mut client).await;
@@ -1307,6 +1332,7 @@ async fn a_takes_start_overtakes_seat_bulk_queued_ahead_of_it() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -1441,7 +1467,11 @@ async fn a_take_frame_never_overtakes_the_seal_queued_before_it() {
 
     let mut client = connect(&url).await;
     for what in [Subject::Dictate, Subject::Session(orchestrator_seat())] {
-        send(&mut client, ClientMessage::Subscribe { what, answering: true, review: false }).await;
+        send(
+            &mut client,
+            ClientMessage::Subscribe { what, answering: true, review: false, ask: 1 },
+        )
+        .await;
         let _ = snapshot_answering(&mut client).await;
     }
 
@@ -1530,6 +1560,7 @@ async fn a_seal_does_not_overtake_the_seat_frames_queued_before_it() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -1590,7 +1621,7 @@ async fn a_take_is_heard_by_its_own_connection_and_no_other() {
     let mut owner = connect(&url).await;
     send(
         &mut owner,
-        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false, ask: 1 },
     )
     .await;
     let _ = snapshot_answering(&mut owner).await;
@@ -1600,7 +1631,8 @@ async fn a_take_is_heard_by_its_own_connection_and_no_other() {
     // would never be consulted.
     let mut other = connect(&url).await;
     for what in [Subject::Session(orchestrator_seat()), Subject::Dictate] {
-        send(&mut other, ClientMessage::Subscribe { what, answering: true, review: false }).await;
+        send(&mut other, ClientMessage::Subscribe { what, answering: true, review: false, ask: 1 })
+            .await;
         let _ = snapshot_answering(&mut other).await;
     }
 
@@ -1675,6 +1707,7 @@ async fn a_landing_reaches_a_watching_connection_as_a_seat_patch() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -1705,6 +1738,94 @@ async fn a_landing_reaches_a_watching_connection_as_a_seat_patch() {
     assert_eq!(notice["generation"], 7);
 }
 
+/// **A seat patch encodes the projected fields alone and never builds the
+/// conversation page.** The same dirty seat that logs a page cut and a capped
+/// record on its full record read logs neither when its patch is read.
+#[tokio::test]
+async fn a_seat_patch_does_not_build_the_page_or_cap_records() {
+    // The process-wide capture rather than `catch_records`: `page_cut_by_budget`
+    // and `tool_record_capped` are emitted inside the record's blocking page
+    // read, on a blocking-pool thread the thread-local subscriber never reaches.
+    let buffer = install_capture();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fleet = Fleet::in_dir_with_server(
+        dir.path(),
+        &[("TestOrg", &["proj"])],
+        "[server]\nfirst_frame_cap_kb = 1\ntool_record_cap_kb = 1\n",
+    )
+    .expect("the fleet builds");
+    let rows: Vec<String> = (0..20)
+        .map(|turn| if turn == 19 { a_big_result_rows(turn, 20_000) } else { a_turns_rows(turn) })
+        .collect();
+    fleet
+        .seed_transcript(
+            "TestOrg",
+            "proj",
+            "orchestrator",
+            &rows.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+        .expect("the transcript seeds");
+    let (url, state) = serve_fleet(&fleet, Heartbeat::default()).await;
+    fleet
+        .hold_conversation(&state, "TestOrg", "proj", "orchestrator")
+        .expect("the seat's conversation is held");
+
+    let mut watcher = connect(&url).await;
+    send(
+        &mut watcher,
+        ClientMessage::Subscribe {
+            what: Subject::Session(orchestrator_seat()),
+            answering: true,
+            review: false,
+            ask: 1,
+        },
+    )
+    .await;
+    let _ = snapshot_answering(&mut watcher).await;
+    buffer.lock().expect("not poisoned").clear();
+
+    // Positive control: the full record encode of the same seat still builds
+    // the page, cuts it, and caps the oversized record.
+    let _ =
+        wire::encode_subject(&state, &Subject::Session(orchestrator_seat())).await.expect("encode");
+    let control = captured();
+    assert!(
+        control.contains("page_cut_by_budget"),
+        "the full record encode cuts the page: {control}",
+    );
+    assert!(control.contains("tool_record_capped"), "and caps the oversized record: {control}");
+    buffer.lock().expect("not poisoned").clear();
+
+    state.conversations.hold_the_fold(true);
+    fleet.emit(SessionUpdate::DictateEnded {
+        key: orchestrator_seat(),
+        outcome: forge_server::surface::DictateOutcome::Landed {
+            text: "the words the reader spoke".to_owned(),
+            truncated: false,
+        },
+        generation: 7,
+        surface: Some("composer".to_owned()),
+        initiator: Some(u64::MAX),
+    });
+
+    let patch = seat_patch_carrying(&mut watcher, &orchestrator_seat(), "composer", 5_000).await;
+    state.conversations.hold_the_fold(false);
+    let patch = patch.expect("the landed words reach a watching connection as a seat patch");
+    assert_eq!(patch["composer"]["notice"]["text"], "the words the reader spoke");
+    assert_eq!(patch["composer"]["notice"]["carried"], true);
+    let during = captured();
+    assert!(!during.contains("page_cut_by_budget"), "the seat patch cut the page: {during}");
+    assert!(!during.contains("tool_record_capped"), "the seat patch capped a record: {during}");
+    let fields = patch.as_object().expect("a patch is an object");
+    for key in fields.keys() {
+        assert!(
+            ["composer", "reviews", "tree_reviews", "resume_sessions", "diff"]
+                .contains(&key.as_str()),
+            "the seat patch carried a field outside the patch projection: {key}",
+        );
+    }
+}
+
 /// **A submitted take outlives the connection that submitted it.** The
 /// phone-sleep shape: the stop goes out, the take is submitted, the socket
 /// dies while the transcript runs, and the words still land - re-handed to
@@ -1723,7 +1844,7 @@ async fn a_submitted_take_lands_after_its_connection_closes() {
     let mut first = connect(&url).await;
     send(
         &mut first,
-        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false, ask: 1 },
     )
     .await;
     let _ = snapshot_answering(&mut first).await;
@@ -1796,6 +1917,7 @@ async fn a_submitted_take_lands_after_its_connection_closes() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -1853,6 +1975,7 @@ async fn a_voice_switch_is_answered_and_its_clips_reach_the_subscriber() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -1926,6 +2049,7 @@ async fn a_dropped_listener_leaves_the_seats_count() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -1989,7 +2113,7 @@ async fn a_takes_surface_crosses_the_socket_into_its_end() {
     let mut owner = connect(&url).await;
     send(
         &mut owner,
-        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false, ask: 1 },
     )
     .await;
     let _ = snapshot_answering(&mut owner).await;
@@ -2060,6 +2184,7 @@ async fn a_second_take_on_another_seat_is_refused_for_one_connection() {
                 what: Subject::Session(seat),
                 answering: true,
                 review: false,
+                ask: 1,
             },
         )
         .await;
@@ -2069,7 +2194,7 @@ async fn a_second_take_on_another_seat_is_refused_for_one_connection() {
     // hold one to hear the start it is about to ask for.
     send(
         &mut owner,
-        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false, ask: 1 },
     )
     .await;
     let _ = snapshot_answering(&mut owner).await;
@@ -2145,7 +2270,7 @@ async fn a_second_take_on_another_seat_is_refused_for_one_connection() {
     let mut next = connect(&url).await;
     send(
         &mut next,
-        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false, ask: 1 },
     )
     .await;
     let _ = snapshot_answering(&mut next).await;
@@ -2182,7 +2307,7 @@ async fn a_refused_clients_frames_never_land_in_the_holders_take() {
     let mut holder = connect(&url).await;
     send(
         &mut holder,
-        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false, ask: 1 },
     )
     .await;
     let _ = snapshot_answering(&mut holder).await;
@@ -2209,7 +2334,7 @@ async fn a_refused_clients_frames_never_land_in_the_holders_take() {
     let mut second = connect(&url).await;
     send(
         &mut second,
-        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false, ask: 1 },
     )
     .await;
     let _ = snapshot_answering(&mut second).await;
@@ -2295,7 +2420,7 @@ async fn a_clients_frames_feed_the_take_it_started() {
     let mut socket = connect(&url).await;
     send(
         &mut socket,
-        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false, ask: 1 },
     )
     .await;
     let _ = snapshot_answering(&mut socket).await;
@@ -2350,7 +2475,11 @@ async fn a_frame_lands_in_the_read_aloud_recording() {
         fleet.arm_dictation(&orchestrator_seat()).expect("dictation arms without weights");
     let mut socket = connect(&url).await;
     for what in [Subject::Session(orchestrator_seat()), Subject::DictateModels] {
-        send(&mut socket, ClientMessage::Subscribe { what, answering: true, review: false }).await;
+        send(
+            &mut socket,
+            ClientMessage::Subscribe { what, answering: true, review: false, ask: 1 },
+        )
+        .await;
         let _ = snapshot_answering(&mut socket).await;
     }
 
@@ -2410,7 +2539,7 @@ async fn a_dropped_connection_frees_the_seat_for_the_next_take() {
     let mut first = connect(&url).await;
     send(
         &mut first,
-        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false, ask: 1 },
     )
     .await;
     let _ = snapshot_answering(&mut first).await;
@@ -2452,7 +2581,7 @@ async fn a_dropped_connection_frees_the_seat_for_the_next_take() {
     let mut next = connect(&url).await;
     send(
         &mut next,
-        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false, ask: 1 },
     )
     .await;
     let _ = snapshot_answering(&mut next).await;
@@ -2493,7 +2622,7 @@ async fn a_refused_restart_leaves_the_live_take_to_the_disconnect() {
     let mut first = connect(&url).await;
     send(
         &mut first,
-        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false, ask: 1 },
     )
     .await;
     let _ = snapshot_answering(&mut first).await;
@@ -2557,7 +2686,7 @@ async fn a_refused_restart_leaves_the_live_take_to_the_disconnect() {
     let mut next = connect(&url).await;
     send(
         &mut next,
-        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false, ask: 1 },
     )
     .await;
     let _ = snapshot_answering(&mut next).await;
@@ -2593,7 +2722,11 @@ async fn a_take_ending_reaches_its_connection_with_the_seat_unsubscribed() {
 
     let mut client = connect(&url).await;
     for what in [Subject::Session(orchestrator_seat()), Subject::Dictate] {
-        send(&mut client, ClientMessage::Subscribe { what, answering: true, review: false }).await;
+        send(
+            &mut client,
+            ClientMessage::Subscribe { what, answering: true, review: false, ask: 1 },
+        )
+        .await;
         let _ = snapshot_answering(&mut client).await;
     }
     send(
@@ -2622,7 +2755,7 @@ async fn a_take_ending_reaches_its_connection_with_the_seat_unsubscribed() {
     // before anything below was emitted.
     send(
         &mut client,
-        ClientMessage::Subscribe { what: Subject::Home, answering: false, review: false },
+        ClientMessage::Subscribe { what: Subject::Home, answering: false, review: false, ask: 1 },
     )
     .await;
     let (_, _, _) = snapshot_answering(&mut client).await;
@@ -2704,7 +2837,7 @@ async fn take_after_take_on_one_seat_leaves_it_free_for_the_next_client() {
     let mut client = connect(&url).await;
     send(
         &mut client,
-        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false, ask: 1 },
     )
     .await;
     let _ = snapshot_answering(&mut client).await;
@@ -2795,7 +2928,7 @@ async fn take_after_take_on_one_seat_leaves_it_free_for_the_next_client() {
     let mut next = connect(&url).await;
     send(
         &mut next,
-        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Dictate, answering: true, review: false, ask: 1 },
     )
     .await;
     let _ = snapshot_answering(&mut next).await;
@@ -3172,7 +3305,7 @@ async fn a_large_text_command_does_not_tear_the_connection() {
     .await;
     send(
         &mut socket,
-        ClientMessage::Subscribe { what: Subject::Home, answering: false, review: false },
+        ClientMessage::Subscribe { what: Subject::Home, answering: false, review: false, ask: 1 },
     )
     .await;
 
@@ -3335,7 +3468,8 @@ async fn a_page_on(url: &str, what: Subject) -> (Client, serde_json::Value) {
     if let Subject::Session(slot) = &what {
         send(&mut socket, ClientMessage::Showing { seat: Some(slot.clone()) }).await;
     }
-    send(&mut socket, ClientMessage::Subscribe { what, answering: true, review: false }).await;
+    send(&mut socket, ClientMessage::Subscribe { what, answering: true, review: false, ask: 1 })
+        .await;
     let (_, data, _) = snapshot_answering(&mut socket).await;
     (socket, data)
 }
@@ -3362,6 +3496,7 @@ async fn a_seat_a_client_opens_with_no_usage_asks_the_core_for_one() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -3403,6 +3538,7 @@ async fn a_seat_that_already_reports_usage_is_not_asked_again() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -3442,6 +3578,7 @@ async fn a_seat_a_client_opens_with_no_mcp_snapshot_asks_the_core_for_one() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -3481,6 +3618,7 @@ async fn a_seat_that_already_reports_an_mcp_snapshot_is_not_asked_again() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -3891,7 +4029,7 @@ async fn a_client_declares_answering_on_a_subscribe_and_not_on_its_first_word() 
 
     send(
         &mut socket,
-        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false, ask: 1 },
     )
     .await;
     snapshot_answering(&mut socket).await;
@@ -3915,7 +4053,12 @@ async fn a_dropped_connection_lets_go_of_the_seats_it_attached() {
         let mut leaving = connect(&url).await;
         send(
             &mut leaving,
-            ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false },
+            ClientMessage::Subscribe {
+                what: Subject::Home,
+                answering: true,
+                review: false,
+                ask: 1,
+            },
         )
         .await;
         snapshot_answering(&mut leaving).await;
@@ -3952,6 +4095,7 @@ async fn a_dropped_connection_lets_go_of_the_seats_it_attached() {
                 what: Subject::Session(orchestrator_seat()),
                 answering: true,
                 review: false,
+                ask: 1,
             },
         )
         .await;
@@ -4009,7 +4153,12 @@ async fn a_dropped_connection_lets_go_of_the_seats_it_attached() {
     for _ in 0..200 {
         send(
             &mut fresh,
-            ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false },
+            ClientMessage::Subscribe {
+                what: Subject::Home,
+                answering: true,
+                review: false,
+                ask: 1,
+            },
         )
         .await;
         let (_, data, _) = snapshot_answering(&mut fresh).await;
@@ -4041,7 +4190,7 @@ async fn a_turn_that_finished_unwatched_marks_its_row() {
     let mut socket = connect(&url).await;
     send(
         &mut socket,
-        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false, ask: 1 },
     )
     .await;
     snapshot_answering(&mut socket).await;
@@ -4174,7 +4323,7 @@ async fn a_pending_reply_does_not_hold_the_connections_read_loop() {
     .await;
     send(
         &mut socket,
-        ClientMessage::Subscribe { what: Subject::Home, answering: false, review: false },
+        ClientMessage::Subscribe { what: Subject::Home, answering: false, review: false, ask: 1 },
     )
     .await;
 
@@ -4469,6 +4618,7 @@ async fn an_empty_send_back_is_refused_by_name_and_leaves_the_draft_waiting() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -4616,8 +4766,8 @@ async fn an_unreadable_command_is_answered_as_a_dispatch_refusal() {
 /// **A v41 client's settings save is refused as an unknown message.** The
 /// save wire is gone at v42, so the frame decodes as nothing this server
 /// knows: the refusal names `client_message`, the one a client's console
-/// reports, and the connection stays up for the save the client no longer
-/// has a page to send from.
+/// reports, names the restart for an older client, and the connection stays
+/// up for the save the client no longer has a page to send from.
 #[tokio::test]
 async fn a_v41_settings_save_is_answered_as_an_unknown_client_message() {
     let mut socket = connected().await;
@@ -4634,7 +4784,11 @@ async fn a_v41_settings_save_is_answered_as_an_unknown_client_message() {
         panic!("an unknown client message is answered, not dropped");
     };
     assert_eq!(what, "client_message", "the refusal a client console reports: {why}");
-    assert_eq!(why, "that is not a message this server knows");
+    assert_eq!(
+        why,
+        "that is not a message this server knows; if this client's build is older than the \
+         server's, restart the client so both speak the same protocol",
+    );
 
     // The refusal is not a disconnect: the next frame is answered.
     send(&mut socket, ClientMessage::Ping).await;
@@ -4698,6 +4852,7 @@ async fn a_subscribe_for_a_seat_that_is_not_there_names_it_in_words() {
             )),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -4719,6 +4874,25 @@ async fn a_subscribe_for_a_seat_that_is_not_there_names_it_in_words() {
         Some(SessionSlot::for_label("Nowhere", "nothing", Some("orchestrator"))),
         "the refusal names the seat it belongs to",
     );
+}
+
+/// **A subscribe's ask comes back on the snapshot it answers**, over the
+/// socket the client speaks: the wire echoes the client-minted id so a page
+/// matches each answer to the ask it sent by id rather than by position.
+#[tokio::test]
+async fn a_subscribe_with_an_ask_answers_with_the_same_ask() {
+    let mut socket = connected().await;
+    send(
+        &mut socket,
+        ClientMessage::Subscribe { what: Subject::Home, answering: false, review: false, ask: 42 },
+    )
+    .await;
+
+    let ServerMessage::Snapshot { subject, ask, .. } = next_server(&mut socket).await else {
+        panic!("a subscribe is answered with its snapshot")
+    };
+    assert_eq!(subject, Subject::Home, "the answer is the subject the ask named");
+    assert_eq!(ask, 42, "and carries the ask the client minted");
 }
 
 /// Paging a seat forge holds no session for is refused in the same words: the
@@ -4852,7 +5026,12 @@ async fn a_dropped_turn_is_not_logged_as_capped() {
     let mut socket = connect(&url).await;
     send(
         &mut socket,
-        ClientMessage::Subscribe { what: Subject::Session(seat), answering: false, review: false },
+        ClientMessage::Subscribe {
+            what: Subject::Session(seat),
+            answering: false,
+            review: false,
+            ask: 1,
+        },
     )
     .await;
     let ServerMessage::Snapshot { data, .. } = next_server(&mut socket).await else {
@@ -5024,6 +5203,7 @@ async fn the_records_cursor_carries_the_windows_floor() {
             what: Subject::Session(orchestrator_seat()),
             answering: false,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -5129,6 +5309,7 @@ async fn the_configured_first_frame_budget_is_completed_by_the_walk_above_it() {
             what: Subject::Session(orchestrator_seat()),
             answering: false,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -5223,6 +5404,7 @@ async fn a_newest_turn_over_the_budget_is_paged_within() {
             what: Subject::Session(orchestrator_seat()),
             answering: false,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -5361,6 +5543,7 @@ async fn a_long_turns_page_is_bounded_and_its_walk_reaches_every_row() {
             what: Subject::Session(orchestrator_seat()),
             answering: false,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -5495,7 +5678,12 @@ async fn a_zero_first_frame_cap_serves_the_twenty_turn_page() {
     let mut socket = connect(&url).await;
     send(
         &mut socket,
-        ClientMessage::Subscribe { what: Subject::Session(seat), answering: false, review: false },
+        ClientMessage::Subscribe {
+            what: Subject::Session(seat),
+            answering: false,
+            review: false,
+            ask: 1,
+        },
     )
     .await;
     let ServerMessage::Snapshot { data, .. } = next_server(&mut socket).await else {
@@ -5542,7 +5730,12 @@ async fn a_fitting_first_frame_is_not_logged_as_cut() {
     let mut socket = connect(&url).await;
     send(
         &mut socket,
-        ClientMessage::Subscribe { what: Subject::Session(seat), answering: false, review: false },
+        ClientMessage::Subscribe {
+            what: Subject::Session(seat),
+            answering: false,
+            review: false,
+            ask: 1,
+        },
     )
     .await;
     let ServerMessage::Snapshot { data, .. } = next_server(&mut socket).await else {
@@ -5755,6 +5948,7 @@ async fn a_large_frame_crosses_compressed_only_for_a_declaring_client() {
             what: Subject::Session(seat.clone()),
             answering: false,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -5785,6 +5979,7 @@ async fn a_large_frame_crosses_compressed_only_for_a_declaring_client() {
             what: Subject::Session(seat.clone()),
             answering: false,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -5817,7 +6012,12 @@ async fn a_large_frame_crosses_compressed_only_for_a_declaring_client() {
     let mut queried = connect(&format!("{url}?session=1")).await;
     send(
         &mut queried,
-        ClientMessage::Subscribe { what: Subject::Session(seat), answering: false, review: false },
+        ClientMessage::Subscribe {
+            what: Subject::Session(seat),
+            answering: false,
+            review: false,
+            ask: 1,
+        },
     )
     .await;
     let (_, compressed) = loop {
@@ -6116,6 +6316,7 @@ async fn a_seats_answer_carries_its_epoch_and_the_number_the_next_frame_will_bea
             what: Subject::Session(seat.clone()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -6157,6 +6358,7 @@ async fn next_frame_number(socket: &mut Client, seat: &SessionSlot) -> u64 {
             what: Subject::Session(seat.clone()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -6267,6 +6469,7 @@ async fn a_reconnect_answer_covers_every_frame_below_its_number() {
             what: Subject::Session(seat.clone()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -6297,6 +6500,7 @@ async fn a_reconnect_answer_covers_every_frame_below_its_number() {
             what: Subject::Session(seat.clone()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -6355,6 +6559,7 @@ async fn a_caught_up_seat_answers_a_reconnect_with_a_shed_window() {
             what: Subject::Session(seat.clone()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -6402,6 +6607,7 @@ async fn a_copy_no_window_can_cover_is_refused_rather_than_answered() {
             what: Subject::Session(seat.clone()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -6471,6 +6677,7 @@ async fn a_seal_the_watermark_jumped_past_still_applies_its_history() {
             what: Subject::Session(seat.clone()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -6504,6 +6711,7 @@ async fn a_seal_the_watermark_jumped_past_still_applies_its_history() {
             what: Subject::Session(seat.clone()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -6587,6 +6795,7 @@ async fn a_fill_through_a_pending_seal_is_refused_rather_than_synthesised() {
             what: Subject::Session(seat.clone()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -6622,6 +6831,7 @@ async fn a_fill_through_a_pending_seal_is_refused_rather_than_synthesised() {
             what: Subject::Session(seat.clone()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -6678,6 +6888,7 @@ async fn an_empty_history_seal_still_fills_from_the_ring() {
             what: Subject::Session(seat.clone()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -6763,6 +6974,7 @@ async fn an_empty_history_epoch_after_a_sealed_one_still_fills_from_the_ring() {
             what: Subject::Session(seat.clone()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -6806,6 +7018,7 @@ async fn a_read_during_a_lagging_seal_answers_once_the_fold_catches_up() {
             what: Subject::Session(seat.clone()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -6889,6 +7102,7 @@ async fn an_answer_inside_the_seal_window_is_not_the_previous_runs_conversation(
             what: Subject::Session(seat.clone()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -7064,6 +7278,7 @@ async fn a_connect_during_the_transcript_read_is_the_copy_answered() {
             what: Subject::Session(seat.clone()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -7200,6 +7415,7 @@ async fn an_answer_through_a_reseed_carries_the_copys_own_number() {
             what: Subject::Session(seat.clone()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -7273,6 +7489,7 @@ async fn a_seal_over_a_transcripts_copy_is_not_answered_with_the_previous_runs_r
             what: Subject::Session(seat.clone()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -7452,6 +7669,7 @@ async fn a_read_in_the_seal_window_does_not_answer_the_previous_runs_transcript(
             what: Subject::Session(seat.clone()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -7506,8 +7724,11 @@ async fn a_range_ask_after_an_occupant_change_reaches_the_new_epoch() {
     });
 
     let mut socket = connect(&url).await;
-    send(&mut socket, ClientMessage::SeatRange { slot: seat.clone(), epoch: None, from: 1, to: 1 })
-        .await;
+    send(
+        &mut socket,
+        ClientMessage::SeatRange { slot: seat.clone(), epoch: None, from: 1, to: 1, ask: 1 },
+    )
+    .await;
 
     let ServerMessage::SeatFrames { frames, .. } = next_server(&mut socket).await else {
         panic!("a range ask is answered with the frames it asked for")
@@ -7541,8 +7762,11 @@ async fn a_connect_is_never_handed_back_by_a_repair() {
     });
 
     let mut socket = connect(&url).await;
-    send(&mut socket, ClientMessage::SeatRange { slot: seat.clone(), epoch: None, from: 1, to: 1 })
-        .await;
+    send(
+        &mut socket,
+        ClientMessage::SeatRange { slot: seat.clone(), epoch: None, from: 1, to: 1, ask: 1 },
+    )
+    .await;
 
     let ServerMessage::SeatFrames { frames, .. } = next_server(&mut socket).await else {
         panic!("a range ask is answered with the frames it asked for")
@@ -7585,7 +7809,7 @@ async fn a_burst_of_range_asks_parses_the_transcript_once() {
     for _ in 0..2 {
         send(
             &mut socket,
-            ClientMessage::SeatRange { slot: seat.clone(), epoch: None, from: 1, to: 1 },
+            ClientMessage::SeatRange { slot: seat.clone(), epoch: None, from: 1, to: 1, ask: 1 },
         )
         .await;
         let ServerMessage::SeatFrames { frames, .. } = next_server(&mut socket).await else {
@@ -7657,10 +7881,14 @@ async fn a_range_ask_inside_the_window_answers_exactly_the_asked_frames() {
     }
 
     let mut socket = connect(&url).await;
-    send(&mut socket, ClientMessage::SeatRange { slot: seat.clone(), epoch: None, from: 2, to: 3 })
-        .await;
+    send(
+        &mut socket,
+        ClientMessage::SeatRange { slot: seat.clone(), epoch: None, from: 2, to: 3, ask: 1 },
+    )
+    .await;
 
-    let ServerMessage::SeatFrames { slot, epoch, frames } = next_server(&mut socket).await else {
+    let ServerMessage::SeatFrames { slot, epoch, frames, .. } = next_server(&mut socket).await
+    else {
         panic!("a range ask is answered with the frames it asked for")
     };
     assert_eq!(slot, seat, "the answer names the seat it was asked about");
@@ -7689,7 +7917,8 @@ async fn a_ring_repair_caps_an_oversized_tool_record() {
     });
 
     let mut socket = connect(&url).await;
-    send(&mut socket, ClientMessage::SeatRange { slot: seat, epoch: None, from: 1, to: 1 }).await;
+    send(&mut socket, ClientMessage::SeatRange { slot: seat, epoch: None, from: 1, to: 1, ask: 1 })
+        .await;
 
     let ServerMessage::SeatFrames { frames, .. } = next_server(&mut socket).await else {
         panic!("a range ask is answered with the frames it asked for")
@@ -7743,8 +7972,11 @@ async fn a_range_older_than_the_window_falls_back_to_the_transcript() {
     }
 
     let mut socket = connect(&url).await;
-    send(&mut socket, ClientMessage::SeatRange { slot: seat.clone(), epoch: None, from: 1, to: 4 })
-        .await;
+    send(
+        &mut socket,
+        ClientMessage::SeatRange { slot: seat.clone(), epoch: None, from: 1, to: 4, ask: 1 },
+    )
+    .await;
 
     let ServerMessage::SeatFrames { frames, .. } = next_server(&mut socket).await else {
         panic!("a range older than the window is answered from the transcript")
@@ -7795,6 +8027,7 @@ async fn a_range_ask_from_another_epoch_is_refused() {
             epoch: Some(SessionId::from("6c2d3e4f-5061-4b72-8839-ad1e2f3a4b56")),
             from: 1,
             to: 2,
+            ask: 1,
         },
     )
     .await;
@@ -7880,6 +8113,7 @@ async fn a_held_seats_moved_tree_reaches_the_client() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -7922,6 +8156,7 @@ async fn a_held_seats_moved_tree_reaches_the_client() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -7989,6 +8224,7 @@ async fn a_refused_subscribe_leaves_another_connections_hold_alone() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -8019,6 +8255,7 @@ async fn a_refused_subscribe_leaves_another_connections_hold_alone() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -8070,6 +8307,7 @@ async fn a_seat_reopened_after_a_release_is_filled_from_its_ring() {
             what: Subject::Session(seat.clone()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -8116,6 +8354,7 @@ async fn a_seat_reopened_after_a_release_is_filled_from_its_ring() {
             what: Subject::Session(seat.clone()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -8235,6 +8474,7 @@ async fn a_stale_store_is_re_read_by_the_record() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -8318,6 +8558,7 @@ async fn a_subscribe_serves_the_stored_pr_and_the_watch_pushes_the_lookup() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -8415,6 +8656,7 @@ async fn a_review_read_draws_the_checked_base_and_the_count_with_it() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -8449,6 +8691,7 @@ async fn a_review_read_draws_the_checked_base_and_the_count_with_it() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
+            ask: 1,
         },
     )
     .await;
@@ -8521,6 +8764,7 @@ async fn a_held_seats_review_read_answers_while_its_fetch_runs() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -8539,6 +8783,7 @@ async fn a_held_seats_review_read_answers_while_its_fetch_runs() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
+            ask: 1,
         },
     )
     .await;
@@ -8585,6 +8830,7 @@ async fn a_sessionless_seats_review_read_draws_the_check_it_makes() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
+            ask: 1,
         },
     )
     .await;
@@ -8644,6 +8890,7 @@ async fn a_sessionless_seats_review_read_names_the_base_failure() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
+            ask: 1,
         },
     )
     .await;
@@ -8711,6 +8958,7 @@ async fn a_review_read_names_why_the_base_fetch_failed() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
+            ask: 1,
         },
     )
     .await;
@@ -8735,6 +8983,7 @@ async fn a_review_read_names_why_the_base_fetch_failed() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
+            ask: 1,
         },
     )
     .await;
@@ -8758,6 +9007,7 @@ async fn a_review_read_names_why_the_base_fetch_failed() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -8803,6 +9053,7 @@ async fn a_subscribe_behind_a_review_read_is_answered_while_it_waits() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -8817,6 +9068,7 @@ async fn a_subscribe_behind_a_review_read_is_answered_while_it_waits() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
+            ask: 1,
         },
     )
     .await;
@@ -8917,6 +9169,7 @@ async fn an_update_during_a_review_read_crosses_after_its_answer() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -8933,6 +9186,7 @@ async fn an_update_during_a_review_read_crosses_after_its_answer() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
+            ask: 1,
         },
     )
     .await;
@@ -9072,6 +9326,7 @@ async fn an_update_during_a_first_read_is_held_behind_its_answer() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -9089,6 +9344,7 @@ async fn an_update_during_a_first_read_is_held_behind_its_answer() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
+            ask: 1,
         },
     )
     .await;
@@ -9243,6 +9499,7 @@ async fn a_branch_move_patches_no_diff_without_a_whole_read() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
+            ask: 1,
         },
     )
     .await;
@@ -9316,6 +9573,7 @@ async fn another_seats_connect_patches_the_resume_list_without_a_whole_read() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -9385,6 +9643,7 @@ async fn a_review_on_a_seats_tree_patches_tree_reviews_without_a_whole_read() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -9450,6 +9709,7 @@ async fn another_seats_tree_scope_write_does_not_patch_this_seat() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -9516,6 +9776,7 @@ async fn a_review_pages_diff_survives_a_seat_patch() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
+            ask: 1,
         },
     )
     .await;
@@ -9571,6 +9832,7 @@ async fn a_branch_move_leaves_a_review_subscribers_diff_to_its_own_read() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
+            ask: 1,
         },
     )
     .await;
@@ -9620,6 +9882,7 @@ async fn a_branch_move_leaves_a_review_subscribers_diff_to_its_own_read() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
+            ask: 1,
         },
     )
     .await;
@@ -9665,6 +9928,7 @@ async fn a_worktree_move_patches_tree_reviews_without_a_whole_read() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -9806,6 +10070,7 @@ async fn a_branch_move_patches_branch_review_placement_and_excerpt_without_a_who
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -9922,6 +10187,7 @@ async fn a_sessions_review_reply_patches_the_held_seat() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -9972,6 +10238,7 @@ async fn a_sessions_review_resolve_patches_the_held_seat() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -10009,7 +10276,7 @@ async fn a_home_subscriber_hears_no_review_write() {
     let mut home = connect(&url).await;
     send(
         &mut home,
-        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false, ask: 1 },
     )
     .await;
     let (subject, ..) = snapshot_answering(&mut home).await;
@@ -10208,6 +10475,7 @@ async fn a_seat_watcher(url: &str) -> Client {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -10309,6 +10577,7 @@ async fn a_second_clients_thread_delete_patches_the_held_seat() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -10359,6 +10628,7 @@ async fn a_second_clients_status_write_patches_the_held_seat() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -10407,6 +10677,7 @@ async fn a_second_clients_seal_patches_the_held_seat() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -10474,6 +10745,7 @@ async fn a_release_during_a_review_read_ends_it_and_answers_the_ask() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -10488,13 +10760,14 @@ async fn a_release_during_a_review_read_ends_it_and_answers_the_ask() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
+            ask: 1,
         },
     )
     .await;
     // An ask that arrives during the read waits its turn behind it.
     send(
         &mut conn,
-        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false, ask: 1 },
     )
     .await;
     send(&mut conn, ClientMessage::Unsubscribe { what: Subject::Session(orchestrator_seat()) })
@@ -10625,6 +10898,7 @@ async fn a_read_off_the_loop_holds_its_own_seats_frames_only() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -10637,7 +10911,7 @@ async fn a_read_off_the_loop_holds_its_own_seats_frames_only() {
     // The home is watched while the read runs, and the seat is not.
     send(
         &mut conn,
-        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false, ask: 1 },
     )
     .await;
     let _ = snapshot_answering(&mut conn).await;
@@ -10647,6 +10921,7 @@ async fn a_read_off_the_loop_holds_its_own_seats_frames_only() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
+            ask: 1,
         },
     )
     .await;
@@ -10769,6 +11044,7 @@ async fn a_queued_ask_is_withdrawn_and_answered_when_its_subject_is_released() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -10784,6 +11060,7 @@ async fn a_queued_ask_is_withdrawn_and_answered_when_its_subject_is_released() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
+            ask: 1,
         },
     )
     .await;
@@ -10791,7 +11068,7 @@ async fn a_queued_ask_is_withdrawn_and_answered_when_its_subject_is_released() {
     // its turn.
     send(
         &mut conn,
-        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false, ask: 1 },
     )
     .await;
     send(&mut conn, ClientMessage::Unsubscribe { what: Subject::Home }).await;
@@ -10887,6 +11164,7 @@ async fn a_refused_pin_re_reads_the_tree_against_the_answered_base() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -10908,6 +11186,7 @@ async fn a_refused_pin_re_reads_the_tree_against_the_answered_base() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
+            ask: 1,
         },
     )
     .await;
@@ -10928,6 +11207,7 @@ async fn a_refused_pin_re_reads_the_tree_against_the_answered_base() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
+            ask: 1,
         },
     )
     .await;
@@ -11011,6 +11291,7 @@ async fn an_open_announces_no_value_its_snapshot_carried() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -11165,7 +11446,7 @@ async fn a_subscriber_hears_the_update_it_asked_for_and_not_another_seats() {
     let mut socket = connect(&url).await;
     send(
         &mut socket,
-        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false, ask: 1 },
     )
     .await;
     snapshot_answering(&mut socket).await;
@@ -11229,7 +11510,7 @@ async fn a_subscriber_hears_the_update_it_asked_for_and_not_another_seats() {
     });
     send(
         &mut socket,
-        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false, ask: 1 },
     )
     .await;
     let (_, _, passed) = snapshot_answering(&mut socket).await;
@@ -11257,6 +11538,7 @@ async fn a_burst_leaves_a_connection_in_one_batch_whole_and_in_order() {
             what: Subject::Session(orchestrator_seat()),
             answering: false,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -11321,7 +11603,7 @@ async fn a_batch_waiting_when_a_client_asks_goes_out_ahead_of_the_answer() {
     let mut socket = connect(&url).await;
     send(
         &mut socket,
-        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false, ask: 1 },
     )
     .await;
     snapshot_answering(&mut socket).await;
@@ -11336,7 +11618,7 @@ async fn a_batch_waiting_when_a_client_asks_goes_out_ahead_of_the_answer() {
     }
     send(
         &mut socket,
-        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false, ask: 1 },
     )
     .await;
 
@@ -11403,6 +11685,7 @@ async fn a_run_of_token_appends_reaches_a_client_as_one_update() {
             what: Subject::Session(orchestrator_seat()),
             answering: false,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -11474,6 +11757,7 @@ async fn two_sockets_on_one_seat_both_hear_it() {
                 what: Subject::Session(orchestrator_seat()),
                 answering: true,
                 review: false,
+                ask: 1,
             },
         )
         .await;
@@ -11522,6 +11806,7 @@ async fn one_unsubscribe_leaves_the_seats_other_subscription() {
                 what: Subject::Session(orchestrator_seat()),
                 answering: false,
                 review: false,
+                ask: 1,
             },
         )
         .await;
@@ -11562,7 +11847,7 @@ async fn a_dropped_socket_leaves_no_subscription_behind() {
     let mut socket = connect(&url).await;
     send(
         &mut socket,
-        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false, ask: 1 },
     )
     .await;
     snapshot_answering(&mut socket).await;
@@ -11604,6 +11889,7 @@ async fn a_delivery_reaches_a_socket_as_its_typed_update_alone() {
             what: Subject::Session(orchestrator_seat()),
             answering: false,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -11652,6 +11938,7 @@ async fn a_delivery_failure_notice_is_sent_as_a_frame_and_then_as_its_typed_upda
             what: Subject::Session(orchestrator_seat()),
             answering: false,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -11716,6 +12003,7 @@ async fn a_delivery_to_another_seat_draws_nothing_on_this_one() {
             what: Subject::Session(orchestrator_seat()),
             answering: false,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -11778,6 +12066,7 @@ async fn a_prompt_a_client_sends_draws_no_row_at_dispatch() {
                 what: Subject::Session(orchestrator_seat()),
                 answering: true,
                 review: false,
+                ask: 1,
             },
         )
         .await;
@@ -11869,6 +12158,7 @@ async fn a_started_prompts_row_reaches_every_client_with_its_attachments() {
                 what: Subject::Session(orchestrator_seat()),
                 answering: true,
                 review: false,
+                ask: 1,
             },
         )
         .await;
@@ -12069,7 +12359,7 @@ async fn a_thinking_turn_reaches_a_client_watching_its_seat_frame_for_frame() {
     // the home for its whole life, and the page holds the seat it draws.
     send(
         &mut watched,
-        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false, ask: 1 },
     )
     .await;
     snapshot_answering(&mut watched).await;
@@ -12079,6 +12369,7 @@ async fn a_thinking_turn_reaches_a_client_watching_its_seat_frame_for_frame() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -12095,7 +12386,7 @@ async fn a_thinking_turn_reaches_a_client_watching_its_seat_frame_for_frame() {
     let mut home_only = connect(&url).await;
     send(
         &mut home_only,
-        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false, ask: 1 },
     )
     .await;
     snapshot_answering(&mut home_only).await;
@@ -12218,6 +12509,7 @@ async fn a_prompt_the_core_refuses_draws_nothing() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -12826,24 +13118,28 @@ async fn a_walk_pages_back_through_a_running_turn_to_its_first_message() {
     assert_eq!(asked, None, "and ends at the file's own first row");
 }
 
-/// **A client built before v6 still reaches this server, and this is what a
-/// live machine depends on.** The server gates nothing on the protocol -
-/// nothing a client sends carries the version it speaks - so a subscribe
-/// written before the `browser` field existed decodes and is answered like
-/// any other. What such a client does with a NEWER greeting is the client's
-/// business, and the v5 client's answer is to draw the skew sentence naming
-/// the release to install rather than to connect against a shape it cannot
-/// read.
+/// **A subscribe that omits the defaulted capability fields is answered.**
+/// The server gates nothing on the protocol - nothing a client sends carries
+/// the version it speaks - and `answering` and `review` keep their serde
+/// defaults, so a frame naming only its subject and ask decodes and is
+/// answered like any other. A pre-v51 client sends no `ask` and its subscribe
+/// no longer decodes; the skew notice names the halves (rule 31).
 #[tokio::test]
-async fn a_subscribe_from_a_client_that_predates_v6_is_answered() {
+async fn a_subscribe_omitting_the_capability_flags_is_answered() {
     let mut socket = connected().await;
     socket
-        .send(Message::Text(r#"{"kind":"subscribe","what":"home","answering":false}"#.into()))
+        .send(Message::Text(
+            r#"{"kind":"subscribe","what":"home","answering":false,"ask":1}"#.into(),
+        ))
         .await
         .expect("the older subscribe sends");
 
     let (subject, _, _) = snapshot_answering(&mut socket).await;
-    assert_eq!(subject, Subject::Home, "the field v6 added is absent, and the ask is answered");
+    assert_eq!(
+        subject,
+        Subject::Home,
+        "the defaulted capability fields are absent, and the ask is answered"
+    );
 }
 
 /// How long one frame of the giant handover may take to cross: **the batch's
@@ -12984,6 +13280,7 @@ async fn a_giant_seats_history_crosses_bounded_and_the_connection_survives() {
             what: Subject::Session(seat.clone()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -13091,7 +13388,7 @@ async fn a_giant_seats_history_crosses_bounded_and_the_connection_survives() {
     // which the client's own refusal of the frame took with it live.
     send(
         &mut socket,
-        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Home, answering: true, review: false, ask: 1 },
     )
     .await;
     let (subject, ..) = snapshot_answering(&mut socket).await;
@@ -13125,6 +13422,7 @@ async fn a_thought_heavy_resume_serves_its_whole_thinking_sum() {
             what: Subject::Session(seat.clone()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -13171,6 +13469,7 @@ async fn a_thought_heavy_resume_serves_its_whole_thinking_sum() {
             what: Subject::Session(seat.clone()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -13318,6 +13617,7 @@ async fn a_windowed_connect_still_gives_the_walk_its_floor() {
             what: Subject::Session(seat.clone()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -13489,6 +13789,7 @@ async fn a_session_subscribe_logs_its_own_open_timings() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -13661,6 +13962,7 @@ async fn a_session_subscribe_logs_its_own_open_timings() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: true,
+            ask: 1,
         },
     )
     .await;
@@ -13671,7 +13973,7 @@ async fn a_session_subscribe_logs_its_own_open_timings() {
     // capture.
     send(
         &mut socket,
-        ClientMessage::Subscribe { what: Subject::Usage, answering: true, review: false },
+        ClientMessage::Subscribe { what: Subject::Usage, answering: true, review: false, ask: 1 },
     )
     .await;
     let _ = snapshot_answering(&mut socket).await;
@@ -13748,6 +14050,7 @@ async fn a_no_copy_seat_logs_no_page_wait() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -15607,6 +15910,7 @@ async fn a_terminal_opens_types_and_closes_over_the_socket() {
             what: Subject::Session(seat.clone()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -15749,6 +16053,7 @@ async fn attach_answering(url: &str, seat: &SessionSlot, id: Option<u16>) -> (Cl
             what: Subject::Session(seat.clone()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;
@@ -16056,6 +16361,7 @@ async fn a_ping_is_answered_while_a_plain_subscribe_reads() {
             what: Subject::Session(orchestrator_seat()),
             answering: true,
             review: false,
+            ask: 1,
         },
     )
     .await;

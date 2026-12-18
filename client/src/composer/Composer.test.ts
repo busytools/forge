@@ -13497,6 +13497,7 @@ describe('the dictation panel', () => {
     harness.say({
       kind: 'snapshot',
       subject: 'dictate_models',
+      ask: 1,
       version: 1,
       data: modelsWire,
     });

@@ -306,6 +306,11 @@ struct Held {
     /// carries. The watch's first pass starts from the stores that read left,
     /// so one read serves both halves and no value is sent twice.
     first_read: Arc<tokio::sync::Notify>,
+    /// Set when a record's read fires [`Self::first_read`], so a test can
+    /// assert the synchronous mark was taken or skipped without waiting on
+    /// the watch's first pass to finish.
+    #[cfg(any(test, feature = "testing"))]
+    first_read_marked: Arc<std::sync::atomic::AtomicBool>,
     /// Wakes the loop out of its poke wait when the session reports a
     /// repository mutation, so the tree is re-read then rather than at the
     /// next staleness window. A commit or a stage touches only `.git`, which
@@ -367,6 +372,8 @@ impl HeldSeats {
         }
         let scanning = self.gate_arc(slot);
         let first_read = Arc::new(tokio::sync::Notify::new());
+        #[cfg(any(test, feature = "testing"))]
+        let first_read_marked = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let nudged = Arc::new(tokio::sync::Notify::new());
         let pr_stale = Arc::new(std::sync::atomic::AtomicBool::new(false));
         #[cfg(any(test, feature = "testing"))]
@@ -381,6 +388,8 @@ impl HeldSeats {
                 stop: Some(stop),
                 scanning,
                 first_read: Arc::clone(&first_read),
+                #[cfg(any(test, feature = "testing"))]
+                first_read_marked,
                 nudged: Arc::clone(&nudged),
                 pr_stale,
                 #[cfg(any(test, feature = "testing"))]
@@ -409,8 +418,18 @@ impl HeldSeats {
     /// not reached its wait yet, so the mark cannot be missed.
     fn note_record_read(&self, slot: &SessionSlot) {
         if let Some(held) = self.lock().get(slot) {
+            #[cfg(any(test, feature = "testing"))]
+            held.first_read_marked.store(true, std::sync::atomic::Ordering::Release);
             held.first_read.notify_one();
         }
+    }
+
+    /// Whether the seat's record read has taken its first-read mark.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn first_read_marked(&self, slot: &SessionSlot) -> bool {
+        self.lock()
+            .get(slot)
+            .is_some_and(|held| held.first_read_marked.load(std::sync::atomic::Ordering::Acquire))
     }
 
     /// Wake the seat's loop because the session reported a repository
@@ -528,6 +547,14 @@ impl Workspace {
     /// once its record is built; a seat nobody encodes has no watch reading.
     pub fn note_record_read(&self, slot: &SessionSlot) {
         self.held_work_seats.note_record_read(slot);
+    }
+
+    /// Whether the held seat's record-read mark has been taken. Test-only:
+    /// the mark is synchronous, so a test can assert a read path skipped it
+    /// without waiting on the watch's first pass to finish.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn watch_record_read_marked(&self, slot: &SessionSlot) -> bool {
+        self.held_work_seats.first_read_marked(slot)
     }
 
     /// The session reported a repository mutation. Re-read the tree on the

@@ -341,6 +341,7 @@ async fn attach(
         answering: false,
         // Not hosting either, for the same reason.
         review: false,
+        ask: 1,
     };
     socket.send(Message::Text(serde_json::to_string(&opening)?.into())).await?;
     let mut uncounted = Measured::default();
@@ -359,12 +360,16 @@ async fn work(
 ) -> anyhow::Result<()> {
     let mut before = None;
     let asks = if args.arm == Arm::Subscribe { 1 } else { args.asks };
-    for _ in 0..asks {
+    // The attach took ask 1 on the other arms; a subscribe arm's socket is
+    // fresh and starts at 1.
+    let first_ask = if args.arm == Arm::Subscribe { 1_u64 } else { 2_u64 };
+    for ask in first_ask..first_ask + u64::from(asks) {
         let asked = match args.arm {
             Arm::Subscribe => ClientMessage::Subscribe {
                 what: Subject::Session(seat.clone()),
                 answering: false,
                 review: false,
+                ask,
             },
             // The client's own order: let the seat go, then ask for it again.
             // Nothing answers an unsubscribe, so the read below waits for the
@@ -376,6 +381,7 @@ async fn work(
                     what: Subject::Session(seat.clone()),
                     answering: false,
                     review: false,
+                    ask,
                 }
             }
             Arm::Idle | Arm::More => ClientMessage::More {

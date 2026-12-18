@@ -356,6 +356,7 @@ export function fakeConnection() {
         statuses.delete(fn);
       };
     },
+    onAsk: () => () => {},
     more: () => false,
     commitDiff: () => false,
     fileContent: () => false,

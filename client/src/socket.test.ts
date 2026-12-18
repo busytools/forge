@@ -29,8 +29,10 @@ import { onRefusal, NOT_SENT, type Refusal } from './refusals';
 import { openJournal, takeJournal } from './eviction-journal';
 import {
   PROTOCOL_VERSION,
+  RELEASED_BEFORE_ANSWER,
   slotOf,
   subjectKey,
+  type AskEvent,
   type ClientMessage,
   type ServerMessage,
   type Subject,
@@ -94,7 +96,9 @@ async function stubServer() {
       // reads `dictateSubscribes`.
       if (message.kind === 'subscribe' && message.what === 'dictate') {
         dictateSubscribes += 1;
-        socket.send(JSON.stringify({ kind: 'snapshot', subject: 'dictate', data: null }));
+        socket.send(
+          JSON.stringify({ kind: 'snapshot', subject: 'dictate', ask: message.ask, data: null }),
+        );
         return;
       }
       received.push(message);
@@ -313,7 +317,7 @@ describe('the connection', () => {
     conn.subscribe(HOME);
     await until(() => server.received.length === 1, 'the subscribe to arrive');
 
-    server.send({ kind: 'snapshot', subject: HOME, data: { projects: [] } });
+    server.send({ kind: 'snapshot', subject: HOME, ask: 2, data: { projects: [] } });
     // Unit variants cross as their name alone, not as a `kind` field.
     server.send({ kind: 'update', update: 'catalog_loaded' });
     server.send({ kind: 'update', update: 'cli_version_changed' });
@@ -347,10 +351,11 @@ describe('the connection', () => {
       }
     });
 
-    server.send({ kind: 'snapshot', subject: HOME, data: { projects: ['one'] } });
+    server.send({ kind: 'snapshot', subject: HOME, ask: 1, data: { projects: ['one'] } });
     const body = JSON.stringify({
       kind: 'snapshot',
       subject: HOME,
+      ask: 1,
       data: { projects: ['two'] },
     });
     server.sendBinary(Buffer.concat([Buffer.from([3]), gzipSync(Buffer.from(body))]));
@@ -498,6 +503,7 @@ describe('the connection', () => {
       what: seat,
       answering: false,
       review: true,
+      ask: 3,
     });
   });
 
@@ -516,6 +522,7 @@ describe('the connection', () => {
       what: HOME,
       answering: false,
       review: true,
+      ask: 2,
     });
 
     conn.relist(HOME, { review: true });
@@ -525,6 +532,7 @@ describe('the connection', () => {
       what: HOME,
       answering: false,
       review: true,
+      ask: 3,
     });
 
     server.drop();
@@ -534,6 +542,7 @@ describe('the connection', () => {
       what: HOME,
       answering: false,
       review: true,
+      ask: 4,
     });
   });
 
@@ -558,6 +567,7 @@ describe('the connection', () => {
       what: HOME,
       answering: false,
       review: false,
+      ask: 3,
     });
   });
 
@@ -577,6 +587,7 @@ describe('the connection', () => {
       what: HOME,
       answering: true,
       review: false,
+      ask: 2,
     });
 
     // Off unless said otherwise, so a read-only client cannot hang a turn.
@@ -587,6 +598,7 @@ describe('the connection', () => {
       what: 'extensions',
       answering: false,
       review: false,
+      ask: 3,
     });
   });
 
@@ -606,7 +618,7 @@ describe('the connection', () => {
     await until(() => server.received.length === 1, 'the subscribe to arrive');
     expect(mockSubscribe).toHaveBeenCalledWith(subject, false);
 
-    server.send({ kind: 'snapshot', subject, data: { conversation: null } });
+    server.send({ kind: 'snapshot', subject, ask: 2, data: { conversation: null } });
     await until(() => mockSnapshot.mock.calls.length === 1, 'the snapshot mark');
     const [parsed, chars, parseMs, via, frameKind] = mockSnapshot.mock.calls[0] ?? [];
     expect(parsed).toEqual(subject);
@@ -642,6 +654,249 @@ describe('the connection', () => {
   });
 
   /**
+   * **Every ask carries a minted wire id, and the transport reports its
+   * lifecycle.** The gate's own range ask and a caller's direct `seatRange`
+   * each send one `seat_range` frame carrying the next ask id, and `onAsk`
+   * reports each subscribe and range ask as sent.
+   */
+  it('mints a wire ask id for each seat_range ask and reports it on onAsk', async () => {
+    const { server, conn } = await connected();
+    const subject: Subject = { session: ORCHESTRATOR };
+    const asks: AskEvent[] = [];
+    conn.onAsk((event) => asks.push(event));
+    const chat = (seq: number): ServerMessage => ({
+      kind: 'update',
+      seq,
+      span: 1,
+      update: {
+        chat_appended: {
+          key: ORCHESTRATOR,
+          msg: { type: 'user', uuid: `u${seq}`, message: { role: 'user', content: `m${seq}` } },
+        },
+      },
+    });
+    conn.subscribe(subject);
+    await until(() => server.received.length === 1, 'the subscribe to arrive');
+    expect(server.received[0], 'the subscribe carried the first seat ask id').toMatchObject({
+      kind: 'subscribe',
+      ask: 2,
+    });
+    server.send({
+      kind: 'snapshot',
+      subject,
+      ask: 2,
+      data: { header: { session_id: 'occ', seq: 1 } },
+    });
+    server.send(chat(1));
+    server.send(chat(3));
+    await until(
+      () => server.received.some((message) => message.kind === 'seat_range'),
+      'the gate range ask to arrive',
+    );
+    expect(
+      server.received.filter((message) => message.kind === 'seat_range'),
+      'the gate ask did not go out as one seat_range frame with its own ask id',
+    ).toEqual([{ kind: 'seat_range', slot: ORCHESTRATOR, epoch: 'occ', from: 2, to: 2, ask: 3 }]);
+    expect(conn.seatRange(ORCHESTRATOR, 'occ', 2, 5)).toBe(true);
+    await until(
+      () => server.received.filter((message) => message.kind === 'seat_range').length === 2,
+      'the direct range ask to arrive',
+    );
+    expect(
+      server.received.filter((message) => message.kind === 'seat_range'),
+      'a direct seatRange call minted its own ask id',
+    ).toEqual([
+      { kind: 'seat_range', slot: ORCHESTRATOR, epoch: 'occ', from: 2, to: 2, ask: 3 },
+      { kind: 'seat_range', slot: ORCHESTRATOR, epoch: 'occ', from: 2, to: 5, ask: 4 },
+    ]);
+    expect(asks, 'the page was told of each ask as it went out').toEqual([
+      { seat: ORCHESTRATOR, ask: 2, kind: 'subscribe', state: 'sent' },
+      { seat: ORCHESTRATOR, ask: 3, kind: 'range', state: 'sent' },
+      { seat: ORCHESTRATOR, ask: 4, kind: 'range', state: 'sent' },
+    ]);
+  });
+
+  /**
+   * **Two asks for one range in flight share one `seat_range` frame.** The
+   * ordering gate and the seat store can both ask for the identical stretch;
+   * the second request rides the first frame's answer and mints no ask of
+   * its own, and the same range goes out again once that answer lands.
+   */
+  it('coalesces an identical range ask in flight and asks again after its answer', async () => {
+    const { server, conn } = await connected();
+    const asks: AskEvent[] = [];
+    conn.onAsk((event) => asks.push(event));
+    const seen: ServerMessage[] = [];
+    conn.onMessage((message) => seen.push(message));
+    const rangeFrames = () => server.received.filter((message) => message.kind === 'seat_range');
+
+    expect(conn.seatRange(ORCHESTRATOR, 'occ', 3, 4)).toBe(true);
+    expect(
+      conn.seatRange(ORCHESTRATOR, 'occ', 3, 4),
+      'the identical range ask in flight was refused',
+    ).toBe(true);
+    await until(() => rangeFrames().length === 1, 'the range ask to arrive');
+    await quiet(ABSENCE_MS);
+    expect(rangeFrames(), 'two identical range asks in flight put two frames on the wire').toEqual([
+      { kind: 'seat_range', slot: ORCHESTRATOR, epoch: 'occ', from: 3, to: 4, ask: 2 },
+    ]);
+    expect(asks, 'the coalesced ask emitted a second ask event').toEqual([
+      { seat: ORCHESTRATOR, ask: 2, kind: 'range', state: 'sent' },
+    ]);
+
+    // An answer for a different ask on the seat settles nothing.
+    server.send({ kind: 'seat_frames', slot: ORCHESTRATOR, epoch: 'occ', frames: [], ask: 99 });
+    await until(
+      () => seen.some((message) => message.kind === 'seat_frames'),
+      'the unrelated answer to land',
+    );
+    expect(conn.seatRange(ORCHESTRATOR, 'occ', 3, 4)).toBe(true);
+    await quiet(ABSENCE_MS);
+    expect(rangeFrames(), 'an answer for another ask cleared the in-flight range').toHaveLength(1);
+
+    // The matching answer settles the ask, so the range goes out again.
+    server.send({ kind: 'seat_frames', slot: ORCHESTRATOR, epoch: 'occ', frames: [], ask: 2 });
+    await until(
+      () => seen.filter((message) => message.kind === 'seat_frames').length === 2,
+      'the matching answer to land',
+    );
+    expect(conn.seatRange(ORCHESTRATOR, 'occ', 3, 4)).toBe(true);
+    await until(() => rangeFrames().length === 2, 'the range to be asked again');
+    expect(rangeFrames()[1]).toEqual({
+      kind: 'seat_range',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      from: 3,
+      to: 4,
+      ask: 3,
+    });
+  });
+
+  /**
+   * **The gate's repair ask and the seat store's ask for the same stretch
+   * share one frame.** Both layers ask the connection for the range the
+   * hole opened at; the second call rides the gate's in-flight frame and
+   * emits no ask event of its own.
+   */
+  it('coalesces the gate and a direct range ask for the same stretch', async () => {
+    const { server, conn } = await connected();
+    const subject: Subject = { session: ORCHESTRATOR };
+    const asks: AskEvent[] = [];
+    conn.onAsk((event) => asks.push(event));
+    const chat = (seq: number): ServerMessage => ({
+      kind: 'update',
+      seq,
+      span: 1,
+      update: {
+        chat_appended: {
+          key: ORCHESTRATOR,
+          msg: { type: 'user', uuid: `u${seq}`, message: { role: 'user', content: `m${seq}` } },
+        },
+      },
+    });
+    conn.subscribe(subject); // ask 2
+    await until(() => server.received.length === 1, 'the subscribe to arrive');
+    server.send({
+      kind: 'snapshot',
+      subject,
+      ask: 2,
+      data: { header: { session_id: 'occ', seq: 1 } },
+    });
+    server.send(chat(1));
+    server.send(chat(3));
+    await until(
+      () => server.received.some((message) => message.kind === 'seat_range'),
+      'the gate range ask to arrive',
+    );
+    const gateAsk = {
+      kind: 'seat_range',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      from: 2,
+      to: 2,
+      ask: 3,
+    };
+    expect(
+      server.received.filter((message) => message.kind === 'seat_range'),
+      'the gate ask did not go out as expected',
+    ).toEqual([gateAsk]);
+
+    // The seat store's own ask for the identical stretch, while the gate's
+    // is in flight: it rides the gate's frame instead of sending a second.
+    expect(conn.seatRange(ORCHESTRATOR, 'occ', 2, 2)).toBe(true);
+    await quiet(ABSENCE_MS);
+    expect(
+      server.received.filter((message) => message.kind === 'seat_range'),
+      'the same range went out a second time while the first was in flight',
+    ).toEqual([gateAsk]);
+    expect(
+      asks.filter((event) => event.kind === 'range'),
+      'the coalesced ask was reported as sent',
+    ).toEqual([{ seat: ORCHESTRATOR, ask: 3, kind: 'range', state: 'sent' }]);
+  });
+
+  /**
+   * **A refused or dropped range ask stops coalescing.** A `seat_range`
+   * error or a socket drop spends the in-flight entry, so a later ask for
+   * the same stretch goes out on the wire again.
+   */
+  it('clears a coalesced range ask when the repair is refused or the socket drops', async () => {
+    const { server, conn } = await connected();
+    const seen: ServerMessage[] = [];
+    conn.onMessage((message) => seen.push(message));
+    const statuses: ConnectionStatus[] = [];
+    conn.onStatus((status) => statuses.push(status));
+    const rangeFrames = () => server.received.filter((message) => message.kind === 'seat_range');
+
+    expect(conn.seatRange(ORCHESTRATOR, 'occ', 3, 4)).toBe(true);
+    await until(() => rangeFrames().length === 1, 'the first range ask');
+    expect(rangeFrames()[0]).toEqual({
+      kind: 'seat_range',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      from: 3,
+      to: 4,
+      ask: 2,
+    });
+    server.send({
+      kind: 'error',
+      what: 'seat_range',
+      why: "the seat's occupant has changed since those numbers were minted",
+      seat: ORCHESTRATOR,
+      ask: 2,
+    });
+    await until(
+      () => seen.some((message) => message.kind === 'error' && message.what === 'seat_range'),
+      'the refusal to land',
+    );
+    expect(conn.seatRange(ORCHESTRATOR, 'occ', 3, 4)).toBe(true);
+    await until(() => rangeFrames().length === 2, 'the range ask after the refusal');
+    expect(rangeFrames()[1]).toEqual({
+      kind: 'seat_range',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      from: 3,
+      to: 4,
+      ask: 3,
+    });
+
+    // The second ask is still in flight when the socket drops: the entry
+    // goes with the socket, so the reconnect may ask the range again.
+    server.drop();
+    await until(() => statuses.includes('connecting'), 'the drop to be reported');
+    await until(() => statuses.at(-1) === 'open', 'the socket to reconnect');
+    expect(conn.seatRange(ORCHESTRATOR, 'occ', 3, 4)).toBe(true);
+    await until(() => rangeFrames().length === 3, 'the range ask after the reconnect');
+    expect(rangeFrames()[2]).toMatchObject({
+      kind: 'seat_range',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      from: 3,
+      to: 4,
+    });
+  });
+
+  /**
    * The app's first move: `connect` returns before the socket is up, so a
    * subscribe made in that window reached no server and has to be replayed
    * when one answers. Recording it only once open would drop it entirely.
@@ -660,6 +915,7 @@ describe('the connection', () => {
       what: HOME,
       answering: false,
       review: false,
+      ask: 1,
     });
   });
 
@@ -1323,7 +1579,7 @@ describe('the connection', () => {
     const { server, conn } = await connected();
     conn.subscribe(HOME);
     await until(() => server.received.length === 1, 'the first subscribe');
-    server.send({ kind: 'snapshot', subject: HOME, data: { projects: ['a'] } });
+    server.send({ kind: 'snapshot', subject: HOME, ask: 2, data: { projects: ['a'] } });
     await until(() => conn.store(HOME)?.snapshot() !== null, 'the first snapshot');
 
     server.drop();
@@ -1334,11 +1590,12 @@ describe('the connection', () => {
       what: HOME,
       answering: false,
       review: false,
+      ask: 3,
     });
     // And the store is still holding what it had while the server answers.
     expect(conn.store(HOME)?.snapshot()).toEqual({ projects: ['a'] });
 
-    server.send({ kind: 'snapshot', subject: HOME, data: { projects: ['a', 'b'] } });
+    server.send({ kind: 'snapshot', subject: HOME, ask: 3, data: { projects: ['a', 'b'] } });
     await until(
       () =>
         JSON.stringify(conn.store(HOME)?.snapshot()) === JSON.stringify({ projects: ['a', 'b'] }),
@@ -1367,12 +1624,14 @@ describe('the connection', () => {
       what: HOME,
       answering: false,
       review: false,
+      ask: 4,
     });
     expect(server.received[3]).toEqual({
       kind: 'subscribe',
       what: BOARD,
       answering: false,
       review: false,
+      ask: 6,
     });
 
     // And the home is asked once, not twice: the loop counts the early ask.
@@ -1422,6 +1681,7 @@ describe('the connection', () => {
       what: HOME,
       answering: true,
       review: false,
+      ask: 4,
     });
 
     // One entry is left, so exactly one re-ask: a second would mean the count
@@ -1557,25 +1817,256 @@ describe('the connection', () => {
   });
 
   /**
-   * A refusal names no subject, so it belongs to the oldest ask still waiting
-   * on an answer - the order the server answers in. Taking the newest instead
-   * would refuse the subscription the server just accepted, and the refused
-   * one would read as loading for ever.
+   * A refusal names no subject, so it belongs to the ask whose id it echoes -
+   * never to whichever ask happens to be oldest. A refusal for the newer ask
+   * must leave the older one waiting on its own answer.
    */
-  it('gives a refusal to the oldest subscribe still waiting', async () => {
+  it('gives a refusal to the ask id the error echoes', async () => {
     const { server, conn } = await connected();
     const orchestrator: Subject = { session: ORCHESTRATOR };
     const w1: Subject = { session: { org: 'TestOrg', project: 'proj', label: 'w1' } };
-    const first = conn.subscribe(orchestrator);
-    const second = conn.subscribe(w1);
+    const first = conn.subscribe(orchestrator); // ask 2
+    const second = conn.subscribe(w1); // ask 3
     await until(() => server.received.length === 2, 'both subscribes');
 
-    server.send({ kind: 'error', what: 'subscribe', why: 'forge holds no session for that seat' });
+    server.send({
+      kind: 'error',
+      what: 'subscribe',
+      why: 'forge holds no session for that seat',
+      ask: 3,
+    });
 
-    await until(() => first.state().kind === 'refused', 'the refusal to land');
-    expect(first.state()).toEqual({ kind: 'refused', why: 'forge holds no session for that seat' });
-    expect(second.state(), 'the refusal went to the newer subscription').toEqual({
+    await until(() => second.state().kind === 'refused', 'the refusal to land');
+    expect(second.state()).toEqual({
+      kind: 'refused',
+      why: 'forge holds no session for that seat',
+    });
+    expect(first.state(), 'the refusal went to the older subscription').toEqual({
       kind: 'loading',
+    });
+    // The older ask's own answer still lands, named by its own id.
+    server.send({ kind: 'snapshot', subject: orchestrator, ask: 2, data: { who: 'ok' } });
+    await until(() => first.state().kind === 'ready', 'the older answer to land');
+    expect(first.snapshot()).toEqual({ who: 'ok' });
+  });
+
+  /**
+   * **A refused seat ask will get no snapshot**, so its pending mark goes by
+   * its ask id: an orphan mark would judge a later answer. Here the anchor
+   * runs first, a refresh asks after it, and the refusal names the refresh's
+   * ask - so a snapshot carrying that id is untracked and ignored on the
+   * anchored run.
+   */
+  it('drops a refused seat ask mark by its ask id', async () => {
+    const { server, conn } = await connected();
+    const seat: Subject = { session: ORCHESTRATOR };
+    const store = conn.subscribe(seat); // ask 2
+    await until(() => server.received.length === 1, 'the seat subscribe');
+    server.send({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 6 }],
+    });
+    const asks: AskEvent[] = [];
+    conn.onAsk((event) => asks.push(event));
+    conn.refresh(seat); // unsubscribe + subscribe ask 3
+    await until(() => server.received.length === 3, 'the refresh pair');
+    server.send({
+      kind: 'error',
+      what: 'subscribe',
+      why: 'forge holds no session for that seat',
+      ask: 3,
+    });
+    await until(() => store.state().kind === 'refused', 'the refusal to land');
+    expect(asks, 'the refused ask was not marked lost by its id').toEqual([
+      { seat: ORCHESTRATOR, ask: 3, kind: 'subscribe', state: 'sent' },
+      { seat: ORCHESTRATOR, ask: 3, kind: 'subscribe', state: 'lost' },
+    ]);
+    // The refused ask's mark is gone: its answer is untracked and ignored on
+    // the anchored run, so a following frame opens no hole.
+    server.send({
+      kind: 'snapshot',
+      subject: seat,
+      ask: 3,
+      data: { header: { session_id: 'occ', seq: 1 } },
+    });
+    server.send({
+      kind: 'update',
+      seq: 2,
+      span: 1,
+      update: {
+        chat_appended: {
+          key: ORCHESTRATOR,
+          msg: { type: 'user', uuid: 'u2', message: { role: 'user', content: 'm2' } },
+        },
+      },
+    });
+    await quiet(ABSENCE_MS);
+    expect(
+      server.received.filter((message) => message.kind === 'seat_range'),
+      'the refused ask mark still judged a later answer',
+    ).toEqual([]);
+  });
+
+  /**
+   * **A subscribe refusal is applied before the ask is reported lost.** A
+   * page's lost handler serves a latched want; if the loss is reported first
+   * the store still reads loading and the want is served into a seat the
+   * server just refused. The error frame reaches the page with the refused
+   * store already in place, and the ask_lost event follows it.
+   */
+  it('applies a subscribe refusal before reporting its ask lost', async () => {
+    const { server, conn } = await connected();
+    const seat: Subject = { session: ORCHESTRATOR };
+    const store = conn.subscribe(seat); // ask 2
+    await until(() => server.received.length === 1, 'the subscribe');
+    const order: string[] = [];
+    conn.onMessage((message) => {
+      if (message.kind === 'error') order.push(`error:${store.state().kind}`);
+    });
+    conn.onAsk((event) => {
+      if (event.state === 'lost') order.push(`lost:${store.state().kind}`);
+    });
+    server.send({
+      kind: 'error',
+      what: 'subscribe',
+      why: 'forge holds no session for that seat',
+      ask: 2,
+    });
+    await until(() => order.length === 2, 'the refusal frame and the lost event');
+    expect(order, 'the loss was reported before the refusal landed').toEqual([
+      'error:refused',
+      'lost:refused',
+    ]);
+  });
+
+  /**
+   * **A released ask is still reported lost without refusing the seat.** The
+   * released-before-answer sentence marks only its own ask lost; the store
+   * stays loading and the fresh ask's mark is untouched.
+   */
+  it('still reports a released ask lost without refusing its seat', async () => {
+    const { server, conn } = await connected();
+    const seat: Subject = { session: ORCHESTRATOR };
+    const store = conn.subscribe(seat); // ask 2
+    await until(() => server.received.length === 1, 'the subscribe');
+    conn.refresh(seat); // unsubscribe + ask 3
+    await until(() => server.received.length === 3, 'the refresh pair');
+    const asks: AskEvent[] = [];
+    conn.onAsk((event) => asks.push(event));
+    server.send({
+      kind: 'error',
+      what: 'subscribe',
+      why: RELEASED_BEFORE_ANSWER,
+      seat: ORCHESTRATOR,
+      ask: 2,
+    });
+    await until(
+      () => asks.some((event) => event.state === 'lost'),
+      'the released ask to be marked lost',
+    );
+    expect(store.state(), 'a released ask refused its seat').toEqual({ kind: 'loading' });
+    expect(asks.at(-1)).toEqual({ seat: ORCHESTRATOR, ask: 2, kind: 'subscribe', state: 'lost' });
+  });
+
+  /**
+   * **A released read's sentence is bookkeeping, not the seat's refusal.** A
+   * page refresh replaces the read outstanding on a seat, and the server
+   * answers the superseded read with the released-before-answer sentence,
+   * naming that ask's id, while the fresh read's answer is still on its way.
+   * The released ask is marked lost by its id and nothing is refused: the
+   * store stays loading and the fresh ask's mark is untouched.
+   */
+  it('treats a released-before-answer error as bookkeeping, not a seat refusal', async () => {
+    const { server, conn } = await connected();
+    const seat: Subject = { session: ORCHESTRATOR };
+    const store = conn.subscribe(seat); // ask 2
+    await until(() => server.received.length === 1, 'the seat subscribe');
+    // The anchor and one numbered frame move the stream off its baseline while
+    // the seat's first read is still in flight.
+    server.send({
+      kind: 'seat_anchors',
+      seats: [{ slot: ORCHESTRATOR, session_id: 'occ', seq: 5 }],
+    });
+    server.send({
+      kind: 'update',
+      seq: 5,
+      span: 1,
+      update: {
+        chat_appended: {
+          key: ORCHESTRATOR,
+          msg: { type: 'user', uuid: 'u5', message: { role: 'user', content: 'm5' } },
+        },
+      },
+    });
+    await until(() => store.updates().length === 1, 'the anchor and its frame to fold');
+
+    const asks: AskEvent[] = [];
+    conn.onAsk((event) => asks.push(event));
+    // The page refreshes: unsubscribe + subscribe asks again (ask 3) while
+    // the superseded ask (ask 2) is still outstanding.
+    conn.refresh(seat);
+    await until(() => server.received.length === 3, 'the refresh pair');
+    expect(peekAsk(subjectKey(seat)), 'the refresh noted its ask once').toBe('refresh');
+
+    // The server answers the superseded read with the released sentence: the
+    // page's store stays loading and the refresh's ask keeps its mark.
+    let stateAtReleased: string | null = null;
+    conn.onMessage((message) => {
+      if (message.kind === 'error' && message.why === RELEASED_BEFORE_ANSWER) {
+        stateAtReleased = store.state().kind;
+      }
+    });
+    server.send({
+      kind: 'error',
+      what: 'subscribe',
+      why: RELEASED_BEFORE_ANSWER,
+      seat: ORCHESTRATOR,
+      ask: 2,
+    });
+    await until(() => stateAtReleased !== null, 'the released error to reach the page');
+    expect(stateAtReleased, 'the released error refused the seat').toBe('loading');
+    expect(asks, 'the released ask was not marked lost by its id').toEqual([
+      { seat: ORCHESTRATOR, ask: 3, kind: 'subscribe', state: 'sent' },
+      { seat: ORCHESTRATOR, ask: 2, kind: 'subscribe', state: 'lost' },
+    ]);
+
+    // The snapshot answering the refresh lands, carrying the refresh's ask id.
+    // The same-epoch lowering with nothing moved since the ask is a server
+    // restart, counting from one rather than refused as pre-reset.
+    server.send({
+      kind: 'snapshot',
+      subject: seat,
+      ask: 3,
+      data: { header: { session_id: 'occ', seq: 1 } },
+    });
+    await until(() => store.state().kind === 'ready', 'the refresh answer to land');
+    expect(store.snapshot(), 'the new answer landed').toEqual({
+      header: { session_id: 'occ', seq: 1 },
+    });
+    server.send({
+      kind: 'update',
+      seq: 2,
+      span: 1,
+      update: {
+        chat_appended: {
+          key: ORCHESTRATOR,
+          msg: { type: 'user', uuid: 'u2', message: { role: 'user', content: 'm2' } },
+        },
+      },
+    });
+    await until(
+      () => server.received.some((message) => message.kind === 'seat_range'),
+      'the lowered count range ask',
+    );
+    expect(
+      server.received.filter((message) => message.kind === 'seat_range'),
+      'the lowered snapshot was not adopted fresh',
+    ).toEqual([{ kind: 'seat_range', slot: ORCHESTRATOR, epoch: 'occ', from: 1, to: 1, ask: 4 }]);
+    expect(asks.at(-1), 'the range ask reported its own wire id').toEqual({
+      seat: ORCHESTRATOR,
+      ask: 4,
+      kind: 'range',
+      state: 'sent',
     });
   });
 
@@ -1623,12 +2114,17 @@ describe('the connection', () => {
     const seat: Subject = { session: ORCHESTRATOR };
     const store = conn.subscribe(seat);
     await until(() => server.received.length === 1, 'the subscribe');
-    server.send({ kind: 'snapshot', subject: seat, data: { who: 'orchestrator' } });
+    server.send({ kind: 'snapshot', subject: seat, ask: 2, data: { who: 'orchestrator' } });
     await until(() => store.state().kind === 'ready', 'the snapshot');
 
     conn.refresh(seat);
     await until(() => server.received.length === 3, 'the refresh pair');
-    server.send({ kind: 'error', what: 'subscribe', why: 'forge holds no session for that seat' });
+    server.send({
+      kind: 'error',
+      what: 'subscribe',
+      why: 'forge holds no session for that seat',
+      ask: 3,
+    });
 
     await until(() => store.state().kind === 'refused', 'the refusal to land');
   });
@@ -1648,22 +2144,29 @@ describe('the connection', () => {
     const second: Subject = 'dictate_models';
     const third: Subject = 'extensions';
 
-    const home = conn.subscribe(first);
-    const models = conn.subscribe(second);
+    const home = conn.subscribe(first); // ask 2
+    const models = conn.subscribe(second); // ask 3
     await until(() => server.received.length === 2, 'both subscribes');
-    server.send({ kind: 'snapshot', subject: first, data: { who: 'home' } });
+    server.send({ kind: 'snapshot', subject: first, ask: 2, data: { who: 'home' } });
     await until(() => home.state().kind === 'ready', 'the home to be answered');
 
     // `dictate_models` is still outstanding when the socket goes.
     server.drop();
     await until(() => server.received.length >= 4, 'both re-asks');
-    server.send({ kind: 'snapshot', subject: first, data: { who: 'home' } });
-    server.send({ kind: 'snapshot', subject: second, data: { who: 'dictate_models' } });
+    // The reconnect re-asks the home (ask 4) and dictate_models (ask 6);
+    // dictate itself is the stub's own intercepted ask 5.
+    server.send({ kind: 'snapshot', subject: first, ask: 4, data: { who: 'home' } });
+    server.send({ kind: 'snapshot', subject: second, ask: 6, data: { who: 'dictate_models' } });
     await until(() => models.state().kind === 'ready', 'the models read to be answered');
 
-    const extensions = conn.subscribe(third);
+    const extensions = conn.subscribe(third); // ask 7
     await until(() => server.received.length >= 5, 'the third subscribe');
-    server.send({ kind: 'error', what: 'subscribe', why: 'no plugin catalogue here' });
+    server.send({
+      kind: 'error',
+      what: 'subscribe',
+      why: 'no plugin catalogue here',
+      ask: 7,
+    });
 
     await until(() => extensions.state().kind === 'refused', 'the refusal to land on extensions');
     expect(models.state(), 'the refusal went to a subscription already answered').toEqual({
@@ -1797,6 +2300,7 @@ describe('the connection', () => {
       what: seat,
       answering: false,
       review: true,
+      ask: 3,
     });
   });
 
@@ -1821,6 +2325,7 @@ describe('the connection', () => {
       what: seat,
       answering: false,
       review: true,
+      ask: 3,
     });
   });
 
@@ -1831,7 +2336,7 @@ describe('the connection', () => {
     opened.push(conn);
     const store = conn.subscribe(HOME);
     await until(() => server.received.length === 1, 'the subscribe');
-    server.send({ kind: 'snapshot', subject: HOME, data: { fleet: [] } });
+    server.send({ kind: 'snapshot', subject: HOME, ask: 1, data: { fleet: [] } });
     await until(() => store.state().kind === 'ready', 'the answer to land');
 
     // Two bounds of quiet: an answered read owes nothing.
@@ -1856,19 +2361,26 @@ describe('the connection', () => {
     const conn = connect(server.url, 120);
     opened.push(conn);
 
-    const recovered = conn.subscribe(w1);
+    const recovered = conn.subscribe(w1); // ask 2
     // Floors rather than exact counts: the bound is 120 ms and the poll is
     // 10 ms, so a slow pass can have asked more than once before this runs.
     await until(() => server.received.length >= 1, 'the first subscribe');
-    // The first answer is lost, so the bound re-asks; that answer lands.
+    // The first answer is lost, so the bound re-asks (ask 3); that answer
+    // lands, named by the refresh's ask id.
     await until(() => server.received.length >= 3, 'the re-ask pair');
-    server.send({ kind: 'snapshot', subject: w1, data: { who: 'w1' } });
+    server.send({ kind: 'snapshot', subject: w1, ask: 3, data: { who: 'w1' } });
     await until(() => recovered.state().kind === 'ready', 'the re-ask to answer');
 
-    // A second subscription, still loading, and then the refusal: it is w2's.
+    // A second subscription, still loading, and then the refusal: it is w2's,
+    // named by the ask id the second subscribe minted (ask 4).
     const second = conn.subscribe(w2);
     await until(() => server.received.length >= 4, 'the second subscribe');
-    server.send({ kind: 'error', what: 'subscribe', why: 'forge holds no session for that seat' });
+    server.send({
+      kind: 'error',
+      what: 'subscribe',
+      why: 'forge holds no session for that seat',
+      ask: 4,
+    });
 
     await until(() => second.state().kind === 'refused', 'the refusal to land on w2');
     expect(recovered.state(), 'the recovered seat keeps its answer').toEqual({ kind: 'ready' });
@@ -1904,8 +2416,8 @@ describe('the connection', () => {
     conn.subscribe(orchestrator);
     conn.subscribe(w1);
     await until(() => server.received.length === 2, 'both subscribes');
-    server.send({ kind: 'snapshot', subject: orchestrator, data: { who: 'orchestrator' } });
-    server.send({ kind: 'snapshot', subject: w1, data: { who: 'w1' } });
+    server.send({ kind: 'snapshot', subject: orchestrator, ask: 2, data: { who: 'orchestrator' } });
+    server.send({ kind: 'snapshot', subject: w1, ask: 3, data: { who: 'w1' } });
 
     await until(() => conn.store(w1)?.snapshot() !== null, 'the second snapshot');
     expect(conn.store(orchestrator)?.snapshot()).toEqual({ who: 'orchestrator' });
@@ -1956,7 +2468,12 @@ describe('the connection', () => {
     const store = conn.subscribe(seat);
     await until(() => server.received.length === 1, 'the subscribe to arrive');
 
-    server.send({ kind: 'error', what: 'subscribe', why: 'forge holds no session for that seat' });
+    server.send({
+      kind: 'error',
+      what: 'subscribe',
+      why: 'forge holds no session for that seat',
+      ask: 2,
+    });
 
     await until(() => store.state().kind === 'refused', 'the refusal to land');
     expect(store.state()).toEqual({
@@ -1987,9 +2504,9 @@ describe('the connection', () => {
       await until(() => server.received.length === 3, 'the asks to arrive');
 
       const why = 'forge holds no session for that seat';
-      server.send({ kind: 'error', what: 'subscribe', why });
-      server.send({ kind: 'error', what: 'subscribe', why });
-      server.send({ kind: 'error', what: 'subscribe', why: 'a different reason' });
+      server.send({ kind: 'error', what: 'subscribe', why, ask: 2 });
+      server.send({ kind: 'error', what: 'subscribe', why, ask: 3 });
+      server.send({ kind: 'error', what: 'subscribe', why: 'a different reason', ask: 4 });
 
       await until(() => {
         const state = store.state();
@@ -2189,6 +2706,265 @@ describe('the connection', () => {
   });
 });
 
+describe('ask identity and the awaiting ledger', () => {
+  /**
+   * **A released error names its own ask and touches nothing else.** The
+   * superseded ask is marked lost by its id and removed from the ledger; no
+   * store is refused, the live ask stays loading, and the released frame
+   * still reaches the page's listeners.
+   */
+  it('removes only the released ask, leaving the live ask loading', async () => {
+    const { server, conn } = await connected();
+    const seat: Subject = { session: ORCHESTRATOR };
+    const other: Subject = { session: { org: 'TestOrg', project: 'proj', label: 'w1' } };
+    const events: AskEvent[] = [];
+    conn.onAsk((event) => events.push(event));
+    const seen: ServerMessage[] = [];
+    conn.onMessage((message) => seen.push(message));
+    const first = conn.subscribe(seat); // ask 2
+    const second = conn.subscribe(other); // ask 3
+    await until(() => server.received.length === 2, 'both subscribes');
+
+    server.send({
+      kind: 'error',
+      what: 'subscribe',
+      why: RELEASED_BEFORE_ANSWER,
+      ask: 2,
+    });
+    await until(
+      () => events.some((event) => event.state === 'lost'),
+      'the released ask to be marked lost',
+    );
+    expect(events.filter((event) => event.state === 'lost')).toEqual([
+      { seat: ORCHESTRATOR, ask: 2, kind: 'subscribe', state: 'lost' },
+    ]);
+    expect(
+      seen.some((message) => message.kind === 'error' && message.why === RELEASED_BEFORE_ANSWER),
+      'the released frame did not reach the listeners',
+    ).toBe(true);
+    expect(first.state(), 'the released ask refused its store').toEqual({ kind: 'loading' });
+    expect(second.state(), 'the live ask was disturbed').toEqual({ kind: 'loading' });
+
+    // The live ask's answer still lands, named by its own id; the released
+    // store keeps waiting.
+    server.send({ kind: 'snapshot', subject: other, ask: 3, data: { who: 'w1' } });
+    await until(() => second.state().kind === 'ready', 'the live answer to land');
+    expect(second.snapshot()).toEqual({ who: 'w1' });
+    expect(first.state(), 'the released store is still waiting').toEqual({ kind: 'loading' });
+  });
+
+  /**
+   * **A released error for the newer ask leaves the older ask outstanding.**
+   * Releasing by position would pop the oldest entry instead: that would
+   * report the wrong ask lost, leave the older store unaccounted for its own
+   * answer, and let an ask-less `client_message` fallback land on the newer
+   * store.
+   */
+  it('releases the newer ask by its id, leaving the older ask outstanding', async () => {
+    const { server, conn } = await connected();
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const seat: Subject = { session: ORCHESTRATOR };
+      const other: Subject = { session: { org: 'TestOrg', project: 'proj', label: 'w1' } };
+      const events: AskEvent[] = [];
+      conn.onAsk((event) => events.push(event));
+      const first = conn.subscribe(seat); // ask 2
+      const second = conn.subscribe(other); // ask 3
+      await until(() => server.received.length === 2, 'both subscribes');
+
+      server.send({
+        kind: 'error',
+        what: 'subscribe',
+        why: RELEASED_BEFORE_ANSWER,
+        ask: 3,
+      });
+      await until(
+        () => events.some((event) => event.state === 'lost'),
+        'the released ask to be marked lost',
+      );
+      expect(events.filter((event) => event.state === 'lost')).toEqual([
+        {
+          seat: { org: 'TestOrg', project: 'proj', label: 'w1' },
+          ask: 3,
+          kind: 'subscribe',
+          state: 'lost',
+        },
+      ]);
+      expect(second.state(), 'the released newer ask refused its store').toEqual({
+        kind: 'loading',
+      });
+      expect(first.state(), 'the older ask was disturbed').toEqual({ kind: 'loading' });
+
+      // The older ask is still in the ledger: its own answer lands, accounted.
+      server.send({ kind: 'snapshot', subject: seat, ask: 2, data: { who: 'seat' } });
+      await until(() => first.state().kind === 'ready', 'the older answer to land');
+      expect(first.snapshot()).toEqual({ who: 'seat' });
+      expect(
+        warned.mock.calls.some((call) => String(call[0]).includes('cannot account')),
+        'the older ask was no longer tracked',
+      ).toBe(false);
+      expect(second.state(), 'the released store was disturbed').toEqual({ kind: 'loading' });
+
+      // The released ask is gone from the ledger too: an ask-less
+      // client_message fallback finds nothing left and refuses nothing.
+      server.send({
+        kind: 'error',
+        what: 'client_message',
+        why: 'that is not a message this server knows',
+      });
+      await until(
+        () => warned.mock.calls.some((call) => String(call[0]).includes('cannot account')),
+        'the ask-less refusal to find no awaiting ask',
+      );
+      expect(second.state(), 'the ask-less refusal popped the released ask').toEqual({
+        kind: 'loading',
+      });
+    } finally {
+      warned.mockRestore();
+    }
+  });
+
+  /**
+   * **A snapshot names the ask it answers.** One carrying an unknown ask is
+   * reported and pops no awaiting entry: the oldest ask still falls back to
+   * the next ask-less `client_message` error.
+   */
+  it('reports a snapshot with an unknown ask and leaves the awaiting ask alone', async () => {
+    const { server, conn } = await connected();
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const first = conn.subscribe({ session: ORCHESTRATOR }); // ask 2
+      const second = conn.subscribe({ session: { org: 'TestOrg', project: 'proj', label: 'w1' } }); // ask 3
+      await until(() => server.received.length === 2, 'both subscribes');
+      server.send({
+        kind: 'snapshot',
+        subject: { session: ORCHESTRATOR },
+        ask: 999,
+        data: { who: 'stray' },
+      });
+      await until(
+        () => warned.mock.calls.some((call) => String(call[0]).includes('cannot account')),
+        'the unknown ask to be reported',
+      );
+      // The oldest awaiting entry was not popped: an error without an ask
+      // falls back to ask 2, never to ask 3.
+      server.send({
+        kind: 'error',
+        what: 'client_message',
+        why: 'that is not a message this server knows',
+      });
+      await until(() => first.state().kind === 'refused', 'the oldest ask to be refused');
+      expect(second.state(), 'the unknown snapshot popped the oldest awaiting ask').toEqual({
+        kind: 'loading',
+      });
+    } finally {
+      warned.mockRestore();
+    }
+  });
+
+  /**
+   * **A subscribe refusal without an ask is reported and ignored.** Under
+   * the wire shape every subscribe refusal echoes its ask; one that names
+   * none is a shape mismatch and must not refuse whichever store is oldest.
+   */
+  it('reports a subscribe refusal that names no ask and refuses nothing', async () => {
+    const { server, conn } = await connected();
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const store = conn.subscribe({ session: ORCHESTRATOR }); // ask 2
+      await until(() => server.received.length === 1, 'the subscribe');
+      server.send({
+        kind: 'error',
+        what: 'subscribe',
+        why: 'forge holds no session for that seat',
+      });
+      await until(
+        () => warned.mock.calls.some((call) => String(call[0]).includes('cannot account')),
+        'the ask-less refusal to be reported',
+      );
+      await quiet(ABSENCE_MS);
+      expect(store.state(), 'an ask-less subscribe refusal refused a store').toEqual({
+        kind: 'loading',
+      });
+    } finally {
+      warned.mockRestore();
+    }
+  });
+
+  /**
+   * **Every ask carries a minted wire id and reports its lifecycle.** A seat
+   * subscribe and a `seat_range` ask each report `sent` with their own id;
+   * a removed listener hears nothing more; a non-seat subscribe reports no
+   * ask event.
+   */
+  it('reports ask lifecycle events and stops for a removed listener', async () => {
+    const { server, conn } = await connected();
+    const events: AskEvent[] = [];
+    const stop = conn.onAsk((event) => events.push(event));
+    conn.subscribe({ session: ORCHESTRATOR }); // ask 2
+    await until(() => server.received.length === 1, 'the subscribe');
+    expect(events).toEqual([{ seat: ORCHESTRATOR, ask: 2, kind: 'subscribe', state: 'sent' }]);
+    stop();
+    expect(conn.seatRange(ORCHESTRATOR, 'occ', 1, 2)).toBe(true);
+    await until(() => server.received.length === 2, 'the range ask');
+    expect(events, 'a removed listener heard the range ask').toHaveLength(1);
+    expect(server.received[1]).toEqual({
+      kind: 'seat_range',
+      slot: ORCHESTRATOR,
+      epoch: 'occ',
+      from: 1,
+      to: 2,
+      ask: 3,
+    });
+    const more: AskEvent[] = [];
+    conn.onAsk((event) => more.push(event));
+    conn.subscribe(HOME); // ask 4
+    await until(() => server.received.length === 3, 'the home subscribe');
+    expect(more, 'a non-seat subscribe emitted an ask event').toEqual([]);
+    expect(server.received[2]).toMatchObject({ kind: 'subscribe', what: HOME, ask: 4 });
+  });
+
+  /**
+   * **A drop loses every outstanding ask.** Each seat ask is reported lost by
+   * its id and the awaiting ledger is cleared, so a later ask-less error
+   * falls back to the reconnect's own ask and never to a pre-drop one.
+   */
+  it('marks every outstanding seat ask lost when the socket drops', async () => {
+    const { server, conn } = await connected();
+    const events: AskEvent[] = [];
+    conn.onAsk((event) => events.push(event));
+    const seatA: Subject = { session: ORCHESTRATOR };
+    const seatB: Subject = { session: { org: 'TestOrg', project: 'proj', label: 'w1' } };
+    const first = conn.subscribe(seatA); // ask 2
+    conn.subscribe(seatB); // ask 3
+    conn.subscribe(HOME); // ask 4
+    await until(() => server.received.length === 3, 'all three subscribes');
+    events.length = 0;
+
+    server.drop();
+    await until(
+      () => events.filter((event) => event.state === 'lost').length === 2,
+      'both seat asks to be marked lost',
+    );
+    expect(events.filter((event) => event.state === 'lost')).toEqual([
+      { seat: ORCHESTRATOR, ask: 2, kind: 'subscribe', state: 'lost' },
+      { seat: seatB.session, ask: 3, kind: 'subscribe', state: 'lost' },
+    ]);
+
+    // The awaiting ledger was cleared: the reconnect re-asks the home (ask 5)
+    // and an ask-less `client_message` error falls back to that ask, never
+    // to a pre-drop seat ask.
+    await until(() => server.received.length >= 4, 'the home re-ask');
+    server.send({
+      kind: 'error',
+      what: 'client_message',
+      why: 'that is not a message this server knows',
+    });
+    await until(() => conn.store(HOME)?.state().kind === 'refused', 'the re-ask to be refused');
+    expect(first.state(), 'a pre-drop ask entry outlived the drop').toEqual({ kind: 'loading' });
+  });
+});
+
 describe('the browser viewer', () => {
   /**
    * **A gesture crosses as itself, with its own sequence.** The server
@@ -2297,6 +3073,7 @@ describe('frames this client draws', () => {
         slot: ORCHESTRATOR,
         epoch: null,
         frames: [{ seq: 2, update: 'catalog_loaded' }],
+        ask: 1,
       });
 
       await until(() => heard.length === 1, 'the repair to arrive');
@@ -2706,7 +3483,7 @@ describe('the versioned stream', () => {
     const { server, conn } = await connected();
     conn.subscribe(HOME);
     await until(() => server.received.length === 1, 'the subscribe to arrive');
-    server.send({ kind: 'snapshot', subject: HOME, version: 1, data: home() });
+    server.send({ kind: 'snapshot', subject: HOME, ask: 2, version: 1, data: home() });
     await until(() => conn.store(HOME)?.state().kind === 'ready', 'the whole read');
 
     server.send({ kind: 'patch', subject: HOME, version: 2, data: { unseen: ['a'] } });
@@ -2733,7 +3510,7 @@ describe('the versioned stream', () => {
     const { server, conn } = await connected();
     conn.subscribe(HOME);
     await until(() => server.received.length === 1, 'the subscribe to arrive');
-    server.send({ kind: 'snapshot', subject: HOME, version: 1, data: home() });
+    server.send({ kind: 'snapshot', subject: HOME, ask: 2, version: 1, data: home() });
     await until(() => conn.store(HOME)?.state().kind === 'ready', 'the whole read');
 
     // Version 3 over 1: number 2 went missing.
@@ -2756,7 +3533,7 @@ describe('the versioned stream', () => {
     ).toHaveLength(2);
 
     // The read lands and clears the catching-up state.
-    server.send({ kind: 'snapshot', subject: HOME, version: 5, data: home() });
+    server.send({ kind: 'snapshot', subject: HOME, ask: 3, version: 5, data: home() });
     await until(() => conn.store(HOME)?.state().kind === 'ready', 'the resync to settle');
     expect(conn.store(HOME)?.unexpected(), 'the read did not clear the held patches').toEqual([]);
   });
@@ -2780,7 +3557,7 @@ describe('the versioned stream', () => {
     );
 
     // The subscribe's own answer seeds the store and spends the held patch.
-    server.send({ kind: 'snapshot', subject: HOME, version: 2, data: home() });
+    server.send({ kind: 'snapshot', subject: HOME, ask: 2, version: 2, data: home() });
     await until(() => conn.store(HOME)?.state().kind === 'ready', 'the answer');
     expect(conn.store(HOME)?.unexpected(), 'the answer did not spend the held patch').toEqual([]);
     expect(
@@ -2799,6 +3576,7 @@ describe('the versioned stream', () => {
     server.send({
       kind: 'snapshot',
       subject: seat,
+      ask: 2,
       data: { slot: seat.session, composer: { machine: null, bind: 'hold', mode: 'toggle' } },
     });
     await until(() => conn.store(seat)?.state().kind === 'ready', 'the seat read');
@@ -2851,6 +3629,7 @@ describe('the versioned stream', () => {
     server.send({
       kind: 'snapshot',
       subject: seat,
+      ask: 2,
       data: {
         slot: seat.session,
         composer: { machine: 'compacting', bind: 'hold', mode: 'toggle' },
@@ -2883,6 +3662,7 @@ describe('the versioned stream', () => {
     server.send({
       kind: 'snapshot',
       subject: seat,
+      ask: 2,
       version: 1,
       data: { slot: seat.session, composer: { machine: null, bind: 'hold', mode: 'toggle' } },
     });
@@ -2907,7 +3687,7 @@ describe('the versioned stream', () => {
     const { server, conn } = await connected();
     conn.subscribe(HOME);
     await until(() => server.received.length === 1, 'the subscribe to arrive');
-    server.send({ kind: 'snapshot', subject: HOME, version: 1, data: home() });
+    server.send({ kind: 'snapshot', subject: HOME, ask: 2, version: 1, data: home() });
     await until(() => conn.store(HOME)?.state().kind === 'ready', 'the whole read');
 
     server.send({ kind: 'patch', subject: HOME, data: { unseen: ['a'] } });

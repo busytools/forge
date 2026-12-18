@@ -4,7 +4,7 @@ import { writable } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { boardWire, homeWire } from '../dev/fixture.data';
-import { PROTOCOL_VERSION } from '../protocol';
+import { PROTOCOL_VERSION, seatOfSubject } from '../protocol';
 import session from '../dev/fixtures/session.json';
 import load from '../dev/fixtures/session-load.json';
 import { mcp } from '../chat/mcp.svelte';
@@ -12,7 +12,7 @@ import { processes } from '../chat/processes.svelte';
 import { schedules } from '../chat/schedules.svelte';
 import type { CronEntry } from '../wire/home';
 import type { BoardRead } from '../wire/board';
-import type { ServerMessage, Subject } from '../protocol';
+import type { AskEvent, ServerMessage, Subject } from '../protocol';
 import type { Connection } from '../socket';
 import type { SessionSlot } from '../wire/types';
 import { freeze } from '../chat/testing/frozen';
@@ -107,9 +107,26 @@ function seat(turns: unknown[] = load.turns, fields: Record<string, unknown> = {
   };
 
   let subscribed = false;
+  const askListeners = new Set<(event: AskEvent) => void>();
+  let nextAsk = 1;
+  const askFor = (what: Subject): number => {
+    const ask = nextAsk;
+    nextAsk += 1;
+    const slot = seatOfSubject(what);
+    if (slot !== null) {
+      for (const fn of askListeners) fn({ seat: slot, ask, kind: 'subscribe', state: 'sent' });
+    }
+    return ask;
+  };
   const connection = {
-    subscribe: () => {
+    subscribe: (what: Subject) => {
       subscribed = true;
+      const ask = askFor(what);
+      // **The subscription's own answer**, which the socket sends once the
+      // subscribe is taken. Without it the seat's whole-record ask is never
+      // spent and every later ask returns before it asks, so nothing in this
+      // file can see a read.
+      emit({ kind: 'snapshot', subject: what, ask, data: held });
       return store;
     },
     unsubscribe: () => undefined,
@@ -119,17 +136,17 @@ function seat(turns: unknown[] = load.turns, fields: Record<string, unknown> = {
       // A re-answer is a whole new record, which is what a read costs a page:
       // every slice arrives as a fresh object, so every reader of one re-runs.
       held = seats(turns, fields);
-      emit({ kind: 'snapshot', subject: what, data: held });
+      const ask = askFor(what);
+      emit({ kind: 'snapshot', subject: what, ask, data: held });
     },
     dispatch: () => null,
     more: () => false,
+    onAsk: (fn: (event: AskEvent) => void) => {
+      askListeners.add(fn);
+      return () => askListeners.delete(fn);
+    },
     onMessage: (fn: (message: ServerMessage) => void) => {
       listeners.add(fn);
-      // **The subscription's own answer**, which the socket sends once the
-      // subscribe is taken. Without it the seat's whole-record ask is never
-      // spent and every later ask returns before it asks, so nothing in this
-      // file can see a read.
-      emit({ kind: 'snapshot', subject: SUBJECT, data: held });
       return () => listeners.delete(fn);
     },
     onStatus: () => () => undefined,

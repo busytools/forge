@@ -80,6 +80,7 @@ function recording(): { connection: Connection; sent: Record<string, unknown>[] 
     onBrowserFrame: () => () => {},
     onMessage: () => () => {},
     onStatus: () => () => {},
+    onAsk: () => () => {},
     store: () => undefined,
     settings: () => null,
     skew: () => null,

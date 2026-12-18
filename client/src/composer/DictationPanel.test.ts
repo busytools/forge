@@ -140,7 +140,7 @@ describe('the model rows', () => {
     flushSync();
     expect(document.body.textContent).toContain('reading the models this session runs');
 
-    forge.arrive({ kind: 'snapshot', subject: MODELS, data: modelsWire });
+    forge.arrive({ kind: 'snapshot', subject: MODELS, ask: 1, data: modelsWire });
     await vi.waitFor(() => {
       if (!document.body.textContent?.includes('cohere-transcribe-03-2026-Q4_K_M.gguf')) {
         throw new Error('the read has not landed');

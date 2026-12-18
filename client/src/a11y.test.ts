@@ -101,6 +101,7 @@ function untouched(): Connection {
     onBrowserFrame: refuse,
     onMessage: refuse,
     onStatus: refuse,
+    onAsk: refuse,
     store: refuse,
     settings: refuse,
     skew: refuse,

@@ -148,6 +148,7 @@ function fakeConnection(held: Holding | null = null) {
       this.send({
         kind: 'snapshot',
         subject: { session: seat },
+        ask: 1,
         data: { header: { turn_in_flight: running } },
       });
     },

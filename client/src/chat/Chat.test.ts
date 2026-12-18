@@ -1379,6 +1379,7 @@ describe('the chat column as it draws', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 1,
       data: { header: { turn_in_flight: true } },
     });
     flushSync();
@@ -1403,6 +1404,7 @@ describe('the chat column as it draws', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 1,
       data: { header: { turn_in_flight: true } },
     });
     server.answer([{ key: RESUME_KEY, messages: RESUME }], 'c1');
@@ -1540,6 +1542,7 @@ describe('the chat column as it draws', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 1,
       data: { header: { turn_in_flight: false } },
     });
     await painted();
@@ -1562,6 +1565,7 @@ describe('the chat column as it draws', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 1,
       data: { header: { turn_in_flight: false } },
     });
     await painted();
@@ -1582,6 +1586,7 @@ describe('the chat column as it draws', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 1,
       data: { header: { turn_in_flight: false } },
     });
     await painted();
@@ -1610,6 +1615,7 @@ describe('the chat column as it draws', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 1,
       data: { header: { turn_in_flight: false } },
     });
     await painted();
@@ -2051,6 +2057,7 @@ describe('the arrival mark', () => {
       server.send({
         kind: 'snapshot',
         subject: { session: ORCHESTRATOR },
+        ask: 1,
         data: { header: { turn_in_flight: false } },
       });
       flushSync();
@@ -2189,6 +2196,7 @@ describe('the arrival mark', () => {
       server.send({
         kind: 'snapshot',
         subject: { session: ORCHESTRATOR },
+        ask: 1,
         data: { header: { turn_in_flight: true } },
       });
       await painted();
@@ -2277,6 +2285,7 @@ describe('the arrival mark', () => {
       server.send({
         kind: 'snapshot',
         subject: { session: ORCHESTRATOR },
+        ask: 1,
         data: { header: { turn_in_flight: true } },
       });
       await painted();
@@ -3044,6 +3053,7 @@ describe('the store seed and the seat read', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 1,
       data: { conversation: { turns: [turn('t1')], cursor: 'c1' } },
     });
     await painted();

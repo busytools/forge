@@ -209,6 +209,7 @@ const record = (
 ): ServerMessage => ({
   kind: 'snapshot',
   subject: { session: ORCHESTRATOR },
+  ask: 0,
   data: {
     header: {},
     conversation: { turns, cursor, compaction_count: 0, handoff },
@@ -216,16 +217,17 @@ const record = (
 });
 
 /**
- * The desktop's catch-up: the record's own page riding the record, marked as
- * the catch-up rather than an answer (`client/src-tauri/src/bridge.rs`).
+ * The desktop's catch-up: the record's own page riding the record, marked by
+ * its provenance as the handoff rather than an answer
+ * (`client/src-tauri/src/bridge.rs`).
  */
 const catchUp = (turns: PageTurn[], cursor: string | null = null): ServerMessage => {
   const caught = record(turns, cursor);
   if (caught.kind !== 'snapshot') throw new Error('a record is a snapshot');
-  return { ...caught, reconciled: true };
+  return { ...caught, provenance: { kind: 'handoff' } };
 };
 
-/** The desktop's catch-up, for the occupant its header names. */
+/** The desktop's catch-up read, for the occupant its header names. */
 const catchUpOf = (
   session: string,
   turns: PageTurn[],
@@ -234,7 +236,59 @@ const catchUpOf = (
 ): ServerMessage => {
   const caught = recordOf(session, turns, cursor, running);
   if (caught.kind !== 'snapshot') throw new Error('a record is a snapshot');
-  return { ...caught, reconciled: true };
+  return { ...caught, provenance: { kind: 'catch_up' } };
+};
+
+/** The same catch-up read marked stale by the shell (`fresh: false`). */
+const staleCatchUpOf = (
+  session: string,
+  turns: PageTurn[],
+  cursor: string | null = null,
+  running = false,
+): ServerMessage => {
+  const caught = recordOf(session, turns, cursor, running);
+  if (caught.kind !== 'snapshot') throw new Error('a record is a snapshot');
+  return { ...caught, provenance: { kind: 'catch_up', fresh: false } };
+};
+
+/** The same catch-up read marked current by the shell (`fresh: true`). */
+const freshCatchUpOf = (
+  session: string,
+  turns: PageTurn[],
+  cursor: string | null = null,
+  running = false,
+): ServerMessage => {
+  const caught = recordOf(session, turns, cursor, running);
+  if (caught.kind !== 'snapshot') throw new Error('a record is a snapshot');
+  return { ...caught, provenance: { kind: 'catch_up', fresh: true } };
+};
+
+/** The shell's folded record handed over after a park, naming the occupant. */
+const handoffOf = (
+  session: string,
+  turns: PageTurn[],
+  cursor: string | null = null,
+  running = false,
+): ServerMessage => {
+  const caught = recordOf(session, turns, cursor, running);
+  if (caught.kind !== 'snapshot') throw new Error('a record is a snapshot');
+  return { ...caught, provenance: { kind: 'handoff' } };
+};
+
+/** The shell's replacement read answering a `session_replaced` frame. */
+const replacementOf = (
+  session: string,
+  turns: PageTurn[],
+  cursor: string | null = null,
+  running = false,
+  fresh = true,
+): ServerMessage => {
+  const answered = recordOf(session, turns, cursor, running);
+  if (answered.kind !== 'snapshot') throw new Error('a record is a snapshot');
+  return {
+    ...answered,
+    provenance: { kind: 'replacement', fresh, occupant: session },
+  };
 };
 
 /** The same answer, for the occupant its header names. */
@@ -246,6 +300,7 @@ const recordOf = (
 ): ServerMessage => ({
   kind: 'snapshot',
   subject: { session: ORCHESTRATOR },
+  ask: 0,
   data: {
     header: { session_id: session, turn_in_flight: running },
     conversation: { turns, cursor, compaction_count: 0, handoff: null },
@@ -1210,14 +1265,14 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **A record the client's half reconciled is the catch-up, not an answer.**
+   * **A record the desktop shell hands over as a catch-up is not an answer.**
    * After a park, an ask that died with the connection leaves the count of
-   * abandoned asks standing - and the reconcile's newest window would be
+   * abandoned asks standing - and the catch-up's newest window would be
    * swallowed by it, the reader meeting an old conversation with no way to
-   * tell. The mark is what tells the two apart; without it this record's page
-   * disappears, which is the case beside this one.
+   * tell. The provenance kind is what tells the two apart; without it this
+   * record's page disappears, which is the case beside this one.
    */
-  it('lands a reconciled record even when an ask died with the park', () => {
+  it('lands a catch-up handoff even when an ask died with the park', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
     const stop = chat.start();
@@ -1241,7 +1296,7 @@ describe('the conversation the chat draws', () => {
    * record when the page is a separate parse, 14.2 MB when the chat folds the
    * record's own page. A copy here is that retention coming back.
    */
-  it('folds a reconciled record without copying its messages', () => {
+  it('folds a catch-up handoff without copying its messages', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
     const stop = chat.start();
@@ -1549,11 +1604,12 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **The mark is what keeps a catch-up from splicing as older.** An unmarked
-   * page takes its direction from the ask in flight, so a newest window that
-   * lands while an older ask is out is prepended above the held turns. The
-   * desktop's bridge marks its catch-up for exactly this reason (`reconciled`);
-   * this pins the shape a landing without the mark produces.
+   * **The provenance kind is what keeps a catch-up from splicing as older.**
+   * An unmarked page takes its direction from the ask in flight, so a newest
+   * window that lands while an older ask is out is prepended above the held
+   * turns. The desktop's bridge stamps its catch-up for exactly this reason
+   * (`provenance` `handoff` / `catch_up`); this pins the shape a landing
+   * without one produces.
    */
   it('splices an unmarked newest window as older while an older ask is out', () => {
     const server = fakeConnection();
@@ -2732,11 +2788,11 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **A fresh reconciled record with no page asks for it**, as the plain
+   * **A fresh catch-up record with no page asks for it**, as the plain
    * snapshot path does: an empty record or one naming no handle is not the
    * whole newest window.
    */
-  it('asks for the page when a fresh reconciled record carries none', () => {
+  it('asks for the page when a fresh catch-up record carries none', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
     const stop = chat.start();
@@ -2755,7 +2811,7 @@ describe('the conversation the chat draws', () => {
    * the new occupant is dropped by the same gate, so the seat stays on the
    * old conversation for its life.
    */
-  it('takes a reconciled record naming another occupant as the swap', () => {
+  it('takes a catch-up record naming another occupant as the swap', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
     const stop = chat.start();
@@ -2848,7 +2904,7 @@ describe('the conversation the chat draws', () => {
   /**
    * **A plain snapshot naming another occupant is still dropped.** The swap's
    * frame owns the reset; an unannounced occupant is the stale answer the
-   * gate exists for, so only a reconciled record recovers the missed swap.
+   * gate exists for, so only a catch-up record recovers the missed swap.
    */
   it('drops a plain snapshot naming another occupant', () => {
     const server = fakeConnection();
@@ -2864,24 +2920,525 @@ describe('the conversation the chat draws', () => {
   });
 
   /**
-   * **A reconciled record with no handle asks for the page**, even when it
+   * **A catch-up record with no handle asks for the page**, even when it
    * carries rows: without the handle the record is not the whole newest
    * window, so the page is read as the plain path does.
    */
-  it('asks for the page when a reconciled record names no handle', () => {
+  it('asks for the page when a catch-up record names no handle', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
     const stop = chat.start();
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
-      reconciled: true,
+      ask: 0,
+      provenance: { kind: 'handoff' },
       data: { header: {}, conversation: { turns: [turn('t1', 'words')] } },
     });
     expect(
       server.more().some((ask) => ask.before === null),
       'the page is asked',
     ).toBe(true);
+    stop();
+  });
+
+  /**
+   * **A stale catch-up record naming another occupant is not the swap.** The
+   * shell still forwards the answer an outrun catch-up read gave it
+   * (`fresh: false`), which can name the occupant this seat has already left;
+   * taking it for the current record wipes the live conversation and takes its
+   * id back.
+   */
+  it('drops a stale catch-up record naming another occupant without swapping', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('t1', 'old words')], null));
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'occupant-B' } });
+    server.send(recordOf('occupant-B', [turn('t2', 'current words')], null));
+    const asked = server.more().length;
+
+    server.send(staleCatchUpOf('occupant-A', [turn('t3', 'stale words')], null, true));
+
+    const drawn = words(chat);
+    expect(drawn, 'the current conversation stays').toContain('current words');
+    expect(drawn, 'and the stale record draws nothing').not.toContain('stale words');
+    expect(get(chat.value).sessionId, 'the occupant does not move').toBe('occupant-B');
+    expect(
+      get(chat.value).turns.at(-1)?.running,
+      'and its running state is not taken',
+    ).toBeUndefined();
+    expect(server.more().length, 'and no read is asked').toBe(asked);
+    stop();
+  });
+
+  /**
+   * **A stale catch-up record naming a NEW occupant is still the swap the
+   * page missed.** The page parked while `session_replaced` was lost with a
+   * ring overflow; the shell's outrun catch-up read names occupant B, which
+   * this conversation has never held, while the conversation holds A. The
+   * stale record's page and running state are older than what the swap will
+   * read, so only the swap and its page ask are taken.
+   */
+  it('swaps to a new occupant named by a stale catch-up record without adopting its page', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('t1', 'old words')], null));
+    const asked = server.more().length;
+
+    server.send(staleCatchUpOf('occupant-B', [turn('t2', 'stale words')], null, true));
+
+    expect(get(chat.value).sessionId, 'the new occupant is noted').toBe('occupant-B');
+    expect(server.more().length, 'the swap arms its page ask').toBe(asked + 1);
+    expect(server.more().at(-1)?.before, 'for the newest page').toBe(null);
+    expect(words(chat), 'the old occupant is gone').not.toContain('old words');
+    expect(words(chat), 'and the stale page is not folded').not.toContain('stale words');
+    expect(get(chat.value).turns, 'no stale rows land').toEqual([]);
+    expect(get(chat.value).loaded, 'and the conversation awaits its own answer').toBe(false);
+
+    server.send(recordOf('occupant-B', [turn('t3', 'current words')], null));
+    expect(words(chat), 'the new occupant draws its own page').toContain('current words');
+    stop();
+  });
+
+  /**
+   * **A fresh replacement read naming another occupant is the missed swap.**
+   * The shell answers a `session_replaced` frame with its own replacement read;
+   * that record's occupant is the one to move to, and its page is folded as the
+   * newest window when it is current.
+   */
+  it('takes a fresh replacement read naming another occupant as the swap', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('t1', 'old words')], null));
+
+    server.send(replacementOf('occupant-B', [turn('t2', 'new words')], null, true, true));
+
+    expect(get(chat.value).sessionId, 'the fresh occupant is noted').toBe('occupant-B');
+    expect(server.more().at(-1)?.before, 'the swap asks for the new occupant page').toBe(null);
+    server.send(page([turn('t2', 'new words')], null));
+    const drawn = words(chat);
+    expect(drawn, 'the new occupant draws').toContain('new words');
+    expect(drawn, 'and the old one is gone').not.toContain('old words');
+    expect(get(chat.value).turns.at(-1)?.running, 'the fresh running state is kept').toBe(true);
+    stop();
+  });
+
+  /**
+   * **A stale replacement read naming a new occupant swaps without folding its
+   * page.** The replacement answer is older than the swap it announces, so its
+   * rows and running state stay out while the page is asked for.
+   */
+  it('swaps to a new occupant named by a stale replacement read without folding its page', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('t1', 'old words')], null));
+    const asked = server.more().length;
+
+    server.send(replacementOf('occupant-B', [turn('t2', 'stale words')], null, true, false));
+
+    expect(get(chat.value).sessionId, 'the new occupant is noted').toBe('occupant-B');
+    expect(server.more().length, 'the swap arms its page ask').toBe(asked + 1);
+    expect(server.more().at(-1)?.before, 'for the newest page').toBe(null);
+    expect(words(chat), 'the old occupant is gone').not.toContain('old words');
+    expect(words(chat), 'and the stale page is not folded').not.toContain('stale words');
+    expect(get(chat.value).turns, 'no stale rows land').toEqual([]);
+    stop();
+  });
+
+  /**
+   * **A recovered swap remembers the occupant it left.** When the swap came
+   * from a shell record rather than a `session_replaced` frame, the id the
+   * page held before it is still a left occupant: a later stale catch-up
+   * naming that id must not wipe the successor.
+   */
+  it('does not swap back to an occupant a recovered swap left', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('t1', 'old words')], null));
+    server.send(freshCatchUpOf('occupant-B', [turn('t2', 'new words')], null));
+    server.send(page([turn('t2', 'new words')], null));
+    const asked = server.more().length;
+
+    server.send(staleCatchUpOf('occupant-A', [turn('t3', 'stale words')], null, true));
+
+    expect(get(chat.value).sessionId, 'the successor stays').toBe('occupant-B');
+    expect(words(chat), 'with its conversation').toContain('new words');
+    expect(words(chat), 'and the stale record draws nothing').not.toContain('stale words');
+    expect(server.more().length, 'and no read is asked').toBe(asked);
+    stop();
+  });
+
+  /**
+   * **A fresh handoff naming a previously-left occupant is a return.** A
+   * conversation that left A for B and comes back to A with its
+   * `session_replaced` frame lost must swap to A: the handoff is the shell's
+   * current record, so a left id it names is the successor, not a straggler.
+   */
+  it('swaps back to a previously-left occupant named by a handoff', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('t1', 'old words')], null));
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'occupant-B' } });
+    server.send(recordOf('occupant-B', [turn('t2', 'current words')], null));
+    // The superseded ask the replacement answer took over still has its own
+    // page answer coming before the return's.
+    server.send(page([turn('t2', 'current words')], null));
+    const asked = server.more().length;
+
+    server.send(handoffOf('occupant-A', [turn('t3', 'returned words')], null, true));
+
+    expect(get(chat.value).sessionId, 'the returned occupant is noted').toBe('occupant-A');
+    expect(server.more().length, 'the swap arms its page ask').toBe(asked + 1);
+    expect(server.more().at(-1)?.before, 'for the newest page').toBe(null);
+    expect(words(chat), 'the crossed occupant is gone').not.toContain('current words');
+    server.send(page([turn('t3', 'returned words')], null));
+    expect(words(chat), 'the returned occupant draws its own page').toContain('returned words');
+    expect(get(chat.value).turns.at(-1)?.running, 'and the running state is kept').toBe(true);
+    stop();
+  });
+
+  /**
+   * **A fresh catch-up read naming a previously-left occupant is a return.**
+   * The shell's `catch_up` marked current is its read of the seat, so the
+   * occupant it names is the successor even when this conversation held it
+   * before and left it.
+   */
+  it('swaps back to a previously-left occupant named by a fresh catch-up', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('t1', 'old words')], null));
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'occupant-B' } });
+    server.send(recordOf('occupant-B', [turn('t2', 'current words')], null));
+    // The superseded ask the replacement answer took over still has its own
+    // page answer coming before the return's.
+    server.send(page([turn('t2', 'current words')], null));
+    const asked = server.more().length;
+
+    server.send(freshCatchUpOf('occupant-A', [turn('t3', 'returned words')], null, true));
+
+    expect(get(chat.value).sessionId, 'the returned occupant is noted').toBe('occupant-A');
+    expect(server.more().length, 'the swap arms its page ask').toBe(asked + 1);
+    expect(server.more().at(-1)?.before, 'for the newest page').toBe(null);
+    expect(words(chat), 'the crossed occupant is gone').not.toContain('current words');
+    server.send(page([turn('t3', 'returned words')], null));
+    expect(words(chat), 'the returned occupant draws its own page').toContain('returned words');
+    expect(get(chat.value).turns.at(-1)?.running, 'and the fresh running state is kept').toBe(true);
+    stop();
+  });
+
+  /**
+   * **A fresh replacement read naming a previously-left occupant is a
+   * return.** The shell's replacement answer is its current read of the seat,
+   * so its occupant swaps even when it is a left id.
+   */
+  it('swaps back to a previously-left occupant named by a fresh replacement', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('t1', 'old words')], null));
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'occupant-B' } });
+    server.send(recordOf('occupant-B', [turn('t2', 'current words')], null));
+    // The superseded ask the replacement answer took over still has its own
+    // page answer coming before the return's.
+    server.send(page([turn('t2', 'current words')], null));
+    const asked = server.more().length;
+
+    server.send(replacementOf('occupant-A', [turn('t3', 'returned words')], null, true, true));
+
+    expect(get(chat.value).sessionId, 'the returned occupant is noted').toBe('occupant-A');
+    expect(server.more().length, 'the swap arms its page ask').toBe(asked + 1);
+    expect(server.more().at(-1)?.before, 'for the newest page').toBe(null);
+    expect(words(chat), 'the crossed occupant is gone').not.toContain('current words');
+    server.send(page([turn('t3', 'returned words')], null));
+    expect(words(chat), 'the returned occupant draws its own page').toContain('returned words');
+    stop();
+  });
+
+  /**
+   * **A return leaves the occupant it crossed, not the one it returned to.**
+   * After A -> B -> A the page holds A and B is the left occupant; a stale
+   * answer naming B, catch-up or replacement, must not swap back to it.
+   */
+  it('does not swap back to the occupant a return A -> B -> A left', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('t1', 'first run')], null));
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'occupant-B' } });
+    server.send(recordOf('occupant-B', [turn('t2', 'middle run')], null));
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'occupant-A' } });
+    server.send(recordOf('occupant-A', [turn('t3', 'returned run')], null));
+    const asked = server.more().length;
+
+    server.send(staleCatchUpOf('occupant-B', [turn('t4', 'stale words')], null, true));
+    server.send(replacementOf('occupant-B', [turn('t4', 'stale words')], null, true, false));
+
+    expect(get(chat.value).sessionId, 'the returned occupant stays').toBe('occupant-A');
+    expect(words(chat), 'with its own conversation').toContain('returned run');
+    expect(words(chat), 'and the stale record draws nothing').not.toContain('stale words');
+    expect(server.more().length, 'and no read is asked').toBe(asked);
+    stop();
+  });
+
+  /**
+   * **The left-occupant set is a bounded ring.** Once more than the kept
+   * window of occupants has been left, the oldest is forgotten and a stale
+   * answer naming it is treated like one naming a new occupant (the swap
+   * runs); the recent left occupants still block a stale swap back.
+   */
+  it('forgets the oldest left occupant once the ring is full', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-0', [turn('t0', 'start')], null));
+    // Leave nine occupants (0..8) across the swaps: the ring keeps the most
+    // recent eight (1..8), evicting 0.
+    for (let i = 1; i <= 9; i += 1) {
+      server.update({
+        session_replaced: { key: ORCHESTRATOR, session_id: `occupant-${i}` },
+      });
+    }
+    const asked = server.more().length;
+
+    // The most recent left occupant (8) still blocks a stale swap back.
+    server.send(staleCatchUpOf('occupant-8', [turn('t8', 'stale words')], null, true));
+    expect(get(chat.value).sessionId, 'the occupant stays').toBe('occupant-9');
+    expect(server.more().length, 'and the stale answer asks nothing').toBe(asked);
+
+    // The oldest left occupant (0) was evicted, so it reads as the successor.
+    server.send(staleCatchUpOf('occupant-0', [turn('t0', 'old words')], null, true));
+    expect(get(chat.value).sessionId, 'the evicted id is taken as the successor').toBe(
+      'occupant-0',
+    );
+    expect(server.more().length, 'and the swap arms its page ask').toBe(asked + 1);
+    expect(server.more().at(-1)?.before, 'for the newest page').toBe(null);
+    expect(words(chat), 'and the stale page is not folded').not.toContain('old words');
+    stop();
+  });
+
+  /**
+   * **Adopting a left occupant frees its slot in the ring.** A fresh handoff
+   * returning to an occupant in the middle of a full left set must remove
+   * that id before recording the one the swap just left, so the oldest
+   * genuinely-left id keeps its place and still blocks a stale swap back.
+   */
+  it('keeps the oldest left occupant when a returning occupant is adopted', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-0', [turn('t0', 'start')], null));
+    for (let i = 1; i <= 8; i += 1) {
+      server.update({
+        session_replaced: { key: ORCHESTRATOR, session_id: `occupant-${i}` },
+      });
+    }
+    // Held is occupant-8; the left ring holds all eight earlier ids (0..7).
+    server.send(handoffOf('occupant-4', [turn('t4', 'returned words')], null));
+    expect(get(chat.value).sessionId, 'the handoff returns to the left occupant').toBe(
+      'occupant-4',
+    );
+
+    const asked = server.more().length;
+    server.send(staleCatchUpOf('occupant-0', [turn('t0', 'stale words')], null, true));
+    expect(get(chat.value).sessionId, 'the oldest left occupant still blocks').toBe('occupant-4');
+    expect(server.more().length, 'and no read is asked').toBe(asked);
+    stop();
+  });
+
+  /**
+   * **The left-occupant guard can only prove ids this page has held.** A page
+   * that went A -> C never saw the intermediate occupant B, so a stale shell
+   * answer naming B is indistinguishable from one naming a brand-new
+   * successor and is taken as the successor: the swap runs and its page is
+   * asked for, without folding the stale record. The heuristic bounds only
+   * what the page witnessed, by design.
+   */
+  it('takes a stale catch-up naming an occupant the page never held as the successor', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('t1', 'first words')], null));
+    server.update({ session_replaced: { key: ORCHESTRATOR, session_id: 'occupant-C' } });
+    server.send(recordOf('occupant-C', [turn('t3', 'current words')], null));
+    const asked = server.more().length;
+
+    // B was the seat's intermediate occupant; this page only ever held A and C.
+    server.send(staleCatchUpOf('occupant-B', [turn('t2', 'stale words')], null, true));
+
+    expect(get(chat.value).sessionId, 'the unseen occupant is taken as the successor').toBe(
+      'occupant-B',
+    );
+    expect(server.more().length, 'the swap arms its page ask').toBe(asked + 1);
+    expect(server.more().at(-1)?.before, 'for the newest page').toBe(null);
+    expect(words(chat), 'the old conversation is gone').not.toContain('current words');
+    expect(words(chat), 'and the stale page is not folded').not.toContain('stale words');
+    expect(get(chat.value).loaded, 'and the conversation awaits its own answer').toBe(false);
+    stop();
+  });
+
+  /**
+   * **A handoff record naming another occupant is still the swap**, with its
+   * running state noted and its page asked for as before.
+   */
+  it('takes a handoff record naming another occupant as the swap', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('t1', 'old words')], null));
+
+    server.send(handoffOf('occupant-B', [turn('t2', 'new words')], null, true));
+
+    expect(get(chat.value).sessionId, 'the occupant is noted').toBe('occupant-B');
+    expect(server.more().at(-1)?.before, 'the swap asks for the new occupant page').toBe(null);
+    server.send(page([turn('t2', 'new words')], null));
+    const drawn = words(chat);
+    expect(drawn, 'the new occupant draws').toContain('new words');
+    expect(drawn, 'and the old one is gone').not.toContain('old words');
+    expect(get(chat.value).turns.at(-1)?.running, 'the running state is kept').toBe(true);
+    stop();
+  });
+
+  /**
+   * **A stale catch-up record for the same occupant changes nothing.** It may
+   * not clear the ask in flight, take its older page as the newest, or write
+   * its `turn_in_flight` onto the held turn - the shell kept its own record
+   * because frames outran this answer.
+   */
+  it('keeps the held page, ask and running state on a stale catch-up record', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    // One stamped turn, with a cursor so the first load's fill leaves an older
+    // ask in flight.
+    server.send(recordOf('occupant-A', [rowAt('t2', 'current', '2026-10-01T10:05:00Z')], 'c2'));
+    const asked = server.more().length;
+    expect(server.more().at(-1)?.before, 'precondition: the fill asked older').toBe('c2');
+
+    server.send(
+      staleCatchUpOf(
+        'occupant-A',
+        [rowAt('t1', 'stale older', '2026-10-01T09:00:00Z')],
+        'c1',
+        true,
+      ),
+    );
+
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the stale page does not land or reorder',
+    ).toEqual(['t2']);
+    expect(get(chat.value).turns.at(-1)?.running, 'nor is its running state taken').toBeUndefined();
+    expect(get(chat.value).askedFor, 'the older ask in flight is still the one awaited').toBe('c2');
+    expect(server.more().length, 'and no walk or read is armed').toBe(asked);
+    expect(chat.older(), 'a second ask cannot go out while the first is in flight').toBe(false);
+
+    // The answer to that ask still lands as the older page.
+    server.send(page([rowAt('t1', 'older answer', '2026-10-01T09:00:00Z')], 'c2'));
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the awaited older answer splices above the held turn',
+    ).toEqual(['t1', 't2']);
+    stop();
+  });
+
+  /**
+   * **A stale catch-up page older than the held turn is ignored by the age
+   * guard.** With no ask in flight the timestamp check is the only thing
+   * keeping its rows from being taken as the newest window.
+   */
+  it('ignores a stale catch-up page older than the held turn', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [rowAt('t2', 'current', '2026-10-01T10:05:00Z')], null));
+    const asked = server.more().length;
+
+    server.send(
+      staleCatchUpOf(
+        'occupant-A',
+        [rowAt('t1', 'stale older', '2026-10-01T09:00:00Z')],
+        'c1',
+        true,
+      ),
+    );
+
+    expect(
+      get(chat.value).turns.map((row) => row.key),
+      'the stale page is not taken as newer',
+    ).toEqual(['t2']);
+    expect(get(chat.value).turns.at(-1)?.running, 'nor is its running state taken').toBeUndefined();
+    expect(server.more().length, 'and no walk or read is armed').toBe(asked);
+    stop();
+  });
+
+  /**
+   * **A fresh catch-up read is still the shell's live record.** `fresh: true`
+   * passes the same swap recovery and running note as a handoff.
+   */
+  it('takes a fresh catch-up read naming another occupant as the swap', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(recordOf('occupant-A', [turn('t1', 'old words')], null));
+    server.send(freshCatchUpOf('occupant-B', [turn('t2', 'new words')], null, true));
+    expect(get(chat.value).sessionId, 'the fresh occupant is noted').toBe('occupant-B');
+    expect(server.more().at(-1)?.before, 'the swap asks for the new occupant page').toBe(null);
+    server.send(page([turn('t2', 'new words')], null));
+    const drawn = words(chat);
+    expect(drawn, 'the new occupant draws').toContain('new words');
+    expect(drawn, 'and the old one is gone').not.toContain('old words');
+    expect(get(chat.value).turns.at(-1)?.running, 'the fresh running state is kept').toBe(true);
+    stop();
+  });
+
+  /**
+   * **A stale catch-up record does not seed a fresh conversation or arm its
+   * history walk.** The first-load branch takes a same-occupant snapshot as
+   * the newest page; stale data must fall through to the timestamp guard,
+   * which refuses a page it cannot prove newer than nothing held.
+   */
+  it('does not seed a first load or arm the history walk from a stale catch-up record', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(staleCatchUpOf('occupant-A', [turn('t1', 'stale first')], 'c1'));
+
+    expect(get(chat.value).turns, 'the stale page is not seeded').toEqual([]);
+    expect(get(chat.value).loaded, 'and the conversation stays unloaded').toBe(false);
+    expect(server.more(), 'and no fill or walk ask went out').toEqual([]);
+    stop();
+  });
+
+  /**
+   * **A stale catch-up record does not arm the queue hold.** Its `state.queue`
+   * predates frames the page may already carry; arming from it would hold back
+   * or retract a settled prompt's row.
+   */
+  it('does not arm the queue hold from a stale catch-up record', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 0,
+      provenance: { kind: 'catch_up', fresh: false },
+      data: {
+        header: { session_id: 'occupant-A', turn_in_flight: false },
+        state: { queue: [{ uuid: 'p1', source: 'you', text: 'stale words' }] },
+        conversation: { turns: [], cursor: null, compaction_count: 0, handoff: null },
+      },
+    });
+    server.send(page([{ key: 't1', messages: [forgedUnder('stale words', 'p1')] }], null));
+
+    expect(words(chat), 'the stale listing did not arm the hold').toContain('stale words');
     stop();
   });
 
@@ -2898,7 +3455,8 @@ describe('the conversation the chat draws', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
-      reconciled: true,
+      ask: 0,
+      provenance: { kind: 'handoff' },
       data: { header: {}, conversation: { turns: [turn('t1', 'words')] } },
     });
     expect(server.more().at(-1)?.before, 'the page is asked').toBe(null);
@@ -3519,6 +4077,7 @@ describe('the conversation the chat draws', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: { header: { turn_in_flight: true } },
     });
 
@@ -5360,6 +5919,7 @@ describe('the conversation the chat draws', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: { header: {}, conversation: { turns: [turn('t1', 'first')], compaction_count: 0 } },
     });
     expect(server.more(), 'the load asks the page').toEqual([
@@ -5585,6 +6145,7 @@ describe('the conversation the chat draws', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: {
         header: {},
         conversation: {
@@ -7708,6 +8269,7 @@ describe('the conversation the chat draws', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: { header: { turn_in_flight: true } },
     });
 
@@ -8979,6 +9541,7 @@ describe('the conversation the chat draws', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: { header: { turn_in_flight: true } },
     });
 
@@ -9077,6 +9640,7 @@ describe('the conversation the chat draws', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: { header: { turn_in_flight: true } },
     });
     // The continuation arrives after the page settled the turn: `running` is
@@ -9994,6 +10558,7 @@ describe('the conversation the chat draws', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: { header: { turn_in_flight: true } },
     });
     // The continuation, a round trip later.
@@ -10046,6 +10611,7 @@ describe('the conversation the chat draws', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: { header: { turn_in_flight: false } },
     });
     const endedRow = get(chat.value).turns.find((row) =>
@@ -10146,6 +10712,7 @@ describe('the conversation the chat draws', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: { header: { turn_in_flight: true } },
     });
     server.update({ chat_appended: { key: ORCHESTRATOR, msg: said('carried on') } });
@@ -10226,6 +10793,7 @@ describe('the conversation the chat draws', () => {
       kind: 'seat_frames',
       slot: ORCHESTRATOR,
       epoch: null,
+      ask: 0,
       frames: [{ seq: 5, update: repeated }],
     });
 
@@ -10294,6 +10862,7 @@ describe('the conversation the chat draws', () => {
       kind: 'seat_frames',
       slot: ORCHESTRATOR,
       epoch: null,
+      ask: 0,
       frames: [
         {
           seq: 2,
@@ -10615,6 +11184,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: {
         header: { turn_in_flight: true },
         state: { queue: [{ uuid: 'p1', source: 'you', text: 'fresh words' }] },
@@ -10653,6 +11223,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: { header: { turn_in_flight: false }, state: { queue: [] } },
     });
     server.send(page([turn('t1', 'first')], null));
@@ -10669,6 +11240,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: { header: { turn_in_flight: true }, state: { queue: [] } },
     });
     expect(words(chat), 'an older listing must not draw the row').not.toContain(
@@ -10705,6 +11277,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: { header: { turn_in_flight: false }, state: { queue: [] } },
     });
     expect(words(chat), 'the read no longer lists it, so it draws').toContain('lost words');
@@ -10739,6 +11312,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: {
         header: { turn_in_flight: true },
         state: { queue: [{ uuid: 'p1', source: 'you', text: 'early words' }] },
@@ -10775,6 +11349,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: { header: { turn_in_flight: true }, state: { queue: [] } },
     });
 
@@ -10896,6 +11471,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: {
         header: { turn_in_flight: true },
         state: { queue: [{ uuid: 'p1', source: 'you', text: 'completed words' }] },
@@ -11190,6 +11766,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: {
         header: { turn_in_flight: false },
         state: { queue: [{ uuid: 'p1', source: 'you', text: 'the words' }] },
@@ -11204,6 +11781,7 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
+      ask: 0,
       data: { header: { turn_in_flight: false }, state: { queue: [] } },
     });
 
@@ -12340,7 +12918,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
-      reconciled: true,
+      provenance: { kind: 'handoff' },
       data: { header: {}, conversation: { turns: [turn('t1', 'one')] } },
     });
     expect(
@@ -13271,7 +13849,7 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     server.send({
       kind: 'snapshot',
       subject: { session: ORCHESTRATOR },
-      reconciled: true,
+      provenance: { kind: 'handoff' },
       data: {
         header: { session_id: 'occupant-B' },
         conversation: { turns: [turn('b1', 'new words')] },
@@ -15842,6 +16420,7 @@ describe('a seat rebuilt with an eviction journal', () => {
         kind: 'seat_frames',
         slot: ORCHESTRATOR,
         epoch: null,
+        ask: 0,
         frames: [
           {
             seq: 1,
@@ -15877,6 +16456,7 @@ describe('a seat rebuilt with an eviction journal', () => {
       kind: 'seat_frames',
       slot: ORCHESTRATOR,
       epoch: null,
+      ask: 0,
       frames: [
         {
           seq: 1,
