@@ -7121,7 +7121,10 @@ describe('the remembered row heights and the resized viewport', () => {
     await draw(server);
     readerAt(0);
     await settle();
-    expect(document.querySelector('button.follow'), 'a parked reader draws the circle').not.toBeNull();
+    expect(
+      document.querySelector('button.follow'),
+      'a parked reader draws the circle',
+    ).not.toBeNull();
     const conv = document.querySelector<HTMLElement>('.conv');
     if (conv === null) throw new Error('the conversation drew no scroller');
     const box = document.createElement('div');

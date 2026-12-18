@@ -848,8 +848,9 @@ describe('the app grid', () => {
       'the composer must not be a scroll container: its popovers hang above it and would clip',
     ).not.toContain('overflow-y: auto');
     expect(slot, 'the composer is its own stacking context').toContain('z-index: 7');
-    expect(slot, 'the in-flow composer must take pointer events for its scrollbar')
-      .not.toContain('pointer-events: none');
+    expect(slot, 'the in-flow composer must take pointer events for its scrollbar').not.toContain(
+      'pointer-events: none',
+    );
     expect(slot, 'the composer leaves the column scrollbar gutter clear').toContain(
       'padding: 0 8px 2px 0',
     );
@@ -905,9 +906,7 @@ describe('the app grid', () => {
     expect(sheet, 'the dead session body rule is back').not.toContain('#session-body');
     expect(sheet, 'the dead composer slot rule is back').not.toContain('#composer-slot');
     const slotRule = body('.slot');
-    expect(slotRule, 'the card body slot scrolls an over-tall card').toContain(
-      'overflow-y: auto',
-    );
+    expect(slotRule, 'the card body slot scrolls an over-tall card').toContain('overflow-y: auto');
     expect(slotRule, 'the card body slot can shrink inside the card').toContain('min-height: 0');
     expect(slotRule, 'the card body slot takes the card remainder').toContain('flex: 0 1 auto');
     expect(
@@ -919,12 +918,8 @@ describe('the app grid', () => {
         `${scroller}::-webkit-scrollbar,`,
       );
     }
-    expect(body('.surf'), 'the card shrinks inside the composer column').toContain(
-      'min-height: 0',
-    );
-    expect(body('.comp'), 'the comp shrinks inside the composer column').toContain(
-      'min-height: 0',
-    );
+    expect(body('.surf'), 'the card shrinks inside the composer column').toContain('min-height: 0');
+    expect(body('.comp'), 'the comp shrinks inside the composer column').toContain('min-height: 0');
     const conv = body('.conv');
     expect(conv, 'the scroller keeps its right padding and no box floor').toContain(
       'padding: 0 8px 0 0',

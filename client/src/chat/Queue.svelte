@@ -485,11 +485,7 @@
           {#if retryable(ending.source) && ending.text !== ''}
             <div class="ended">
               {endingLine(ending, endingWords)}
-              <button
-                class="retry"
-                type="button"
-                onclick={() => retry(ending.text, ending.source)}
-              >
+              <button class="retry" type="button" onclick={() => retry(ending.text, ending.source)}>
                 retry
               </button>
             </div>
