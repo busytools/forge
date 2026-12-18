@@ -2796,11 +2796,22 @@ describe('the conversation the chat draws', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
     const stop = chat.start();
-    server.send(catchUp([], 'c1'));
+    server.send(catchUp([], null));
     expect(
       server.more().some((ask) => ask.before === null),
       'the page is asked',
     ).toBe(true);
+    stop();
+  });
+
+  it('walks the floor cursor when a fresh catch-up record is an empty tail', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(catchUp([], 'c1'));
+    expect(server.more(), 'the empty tail walks its floor cursor').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: 'c1', turns: MORE_TURNS },
+    ]);
     stop();
   });
 
@@ -13746,14 +13757,16 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
-  it('empty reconciled swap page with cursor asks nothing', () => {
+  it('walks the floor cursor of an empty reconciled swap page', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
     const stop = chat.start();
     server.send(recordOf('occupant-A', [turn('a1', 'old words'), turn('a2', 'and more')], 'c0'));
     server.failNextAsk();
     server.send(catchUpOf('occupant-B', [], 'c0'));
-    expect(server.more(), 'the empty reconciled swap page asks nothing').toEqual([]);
+    expect(server.more(), 'the empty tail page walks its floor cursor').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: 'c0', turns: MORE_TURNS },
+    ]);
     expect(server.failed(), 'the swap newest-page ask failed at the socket').toEqual([
       { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
     ]);
@@ -13780,15 +13793,88 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
-  it('fresh empty snapshot with cursor asks newest not older', () => {
+  it('fresh empty snapshot with cursor walks the floor cursor', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
     const stop = chat.start();
     server.send(record([], 'c0'));
-    expect(
-      server.more(),
-      'the fresh empty snapshot asks the newest page, not the older cursor',
-    ).toEqual([{ kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS }]);
+    expect(server.more(), 'the fresh empty snapshot walks its floor cursor').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: 'c0', turns: MORE_TURNS },
+    ]);
+    stop();
+  });
+
+  /**
+   * **An empty page with a cursor is a window above a floor, not an empty
+   * seat.** A seat whose held copy the server dropped over its memory budget
+   * is rebuilt from the frames its ring still holds; when those carry no chat
+   * rows the subscribe answer is an empty page whose cursor names the history
+   * below its floor. The column walks that cursor - the below-floor read the
+   * transcript answers - rather than asking for the newest page again, which
+   * would hand back the same empty tail.
+   */
+  it('walks the floor cursor of an empty snapshot instead of asking for the newest page again', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(record([], '1'));
+    expect(server.more(), 'the floor cursor is walked below the floor').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+    ]);
+    const waiting = get(chat.value);
+    expect(waiting.loaded, 'the snapshot loaded the conversation').toBe(true);
+    expect(waiting.turns, 'and drew no rows yet').toEqual([]);
+    server.send(page([turn('t1', 'the kept conversation')], null));
+    const held = get(chat.value);
+    expect(held.turns.map((turn) => turn.key)).toEqual(['t1']);
+    expect(held.cursor, 'the transcript page ended the floor').toBeNull();
+    stop();
+  });
+
+  it('keeps the floor cursor and retries at the empty-page beat when the walk answers nothing', () => {
+    vi.useFakeTimers();
+    try {
+      const server = fakeConnection();
+      const chat = new Chat(server.connection, ORCHESTRATOR);
+      const stop = chat.start();
+      server.send(record([], '1'));
+      expect(server.more(), 'the floor cursor is walked').toEqual([
+        { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+      ]);
+      // The transcript answers nothing: the existing failed-read rule keeps
+      // the cursor and arms the empty-page beat.
+      server.send(page([], null));
+      const failed = get(chat.value);
+      expect(failed.turns, 'nothing to draw').toEqual([]);
+      expect(failed.cursor, 'the floor cursor stays for the retry').toBe('1');
+      expect(failed.reaskAt, 'the empty-page beat is armed').not.toBeNull();
+      expect(server.more(), 'the retry waits the beat').toHaveLength(1);
+      vi.advanceTimersByTime(2_001);
+      expect(server.more(), 'the beat asks the floor cursor again').toEqual([
+        { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+        { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+      ]);
+      server.send(page([turn('t1', 'the history below the floor')], null));
+      const held = get(chat.value);
+      expect(held.turns.map((turn) => turn.key)).toEqual(['t1']);
+      expect(held.cursor, 'the transcript page ended the floor').toBeNull();
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('walks the floor cursor when the seat returns, not while it is hidden', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    chat.leaving();
+    server.send(record([], '1'));
+    expect(server.more(), 'a hidden seat pulls nothing').toEqual([]);
+    chat.showing();
+    expect(server.more(), 'the return walks the floor cursor').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+    ]);
     stop();
   });
 

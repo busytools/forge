@@ -2028,6 +2028,8 @@ export class Chat {
    * walk's cursor never came.
    */
   private retry: ReturnType<typeof setTimeout> | null = null;
+  /** The beat timer for a failed floor walk on an empty window. */
+  private floorRetry: ReturnType<typeof setTimeout> | null = null;
   /**
    * When an older ask last came back EMPTY, and how many in a row have.
    *
@@ -2827,6 +2829,7 @@ export class Chat {
         window.removeEventListener('focus', wake);
       }
       this.clearRetry();
+      this.clearFloorRetry();
       this.deferredAsk = false;
       this.evictedReturn = false;
       this.snapshotExpected = false;
@@ -3035,10 +3038,21 @@ export class Chat {
     if (this.shown) return;
     this.shown = true;
     const owed = this.deferredAsk;
-    // The snapshot's fresh page pays a deferred ask, or the snapshot branch
-    // asks once when the snapshot carries no page; the debt stays owed until
-    // that snapshot lands.
-    if (!(owed && !this.held.loaded && this.snapshotExpected)) {
+    // **An empty window above a floor walks its cursor on the return.**
+    // Nothing is asked while the seat is hidden (an unshown seat pulls
+    // nothing, row 193d9eac); the return is where the below-floor read goes
+    // out, and it serves an owed or missed refresh too - a newest page would
+    // answer the same empty tail again.
+    if (this.floorOwed()) {
+      this.deferredAsk = false;
+      if (this.inFlight === null && !this.older()) {
+        if (this.held.reaskAt !== null) this.armFloorRetry();
+        else this.returnWanted = true;
+      }
+    } else if (!(owed && !this.held.loaded && this.snapshotExpected)) {
+      // The snapshot's fresh page pays a deferred ask, or the snapshot branch
+      // asks once when the snapshot carries no page; the debt stays owed until
+      // that snapshot lands.
       this.deferredAsk = false;
       if (owed) {
         const sent = this.held.loaded ? this.refresh() : this.ask(null);
@@ -3067,6 +3081,9 @@ export class Chat {
   /** The seat's page has gone: the draw stops, the fold does not. */
   leaving(): void {
     this.shown = false;
+    // **A hidden seat pulls nothing**, so the floor walk's beat timer does
+    // not fire while away; `showing()` walks or re-arms on the return.
+    this.clearFloorRetry();
     // **A walk belongs to the seat's reader** (row 193d9eac): one armed when
     // the page goes would step pages on hidden landings - the whole newest
     // page when a cut stands - for rows nobody draws. It closes with the
@@ -3370,6 +3387,55 @@ export class Chat {
       clearTimeout(this.retry);
       this.retry = null;
     }
+  }
+
+  /** Drop the floor walk's beat timer; a hidden seat or a gone chat owes none. */
+  private clearFloorRetry(): void {
+    if (this.floorRetry !== null) {
+      clearTimeout(this.floorRetry);
+      this.floorRetry = null;
+    }
+  }
+
+  /**
+   * Ask the floor cursor again at the empty-page beat after a failed read.
+   *
+   * **An empty window has no list to carry the beat**, so the chat paces its
+   * own retry: one ask a beat, widening as the empty answers repeat. The
+   * beat is `reaskAt` on the record, the same one the column's fill waits
+   * out for a window with rows.
+   */
+  private armFloorRetry(): void {
+    if (this.floorRetry !== null || this.running === null) return;
+    const at = this.held.reaskAt;
+    if (at === null || !this.floorOwed()) return;
+    const delay = Math.max(0, at - Date.now()) + 1;
+    this.floorRetry = setTimeout(() => {
+      this.floorRetry = null;
+      if (this.running === null || !this.shown || !this.floorOwed()) return;
+      if (this.inFlight !== null) return;
+      this.older();
+    }, delay);
+  }
+
+  /**
+   * Whether the held conversation is a loaded window standing above a floor:
+   * no turn drawn yet, and a cursor naming the history below it.
+   *
+   * **A cursor with no rows is a tail window, not an empty seat.** A seat
+   * whose held copy the server dropped over its memory budget is rebuilt
+   * from the frames its ring kept; when those carry no chat rows the page
+   * it serves is empty with a floor cursor. Walking that cursor is the
+   * below-floor read against the transcript; the newest page an empty
+   * snapshot used to ask for answers the same empty tail again.
+   */
+  private floorOwed(): boolean {
+    return (
+      this.held.loaded &&
+      this.held.turns.length === 0 &&
+      this.held.cursor !== null &&
+      this.held.refused === null
+    );
   }
 
   private receive(message: ServerMessage): void {
@@ -3723,20 +3789,21 @@ export class Chat {
             // **A fresh record with no page asks for it**, as the plain
             // snapshot path does: an empty record or one naming no handle is
             // not the whole newest window. The page is taken FIRST so the ask
-            // is not forgotten by `takePage`'s in-flight clear.
-            // **The record here is the occupant's**: a record naming another
-            // one is the swap above, which has already returned. A catch-up
-            // record is the seat's own answer, so its page steers the walk.
+            // is not forgotten by `takePage`'s in-flight clear. **An empty
+            // page carrying a floor cursor is not asked again**: the landing's
+            // floor walk reads the history below its floor.
             this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
-            if (fresh && (rows.length === 0 || !named)) this.askOrSettle();
+            if (fresh && (rows.length === 0 || !named) && !this.floorOwed()) this.askOrSettle();
           } else if (sameOccupant && fresh && !stale) {
             // **An authoritative record loads the conversation even when its
             // page is empty or names no handle** - otherwise a hidden seat
             // sits unloaded while every turn end queues a delta behind it.
             // The page is taken FIRST so the ask survives `takePage`'s
-            // in-flight clear.
+            // in-flight clear. An empty page carrying a floor cursor is not
+            // asked for again: the landing's floor walk reads the history
+            // below its floor.
             this.takePage(rows, cursor, 'newest', true, 'snapshot', named);
-            if (rows.length === 0 || !named) this.askOrSettle();
+            if ((rows.length === 0 || !named) && !this.floorOwed()) this.askOrSettle();
           } else if (
             sameOccupant &&
             rows.length > 0 &&
@@ -4519,7 +4586,9 @@ export class Chat {
       // one** and may ask for a page it did not strictly need - a read rather
       // than a wrong row, and the guard is what keeps the history reachable.
       // **An empty snapshot asks for its newest page instead** (its own
-      // branch calls `askOrSettle`), so it does not also walk a cursor.
+      // branch calls `askOrSettle`) unless it carries a floor cursor, which
+      // the floor walk below reads below the floor, so this fill does not
+      // walk it too.
       walk.fill =
         !crossing &&
         direction === 'newest' &&
@@ -4868,8 +4937,25 @@ export class Chat {
     // **An unshown seat pulls nothing** (row 193d9eac): the fill's purpose is
     // the reader's fresh open, and its page is the domino that arms the walk
     // and pays a cut nobody sees. The column fills when the seat is shown.
-    if (walk.fill && this.shown) {
+    // **And a landing that leaves an empty window above a floor walks its
+    // cursor.** This holds for every landing kind and for an already loaded
+    // conversation, not only a fresh page: the newest page an empty snapshot
+    // used to ask for would answer the same empty tail again. A landing that
+    // answered with the cursor it was asked with is the walk's own stop and
+    // asks nothing more (`askedFor`).
+    const floor = !crossing && this.floorOwed() && this.held.askedFor !== this.held.cursor;
+    if ((walk.fill || floor) && this.shown) {
       this.older();
+    }
+    // **An empty window has no list to carry the empty-page beat**, so the
+    // chat arms its own retry when a floor read failed (`reaskAt` is set) and
+    // clears it once the floor is no longer owed.
+    if (!crossing) {
+      if (this.floorOwed() && this.held.reaskAt !== null) {
+        if (this.shown) this.armFloorRetry();
+      } else {
+        this.clearFloorRetry();
+      }
     }
     this.drainSettled();
     this.applyPendingReplay();
@@ -5413,6 +5499,7 @@ export class Chat {
     // advances `settledAsks` once when a column ask was still held.
     if (held) this.forgot();
     this.clearRetry();
+    this.clearFloorRetry();
     // **And the empty-page beat goes with it.** The backoff belonged to the
     // walk over the occupant that left, and the new one decides its own pacing
     // from its own first page. Defensive rather than load-bearing today: every
