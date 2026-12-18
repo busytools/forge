@@ -189,7 +189,8 @@
      alive. The
      composer is its own stacking context (z-index 7) so its floating
      popovers paint above the conversation and the queue pile, and its 8px
-     right padding matches the conversation's content edge. The queue pile sits in flow
+     right padding clears the scroller's 8px scrollbar gutter and lines the card
+     up with the pile's right edge. The queue pile sits in flow
      inside `.conv-body` after the scroller and shrinks the conversation
      viewport by its height; it is capped at half the conversation box and its
      card list scrolls internally. Above an in-flow pile the 44px follow button
@@ -1317,7 +1318,8 @@
   /* The foot sits flush here as it does in the app: the composer is the last
      in-flow flex child of `main.chat` below `.conv-body`
      (`.session-page .composer` above), with no row gap. Its 8px right inset
-     matches the conversation's content edge. */
+     clears the scroller's 8px scrollbar gutter and lines the card up with the
+     pile's right edge. */
   .composer { padding: 0 8px 2px 0; }
   /* One slot, several states. The chips pick which one the box is in. A
      drawing-only strip above the in-flow card, on a ground of its own so its

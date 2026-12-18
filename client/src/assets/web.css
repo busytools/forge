@@ -1592,8 +1592,8 @@ details[open] > summary .arw { transform: rotate(90deg); }
    inside `.surf`, `.pop` inside `.comp`) hang above its top edge and would be
    clipped by any overflow on an ancestor. It stays its own stacking context
    (z-index 7) so its floating popovers paint above the conversation and the
-   queue pile, and its 8px right padding matches the conversation's content
-   edge. */
+   queue pile, and its 8px right padding clears the scroller's 8px scrollbar
+   gutter and lines the card up with the pile's right edge. */
 .session-page main.chat { grid-column: 1; grid-row: 1; }
 .session-page .composer { position: relative; display: flex; flex-direction: column;
   flex: 0 1 auto; min-height: 0; z-index: 7; padding: 0 8px 2px 0; }
@@ -3255,7 +3255,8 @@ details.leaf.nrow details.raw pre { margin: 4px 0 2px; padding: 6px 9px; border:
 /* The composer wrapper's padding for any surface that mounts it outside the
    session page (dev specimens): the session page's own in-flow rule,
    `.session-page .composer` above, carries the flow sizing and the same
-   padding. The 8px right inset matches the conversation's content edge; no
+   padding. The 8px right inset clears the scroller's 8px scrollbar gutter and
+   lines the card up with the pile's right edge; no
    top padding: the last row's own trailing space is the whole of
    the foot's gap, so the end reads like the middle. */
 .composer { padding: 0 8px 2px 0; }

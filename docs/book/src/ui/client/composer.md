@@ -14,8 +14,10 @@ conversation's viewport shrinks as the composer grows and restores as it
 shrinks, so the conversation box ends at the composer top; with a pile drawn
 the scroller ends at the pile top, otherwise at the composer top, and no chat
 content draws under the composer. Its 8px right padding
-matches the conversation's own 8px right padding, lining the card up with
-the conversation's content edge. When the composer alone is taller than
+matches the pile's 8px right margin and the scroller's 8px scrollbar gutter,
+so the card, the pile and the scrollbar strip share one right edge; with a
+layout scrollbar the conversation's content edge sits another 8px inside
+(the scroller's own 8px right padding). When the composer alone is taller than
 the room below the header - a very tall card or a short viewport - it
 shrinks into the room left below the conversation box's 180px floor
 (`min(180px, 30dvh)`) and its body slot scrolls internally, keeping its
