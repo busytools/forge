@@ -8564,31 +8564,24 @@ mod tests {
             },
         );
 
-        let result = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-            loop {
-                tokio::select! {
-                    finished = &mut call => {
-                        break finished.expect("the call finishes");
-                    }
-                    frame = rx.recv() => {
-                        if let Some(VaultUpdate::AskPending { draft, .. }) = frame
-                            && draft.id != first.id
-                        {
-                            panic!("a second card parked under a new id: {}", draft.id);
-                        }
-                    }
-                }
-            }
-        })
+        let result = finish_without_new_cards(
+            &mut call,
+            &mut rx,
+            &[first.id],
+            "the one-step call completes",
+        )
         .await
-        .expect("the one-step call completes")
         .expect("the read runs");
         let path = result["values"][0]["path"].as_str().expect("a path");
         assert_eq!(std::fs::read(path).expect("the file"), b"hunter2");
         while let Ok(frame) = rx.try_recv() {
-            if let VaultUpdate::AskPending { draft, .. } = frame {
-                assert_eq!(draft.id, first.id, "no card parks after the spent one");
-            }
+            assert!(
+                !matches!(
+                    frame,
+                    VaultUpdate::AskPending { .. } | VaultUpdate::BatchAskPending { .. }
+                ),
+                "no card frame is emitted after the approval completes: {frame:?}",
+            );
         }
     }
 
@@ -8684,27 +8677,25 @@ mod tests {
 
         // The unlock is the approval: the refill read and the write follow with
         // no second card.
-        let result = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-            loop {
-                tokio::select! {
-                    finished = &mut call => {
-                        break finished.expect("the call finishes");
-                    }
-                    frame = rx.recv() => {
-                        if let Some(VaultUpdate::AskPending { draft, .. }) = frame
-                            && draft.id != first.id
-                        {
-                            panic!("a second card parked under a new id: {}", draft.id);
-                        }
-                    }
-                }
-            }
-        })
+        let result = finish_without_new_cards(
+            &mut call,
+            &mut rx,
+            &[first.id],
+            "the one-step call completes",
+        )
         .await
-        .expect("the one-step call completes")
         .expect("the read runs");
         let path = result["values"][0]["path"].as_str().expect("a path");
         assert_eq!(std::fs::read(path).expect("the file"), b"hunter2");
+        while let Ok(frame) = rx.try_recv() {
+            assert!(
+                !matches!(
+                    frame,
+                    VaultUpdate::AskPending { .. } | VaultUpdate::BatchAskPending { .. }
+                ),
+                "no card frame is emitted after the approval completes: {frame:?}",
+            );
+        }
     }
 
     /// **Decline and send-back run nothing, even after another call's unlock
