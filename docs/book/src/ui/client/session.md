@@ -594,9 +594,10 @@ shrinks into the room left after the conversation box's minimum height
 (`min(180px, 30dvh)`) and its body slot scrolls internally, keeping its
 bottom on screen, with its controls reachable by scrolling the body slot,
 while the queue pile and the conversation's last rows stay alive. Layout owns
-the height (no script-measured height is reserved or published), so a seat
-opened straight onto a dock ask or a blocked line is right from the first
-frame. The composer is its own stacking context (z-index 7)
+the composer's height: no script-measured composer height is reserved or
+published, and the pile's height is measured only to lift the follow circle;
+a seat opened straight onto a dock ask or a blocked line is right from the
+first frame. The composer is its own stacking context (z-index 7)
 so its own chrome - a dock ask card, a take's card, a notice, pasted images -
 paints in z-order above the queue pile and the follow circle; in flow it sits
 below them and cannot overlap them. Open popovers - the autocomplete menu and
