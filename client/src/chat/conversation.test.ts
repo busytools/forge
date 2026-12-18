@@ -13873,6 +13873,24 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
+  it('walks the moved cursor of a later empty landing', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(record([], 'c0'));
+    expect(server.more(), 'the first floor cursor is walked').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: 'c0', turns: MORE_TURNS },
+    ]);
+    server.send(page([], 'c1'));
+    expect(server.more(), 'the moved cursor is walked next').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: 'c0', turns: MORE_TURNS },
+      { kind: 'more', conversation: ORCHESTRATOR, before: 'c1', turns: MORE_TURNS },
+    ]);
+    const held = get(chat.value);
+    expect(held.cursor, 'the moved cursor is held').toBe('c1');
+    stop();
+  });
+
   it('walks the floor cursor when the seat returns, not while it is hidden', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);

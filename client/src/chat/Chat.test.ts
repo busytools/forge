@@ -758,6 +758,7 @@ describe('the chat column as it draws', () => {
     expect(drawn(), 'the empty copy is not drawn for a window above a floor').not.toContain(
       'Nothing said yet',
     );
+    expect(document.querySelector('.conv'), 'the loading column is mounted').not.toBeNull();
     expect(drawnMark, 'a wait is not the empty answer').not.toHaveBeenCalled();
 
     server.answer([{ key: 't1', messages: [saidWord('the history below the floor')] }], null);
@@ -768,6 +769,32 @@ describe('the chat column as it draws', () => {
       'conversation',
       expect.any(Function),
     );
+  });
+
+  it('draws the refusal when the below-floor read is refused', () => {
+    const server = stub();
+    const reports: boolean[] = [];
+    draw({ onloaded: (loaded: boolean) => reports.push(loaded) }, server);
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 0,
+      data: { header: {}, conversation: { turns: [], cursor: '1', compaction_count: 0 } },
+    });
+    flushSync();
+    expect(reports.at(-1), 'precondition: the floor read is a wait').toBe(false);
+
+    server.send({
+      kind: 'error',
+      what: 'more',
+      why: 'the conversation is not held yet; asking again may find it',
+      seat: ORCHESTRATOR,
+    });
+    flushSync();
+    expect(drawn(), 'the refusal line takes the column').toContain(
+      'the conversation is not held yet',
+    );
+    expect(reports.at(-1), 'a refused floor is no longer a read wait').toBe(true);
   });
 
   it('hands back the words the server turned the conversation down with', () => {
