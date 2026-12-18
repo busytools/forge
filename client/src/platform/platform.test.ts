@@ -173,10 +173,10 @@ describe('the Tauri platform', () => {
     expect(tauri.stops.at(-1)).toHaveBeenCalled();
   });
 
-  it('tells the shell whether the page canvas holds the keyboard', () => {
-    tauriPlatform.setBrowserKeyboard(true);
+  it('tells the shell whether the page canvas holds the keyboard', async () => {
+    await tauriPlatform.setBrowserKeyboard(true);
     expect(tauri.emit).toHaveBeenCalledWith('client://browser-keyboard', { active: true });
-    tauriPlatform.setBrowserKeyboard(false);
+    await tauriPlatform.setBrowserKeyboard(false);
     expect(tauri.emit).toHaveBeenCalledWith('client://browser-keyboard', { active: false });
   });
 
