@@ -5,6 +5,7 @@ Requires LibreOffice (soffice) to be installed.
 
 import argparse
 import logging
+import os
 import shutil
 import subprocess
 import tempfile
@@ -46,53 +47,74 @@ def accept_changes(
 
     try:
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(input_path, output_path)
-    except Exception as e:
-        return None, f"Error: Failed to copy input file to output location: {e}"
-
-    with tempfile.TemporaryDirectory(
-        prefix="lo_profile_", ignore_cleanup_errors=True
-    ) as profile:
-        setup_ok, setup_error = _setup_libreoffice_macro(profile)
-        if not setup_ok:
-            return None, setup_error
-
-        cmd = [
-            "soffice",
-            "--headless",
-            f"-env:UserInstallation={Path(profile).as_uri()}",
-            "--norestore",
-            "vnd.sun.star.script:Standard.Module1.AcceptAllTrackedChanges?language=Basic&location=application",
-            str(output_path.absolute()),
-        ]
-
-        try:
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=30,
-                check=False,
-                env=get_soffice_env(),
-            )
-        except subprocess.TimeoutExpired:
-            return (
-                None,
-                f"Error: LibreOffice timed out accepting tracked changes: {input_file}",
-            )
-        except OSError as e:
-            return (
-                None,
-                f"Error: LibreOffice unavailable while accepting tracked changes: {e}",
-            )
-
-        if result.returncode != 0:
-            return None, f"Error: LibreOffice failed: {result.stderr}"
-
-        return (
-            None,
-            f"Successfully accepted all tracked changes: {input_file} -> {output_file}",
+        staging = Path(
+            tempfile.mkdtemp(prefix=".accept_changes_", dir=output_path.parent)
         )
+    except OSError as e:
+        return None, f"Error: Failed to prepare the output location: {e}"
+
+    try:
+        staged = staging / output_path.name
+        try:
+            shutil.copy2(input_path, staged)
+        except Exception as e:
+            return None, f"Error: Failed to copy input file to output location: {e}"
+
+        with tempfile.TemporaryDirectory(
+            prefix="lo_profile_", ignore_cleanup_errors=True
+        ) as profile:
+            setup_ok, setup_error = _setup_libreoffice_macro(profile)
+            if not setup_ok:
+                return None, setup_error
+
+            cmd = [
+                "soffice",
+                "--headless",
+                f"-env:UserInstallation={Path(profile).as_uri()}",
+                "--norestore",
+                "vnd.sun.star.script:Standard.Module1.AcceptAllTrackedChanges?language=Basic&location=application",
+                str(staged.absolute()),
+            ]
+
+            try:
+                result = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                    env=get_soffice_env(),
+                )
+            except subprocess.TimeoutExpired:
+                return (
+                    None,
+                    f"Error: LibreOffice timed out accepting tracked changes: {input_file}",
+                )
+            except RuntimeError as e:
+                return (
+                    None,
+                    f"Error: Could not prepare LibreOffice: {e}",
+                )
+            except OSError as e:
+                return (
+                    None,
+                    f"Error: LibreOffice unavailable while accepting tracked changes: {e}",
+                )
+
+            if result.returncode != 0:
+                return None, f"Error: LibreOffice failed: {result.stderr}"
+
+            try:
+                os.replace(staged, output_path)
+            except OSError as e:
+                return None, f"Error: Failed to replace output file: {e}"
+
+            return (
+                None,
+                f"Successfully accepted all tracked changes: {input_file} -> {output_file}",
+            )
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
 
 
 def _setup_libreoffice_macro(profile: str) -> tuple[bool, str]:
@@ -113,7 +135,14 @@ def _setup_libreoffice_macro(profile: str) -> tuple[bool, str]:
                 check=False,
                 env=get_soffice_env(),
             )
-        except (subprocess.TimeoutExpired, OSError) as e:
+        except subprocess.TimeoutExpired as e:
+            return (
+                False,
+                f"Error: LibreOffice unavailable or timed out initialising its profile: {e}",
+            )
+        except RuntimeError as e:
+            return False, f"Error: Could not prepare LibreOffice: {e}"
+        except OSError as e:
             return (
                 False,
                 f"Error: LibreOffice unavailable or timed out initialising its profile: {e}",
@@ -143,5 +172,5 @@ if __name__ == "__main__":
     _, message = accept_changes(args.input_file, args.output_file)
     print(message)
 
-    if "Error" in message:
+    if message.startswith("Error:"):
         raise SystemExit(1)

@@ -176,12 +176,39 @@ def _ensure_shim() -> Path:
     with open(src, "x", encoding="utf-8") as handle:
         handle.write(_SHIM_SOURCE)
     try:
-        subprocess.run(
-            ["gcc", "-shared", "-fPIC", "-o", str(shim), str(src), "-ldl"],
-            check=True,
-            capture_output=True,
-        )
-    except Exception:
+        try:
+            subprocess.run(
+                ["gcc", "-shared", "-fPIC", "-o", str(shim), str(src), "-ldl"],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        except FileNotFoundError as e:
+            raise RuntimeError(
+                "gcc is required to build the LibreOffice AF_UNIX shim; "
+                "install gcc or allow AF_UNIX sockets"
+            ) from e
+        except subprocess.TimeoutExpired as e:
+            raise RuntimeError(
+                f"gcc timed out building the LibreOffice AF_UNIX shim: {e}"
+            ) from e
+        except subprocess.CalledProcessError as e:
+            detail = " ".join((e.stderr or "").split())
+            if len(detail) > 200:
+                detail = detail[:200] + "..."
+            if detail:
+                detail = f"gcc exited {e.returncode}: {detail}"
+            else:
+                detail = f"gcc exited {e.returncode}"
+            raise RuntimeError(
+                f"gcc failed to build the LibreOffice AF_UNIX shim: {detail}"
+            ) from e
+        except OSError as e:
+            raise RuntimeError(
+                f"Could not run gcc to build the LibreOffice AF_UNIX shim: {e}"
+            ) from e
+    except BaseException:
         shim.unlink(missing_ok=True)
         raise
     finally:
@@ -207,12 +234,14 @@ static int (*real_accept)(int, struct sockaddr *, socklen_t *);
 static int (*real_close)(int);
 static int (*real_read)(int, void *, size_t);
 
-/* Per-FD bookkeeping (FDs >= 1024 are passed through unshimmed). */
+/* Per-FD bookkeeping (FDs >= 1024 are passed through unshimmed).
+ * Shared entries are accessed with __atomic_* because close() can run
+ * on one thread while accept() or another close() touches the same fd. */
 static int is_shimmed[1024];
+static int is_listener[1024];
 static int peer_of[1024];
 static int wake_r[1024];            /* accept() blocks reading this */
 static int wake_w[1024];            /* close()  writes to this      */
-static int listener_fd = -1;        /* FD that received listen()    */
 
 __attribute__((constructor))
 static void init(void) {
@@ -223,9 +252,10 @@ static void init(void) {
     real_close      = dlsym(RTLD_NEXT, "close");
     real_read       = dlsym(RTLD_NEXT, "read");
     for (int i = 0; i < 1024; i++) {
-        peer_of[i] = -1;
-        wake_r[i]  = -1;
-        wake_w[i]  = -1;
+        is_listener[i] = -1;
+        peer_of[i]     = -1;
+        wake_r[i]      = -1;
+        wake_w[i]      = -1;
     }
 }
 
@@ -238,13 +268,13 @@ int socket(int domain, int type, int protocol) {
         int sv[2];
         if (real_socketpair(domain, type, protocol, sv) == 0) {
             if (sv[0] >= 0 && sv[0] < 1024) {
-                is_shimmed[sv[0]] = 1;
-                peer_of[sv[0]]    = sv[1];
+                __atomic_store_n(&peer_of[sv[0]], sv[1], __ATOMIC_RELAXED);
                 int wp[2];
                 if (pipe(wp) == 0) {
-                    wake_r[sv[0]] = wp[0];
-                    wake_w[sv[0]] = wp[1];
+                    __atomic_store_n(&wake_r[sv[0]], wp[0], __ATOMIC_RELAXED);
+                    __atomic_store_n(&wake_w[sv[0]], wp[1], __ATOMIC_RELAXED);
                 }
+                __atomic_store_n(&is_shimmed[sv[0]], 1, __ATOMIC_RELEASE);
             }
             return sv[0];
         }
@@ -256,8 +286,9 @@ int socket(int domain, int type, int protocol) {
 
 /* ---- listen ---------------------------------------------------------- */
 int listen(int sockfd, int backlog) {
-    if (sockfd >= 0 && sockfd < 1024 && is_shimmed[sockfd]) {
-        listener_fd = sockfd;
+    if (sockfd >= 0 && sockfd < 1024 &&
+        __atomic_load_n(&is_shimmed[sockfd], __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&is_listener[sockfd], 1, __ATOMIC_RELEASE);
         return 0;
     }
     return real_listen(sockfd, backlog);
@@ -265,11 +296,15 @@ int listen(int sockfd, int backlog) {
 
 /* ---- accept ---------------------------------------------------------- */
 int accept(int sockfd, struct sockaddr *addr, socklen_t *addrlen) {
-    if (sockfd >= 0 && sockfd < 1024 && is_shimmed[sockfd]) {
-        /* Block until close() writes to the wake pipe. */
-        if (wake_r[sockfd] >= 0) {
+    if (sockfd >= 0 && sockfd < 1024 &&
+        __atomic_load_n(&is_shimmed[sockfd], __ATOMIC_ACQUIRE)) {
+        /* Block until close() writes to the wake pipe, taking ownership
+         * of the read end atomically so close() cannot close it under us. */
+        int r = __atomic_exchange_n(&wake_r[sockfd], -1, __ATOMIC_ACQ_REL);
+        if (r >= 0) {
             char buf;
-            real_read(wake_r[sockfd], &buf, 1);
+            real_read(r, &buf, 1);
+            real_close(r);
         }
         errno = ECONNABORTED;
         return -1;
@@ -279,20 +314,23 @@ int accept(int sockfd, struct sockaddr *addr, socklen_t *addrlen) {
 
 /* ---- close ----------------------------------------------------------- */
 int close(int fd) {
-    if (fd >= 0 && fd < 1024 && is_shimmed[fd]) {
-        int was_listener = (fd == listener_fd);
-        is_shimmed[fd] = 0;
+    if (fd >= 0 && fd < 1024 &&
+        __atomic_exchange_n(&is_shimmed[fd], 0, __ATOMIC_ACQ_REL)) {
+        int was_listener =
+            __atomic_exchange_n(&is_listener[fd], -1, __ATOMIC_ACQ_REL);
+        int ww = __atomic_exchange_n(&wake_w[fd], -1, __ATOMIC_ACQ_REL);
+        int wr = __atomic_exchange_n(&wake_r[fd], -1, __ATOMIC_ACQ_REL);
+        int peer = __atomic_exchange_n(&peer_of[fd], -1, __ATOMIC_ACQ_REL);
 
-        if (wake_w[fd] >= 0) {              /* unblock accept() */
+        if (ww >= 0) {                      /* unblock accept() */
             char c = 0;
-            write(wake_w[fd], &c, 1);
-            real_close(wake_w[fd]);
-            wake_w[fd] = -1;
+            write(ww, &c, 1);
+            real_close(ww);
         }
-        if (wake_r[fd] >= 0) { real_close(wake_r[fd]); wake_r[fd]  = -1; }
-        if (peer_of[fd] >= 0) { real_close(peer_of[fd]); peer_of[fd] = -1; }
+        if (wr >= 0) real_close(wr);
+        if (peer >= 0) real_close(peer);
 
-        if (was_listener)
+        if (was_listener == 1)
             _exit(0);                        /* conversion done - exit */
     }
     return real_close(fd);

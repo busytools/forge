@@ -69,6 +69,8 @@ def setup_libreoffice_macro(profile_dir: Path, timeout=30):
         )
     except FileNotFoundError:
         return None, SOFFICE_MISSING
+    except RuntimeError as e:
+        return None, f"Could not prepare LibreOffice: {e}"
     except subprocess.TimeoutExpired:
         return None, "LibreOffice timed out creating its profile; formulas were NOT recalculated"
 
@@ -203,6 +205,8 @@ def _recalc_with_profile(filename, abs_path, copy, timeout, profile_dir: Path):
         return {"error": timed_out}
     except FileNotFoundError:
         return {"error": SOFFICE_MISSING}
+    except RuntimeError as e:
+        return {"error": f"Could not prepare LibreOffice: {e}"}
 
     if result.returncode == 124:
         return {"error": timed_out}
