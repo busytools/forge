@@ -45,7 +45,8 @@ the walk is in the box - and only the face draws its words. The step is
 wide on purpose (the maintainer, 2026-10-04): at six pixels the edges read as one
 smudge, and every queued prompt keeps a strip of its own.
 
-**The arithmetic has a cap at half the conversation box.** The pile sits in
+**The pile box is capped at half the conversation box; the stack inside keeps
+its full arithmetic and scrolls.** The pile sits in
 flow at the foot of the conversation box, below the scroller and above the
 composer, so it takes its own height: the conversation viewport shrinks by
 the pile's height plus its 8px bottom margin when it appears and restores
