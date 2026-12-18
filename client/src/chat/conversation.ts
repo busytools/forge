@@ -3075,8 +3075,11 @@ export class Chat {
    * nothing: the landing that settles that ask runs `takePage`'s post-fold
    * floor walk while the seat is shown, and that is the read. A seat evicted
    * from the held set has no Chat until shown again, and its return starts a
-   * fresh Chat that seeds from the store and settles its owed read through
-   * `evictedReturnRead`.
+   * fresh Chat that seeds from the store: a seed that holds rows settles its
+   * owed newest-page read through `evictedReturnRead`, while a floor-waiting
+   * seed's owed read is the floor walk - the below-floor landing clears the
+   * debt when the seed is taken shown, and `showing()` walks the floor cursor
+   * when the seed landed hidden.
    * A DROP is the one case that lost frames, and `missed` is what records
    * it - the status handler asks on the reconnect, and a return meeting
    * the same in-flight ask holds its want. An ask deferred while the seat
