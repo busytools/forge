@@ -525,6 +525,9 @@ describe('the locked vault batch card', () => {
       drawn().replaceAll('cipher-bank', ''),
       'nor any decrypted item name beyond its cipher id',
     ).not.toContain('bank');
+    for (const phrase of ['operation card', 'second phase', 'fresh id']) {
+      expect(drawn(), `the locked batch card never says ${phrase}`).not.toContain(phrase);
+    }
     expect(drawn(), 'the locked update summary lists the fields its diff masks').toContain(
       "change password, notes on 'cipher-bank'",
     );
@@ -732,6 +735,9 @@ describe('the locked vault batch card', () => {
 
     sendLock(true);
     await settled();
+    for (const phrase of ['operation card', 'second phase', 'fresh id']) {
+      expect(drawn(), `the lock-frame batch card never says ${phrase}`).not.toContain(phrase);
+    }
     const password = document.querySelector('.dock input[type="password"]');
     if (!(password instanceof HTMLInputElement)) {
       throw new Error('the lock frame drew no masked password field');
