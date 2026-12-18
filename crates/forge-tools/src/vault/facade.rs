@@ -1644,25 +1644,37 @@ impl ProdVaultFacade {
         }
         // **A destination the confirmation card never named is never run.**
         // A lock during the confirmation's wait clears the reveal root; the
-        // refresh prepares a slot the card did not draw, so a lock or a
-        // moved destination fails the batch as locked before any action runs.
-        // Never hand `batch_approved` a dead slot.
+        // refresh prepares a slot the card did not draw, so a lock fails the
+        // batch as locked before any action runs. When the card's own material
+        // opened the session, the same refresh moved the destination again
+        // under an unlocked session: that fails as locked too, with the audit
+        // naming the moved destination rather than a lost door. Never hand
+        // `batch_approved` a dead slot or an unnamed path.
         if let Err(error) = Self::refresh_batch_slots(session, items) {
             Self::audit_batch(session, caller, items, "approve", &audit_outcome(&error));
             return Err(error);
         }
-        if session.is_locked()
-            || items
-                .iter()
-                .zip(confirm_rows.iter())
-                .any(|(item, confirm)| item.draft.destination != confirm.destination)
-        {
+        if session.is_locked() {
             Self::audit_batch(
                 session,
                 caller,
                 items,
                 "approve",
                 "failed: the session locked after the operation was approved; the door was lost",
+            );
+            return Err(VaultToolError::Locked);
+        }
+        if items
+            .iter()
+            .zip(confirm_rows.iter())
+            .any(|(item, confirm)| item.draft.destination != confirm.destination)
+        {
+            Self::audit_batch(
+                session,
+                caller,
+                items,
+                "approve",
+                "failed: the reveal destination moved again; nothing ran",
             );
             return Err(VaultToolError::Locked);
         }
@@ -20376,7 +20388,7 @@ mod tests {
             assert_eq!(lines[0]["result"], expected_first);
             assert_eq!(
                 lines[1]["result"],
-                "failed: the session locked after the operation was approved; the door was lost",
+                "failed: the reveal destination moved again; nothing ran",
                 "the retry unlock moved the destination again: {}",
                 audit_text(&dir),
             );
@@ -20388,10 +20400,10 @@ mod tests {
         }
     }
 
-    /// **A lock while the confirmation card waits loses the door: the typed
-    /// material opens the session, the refreshed destination moved again, and
-    /// the batch fails as `Locked` before any action runs.** No third card
-    /// parks.
+    /// **A lock while the confirmation card waits: the typed material opens
+    /// the session, the refreshed destination moved again, and the batch
+    /// fails as `Locked` before any action runs, the audit naming the moved
+    /// destination.** No third card parks.
     #[tokio::test]
     async fn a_confirmation_lock_with_material_fails_locked_before_any_action_runs() {
         use crate::vault::crypto::{Unlocked, encrypt_str, sha256_hex};
@@ -20510,7 +20522,7 @@ mod tests {
         assert_eq!(lines[0]["decision"], "approve");
         assert_eq!(
             lines[0]["result"],
-            "failed: the session locked after the operation was approved; the door was lost"
+            "failed: the reveal destination moved again; nothing ran"
         );
         let root = session.reveal().prepare().expect("the reveal root");
         let entries: Vec<_> = std::fs::read_dir(&root.path)
