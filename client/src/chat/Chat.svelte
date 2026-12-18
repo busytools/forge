@@ -38,6 +38,7 @@
     type Place,
   } from './conversations';
   import { pileExtent } from './pile-extent.svelte';
+  import { followBottom } from './follow-lift';
   import { readCallOutput } from './call-read';
   import { glideTo as glideToward, wantsMotion } from './glide';
   import { outputs } from './outputs.svelte';
@@ -930,16 +931,7 @@
    * unmeasured one (`viewHeight === null`, before the scroller attaches) keeps
    * the plain offset.
    */
-  const followLift = $derived.by(() => {
-    if (pileHeight <= 0) return undefined;
-    const needed = pileHeight + 8 + 14;
-    if (viewHeight === null) return `bottom: ${needed}px`;
-    // The real conversation box when it is mounted (it also holds any
-    // in-flow status banners above the scroller); the arithmetic fallback
-    // holds for a bare Chat with no box ancestor.
-    const box = boxHeight ?? viewHeight + pileHeight + 8;
-    return `bottom: ${Math.max(14, Math.min(needed, box - 44 - 14))}px`;
-  });
+  const followLift = $derived(followBottom(pileHeight, viewHeight, boxHeight));
   /** Whether the conversation box is too short to hold the 44px follow circle
    * with its 14px foot gap; the circle is not drawn there rather than
    * landing over the session header. */

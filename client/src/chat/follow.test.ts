@@ -60,6 +60,7 @@ const { echoes } = await import('./echoes.svelte');
 const { noteScrollMove } = await import('../perf');
 const { subjectKey } = await import('../protocol');
 const { pileExtent } = await import('./pile-extent.svelte');
+const { followBottom } = await import('./follow-lift');
 const { default: Chat } = await import('./Chat.svelte');
 const { default: Seats } = await import('./testing/Seats.svelte');
 const { default: SeatSwitch } = await import('./testing/seat-switch.svelte');
@@ -7095,33 +7096,24 @@ describe('the remembered row heights and the resized viewport', () => {
     }
   });
 
-  it('keeps the plain offset for an unmeasured viewport', async () => {
-    const server = stub();
-    await draw(server);
-    readerAt(0);
-    await settle();
-    const key = subjectKey({ session: ORCHESTRATOR });
-    const button = document.querySelector<HTMLButtonElement>('button.follow');
-    if (button === null) throw new Error('the parked reader drew no follow circle');
-    const conv = document.querySelector<HTMLElement>('.conv');
-    if (conv === null) throw new Error('the conversation drew no scroller');
-    const held = Object.getOwnPropertyDescriptor(conv, 'clientHeight');
-    try {
-      // An unmeasured viewport reports no height yet: the lift keeps the
-      // needed offset rather than clamping against a missing measurement.
-      Object.defineProperty(conv, 'clientHeight', {
-        configurable: true,
-        get: () => null,
-      });
-      resized();
-      await settle();
-      pileExtent.set(key, 200);
-      flushSync();
-      expect(button.style.bottom, 'an unmeasured viewport keeps the plain offset').toBe('222px');
-    } finally {
-      pileExtent.clear(key);
-      if (held !== undefined) Object.defineProperty(conv, 'clientHeight', held);
-    }
+  it('keeps the plain offset before any viewport measurement and clamps every measured height', () => {
+    // `viewHeight === null` is the real pre-measure state (before the scroller
+    // attaches or its observer first reads); zero is a measured height.
+    expect(followBottom(0, null, null), 'no pile leaves the stylesheet offset').toBeUndefined();
+    expect(followBottom(200, null, null), 'unmeasured keeps the plain offset').toBe(
+      'bottom: 222px',
+    );
+    expect(followBottom(200, 0, null), 'a measured zero clamps').toBe('bottom: 150px');
+    expect(followBottom(10, 40, null), 'a box under 72px keeps the 14px floor').toBe(
+      'bottom: 14px',
+    );
+    expect(followBottom(200, 60, null), 'a short scroller clamps to the box ceiling').toBe(
+      'bottom: 210px',
+    );
+    expect(followBottom(75, 46, 150), 'the measured box height drives the clamp').toBe(
+      'bottom: 92px',
+    );
+    expect(followBottom(60, 300, null), 'a tall box keeps the plain lift').toBe('bottom: 82px');
   });
 
   it('hides the follow circle when the conversation box is too short to hold it', async () => {
