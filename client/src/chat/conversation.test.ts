@@ -13997,6 +13997,69 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
+  it('keeps the rows window beat when a cancel leaves another turn held', () => {
+    vi.useFakeTimers();
+    try {
+      const server = fakeConnection();
+      const chat = new Chat(server.connection, ORCHESTRATOR);
+      const stop = chat.start();
+      server.send(page([turn('p1', 'first queued'), turn('p2', 'second queued')], 'c0'));
+      expect(server.more(), 'precondition: two rows ask nothing on the first landing').toEqual([]);
+
+      expect(chat.older(), 'precondition: the first failed read goes').toBe(true);
+      server.send(page([], null));
+      vi.advanceTimersByTime(2_000);
+      expect(chat.older(), 'precondition: the second failed read goes after the first beat').toBe(
+        true,
+      );
+      server.send(page([], null));
+      const failed = get(chat.value);
+      expect(failed.reaskAt, 'precondition: two empty reads armed the doubled beat').not.toBeNull();
+      expect(failed.cursor, 'precondition: the rows window kept its cursor').toBe('c0');
+
+      server.update({
+        prompt_queued: {
+          key: ORCHESTRATOR,
+          uuid: 'u-first queued',
+          source: 'you',
+          text: 'first queued',
+        },
+      });
+      server.update({
+        prompt_queued: {
+          key: ORCHESTRATOR,
+          uuid: 'u-second queued',
+          source: 'you',
+          text: 'second queued',
+        },
+      });
+      server.update({
+        prompt_cancel_resolved: { key: ORCHESTRATOR, uuid: 'u-first queued', cancelled: true },
+      });
+      const left = get(chat.value);
+      expect(
+        left.turns.map((row) => row.key),
+        'precondition: one held row remains',
+      ).toEqual(['p2']);
+      expect(left.reaskAt, 'the armed beat stays with the rows window').toBe(failed.reaskAt);
+      const beat = chat as unknown as { emptyAt: number; emptyBeats: number };
+      expect(beat.emptyAt, 'and the beat clock is retained').toBeGreaterThan(0);
+      expect(beat.emptyBeats, 'as is its consecutive-empty count').toBe(2);
+      expect(chat.older(), 'a too-soon older read is still paced out').toBe(false);
+      vi.advanceTimersByTime(4_000);
+      expect(chat.older(), 'and the doubled beat lets the next read go').toBe(true);
+      expect(server.more().at(-1), 'on the retained cursor').toEqual({
+        kind: 'more',
+        conversation: ORCHESTRATOR,
+        before: 'c0',
+        turns: MORE_TURNS,
+      });
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('adopts the floor cursor and walks it when an empty newest tail lands over a complete short window', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
