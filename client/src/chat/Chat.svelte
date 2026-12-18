@@ -934,8 +934,9 @@
   const followLift = $derived(followBottom(pileHeight, viewHeight, boxHeight));
   /** Whether the conversation box is too short to hold the 44px follow circle
    * with its 14px foot gap; the circle is not drawn there rather than
-   * landing over the session header. */
-  const followHidden = $derived(boxHeight !== null && boxHeight < 58);
+   * landing over the session header. A zero box height is jsdom's no-layout
+   * reading and does not hide the circle. */
+  const followHidden = $derived(boxHeight !== null && boxHeight > 0 && boxHeight < 58);
 
   /** Stop the glide in flight, if any, without touching where it reached. */
   function stopGlide(): void {
