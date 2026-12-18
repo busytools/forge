@@ -573,15 +573,17 @@ draw the column, such as filing a review or answering a document, leaves
 their place to reopen.
 
 **The composer overlays the column's foot, and the column reserves only its
-resting row.** The composer and the conversation share one grid cell rather
-than sitting in two rows: the conversation fills the column's height, the
-composer sits anchored at the foot and grows upward over the conversation,
-and the scroller reserves only the composer's resting height - the live row
-and the field line, with the surface's border and foot padding - as bottom
-padding. The composer's wrapper leaves the scrollbar's 8px gutter clear with
-its right padding, so the overlay never covers or intercepts the column's
-scrollbar. The composer is its own stacking context above the conversation
-column's, so the composer's own chrome - a dock ask card, a take's card, a
+resting row.** The composer is an absolutely positioned overlay inside the
+chat column rather than a grid row of its own: the conversation fills the
+column's height, the composer anchors to the foot of the column's
+`<main class="chat">` element and grows upward over the conversation, and
+the scroller reserves only the composer's resting height - the live row and
+the field line, with the surface's border and foot padding - as bottom
+padding. The composer's
+wrapper leaves the scrollbar's 8px gutter clear with its right padding, so
+the overlay never covers or intercepts the column's scrollbar. The composer
+is its own stacking context above the conversation column's, so the
+composer's own chrome - a dock ask card, a take's card, a
 notice, pasted images, an open menu - covers both the follow circle and the
 queue pile; the queue pile sits inside the conversation column, and while a
 pile or ending line is drawn the 44px follow circle lifts above the pile's

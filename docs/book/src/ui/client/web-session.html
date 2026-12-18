@@ -165,8 +165,9 @@
 
   /* ---------- panes: checked is COLLAPSED, and the handle lives in the
      chat header so it stays clickable while the pane is gone ---------- */
-  /* One cell: the chat fills it, and the composer sits over its foot
-     (align-self: end) so its chrome never resizes the conversation. The
+  /* The chat fills its grid cell and is `position: relative`; the
+     composer is an absolutely positioned overlay inside `main.chat`, anchored
+     to its foot, so its chrome never resizes the conversation. The
      column reserves only the composer's resting height as bottom padding
      (web.css's --composer-rest on the session page), so a dock card, a
      take, a notice, pasted images or the queue pile overlays the column
@@ -216,9 +217,8 @@
   }
   .session-page main.chat { grid-column: 1; grid-row: 1; }
   .session-page.rail-static main.chat { grid-column: 2; grid-row: 1; }
-  .session-page .composer { grid-column: 1; grid-row: 1; align-self: end;
-    position: relative; z-index: 7; pointer-events: none; padding: 0 8px 2px 0; }
-  .session-page.rail-static .composer { grid-column: 2; }
+  .session-page .composer { position: absolute; left: 0; right: 0; bottom: 0;
+    z-index: 7; pointer-events: none; padding: 0 8px 2px 0; }
   /* The card takes the pointer; the transparent wrapper lets a click on the
      bare column reach the conversation. The drawing's mock state switcher
      stays clickable beside it. */
@@ -399,9 +399,11 @@
     transform: translateX(min(0px, calc(100cqw - 100%))); }
 
   /* ---------- chat ---------- */
-  /* The column fills its grid cell; the composer sits over the same cell's
-     foot, so min-height:0 lets the conversation scroller shrink to the cell. */
-  main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  /* The column fills its grid cell and anchors the composer overlay at its
+     foot (`position: relative`), so min-height:0 lets the conversation
+     scroller shrink to the cell. */
+  main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0;
+    position: relative; }
   /* One row, never two. The seat and its facts are a single line, and what does
      not fit is DROPPED by priority rather than wrapped - the terminal's own
      answer: at its narrow tier both panes fold and the bar keeps the handles
@@ -1301,8 +1303,8 @@
   .leaf.running > summary { color: var(--text); }
   .leaf.running .tn::after { content: ""; }
 
-  /* The foot sits flush here as it does in the app: the composer is a grid
-     item of the session page in the chat's own row, anchored to the bottom
+  /* The foot sits flush here as it does in the app: the composer is an
+     absolutely positioned overlay inside `main.chat` anchored to its bottom
      (`.session-page .composer` above), with no row gap to cancel. It sits
      over the conversation's bottom reserve rather than beside it, and its
      8px right inset clears the scroller's scrollbar gutter so the overlay
@@ -3728,7 +3730,6 @@ branch main, nothing to commit</div>
         </div>
       </div>
     </div>
-  </main>
 
   <div class="composer">
       <div class="cstates" data-mock-ignore>
@@ -3935,6 +3936,7 @@ branch main, nothing to commit</div>
       </div>
       </div>
   </div>
+  </main>
 
   <!-- The inspector is gone. Its sections live on the live row's chips above -
        the git, tasks and monitors chips - and the panel it was has no
