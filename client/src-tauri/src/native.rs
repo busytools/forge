@@ -545,8 +545,9 @@ pub struct ShareChunk {
     pub size: u64,
 }
 
-/// One 64 KiB chunk of a cached share file, base64-encoded, with the file's
-/// size so the page can check the copy did not move.
+/// One read block (at most `READ_BLOCK`) of a cached share file,
+/// base64-encoded, with the file's size so the page can check the copy did not
+/// move.
 #[cfg(any(target_os = "android", test))]
 fn read_chunk(path: &Path, offset: u64, length: u32) -> Result<ShareChunk, String> {
     use base64::Engine as _;
@@ -554,10 +555,10 @@ fn read_chunk(path: &Path, offset: u64, length: u32) -> Result<ShareChunk, Strin
 
     let length = usize::try_from(length)
         .map_err(|_| "the chunk is longer than this machine can read".to_owned())?;
-    if length > crate::share::CHUNK {
+    if length > crate::share::READ_BLOCK {
         return Err(format!(
-            "a share chunk carries at most {} bytes, not {length}",
-            crate::share::CHUNK,
+            "a share read carries at most {} bytes, not {length}",
+            crate::share::READ_BLOCK,
         ));
     }
     let mut file = std::fs::File::open(path)
@@ -580,7 +581,7 @@ fn read_chunk(path: &Path, offset: u64, length: u32) -> Result<ShareChunk, Strin
     Ok(ShareChunk { data: base64::engine::general_purpose::STANDARD.encode(bytes), size })
 }
 
-/// Read one chunk of a cached share file.
+/// Read one block of a cached share file, at most `READ_BLOCK` bytes.
 ///
 /// **Android only**: the page streams a cached share through this command,
 /// and every path resolves under the share cache root, so a page that went
@@ -924,10 +925,16 @@ mod tests {
             read_chunk(&path, 8, 5).is_err(),
             "a chunk past the end is refused rather than short-read",
         );
+        let wide = dir.path().join("wide.bin");
+        let wide_len = crate::share::CHUNK + 1;
+        std::fs::write(&wide, vec![7_u8; wide_len]).expect("this test's own file");
+        let block = read_chunk(&wide, 0, u32::try_from(wide_len).unwrap_or(u32::MAX))
+            .expect("a read block may cross the 64 KiB frame size");
+        assert_eq!(block.size, wide_len as u64, "the whole file's size");
         assert!(
-            read_chunk(&path, 0, u32::try_from(crate::share::CHUNK + 1).unwrap_or(u32::MAX))
+            read_chunk(&path, 0, u32::try_from(crate::share::READ_BLOCK + 1).unwrap_or(u32::MAX))
                 .is_err(),
-            "a chunk longer than the cap is refused",
+            "a read longer than the cap is refused",
         );
     }
 

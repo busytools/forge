@@ -13,11 +13,16 @@ use std::sync::Arc;
 #[cfg(target_os = "android")]
 use tauri::Manager as _;
 
-/// One frame's payload cap, the chunk size the page's upload driver reads:
+/// One frame's payload cap, the chunk size the page's upload driver sends:
 /// 64 KiB keeps the per-frame overhead small without a large allocation per
 /// message.
 #[cfg(any(target_os = "android", test))]
 pub(crate) const CHUNK: usize = 64 * 1024;
+
+/// The largest block one share read serves: 1 MiB keeps an upload's IPC round
+/// trips and base64 copies to one per sixteen `CHUNK` frames.
+#[cfg(any(target_os = "android", test))]
+pub(crate) const READ_BLOCK: usize = 16 * CHUNK;
 
 /// One file the share handed the app: the cache path, its display name, the
 /// bytes the copy holds, and the provider's type when it published one.

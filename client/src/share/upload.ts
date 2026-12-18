@@ -3,9 +3,10 @@
  * and the upload that puts them in a seat's inbox.
  *
  * **The page runs the upload over its own socket.** The shell exposes the
- * cached copy's bytes through the platform's one-chunk read; this validates
- * the share, asks the server to begin or resume, streams each file in 64 KiB
- * kind-6 frames, and ends the upload for the paths the prompt names.
+ * cached copy's bytes through the platform's block read; this validates the
+ * share, asks the server to begin or resume, reads each file in 1 MiB blocks
+ * and streams them as 64 KiB kind-6 frames, and ends the upload for the paths
+ * the prompt names.
  */
 
 import { platform } from '../platform';
@@ -20,6 +21,9 @@ const FILE_CHUNK_TAG = 6;
 
 /** One frame's payload cap: 64 KiB keeps the per-frame overhead small. */
 const CHUNK = 64 * 1024;
+
+/** One page read block: 1 MiB of file bytes per IPC round trip, sliced into frames. */
+const READ_BLOCK = 1024 * 1024;
 
 /** One file the share handed the app: a cache path and what it holds. */
 export interface SharedFile {
@@ -179,7 +183,7 @@ async function end(connection: Connection, seat: SessionSlot, uploadId: number):
   return pathsOf(body['paths']);
 }
 
-/** One file's bytes from `start`, one awaited 64 KiB chunk at a time. */
+/** One file's bytes from `start`, read in 1 MiB blocks and sent as awaited 64 KiB frames. */
 async function sendFile(
   connection: Connection,
   uploadId: number,
@@ -192,31 +196,36 @@ async function sendFile(
   if (start > file.size) throw new Error(`${file.name} is shorter than the server's offset`);
   let offset = start;
   while (offset < file.size) {
-    const length = Math.min(CHUNK, file.size - offset);
-    let chunk: { data: string; size: number };
+    const length = Math.min(READ_BLOCK, file.size - offset);
+    let block: { data: string; size: number };
     try {
-      chunk = await platform().shareRead(file.path, offset, length);
+      block = await platform().shareRead(file.path, offset, length);
     } catch (why) {
       throw new Error(`${file.name} could not be read: ${whyText(why)}`);
     }
     // **The copy is the size the upload declared.** A file that moved under
     // the share is refused rather than sent past what the server accepted.
-    if (chunk.size !== file.size) {
+    if (block.size !== file.size) {
       throw new Error(`${file.name} changed since it was shared`);
     }
-    if (offset > chunk.size) {
+    if (offset > block.size) {
       throw new Error(`${file.name} is shorter than the server's offset`);
     }
-    if (offset > 0xffff_ffff) {
-      throw new Error(`${file.name} is past the upload's offset range`);
-    }
-    const bytes = bytesOf(chunk.data);
+    const bytes = bytesOf(block.data);
     if (bytes.length === 0) break;
-    const frame = buildChunkFrame(uploadId, index, offset, bytes);
-    const sent = await connection.sendChunk(frame);
-    if (!sent) throw new Error('the socket closed before the share finished');
-    offset += bytes.length;
-    onProgress({ kind: 'progress', file: index, sent: offset, total: chunk.size });
+    // **One read block crosses as 64 KiB frames**: the wire keeps its chunk
+    // size while one IPC call serves sixteen of them.
+    for (let at = 0; at < bytes.length; at += CHUNK) {
+      if (offset > 0xffff_ffff) {
+        throw new Error(`${file.name} is past the upload's offset range`);
+      }
+      const slice = bytes.subarray(at, Math.min(at + CHUNK, bytes.length));
+      const frame = buildChunkFrame(uploadId, index, offset, slice);
+      const sent = await connection.sendChunk(frame);
+      if (!sent) throw new Error('the socket closed before the share finished');
+      offset += slice.length;
+      onProgress({ kind: 'progress', file: index, sent: offset, total: block.size });
+    }
   }
 }
 

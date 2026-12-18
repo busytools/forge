@@ -9,6 +9,7 @@ import { MAX_SHARE_BYTES, uploadShare, type SharedFile, type ShareProgress } fro
 
 const SLOT: SessionSlot = { org: 'TestOrg', project: 'proj', label: 'orchestrator' };
 const CHUNK = 64 * 1024;
+const READ_BLOCK = 1024 * 1024;
 
 /** A base64 of one chunk's bytes. */
 function b64(bytes: Uint8Array | number[]): string {
@@ -288,10 +289,11 @@ describe('uploadShare', () => {
   });
 
   /**
-   * **One 64 KiB chunk at a time, each awaited before the next is read.**
-   * An unbounded post would hold a whole share in the socket's queue.
+   * **One block read serves every 64 KiB frame of that block, each awaited
+   * before the next is written.** An unbounded post would hold a whole share
+   * in the socket's queue.
    */
-  it('sends one chunk per 64 KiB and awaits each write before the next', async () => {
+  it('reads a >64 KiB file in one shareRead and awaits each 64 KiB frame write', async () => {
     const size = CHUNK * 2 + 5;
     const data = new Uint8Array(size).fill(7);
     const reads: { offset: number; length: number }[] = [];
@@ -320,20 +322,18 @@ describe('uploadShare', () => {
     );
 
     await vi.waitFor(() => expect(chunks).toHaveLength(1));
-    expect(reads).toEqual([{ offset: 0, length: CHUNK }]);
+    expect(reads).toEqual([{ offset: 0, length: size }]);
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(reads, 'the next chunk waits for the first write').toHaveLength(1);
+    expect(chunks, 'the next frame waits for the first write').toHaveLength(1);
     pending.shift()?.resolve(true);
 
     await vi.waitFor(() => expect(chunks).toHaveLength(2));
-    expect(reads).toEqual([
-      { offset: 0, length: CHUNK },
-      { offset: CHUNK, length: CHUNK },
+    expect(reads, 'the block covers every frame without another read').toEqual([
+      { offset: 0, length: size },
     ]);
     pending.shift()?.resolve(true);
 
     await vi.waitFor(() => expect(chunks).toHaveLength(3));
-    expect(reads[2]).toEqual({ offset: CHUNK * 2, length: 5 });
     pending.shift()?.resolve(true);
     await running;
 
@@ -345,6 +345,60 @@ describe('uploadShare', () => {
     expect(progress.slice(1)).toEqual([
       { kind: 'progress', file: 0, sent: CHUNK, total: size },
       { kind: 'progress', file: 0, sent: CHUNK * 2, total: size },
+      { kind: 'progress', file: 0, sent: size, total: size },
+    ]);
+  });
+
+  /** **One IPC read serves a 1 MiB block**, sliced into 64 KiB socket frames. */
+  it('reads a 1 MiB block once and slices it into 64 KiB frames', async () => {
+    const size = READ_BLOCK + 5;
+    const data = new Uint8Array(size);
+    for (let at = 0; at < size; at += 1) data[at] = at % 251;
+    const reads: { offset: number; length: number }[] = [];
+    const { connection, chunks } = harness({
+      shareRead: (path, offset, length) => {
+        void path;
+        reads.push({ offset, length });
+        return Promise.resolve({
+          data: b64(data.subarray(offset, offset + length)),
+          size,
+        });
+      },
+      replies: {
+        file_upload_begin: () => ({ upload_id: 9, paths: ['/inbox/big.bin'] }),
+        file_upload_end: () => ({ paths: ['/inbox/big.bin'] }),
+      },
+    });
+    const progress: ShareProgress[] = [];
+
+    await uploadShare(connection, SLOT, [sharedFile('big.bin', size)], null, (update) =>
+      progress.push(update),
+    );
+
+    expect(reads).toEqual([
+      { offset: 0, length: READ_BLOCK },
+      { offset: READ_BLOCK, length: 5 },
+    ]);
+    const frames = chunks.map(chunkOf);
+    expect(frames).toHaveLength(17);
+    expect(
+      frames.every((frame) => frame.tag === 6 && frame.uploadId === 9 && frame.file === 0),
+    ).toBe(true);
+    expect(frames.map((frame) => frame.offset)).toEqual([
+      ...Array.from({ length: 16 }, (_, index) => index * CHUNK),
+      READ_BLOCK,
+    ]);
+    expect(frames.slice(0, 16).every((frame) => frame.bytes.length === CHUNK)).toBe(true);
+    expect(frames.slice(16).map((frame) => [...frame.bytes])).toEqual([
+      [...data.subarray(READ_BLOCK)],
+    ]);
+    expect(progress.slice(1)).toEqual([
+      ...Array.from({ length: 16 }, (_, index) => ({
+        kind: 'progress',
+        file: 0,
+        sent: (index + 1) * CHUNK,
+        total: size,
+      })),
       { kind: 'progress', file: 0, sent: size, total: size },
     ]);
   });
