@@ -191,7 +191,8 @@ pub(crate) fn install(app: &tauri::AppHandle) {
         let Some(characters) = event_ref.charactersIgnoringModifiers() else {
             return pass;
         };
-        let Some(character) = characters.to_string().chars().next() else {
+        let Some(character) = ns_string_text(&characters).and_then(|text| text.chars().next())
+        else {
             return pass;
         };
         let flags = event_ref.modifierFlags();
@@ -237,13 +238,36 @@ fn pasteboard_text() -> Option<String> {
     let pasteboard = NSPasteboard::generalPasteboard();
     // SAFETY: the pasteboard type is a static string AppKit owns.
     let text = unsafe { pasteboard.stringForType(NSPasteboardTypeString) }?;
-    let text = text.to_string();
+    let text = ns_string_text(&text)?;
     if text.is_empty() { None } else { Some(text) }
+}
+
+/// An AppKit string's text, decoded without assuming valid UTF-8.
+///
+/// Returns `None` when AppKit cannot render the string as UTF-8 at all; an
+/// invalid byte sequence inside it becomes replacement characters rather than
+/// panicking through `NSString`'s `Display`.
+fn ns_string_text(string: &objc2_foundation::NSString) -> Option<String> {
+    let pointer = string.UTF8String();
+    if pointer.is_null() {
+        return None;
+    }
+    // SAFETY: `UTF8String` answers a NUL-terminated C string owned by the
+    // string for as long as it lives, and it was checked non-null above.
+    let bytes = unsafe { std::ffi::CStr::from_ptr(pointer) }.to_bytes();
+    Some(lossy_text(bytes))
+}
+
+/// Decode bytes as UTF-8, replacing invalid sequences instead of failing.
+fn lossy_text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{CHORD_EVENT, Chord, ChordEvent, KEYBOARD_EVENT, claims, route};
+    use super::{
+        CHORD_EVENT, Chord, ChordEvent, KEYBOARD_EVENT, claims, lossy_text, route,
+    };
 
     /// **Only EXACTLY Command is the takeover's**, and only the eight chords
     /// the page claims; matching is on the character rather than the key.
@@ -316,6 +340,22 @@ mod tests {
         assert!(!claims(true, true, true), "a sheet on the main window keeps its own chords");
         assert!(!claims(true, false, false), "the page canvas does not hold the keyboard");
         assert!(!claims(false, true, true), "a sheet on another window is never the page's");
+    }
+
+    /// **An invalid UTF-8 string never panics the monitor**: the pasteboard
+    /// and a key event carry whatever another app or a buggy input method put
+    /// there - unpaired surrogates included - so the bytes are decoded
+    /// lossily rather than through `NSString`'s `Display`, which panics in
+    /// debug and is undefined behaviour in release on invalid UTF-8.
+    #[test]
+    fn invalid_utf8_in_a_shell_string_is_replaced_not_panicked() {
+        assert_eq!(lossy_text(b"hello"), "hello");
+        assert_eq!(lossy_text(&[b'a', 0xff, b'b']), "a\u{fffd}b");
+        assert_eq!(
+            lossy_text(&[0xed, 0xa0, 0x80]),
+            "\u{fffd}\u{fffd}\u{fffd}",
+            "the UTF-8 bytes of an unpaired surrogate become replacement characters"
+        );
     }
 
     /// **Both sides of the language boundary spell these literals**, so a
