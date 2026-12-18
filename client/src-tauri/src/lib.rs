@@ -846,44 +846,76 @@ mod tests {
         assert_eq!(MIC_AWAKE, "client://mic-awake");
     }
 
-    /// **Every shipped handler list registers exactly the thin host's
-    /// commands.** The two lists are read back from this source: each must
-    /// carry every kept command and no transport command, so a deleted
-    /// command dropped from one list, or a page calling one that never
-    /// returned, fails here rather than at runtime.
+    /// The command names a page's `invoke('...')` calls name, read straight
+    /// from the TypeScript source: the quoted first argument, behind any
+    /// generic argument list.
+    fn invoked_names(source: &str) -> std::collections::BTreeSet<&str> {
+        let mut names = std::collections::BTreeSet::new();
+        let mut cursor = 0;
+        while let Some(offset) = source[cursor..].find("invoke") {
+            let start = cursor + offset;
+            cursor = start + "invoke".len();
+            if source[..start]
+                .chars()
+                .next_back()
+                .is_some_and(|before| before.is_alphanumeric() || before == '_' || before == '.')
+            {
+                continue;
+            }
+            let rest = source[cursor..].trim_start();
+            let rest = match rest.strip_prefix('<') {
+                Some(generic) => {
+                    let mut depth = 1_usize;
+                    let mut end = None;
+                    for (index, ch) in generic.char_indices() {
+                        match ch {
+                            '<' => depth += 1,
+                            '>' => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    end = Some(index + ch.len_utf8());
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    let Some(end) = end else { continue };
+                    &generic[end..]
+                }
+                None => rest,
+            };
+            let Some(call) = rest.trim_start().strip_prefix('(') else { continue };
+            let call = call.trim_start();
+            let quote = match call.as_bytes().first() {
+                Some(b'\'') => '\'',
+                Some(b'"') => '"',
+                _ => continue,
+            };
+            let body = &call[1..];
+            let Some(end) = body.find(quote) else { continue };
+            names.insert(&body[..end]);
+        }
+        names
+    }
+
+    /// **Every shipped handler list registers exactly the commands the page
+    /// invokes.** The two handler lists are read back from this source and
+    /// the page's `invoke('...')` names are parsed out of the two platform
+    /// files: a command renamed on one side alone, a deleted command
+    /// dropped from one list, or a transport command that never returned
+    /// fails here rather than at runtime.
     #[test]
     fn the_shipped_handler_lists_register_the_thin_command_set() {
         use std::collections::BTreeSet;
 
         let source = include_str!("lib.rs");
+        let invoked: BTreeSet<&str> = invoked_names(include_str!("../../src/platform/tauri.ts"))
+            .union(&invoked_names(include_str!("../../src/platform/mic-tauri.ts")))
+            .copied()
+            .collect();
         // Composed so this test's own source is not one of the matches.
         let needle = concat!(".invoke_handler(", "tauri::generate_handler![");
-        let expected: BTreeSet<&str> = [
-            "check_update",
-            "install_update",
-            "restart_app",
-            "client_mic_hold",
-            "client_mic_start",
-            "client_mic_drain",
-            "client_mic_stop",
-            "client_mic_hidden",
-            "client_mic_devices",
-            "client_mic_state",
-            "client_tap_seat",
-            "biometric_availability",
-            "biometric_release",
-            "biometric_remove",
-            "client_share_take",
-            "client_share_ready",
-            "client_share_ack",
-            "client_notify",
-            "client_pick_files",
-            "client_save_download",
-            "client_share_read",
-            "client_perf",
-        ]
-        .into_iter()
-        .collect();
         let gone = [
             "client_connect",
             "client_state",
@@ -937,8 +969,8 @@ mod tests {
                 registered.insert(name);
             }
             assert_eq!(
-                registered, expected,
-                "a shipped handler list does not register exactly the thin command set",
+                registered, invoked,
+                "a shipped handler list does not register exactly the commands the page invokes",
             );
             for name in gone {
                 assert!(
@@ -949,6 +981,32 @@ mod tests {
             lists += 1;
         }
         assert_eq!(lists, 2, "expected the desktop and Android handler lists");
+    }
+
+    /// **The page-name extractor reads the platform's call shapes**, and a
+    /// one-sided rename makes the page set and the handler set differ - the
+    /// equality the handler pin rests on.
+    #[test]
+    fn the_invoke_extractor_reads_command_names_and_catches_a_rename() {
+        use std::collections::BTreeSet;
+
+        let source = "\
+            let invoke_label = 'not a call';\n\
+            await invoke('client_notify', { seat });\n\
+            const body = await invoke<Promise<Array<string>>>('client_pick_files', { id });\n\
+            tauri.invoke('client_object_call');\n\
+        ";
+        let names = invoked_names(source);
+        assert_eq!(
+            names,
+            BTreeSet::from(["client_notify", "client_pick_files"]),
+            "only the page's own invoke calls are command names",
+        );
+        let renamed: BTreeSet<&str> = ["client_notify", "client_pick_file"].into_iter().collect();
+        assert_ne!(
+            names, renamed,
+            "a command renamed on one side alone does not compare equal",
+        );
     }
 
     /// **A blur is the moment the rule must look again**, and no frame
