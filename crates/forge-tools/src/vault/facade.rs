@@ -16908,4 +16908,212 @@ mod tests {
             audit_text(&dir),
         );
     }
+
+    /// **The unlock is the approval.** Approving a locked card with the master
+    /// password unlocks the shared session and runs the call in one step: no
+    /// second card parks under a fresh id.
+    #[tokio::test]
+    async fn a_locked_approval_unlocks_and_runs_in_one_step() {
+        use crate::vault::crypto::{derive_master_key, encrypt_str};
+
+        let pre = crate::vault::models::Prelogin {
+            kdf: 0,
+            kdf_iterations: 100_000,
+            kdf_memory: None,
+            kdf_parallelism: None,
+        };
+        let master_key =
+            derive_master_key("open sesame", "vault@example.com", &pre).expect("the master key");
+        let (user_key, wrapped_user_key) = master_key.make_user_key().expect("the user key");
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &user_key.0).expect("the name"),
+            "login": { "password": encrypt_str("hunter2", &user_key.0).expect("the password") },
+        });
+        let prelogin = serde_json::json!({ "kdf": 0, "kdfIterations": 100_000 }).to_string();
+        let token = serde_json::json!({
+            "access_token": "access",
+            "refresh_token": "refresh",
+            "Key": wrapped_user_key.to_string(),
+        })
+        .to_string();
+        let sync = r#"{"profile":{},"folders":[],"ciphers":[]}"#.to_owned();
+        let address = serve_vault(vec![
+            ("/identity/accounts/prelogin", prelogin),
+            ("/identity/connect/token", token),
+            ("/api/sync", sync),
+            // The refill after the unlock, and the run's own read.
+            ("/api/ciphers/item-1", cipher.to_string()),
+            ("/api/ciphers/item-1", cipher.to_string()),
+        ])
+        .await;
+        let (workspace, mut rx) = test_host(Path::new("/tmp"));
+        let config = VaultConfig {
+            url: format!("http://{address}"),
+            email: "vault@example.com".to_owned(),
+            idle_minutes: None,
+        };
+        let session = Arc::new(test_session(&config, None, "store").expect("session"));
+        *workspace.vault.write() = Some(session);
+        let facade = facade_for(&workspace);
+        let caller = SessionSlot::orchestrator("Default", "forge");
+
+        let reader = Arc::clone(&facade);
+        let reader_caller = caller.clone();
+        let mut call = tokio::spawn(async move {
+            reader.get(&reader_caller, "item-1", &["password".to_owned()]).await
+        });
+        let first = parked_draft(&mut rx).await;
+        assert!(first.needs_unlock, "the locked session asks for the unlock");
+        assert!(first.item_name.is_none(), "a locked card cannot name the item");
+        assert_eq!(
+            first.summary, "read password for item item-1",
+            "the locked card names only the id",
+        );
+
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+
+        let result = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                tokio::select! {
+                    finished = &mut call => {
+                        break finished.expect("the call finishes");
+                    }
+                    frame = rx.recv() => {
+                        if let Some(VaultUpdate::AskPending { draft, .. }) = frame
+                            && draft.id != first.id
+                        {
+                            panic!("a second card parked under a new id: {}", draft.id);
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("the one-step call completes");
+        let result = result.expect("the read runs");
+        let path = result["values"][0]["path"].as_str().expect("a path");
+        assert_eq!(std::fs::read(path).expect("the file"), b"hunter2");
+        while let Ok(frame) = rx.try_recv() {
+            if let VaultUpdate::AskPending { draft, .. } = frame {
+                assert_eq!(draft.id, first.id, "no card parks after the spent one");
+            }
+        }
+        assert!(!workspace.asks.is_waiting(first.id, &caller), "the card id is spent");
+        assert!(
+            !workspace.asks.resolve(
+                first.id,
+                &caller,
+                VaultAskAnswer {
+                    decision: VaultAskDecision::Approve,
+                    master_password: None,
+                    two_factor: None,
+                    released: None,
+                },
+            ),
+            "the spent id takes no second answer",
+        );
+    }
+
+    /// **The batch unlock is the batch approval.** Approving a locked batch
+    /// card with the master password unlocks the shared session and runs the
+    /// actions in one step: no second batch card parks under a fresh id.
+    #[tokio::test]
+    async fn a_locked_batch_unlocks_and_runs_in_one_step() {
+        use crate::vault::crypto::encrypt_str;
+
+        let unlock = unlockable();
+        let cipher = serde_json::json!({
+            "id": "item-1",
+            "type": 1,
+            "name": encrypt_str("bank", &unlock.user_key).expect("the name"),
+            "login": {
+                "password": encrypt_str("hunter2", &unlock.user_key).expect("the password"),
+            },
+        })
+        .to_string();
+        let step = |path: &'static str, reply: Reply| Step { path, reply, pause: None };
+        let address = serve_steps(vec![
+            step("/identity/accounts/prelogin", Reply::Json(unlock.prelogin.clone())),
+            step("/identity/connect/token", Reply::Json(unlock.token.clone())),
+            step("/api/sync", Reply::Json(unlock.sync.clone())),
+            // The refill after the unlock, and the run's own read.
+            step("/api/ciphers/item-1", Reply::Json(cipher.clone())),
+            step("/api/ciphers/item-1", Reply::Json(cipher)),
+        ])
+        .await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (workspace, facade, caller, _session, mut rx) =
+            locked_unlockable_workspace(address, dir.path());
+        let asked = caller.clone();
+        let mut call = {
+            let facade = Arc::clone(&facade);
+            tokio::spawn(async move {
+                facade
+                    .batch(
+                        &asked,
+                        vec![VaultAction::Get {
+                            id: "item-1".to_owned(),
+                            fields: vec!["password".to_owned()],
+                        }],
+                    )
+                    .await
+            })
+        };
+        let first = parked_batch(&mut rx).await;
+        assert!(first.needs_unlock, "the locked batch asks for the unlock");
+        assert_eq!(first.actions.len(), 1);
+        assert!(first.actions[0].item_name.is_none(), "a locked row cannot name the item");
+        assert_eq!(first.actions[0].summary, "read password for item item-1");
+
+        workspace.asks.resolve(
+            first.id,
+            &caller,
+            VaultAskAnswer {
+                decision: VaultAskDecision::Approve,
+                master_password: Some("open sesame".to_owned()),
+                two_factor: None,
+                released: None,
+            },
+        );
+
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                tokio::select! {
+                    finished = &mut call => {
+                        break finished.expect("the call finishes");
+                    }
+                    frame = rx.recv() => {
+                        if let Some(VaultUpdate::BatchAskPending { draft, .. }) = frame
+                            && draft.id != first.id
+                        {
+                            panic!("a second batch card parked under a new id: {}", draft.id);
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("the one-step batch completes")
+        .expect("the batch runs");
+        assert_eq!(outcome.results.len(), 1);
+        let value = outcome.results[0].result.as_ref().expect("the get runs");
+        let path = value["values"][0]["path"].as_str().expect("a path");
+        assert_eq!(std::fs::read(path).expect("the file"), b"hunter2");
+        while let Ok(frame) = rx.try_recv() {
+            if let VaultUpdate::BatchAskPending { draft, .. } = frame {
+                assert_eq!(draft.id, first.id, "no batch card parks after the spent one");
+            }
+        }
+    }
 }
