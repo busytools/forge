@@ -461,8 +461,8 @@
       <span class="tb-hint"><kbd>Cmd</kbd> <kbd>Opt</kbd> <kbd>Down</kbd> to focus the bar</span>
     {/if}
     {#if pageLabel !== null}
-      <!-- **The one page this bar shows, named where the picker stood**: one
-           browser instance per slot, so there is no list to switch and a
+      <!-- **The one page this bar shows, named from the pushed tab list**:
+           one browser instance per slot, so there is no list to switch and a
            window the person opened follows the surface in. The visible text
            is the name, so the span carries none of its own. -->
       <span

@@ -238,8 +238,8 @@ describe('the browser surface', () => {
     expect(show).toHaveBeenCalledWith('hunt', null, 2, null);
   });
 
-  /// **A picker's switch is a re-attach on the same seat**, and the tab the
-  /// shell answers with is the one the surface filters frames by.
+  /// **A tab pick is a re-attach on the same seat**, and the tab the shell
+  /// answers with is the one the surface filters frames by.
   it('moves the surface to another tab through the same seat', async () => {
     const seat = { org: 'Busytools', project: 'forge', label: 'orchestrator' };
     show.mockResolvedValueOnce({ profile: 'hunt', tab: 1 });
@@ -408,8 +408,8 @@ describe('the browser surface', () => {
     expect(surface.tabs, 'the older read is refused').toEqual(fresh);
   });
 
-  /// **A list for another profile never becomes the picker's rows**: a pick
-  /// from it would ask for another browser's tab number.
+  /// **A list for another profile never becomes the surface's rows**: it
+  /// would name a tab in another browser, not the one the surface shows.
   it('refuses a tab list for another profile', async () => {
     const mine: BrowserTabList = {
       profile: 'hunt',
