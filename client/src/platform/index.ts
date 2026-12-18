@@ -32,6 +32,13 @@ export interface Platform {
    */
   onBrowserChord(cb: (event: BrowserChordEvent) => void): () => void;
   /**
+   * Whether this client's host claims the browser-reserved Command chords
+   * (Cmd+W, Cmd+[, Cmd+]) itself: the macOS shell does through its key
+   * monitor, and the web tab is the browser's own, so a page leaves them to
+   * the host and the bar advertises them only where the shell claims them.
+   */
+  shellBrowserChords(): boolean;
+  /**
    * Tell the shell whether the takeover's page canvas currently holds the
    * keyboard, so its key monitor claims the menu's chords only there. The
    * web has no shell to tell.

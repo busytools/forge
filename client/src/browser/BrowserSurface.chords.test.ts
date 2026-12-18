@@ -73,7 +73,7 @@ function stubConnection() {
 let chordSink: ((event: BrowserChordEvent) => void) | null = null;
 
 /** Install a fake platform whose chord listener a test can fire. */
-function installPlatform(): FakePlatform {
+function installPlatform(overrides: Parameters<typeof fakePlatform>[0] = {}): FakePlatform {
   const fake = fakePlatform({
     onBrowserChord: (cb) => {
       chordSink = cb;
@@ -81,6 +81,7 @@ function installPlatform(): FakePlatform {
         chordSink = null;
       };
     },
+    ...overrides,
   });
   setPlatform(fake);
   return fake;
@@ -152,23 +153,24 @@ afterEach(() => {
 });
 
 describe('the takeover command chords on the page field', () => {
-  it('lowers the takeover on Cmd+W', async () => {
+  /// **The browser reserves Cmd+W, Cmd+[ and Cmd+]**: a web page that claimed
+  /// them would advertise chords that close its tab or walk its history; only
+  /// the macOS shell claims them, through its own key monitor.
+  it('leaves the browser-reserved Cmd+W, Cmd+[ and Cmd+] to the host on the DOM', () => {
+    installPlatform({ shellBrowserChords: () => false });
     const { ime, events } = open();
-    const chord = press(ime, { key: 'w', code: 'KeyW', metaKey: true });
-    expect(chord.defaultPrevented, 'the page claims the chord').toBe(true);
-    expect(events, 'and sends no key to the remote page').toEqual([]);
-    await vi.waitFor(() => expect(hideBrowser).toHaveBeenCalledTimes(1));
-  });
-
-  it('moves the page history on Cmd+[ and Cmd+]', () => {
-    const { ime, events } = open();
-    const back = press(ime, { key: '[', code: 'BracketLeft', metaKey: true });
-    expect(back.defaultPrevented).toBe(true);
-    expect(navigateBrowser).toHaveBeenCalledWith('back');
-    const forward = press(ime, { key: ']', code: 'BracketRight', metaKey: true });
-    expect(forward.defaultPrevented).toBe(true);
-    expect(navigateBrowser).toHaveBeenCalledWith('forward');
-    expect(events).toEqual([]);
+    const chords = [
+      ['w', 'KeyW'],
+      ['[', 'BracketLeft'],
+      [']', 'BracketRight'],
+    ] as const;
+    for (const [key, code] of chords) {
+      const chord = press(ime, { key, code, metaKey: true });
+      expect(chord.defaultPrevented, `${key} stays the host's`).toBe(false);
+    }
+    expect(hideBrowser, 'the page did not lower the takeover').not.toHaveBeenCalled();
+    expect(navigateBrowser, 'nor moved its page history').not.toHaveBeenCalled();
+    expect(events, 'and sent no key to the remote page').toEqual([]);
   });
 
   it('sends Cmd+A/X/C/Z to the remote page as Command key pairs', () => {
@@ -278,6 +280,21 @@ describe('the takeover pane chords on the page field', () => {
 });
 
 describe('the shell-forwarded chords', () => {
+  it('lowers on Cmd+W and moves history on Cmd+[ and Cmd+] when the shell forwards them', async () => {
+    installPlatform({ shellBrowserChords: () => true });
+    const { events } = open();
+    if (chordSink === null) throw new Error('the surface registered no chord listener');
+    chordSink({ chord: '[', text: null });
+    chordSink({ chord: ']', text: null });
+    flushSync();
+    expect(navigateBrowser).toHaveBeenCalledWith('back');
+    expect(navigateBrowser).toHaveBeenCalledWith('forward');
+    expect(events, 'the remote page never sees these chords').toEqual([]);
+    chordSink({ chord: 'w', text: null });
+    flushSync();
+    await vi.waitFor(() => expect(hideBrowser).toHaveBeenCalledTimes(1));
+  });
+
   it('runs the same handler as the DOM chords', () => {
     installPlatform();
     const { events } = open();

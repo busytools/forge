@@ -25,6 +25,7 @@
   import { focusBar, focusPage, pageHoldsKeyboard } from '../browser/link';
   import { holdsControl, surface, takeControl } from '../browser/surface.svelte';
   import type { NavState } from '../browser/surface.svelte';
+  import { platform } from '../platform';
   import type { Dictation, RowPhase } from './dictate.svelte';
   import type { Take } from './wire';
 
@@ -143,6 +144,10 @@
    *  belongs to the pane that does not have it**: showing it over a bar that
    *  already owns the keys would name a move the person has made. */
   let barFocused = $state(false);
+
+  /** Whether the host claims the browser-reserved Command chords, so the
+   *  history arrows may name them. */
+  const shellChords = platform().shellBrowserChords();
 
   /** Every stop Tab may take inside the bar; a disabled control is not one. */
   function stops(): HTMLElement[] {
@@ -393,7 +398,7 @@
         class="tb-btn nav"
         type="button"
         aria-label="back"
-        title="back (Cmd+[)"
+        title={shellChords ? 'back (Cmd+[)' : 'back'}
         disabled={!holding || !nav.can_back}
         onclick={() => onnav?.('back')}
       >
@@ -403,7 +408,7 @@
         class="tb-btn nav"
         type="button"
         aria-label="forward"
-        title="forward (Cmd+])"
+        title={shellChords ? 'forward (Cmd+])' : 'forward'}
         disabled={!holding || !nav.can_forward}
         onclick={() => onnav?.('forward')}
       >

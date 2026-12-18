@@ -49,6 +49,7 @@ const PLATFORM_MEMBERS = [
   'chooseFiles',
   'saveDownload',
   'onBrowserChord',
+  'shellBrowserChords',
   'setBrowserKeyboard',
   'micDevices',
   'micSilence',
@@ -117,7 +118,7 @@ describe('the Platform interface', () => {
   it('is implemented explicitly by both clients, every pinned member present', () => {
     const coversAll: Expect<Equal<(typeof PLATFORM_MEMBERS)[number], keyof Platform>> = true;
     expect(coversAll).toBe(true);
-    expect(PLATFORM_MEMBERS).toHaveLength(31);
+    expect(PLATFORM_MEMBERS).toHaveLength(32);
     for (const member of PLATFORM_MEMBERS) {
       expect(typeof webPlatform[member], `webPlatform.${member}`).toBe('function');
       expect(typeof tauriPlatform[member], `tauriPlatform.${member}`).toBe('function');
@@ -201,6 +202,10 @@ describe('the web platform', () => {
     stop();
   });
 
+  it('leaves the browser-reserved chords to the host, with no shell to claim them', () => {
+    expect(webPlatform.shellBrowserChords()).toBe(false);
+  });
+
   it('refuses a share chunk read with the app-only sentence', async () => {
     await expect(webPlatform.shareRead('/cache/a', 0, 16)).rejects.toThrow(
       'sharing a file needs the app',
@@ -228,6 +233,8 @@ describe('the fake platform', () => {
     const fake = fakePlatform();
     const stop = fake.onBrowserChord(() => undefined);
     expect(fake.calls.at(-1)?.method).toBe('onBrowserChord');
+    expect(fake.shellBrowserChords()).toBe(false);
+    expect(fake.calls.at(-1)).toEqual({ method: 'shellBrowserChords', args: [] });
     fake.setBrowserKeyboard(true);
     expect(fake.calls.at(-1)).toEqual({ method: 'setBrowserKeyboard', args: [true] });
     stop();

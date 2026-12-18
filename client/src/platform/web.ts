@@ -177,6 +177,11 @@ export const webPlatform: Platform = {
     return () => {};
   },
 
+  shellBrowserChords(): boolean {
+    // The browser tab keeps Cmd+W, Cmd+[ and Cmd+] for itself.
+    return false;
+  },
+
   setBrowserKeyboard(): void {
     // The browser has no shell key monitor to tell.
   },

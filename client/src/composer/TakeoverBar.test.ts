@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { focusBar, focusPage, pageHoldsKeyboard } from '../browser/link';
 import { surface } from '../browser/surface.svelte';
+import { setPlatform } from '../platform';
+import { fakePlatform } from '../platform/testing';
 import type { BrowserTabList } from '../protocol';
 import type { Dictation } from './dictate.svelte';
 import TakeoverBar from './TakeoverBar.svelte';
@@ -138,6 +140,28 @@ describe("the takeover bar's history arrows", () => {
     const target = await bar({ can_back: true, can_forward: true }, () => {}, false);
     expect(arrow(target, 'back').disabled, 'a watcher moves nothing').toBe(true);
     expect(arrow(target, 'forward').disabled, 'and nothing forward either').toBe(true);
+  });
+
+  /// **The browser reserves Cmd+[ and Cmd+]**, so a page without the shell's
+  /// key monitor advertises no chord on the arrows; the macOS shell claims
+  /// them and the titles name them there.
+  it('names the Command chords on the arrows only where the shell claims them', async () => {
+    setPlatform(fakePlatform());
+    try {
+      const plain = await bar({ can_back: true, can_forward: true }, () => {});
+      expect(arrow(plain, 'back').title).toBe('back');
+      expect(arrow(plain, 'forward').title).toBe('forward');
+    } finally {
+      setPlatform(null);
+    }
+    setPlatform(fakePlatform({ shellBrowserChords: () => true }));
+    try {
+      const shell = await bar({ can_back: true, can_forward: true }, () => {});
+      expect(arrow(shell, 'back').title).toBe('back (Cmd+[)');
+      expect(arrow(shell, 'forward').title).toBe('forward (Cmd+])');
+    } finally {
+      setPlatform(null);
+    }
   });
 });
 

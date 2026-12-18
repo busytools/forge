@@ -71,6 +71,11 @@ export function fakePlatform(overrides: Partial<Platform> = {}): FakePlatform {
       return overrides.onBrowserChord?.(cb) ?? (() => {});
     },
 
+    shellBrowserChords(): boolean {
+      record('shellBrowserChords');
+      return overrides.shellBrowserChords?.() ?? false;
+    },
+
     setBrowserKeyboard(active: boolean): void {
       record('setBrowserKeyboard', active);
       overrides.setBrowserKeyboard?.(active);

@@ -536,6 +536,11 @@
       // raises carries the text on to the remote page, so the keydown must
       // reach the field rather than being forwarded as a key.
       if (chord === 'v') return;
+      // **Cmd+W, Cmd+[ and Cmd+] are the host's on the DOM**: a browser tab
+      // reserves them for closing the tab and walking history, so the page
+      // leaves them alone. The macOS shell's key monitor forwards them while
+      // the page field holds the keyboard.
+      if (chord === 'w' || chord === '[' || chord === ']') return;
       event.preventDefault();
       event.stopPropagation();
       runChord(chord);
