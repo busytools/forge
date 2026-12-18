@@ -46,7 +46,8 @@ wide on purpose (the maintainer, 2026-10-04): at six pixels the edges read as on
 smudge, and every queued prompt keeps a strip of its own.
 
 **The pile box is capped at half the conversation box; the stack inside keeps
-its full arithmetic and scrolls.** The pile sits in
+its full height (every arc, `FACE_HEIGHT + face * STEP`) and the pile body
+scrolls it inside the cap.** The pile sits in
 flow at the foot of the conversation box, below the scroller and above the
 composer, so it takes its own height: the conversation viewport shrinks by
 the pile's height plus its 8px bottom margin when it appears and restores
