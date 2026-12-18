@@ -283,7 +283,8 @@ describe('the queue pile', () => {
     // The pile takes its own flow height at the foot of `.conv-body`, after
     // the scroller, so its appearing or leaving resizes the conversation
     // viewport rather than overlaying it. The 50% cap bounds it against
-    // `.conv-body`, and `.qlist` scrolls the cards inside the capped box.
+    // `.conv-body`, and its body `.qbody` is the one scroller for the cards
+    // and any ending lines under the pinned header.
     const { connection } = recording();
     draw(rows('one'), connection);
 
@@ -305,11 +306,14 @@ describe('the queue pile', () => {
     for (const stale of ['position: absolute', 'bottom:', '--composer-live', '--composer-rest']) {
       expect(rule, `the pile rule drops ${stale}`).not.toContain(stale);
     }
+    const bodyRule = /\.qbody\s*\{[^}]*\}/.exec(QUEUE_STYLE)?.[0] ?? '';
+    expect(bodyRule, 'the pile body rule is in the component style').not.toBe('');
+    for (const declaration of ['overflow-y: auto', 'min-height: 0', 'flex: 0 1 auto']) {
+      expect(bodyRule, `the pile body rule declares ${declaration}`).toContain(declaration);
+    }
     const listRule = /\.qlist\s*\{[^}]*\}/.exec(QUEUE_STYLE)?.[0] ?? '';
     expect(listRule, 'the card list rule is in the component style').not.toBe('');
-    for (const declaration of ['overflow-y: auto', 'min-height: 0', 'flex: 0 1 auto']) {
-      expect(listRule, `the card list rule declares ${declaration}`).toContain(declaration);
-    }
+    expect(listRule, 'the card list is not its own scroller').not.toContain('overflow-y');
     const css = `${SHEET}\n${QUEUE_STYLE}`;
     const followZ = Number(/\.follow \{([^}]*)\}/.exec(css)?.[1]?.match(/z-index:\s*(\d+)/)?.[1]);
     const pileZ = Number(rule.match(/z-index:\s*(\d+)/)?.[1]);
@@ -322,16 +326,18 @@ describe('the queue pile', () => {
     const pileRoot = host.querySelector('.pile');
     const kids = pileRoot === null ? [] : [...pileRoot.children];
     const head = kids.find((child) => child.classList.contains('qcount')) ?? null;
-    const list = kids.find((child) => child.classList.contains('qlist')) ?? null;
+    const body = kids.find((child) => child.classList.contains('qbody')) ?? null;
+    const list = body?.querySelector('.qlist') ?? null;
     expect(head, 'the queued header is a direct child of the pile').not.toBeNull();
-    expect(list, 'the card list is a direct child of the pile').not.toBeNull();
+    expect(body, 'the pile body is a direct child of the pile').not.toBeNull();
+    expect(list, 'the card list sits inside the pile body').not.toBeNull();
     expect(
-      head !== null && list !== null && list.contains(head),
-      'the queued header sits inside the scrolling list and would scroll away',
+      head !== null && body !== null && body.contains(head),
+      'the queued header sits inside the scrolling body and would scroll away',
     ).toBe(false);
     expect(
-      head !== null && list !== null && (head.compareDocumentPosition(list) & 4) !== 0,
-      'the queued header precedes the card list',
+      head !== null && body !== null && (head.compareDocumentPosition(body) & 4) !== 0,
+      'the queued header precedes the scrolling body',
     ).toBe(true);
   });
 
@@ -381,35 +387,41 @@ describe('the queue pile', () => {
     draw([], connection);
 
     const ends = host.querySelector('.qends');
-    expect(ends, 'the endings sit in their own scroll region').not.toBeNull();
+    expect(ends, 'the endings sit in the pile body').not.toBeNull();
     expect(ends?.querySelectorAll('.ended'), 'every ending draws').toHaveLength(3);
     expect(
       ends?.querySelectorAll('.retry'),
       'every refused ending keeps its retry control',
     ).toHaveLength(3);
-    const rule = /\.qends\s*\{[^}]*\}/.exec(QUEUE_STYLE)?.[0] ?? '';
-    expect(rule, 'the endings region scrolls inside the cap').toContain('overflow-y: auto');
-    expect(rule, 'the endings region can shrink inside the pile').toContain('min-height: 0');
-    expect(rule, 'the endings region takes the pile remainder').toContain('flex: 0 1 auto');
+    const body = host.querySelector('.qbody');
+    expect(body?.contains(ends ?? null), 'the endings scroll in the pile body').toBe(true);
+    const bodyRule = /\.qbody\s*\{[^}]*\}/.exec(QUEUE_STYLE)?.[0] ?? '';
+    expect(bodyRule, 'the pile body scrolls inside the cap').toContain('overflow-y: auto');
+    expect(bodyRule, 'the pile body can shrink inside the pile').toContain('min-height: 0');
+    expect(bodyRule, 'the pile body takes the pile remainder').toContain('flex: 0 1 auto');
+    const endsRule = /\.qends\s*\{[^}]*\}/.exec(QUEUE_STYLE)?.[0] ?? '';
+    expect(endsRule, 'the endings do not open a second scroller').not.toContain('overflow-y');
   });
 
   it('parks the card list at its foot as the walk moves so the face card stays visible', () => {
     const { connection } = recording();
     draw(rows('oldest', 'middle', 'newest', 'fourth'), connection);
     const list = pile();
-    Object.defineProperty(list, 'scrollHeight', { configurable: true, value: 480 });
-    Object.defineProperty(list, 'clientHeight', { configurable: true, value: 120 });
+    const scroller = host.querySelector<HTMLElement>('.qbody');
+    if (scroller === null) throw new Error('the pile body did not draw');
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 480 });
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 120 });
 
     key(list, 'ArrowUp');
     // The walk enters at the newest, which is already the face; the next step
-    // moves the face and parks the list at its foot.
-    list.scrollTop = 0;
+    // moves the face and parks the body at its foot.
+    scroller.scrollTop = 0;
     key(list, 'ArrowUp');
-    expect(list.scrollTop, 'the face card stays visible at the foot of the list').toBe(480);
+    expect(scroller.scrollTop, 'the face card stays visible at the foot of the list').toBe(480);
 
-    list.scrollTop = 0;
+    scroller.scrollTop = 0;
     key(list, 'ArrowUp');
-    expect(list.scrollTop, 'and stays parked as the walk reaches the oldest').toBe(480);
+    expect(scroller.scrollTop, 'and stays parked as the walk reaches the oldest').toBe(480);
   });
 
   it('re-parks when the walk enters on the newest row and when the list shrinks at the foot', () => {
@@ -436,37 +448,39 @@ describe('the queue pile', () => {
       const { connection } = recording();
       draw(rows('oldest', 'middle', 'newest'), connection);
       const list = pile();
-      Object.defineProperty(list, 'scrollHeight', { configurable: true, value: 480 });
-      Object.defineProperty(list, 'clientHeight', { configurable: true, value: 120 });
+      const scroller = host.querySelector<HTMLElement>('.qbody');
+      if (scroller === null) throw new Error('the pile body did not draw');
+      Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 480 });
+      Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 120 });
       const fire = (): void => {
         for (const record of observers) {
-          if (record.nodes.includes(list)) {
+          if (record.nodes.includes(scroller)) {
             record.callback([], undefined as unknown as ResizeObserver);
           }
         }
       };
 
       // Entering the walk from the composer selects the newest row: the face
-      // index does not change, but the active row does and the list re-parks.
-      list.scrollTop = 200;
-      list.dispatchEvent(new Event('scroll'));
+      // index does not change, but the active row does and the body re-parks.
+      scroller.scrollTop = 200;
+      scroller.dispatchEvent(new Event('scroll'));
       key(list, 'ArrowUp');
-      expect(list.scrollTop, 'entering the walk on the newest parks the list').toBe(480);
+      expect(scroller.scrollTop, 'entering the walk on the newest parks the body').toBe(480);
 
-      // A list height shrink while the reader is at the foot re-parks it;
-      // a reader who scrolled the list up keeps their place.
+      // A body height shrink while the reader is at the foot re-parks it;
+      // a reader who scrolled the body up keeps their place.
       fire();
-      list.scrollTop = 360;
-      list.dispatchEvent(new Event('scroll'));
-      Object.defineProperty(list, 'clientHeight', { configurable: true, value: 60 });
+      scroller.scrollTop = 360;
+      scroller.dispatchEvent(new Event('scroll'));
+      Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 60 });
       fire();
-      expect(list.scrollTop, 'a resize at the foot re-parks the list').toBe(480);
+      expect(scroller.scrollTop, 'a resize at the foot re-parks the body').toBe(480);
 
-      list.scrollTop = 100;
-      list.dispatchEvent(new Event('scroll'));
-      Object.defineProperty(list, 'clientHeight', { configurable: true, value: 40 });
+      scroller.scrollTop = 100;
+      scroller.dispatchEvent(new Event('scroll'));
+      Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 40 });
       fire();
-      expect(list.scrollTop, 'a reader scrolled up in the list keeps their place').toBe(100);
+      expect(scroller.scrollTop, 'a reader scrolled up in the list keeps their place').toBe(100);
     } finally {
       Reflect.set(globalThis, 'ResizeObserver', Original);
     }
@@ -989,29 +1003,31 @@ describe('the walk and the box in one composer', () => {
     Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
       configurable: true,
       get(this: HTMLElement) {
-        return this.classList?.contains('qlist') ? 480 : 0;
+        return this.classList?.contains('qbody') ? 480 : 0;
       },
     });
     Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
       configurable: true,
       get(this: HTMLElement) {
-        return this.classList?.contains('qlist') ? 120 : 0;
+        return this.classList?.contains('qbody') ? 120 : 0;
       },
     });
     try {
       const { connection } = recording();
       const harness = composed(rows('oldest', 'middle', 'newest'), connection);
       const list = harness.pile();
-      expect(list.scrollTop, 'a freshly mounted capped pile parks at its foot').toBe(480);
+      const scroller = host.querySelector<HTMLElement>('.qbody');
+      if (scroller === null) throw new Error('the pile body did not draw');
+      expect(scroller.scrollTop, 'a freshly mounted capped pile parks at its foot').toBe(480);
 
       // The walk sits on the newest row; a new prompt arrives below it while
-      // the face row is unchanged: the stack grew, so the list re-parks.
+      // the face row is unchanged: the stack grew, so the body re-parks.
       key(list, 'ArrowUp');
-      list.scrollTop = 100;
-      list.dispatchEvent(new Event('scroll'));
+      scroller.scrollTop = 100;
+      scroller.dispatchEvent(new Event('scroll'));
       harness.page.rows = rows('oldest', 'middle', 'newest', 'arrived');
       flushSync();
-      expect(list.scrollTop, 'an arrival while walking re-parks the list').toBe(480);
+      expect(scroller.scrollTop, 'an arrival while walking re-parks the list').toBe(480);
     } finally {
       if (scrollDesc !== undefined) {
         Object.defineProperty(HTMLElement.prototype, 'scrollHeight', scrollDesc);

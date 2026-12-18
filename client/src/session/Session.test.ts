@@ -913,7 +913,7 @@ describe('the app grid', () => {
       slotRule,
       'the card body slot must not carry a fixed or max height that scrolls the resting card',
     ).not.toMatch(/(?<![a-z-])(?:max-)?height\s*:/);
-    for (const scroller of ['.slot', '.qlist', '.qends']) {
+    for (const scroller of ['.slot', '.qbody']) {
       expect(sheet, `${scroller} wears the shared scrollbar skin`).toContain(
         `${scroller}::-webkit-scrollbar,`,
       );

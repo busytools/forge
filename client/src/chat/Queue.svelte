@@ -135,6 +135,8 @@
   /** The row being walked, by uuid: null is the box. */
   let cursor = $state<string | null>(null);
 
+  /** The pile body's scroller, whichever branch draws it: the cards and any
+   * ending lines scroll together inside the capped box. */
   let pile = $state<HTMLElement | null>(null);
   /** The pile's root element, whichever branch draws it, measured for the follow lift. */
   let pileRoot = $state<HTMLElement | null>(null);
@@ -424,64 +426,103 @@
           &middot; <b>⌫</b> cancel{/if}</span
       >
     </div>
-    <div
-      class="qlist"
-      bind:this={pile}
-      tabindex="-1"
-      role="listbox"
-      aria-label="Queued prompts"
-      aria-activedescendant={active ?? ''}
-      {onfocus}
-      onblur={() => (focused = false)}
-      onkeydown={onkey}
-      onclick={() => pile?.focus()}
-    >
-      <div class="qstack" style="height: {FACE_HEIGHT + face * STEP}px">
-        <!-- Keyed on the position: a uuid is unique only while the core keeps
-             it so, and a duplicate arriving must draw, not throw. -->
-        {#each drawn as row, at (at)}
-          {@const depth = face - at}
-          {@const src = cardSource(row)}
-          {@const status = cardStatus(row)}
-          {#if depth >= 0}
-            <div
-              class="qcard"
-              class:back={depth > 0}
-              class:cur={active === row.uuid}
-              role="option"
-              id={row.uuid}
-              tabindex="-1"
-              aria-selected={active === row.uuid}
-              style="transform: translateY({-depth * STEP}px)"
-              use:appear
-            >
-              <!-- The card's rendered line, which the module produced from
-                   escaped input: the same renderer a row's preview uses. -->
-              <!-- eslint-disable-next-line svelte/no-at-html-tags -->
-              <span class="w">{@html cardWords(row.text)}</span>
-              <span class="m">
-                <span class="src {src.kind}">{src.label}</span>
-                {#key status}
-                  {#if status !== null}
-                    <span class="st" transition:fade={{ duration: wantsMotion() ? 140 : 0 }}
-                      >{status}</span
-                    >
-                  {/if}
-                {/key}
-                {#if at === 0}<span class="nx">next</span>{/if}
-                {#if active === row.uuid}<span class="pos">#{at + 1} / {drawn.length}</span>{/if}
-              </span>
+    <div class="qbody" bind:this={pile}>
+      <div
+        class="qlist"
+        tabindex="-1"
+        role="listbox"
+        aria-label="Queued prompts"
+        aria-activedescendant={active ?? ''}
+        {onfocus}
+        onblur={() => (focused = false)}
+        onkeydown={onkey}
+        onclick={() => pile?.focus()}
+      >
+        <div class="qstack" style="height: {FACE_HEIGHT + face * STEP}px">
+          <!-- Keyed on the position: a uuid is unique only while the core keeps
+               it so, and a duplicate arriving must draw, not throw. -->
+          {#each drawn as row, at (at)}
+            {@const depth = face - at}
+            {@const src = cardSource(row)}
+            {@const status = cardStatus(row)}
+            {#if depth >= 0}
+              <div
+                class="qcard"
+                class:back={depth > 0}
+                class:cur={active === row.uuid}
+                role="option"
+                id={row.uuid}
+                tabindex="-1"
+                aria-selected={active === row.uuid}
+                style="transform: translateY({-depth * STEP}px)"
+                use:appear
+              >
+                <!-- The card's rendered line, which the module produced from
+                     escaped input: the same renderer a row's preview uses. -->
+                <!-- eslint-disable-next-line svelte/no-at-html-tags -->
+                <span class="w">{@html cardWords(row.text)}</span>
+                <span class="m">
+                  <span class="src {src.kind}">{src.label}</span>
+                  {#key status}
+                    {#if status !== null}
+                      <span class="st" transition:fade={{ duration: wantsMotion() ? 140 : 0 }}
+                        >{status}</span
+                      >
+                    {/if}
+                  {/key}
+                  {#if at === 0}<span class="nx">next</span>{/if}
+                  {#if active === row.uuid}<span class="pos">#{at + 1} / {drawn.length}</span>{/if}
+                </span>
+              </div>
+            {/if}
+          {/each}
+        </div>
+      </div>
+      {#if refused.length > 0 || line !== null}
+        <div class="qends">
+          {#each refused as ending, at (`refused-${at}`)}
+            <!-- **A retry needs words to send.** A refused image-only press has
+                 none, and a button whose handler returns at once reads as broken;
+                 the line alone says what happened. -->
+            {#if retryable(ending.source) && ending.text !== ''}
+              <div class="ended">
+                {endingLine(ending, endingWords)}
+                <button
+                  class="retry"
+                  type="button"
+                  onclick={() => retry(ending.text, ending.source)}
+                >
+                  retry
+                </button>
+              </div>
+            {:else}
+              <div class="ended">{endingLine(ending, endingWords)}</div>
+            {/if}
+          {/each}
+          {#if line !== null}
+            <div class="ended">
+              {line}
+              {#if ended !== null && retryable(ended.source) && ended.text !== ''}
+                <button class="retry" type="button" onclick={() => retry(ended.text, ended.source)}>
+                  retry
+                </button>
+              {/if}
             </div>
           {/if}
-        {/each}
-      </div>
+        </div>
+      {/if}
     </div>
-    {#if refused.length > 0 || line !== null}
+  </div>
+{:else if line !== null || refused.length > 0}
+  <!-- The queue is empty and a card left with a word: the line stands where
+       the pile was, because a row that vanishes silently reads as one that was
+       delivered. It rides the same in-flow pile so the conversation viewport
+       shrinks as it appears and restores as it leaves. -->
+  <div class="pile endings" bind:this={pileRoot}>
+    <div class="qbody" bind:this={pile}>
       <div class="qends">
         {#each refused as ending, at (`refused-${at}`)}
-          <!-- **A retry needs words to send.** A refused image-only press has
-               none, and a button whose handler returns at once reads as broken;
-               the line alone says what happened. -->
+          <!-- A retry needs words to send, here as on the drawn pile above. -->
           {#if retryable(ending.source) && ending.text !== ''}
             <div class="ended">
               {endingLine(ending, endingWords)}
@@ -504,38 +545,6 @@
           </div>
         {/if}
       </div>
-    {/if}
-  </div>
-{:else if line !== null || refused.length > 0}
-  <!-- The queue is empty and a card left with a word: the line stands where
-       the pile was, because a row that vanishes silently reads as one that was
-       delivered. It rides the same in-flow pile so the conversation viewport
-       shrinks as it appears and restores as it leaves. -->
-  <div class="pile endings" bind:this={pileRoot}>
-    <div class="qends">
-      {#each refused as ending, at (`refused-${at}`)}
-        <!-- A retry needs words to send, here as on the drawn pile above. -->
-        {#if retryable(ending.source) && ending.text !== ''}
-          <div class="ended">
-            {endingLine(ending, endingWords)}
-            <button class="retry" type="button" onclick={() => retry(ending.text, ending.source)}>
-              retry
-            </button>
-          </div>
-        {:else}
-          <div class="ended">{endingLine(ending, endingWords)}</div>
-        {/if}
-      {/each}
-      {#if line !== null}
-        <div class="ended">
-          {line}
-          {#if ended !== null && retryable(ended.source) && ended.text !== ''}
-            <button class="retry" type="button" onclick={() => retry(ended.text, ended.source)}>
-              retry
-            </button>
-          {/if}
-        </div>
-      {/if}
     </div>
   </div>
 {/if}
@@ -545,32 +554,31 @@
      list: it takes its rendered height, so the conversation viewport shrinks
      as it appears and restores as it leaves. A pile taller than half the
      conversation box is capped there (`max-height: 50%` resolves against
-     `.conv-body`); its `.qlist` scrolls the cards internally while the
-     `queued N` header stays visible, and its `.qends` scrolls the ending
-     lines and their retry controls, so nothing is clipped by the cap. Its 8px
+     `.conv-body`); its body (`.qbody`, holding the card list and any ending
+     lines in sequence) is the one scroller while the `queued N` header stays
+     visible, so neither the cards nor the ending lines and their retry
+     controls can starve each other or be clipped by the cap. Its 8px
      right margin keeps the gutter clear and its 8px bottom margin is the gap
      above the composer. It paints above the follow circle (z-index 7 over 6)
      so a deep clamped pile covers it; the composer's own stacking context
      (z-index 7) paints above both. */
-  .qlist {
-    outline: none;
+  .qbody {
     overflow-y: auto;
     min-height: 0;
     flex: 0 1 auto;
   }
-  /* The ending lines (refused sends and the queue-ended line) scroll inside
-     the capped pile the same way the cards do, so a tall stack of endings
-     never loses its lower lines or their retry controls. */
+  .qlist {
+    outline: none;
+  }
+  /* The ending lines (refused sends and the queue-ended line) follow the
+     card stack inside the pile body, so they scroll with it under the cap. */
   .qends {
     display: flex;
     flex-direction: column;
-    overflow-y: auto;
-    min-height: 0;
-    flex: 0 1 auto;
   }
   /* The pile is an in-flow flex column at the conversation box's foot; the
      50% cap bounds it against `.conv-body` and `overflow: hidden` keeps the
-     rounded cards inside it while `.qlist` scrolls. The 8px bottom margin is
+     rounded cards inside it while `.qbody` scrolls. The 8px bottom margin is
      the gap above the composer and the 8px right margin clears the scrollbar
      gutter. */
   .pile {
@@ -635,6 +643,7 @@
      with no gap**: the margin that used to sit here was a transparent slit
      between the header and the top card. */
   .qcount {
+    flex: none;
     display: flex;
     align-items: baseline;
     gap: 9px;
