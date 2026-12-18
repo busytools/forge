@@ -197,6 +197,64 @@ describe('the locked vault card with an enrolment', () => {
   });
 
   /**
+   * **The device password is the fallback gesture.** Where the platform
+   * answers availability without a biometric sensor, the one-step approval
+   * still leads with the gesture button, named for the device password, and
+   * Enter runs it.
+   */
+  it('names the device password when the platform falls back to it', async () => {
+    shell.answers.set('biometric_availability', () => ({ available: true, biometric: false }));
+    consumer.releaseVaultMaterial.mockResolvedValue({
+      outcome: 'released',
+      material: { refresh_token: 'refresh-1', user_key: 'user-key-1' },
+    });
+    mountDock(aVaultAsk());
+    await settled();
+
+    expect(
+      button('Unlock and approve with the device password'),
+      'the gesture is named for the device password',
+    ).not.toBeNull();
+    expect(drawn(), 'and the Enter hint names it too').toContain(
+      'Enter unlocks and approves with the device password',
+    );
+
+    const card = document.querySelector('.dock');
+    if (!(card instanceof HTMLElement)) throw new Error('the dock did not draw');
+    card.focus();
+    card.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+    );
+    await settled();
+
+    expect(consumer.releaseVaultMaterial, 'Enter runs the gesture').toHaveBeenCalledOnce();
+    expect(dispatched, 'one answer').toEqual([
+      [
+        {
+          respond_vault_ask: {
+            key: SLOT,
+            id: 'vault-1',
+            answer: {
+              decision: 'approve',
+              released: { refresh_token: 'refresh-1', user_key: 'user-key-1' },
+            },
+          },
+        },
+        SLOT,
+      ],
+    ]);
+
+    button('Unlock and approve with the device password')?.click();
+    await settled();
+
+    expect(consumer.releaseVaultMaterial, 'the button runs the gesture too').toHaveBeenCalledTimes(
+      2,
+    );
+    expect(dispatched, 'and sends the same answer').toHaveLength(2);
+    expect(dispatched[1]?.[0]).toEqual(dispatched[0]?.[0]);
+  });
+
+  /**
    * **One approval, one release, and no keychain read to decide the drawing.**
    * The card asks the platform only whether it can answer a gesture at all;
    * whether this client holds an item comes from its own record (the id an

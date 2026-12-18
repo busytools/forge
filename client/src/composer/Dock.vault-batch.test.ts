@@ -565,6 +565,52 @@ describe('the locked vault batch card', () => {
     ]);
   });
 
+  it('names the device password when the platform falls back to it', async () => {
+    consumer.enrolmentIdIfMinted.mockReturnValue('device-1');
+    shell.answers.set('biometric_availability', () => ({ available: true, biometric: false }));
+    consumer.releaseVaultMaterial.mockResolvedValue({
+      outcome: 'released',
+      material: { refresh_token: 'refresh-1', user_key: 'user-key-1' },
+    });
+    mountDock(aBatchAsk(true));
+    await settled();
+
+    expect(
+      button('Approve all 3'),
+      'the gesture is the primary action, not a bare approve',
+    ).toBeNull();
+    expect(
+      button('Unlock and approve with the device password'),
+      'the gesture is named for the device password',
+    ).not.toBeNull();
+    expect(drawn(), 'and promises Enter unlocks with the device password').toContain(
+      'Enter unlocks and approves with the device password',
+    );
+
+    button('Unlock and approve with the device password')?.click();
+    await settled();
+
+    expect(
+      consumer.releaseVaultMaterial,
+      'the consumer was asked to release',
+    ).toHaveBeenCalledOnce();
+    expect(dispatched).toEqual([
+      [
+        {
+          respond_vault_ask: {
+            key: SLOT,
+            id: 'batch-1',
+            answer: {
+              decision: 'approve',
+              released: { refresh_token: 'refresh-1', user_key: 'user-key-1' },
+            },
+          },
+        },
+        SLOT,
+      ],
+    ]);
+  });
+
   it('clears the refusal and password state when the session unlocks elsewhere', async () => {
     mountDock(aBatchAsk(false));
     await settled();
