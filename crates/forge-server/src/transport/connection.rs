@@ -14609,6 +14609,85 @@ mod tests {
         let _ = driven.await;
     }
 
+    /// **A repeated seal for the same occupant while a push encodes coalesces
+    /// into the one push** rather than starting a second after it lands.
+    #[tokio::test]
+    async fn a_repeated_same_occupant_seal_during_a_push_encode_is_one_push() {
+        let fleet =
+            crate::testing::Fleet::new(&[("TestOrg", &["proj"])]).expect("the fleet builds");
+        let state = Arc::new(TransportState::for_workspace(&fleet.workspace()));
+        let seat = orchestrator();
+        fleet.workspace().register_domain_session(seat.clone(), None);
+        state
+            .conversations
+            .insert(&seat, crate::transport::conversation::Conversation::new(Vec::new(), 0, 0));
+        let Driven { to_server, written, driven, .. } = connection(&state);
+        subscribed(&to_server, &seat);
+        until(|| seat_snapshot_in(&written, &seat), "the first subscribe answered").await;
+
+        let occupant = "6c2d3e4f-5a60-4b71-c829-0d1e2f3a4b5c";
+        fleet
+            .workspace()
+            .set_session_id_in_domain(&seat, Some(forge_primitives::SessionId::from(occupant)));
+        let hold = Arc::new(crate::transport::conversation::PageHold::default());
+        state.conversations.hold_reads(Arc::clone(&hold));
+        fleet.emit(a_session_replaced(&seat, occupant));
+        tokio::time::timeout(Duration::from_secs(10), hold.entered.notified())
+            .await
+            .expect("the push encode reached its read hold");
+        // The same occupant's seal is repeated while the push is parked. It
+        // is captured behind the encode, then replayed after the one push.
+        fleet.emit(a_session_replaced(&seat, occupant));
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        hold.release.add_permits(4);
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .filter(|frame| matches!(
+                        frame,
+                        ServerMessage::Update { update, .. }
+                            if matches!(&**update, SessionUpdate::SessionReplaced { key, .. } if key == &seat)
+                    ))
+                    .count()
+                    == 2
+            },
+            "both seals crossed",
+        )
+        .await;
+        {
+            let frames = written.lock().expect("the frame log");
+            let pushes: Vec<&ServerMessage> = frames
+                .iter()
+                .filter(|frame| {
+                    matches!(
+                        frame,
+                        ServerMessage::Snapshot {
+                            subject: Subject::Session(slot),
+                            push: Some(SnapshotPush::Replacement),
+                            ..
+                        } if slot == &seat
+                    )
+                })
+                .collect();
+            assert_eq!(pushes.len(), 1, "a repeated same-occupant seal is one push");
+            let ServerMessage::Snapshot { data, .. } = pushes[0] else {
+                unreachable!("filtered to snapshots")
+            };
+            assert_eq!(
+                data.pointer("/header/session_id").and_then(serde_json::Value::as_str),
+                Some(occupant),
+                "the push carries the occupant both seals named",
+            );
+        }
+        drop(to_server);
+        let _ = driven.await;
+    }
+
     /// **A seal during an in-flight subscribe read replays after the answer
     /// and is followed by one replacement push for the new occupant.** The
     /// answer and the push never both answer the same seal.
