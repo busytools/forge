@@ -19,7 +19,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
-use forge_primitives::SessionSlot;
+use forge_primitives::{PendingInteractionKind, SessionSlot};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter as _, Manager as _};
 use tauri_plugin_notification::{ActionPerformed, NotificationExt, PermissionState};
@@ -45,37 +45,21 @@ pub(crate) fn foreground() -> bool {
     FOREGROUND.load(Ordering::Relaxed)
 }
 
-/// The kind of ask a roster row reports, on the wire's own names.
+/// The ask in the OS notification's own words.
 ///
-/// **One variant per wire kind**: a kind this build cannot name is a row it
-/// cannot announce, so the set has to move with the server's
-/// `PendingInteractionKind`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AskKind {
-    Question,
-    Permission,
-    SlackDraft,
-    BrowserHandOff,
-    TerminalHandOff,
-    DocumentHandOff,
-    SettingsWrite,
-    Vault,
-}
-
-impl AskKind {
-    /// The ask in the OS notification's own words.
-    pub fn body(self) -> &'static str {
-        match self {
-            Self::Question => "a question is waiting",
-            Self::Permission => "a permission prompt is waiting",
-            Self::SlackDraft => "a Slack draft is waiting",
-            Self::BrowserHandOff => "the browser hand-off is waiting",
-            Self::TerminalHandOff => "a terminal hand-off is waiting",
-            Self::DocumentHandOff => "a document hand-off is waiting",
-            Self::SettingsWrite => "a settings write is waiting",
-            Self::Vault => "a vault call is waiting",
-        }
+/// **One arm per `PendingInteractionKind`**: a kind this build cannot name
+/// is a row it cannot announce, so a new primitive variant is a compile
+/// error here until it has words.
+fn body(kind: PendingInteractionKind) -> &'static str {
+    match kind {
+        PendingInteractionKind::Question => "a question is waiting",
+        PendingInteractionKind::Permission => "a permission prompt is waiting",
+        PendingInteractionKind::SlackDraft => "a Slack draft is waiting",
+        PendingInteractionKind::BrowserHandOff => "the browser hand-off is waiting",
+        PendingInteractionKind::TerminalHandOff => "a terminal hand-off is waiting",
+        PendingInteractionKind::DocumentHandOff => "a document hand-off is waiting",
+        PendingInteractionKind::SettingsWrite => "a settings write is waiting",
+        PendingInteractionKind::Vault => "a vault call is waiting",
     }
 }
 
@@ -83,7 +67,7 @@ impl AskKind {
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum NoticePayload {
-    Ask { ask: AskKind },
+    Ask { ask: PendingInteractionKind },
     Wait { words: String, more: usize },
 }
 
@@ -128,7 +112,7 @@ const TAP: &str = "tap";
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Notice {
     /// An ask holding a seat's turn.
-    Ask(AskKind),
+    Ask(PendingInteractionKind),
     /// A decision wait on the board, with the asks the same read carried
     /// behind it.
     Wait { words: String, more: usize },
@@ -137,7 +121,7 @@ enum Notice {
 impl Notice {
     fn body(&self) -> String {
         match self {
-            Self::Ask(kind) => kind.body().to_owned(),
+            Self::Ask(kind) => body(*kind).to_owned(),
             Self::Wait { words, more } => {
                 if *more == 0 {
                     words.clone()
@@ -636,8 +620,8 @@ mod tests {
             true,
         ));
         let mut worker = worker(&fake);
-        worker.run(Job::Raise(orchestrator(), Notice::Ask(AskKind::Question)));
-        worker.run(Job::Raise(orchestrator(), Notice::Ask(AskKind::Permission)));
+        worker.run(Job::Raise(orchestrator(), Notice::Ask(PendingInteractionKind::Question)));
+        worker.run(Job::Raise(orchestrator(), Notice::Ask(PendingInteractionKind::Permission)));
         assert_eq!(fake.requests.get(), 2, "no answer is not a refusal");
         assert!(fake.shown.borrow().is_empty(), "and nothing was shown without an answer");
     }
@@ -649,8 +633,8 @@ mod tests {
         let fake =
             Rc::new(Fake::new(PermissionState::Denied, vec![Ok(PermissionState::Denied)], true));
         let mut worker = worker(&fake);
-        worker.run(Job::Raise(orchestrator(), Notice::Ask(AskKind::Question)));
-        worker.run(Job::Raise(orchestrator(), Notice::Ask(AskKind::Permission)));
+        worker.run(Job::Raise(orchestrator(), Notice::Ask(PendingInteractionKind::Question)));
+        worker.run(Job::Raise(orchestrator(), Notice::Ask(PendingInteractionKind::Permission)));
         assert_eq!(fake.requests.get(), 1, "a refusal is not asked again");
         assert!(fake.shown.borrow().is_empty(), "and a refusal shows nothing");
     }
@@ -663,7 +647,7 @@ mod tests {
         let fake =
             Rc::new(Fake::new(PermissionState::Denied, vec![Ok(PermissionState::Granted)], false));
         let mut worker = worker(&fake);
-        worker.run(Job::Raise(orchestrator(), Notice::Ask(AskKind::DocumentHandOff)));
+        worker.run(Job::Raise(orchestrator(), Notice::Ask(PendingInteractionKind::DocumentHandOff)));
         assert_eq!(fake.requests.get(), 0, "no prompt behind another app");
         assert!(fake.shown.borrow().is_empty(), "and nothing shown yet");
 
@@ -672,7 +656,7 @@ mod tests {
         assert_eq!(fake.requests.get(), 1, "the person is back, so the ask is put to them");
         let shown = fake.shown.borrow();
         assert_eq!(shown.len(), 1, "the held ask is shown once");
-        assert_eq!(shown[0], (orchestrator(), Notice::Ask(AskKind::DocumentHandOff)));
+        assert_eq!(shown[0], (orchestrator(), Notice::Ask(PendingInteractionKind::DocumentHandOff)));
     }
 
     /// A granted permission shows the ask at once, with no request.
@@ -680,11 +664,11 @@ mod tests {
     fn a_granted_permission_shows_without_asking() {
         let fake = Rc::new(Fake::new(PermissionState::Granted, Vec::new(), true));
         let mut worker = worker(&fake);
-        worker.run(Job::Raise(orchestrator(), Notice::Ask(AskKind::Question)));
+        worker.run(Job::Raise(orchestrator(), Notice::Ask(PendingInteractionKind::Question)));
         assert_eq!(fake.requests.get(), 0, "nothing to ask for");
         let shown = fake.shown.borrow();
         assert_eq!(shown.len(), 1);
-        assert_eq!(shown[0], (orchestrator(), Notice::Ask(AskKind::Question)));
+        assert_eq!(shown[0], (orchestrator(), Notice::Ask(PendingInteractionKind::Question)));
     }
 
     /// **A wait's notification carries the ask's own words**, and a batch
@@ -703,7 +687,7 @@ mod tests {
     #[test]
     fn a_wait_opens_the_board_and_an_ask_opens_its_seat() {
         assert!(Notice::Wait { words: "pick one".to_owned(), more: 0 }.board());
-        assert!(!Notice::Ask(AskKind::Question).board());
+        assert!(!Notice::Ask(PendingInteractionKind::Question).board());
     }
 
     /// **A click reaches the seat the notification was posted for.** The
@@ -791,7 +775,7 @@ mod tests {
         enqueue_on(&tx, orchestrator(), ask.into_notice());
         let (seat, notice) = raise_of(&rx);
         assert_eq!(seat, orchestrator());
-        assert_eq!(notice, Notice::Ask(AskKind::BrowserHandOff));
+        assert_eq!(notice, Notice::Ask(PendingInteractionKind::BrowserHandOff));
 
         let (tx, rx) = mpsc::channel();
         let wait: NoticePayload = serde_json::from_value(serde_json::json!({
@@ -811,17 +795,17 @@ mod tests {
     #[test]
     fn every_ask_kind_deserializes_from_its_wire_spelling() {
         let cases = [
-            ("question", AskKind::Question),
-            ("permission", AskKind::Permission),
-            ("slack_draft", AskKind::SlackDraft),
-            ("browser_hand_off", AskKind::BrowserHandOff),
-            ("terminal_hand_off", AskKind::TerminalHandOff),
-            ("document_hand_off", AskKind::DocumentHandOff),
-            ("settings_write", AskKind::SettingsWrite),
-            ("vault", AskKind::Vault),
+            ("question", PendingInteractionKind::Question),
+            ("permission", PendingInteractionKind::Permission),
+            ("slack_draft", PendingInteractionKind::SlackDraft),
+            ("browser_hand_off", PendingInteractionKind::BrowserHandOff),
+            ("terminal_hand_off", PendingInteractionKind::TerminalHandOff),
+            ("document_hand_off", PendingInteractionKind::DocumentHandOff),
+            ("settings_write", PendingInteractionKind::SettingsWrite),
+            ("vault", PendingInteractionKind::Vault),
         ];
         for (spelling, kind) in cases {
-            let parsed: AskKind =
+            let parsed: PendingInteractionKind =
                 serde_json::from_value(serde_json::json!(spelling)).expect("a wire spelling");
             assert_eq!(parsed, kind, "{spelling}");
         }
