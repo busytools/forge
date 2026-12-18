@@ -13922,6 +13922,43 @@ describe('the settled-turn delta and the hidden-seat ask gates', () => {
     stop();
   });
 
+  it('keeps the held cursor when a newest empty tail page lands after the floor walk', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(record([], '1'));
+    expect(server.more(), 'precondition: the empty snapshot walks the floor cursor').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+    ]);
+    server.send(page([turn('t1', 'the kept conversation')], 'r:100:u-9'));
+    expect(get(chat.value).cursor, 'precondition: the below-floor page set the cursor').toBe(
+      'r:100:u-9',
+    );
+    server.reach('closed');
+    server.reach('open');
+    expect(server.more(), 'the reconnect asks the newest page').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+
+    // The server's rebuilt tail answers the newest ask with its empty page.
+    server.send(page([], '1'));
+    const held = get(chat.value);
+    expect(
+      held.turns.map((row) => row.key),
+      'the rows the floor walk landed stay held',
+    ).toEqual(['t1']);
+    expect(held.cursor, 'the newest empty tail keeps the cursor the floor walk set').toBe(
+      'r:100:u-9',
+    );
+    expect(held.reaskAt, 'no empty-page beat is armed').toBeNull();
+    expect(server.more(), 'and no walk re-asks the floor').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+    stop();
+  });
+
   it('snapshot for another occupant leaves swap expectation', () => {
     const server = fakeConnection();
     const chat = new Chat(server.connection, ORCHESTRATOR);
@@ -15255,6 +15292,66 @@ describe('a conversation returned after eviction', () => {
     expect(seeded.turns, 'with no rows yet').toEqual([]);
     server.send(page([turn('t1', 'the history below the floor')], null));
     expect(words(chat)).toContain('the history below the floor');
+    stop();
+  });
+
+  it('keeps the floor cursor and asks nothing newest on an evicted return with an empty tail seed', () => {
+    const server = fakeConnection(
+      seededStore({
+        header: { session_id: 's' },
+        conversation: { turns: [], cursor: '1' },
+      }),
+    );
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+    expect(server.more(), 'the empty tail seed walks its floor cursor once').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+    ]);
+    server.send(page([turn('t1', 'the history below the floor')], 'r:100:u-9'));
+    const held = get(chat.value);
+    expect(
+      held.turns.map((row) => row.key),
+      'the below-floor page draws',
+    ).toEqual(['t1']);
+    expect(held.cursor, 'the floor cursor the below-floor page moved is kept').toBe('r:100:u-9');
+    expect(
+      server.more(),
+      'the below-floor read serves the evicted return, so no newest ask follows',
+    ).toEqual([{ kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS }]);
+    stop();
+  });
+
+  it('keeps an ended floor ended when a newest empty tail page lands', () => {
+    const server = fakeConnection(
+      seededStore({
+        header: { session_id: 's' },
+        conversation: { turns: [], cursor: '1' },
+      }),
+    );
+    const chat = new Chat(server.connection, ORCHESTRATOR, true);
+    const stop = chat.start();
+    expect(server.more(), 'precondition: the seed walks the floor cursor').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+    ]);
+    server.send(page([], null));
+    expect(get(chat.value).cursor, 'the floor ended with nothing below').toBeNull();
+    expect(server.more(), 'the ended floor asks nothing newest').toHaveLength(1);
+
+    // A reconnect after the floor ended asks a newest page; the server's
+    // rebuilt tail answers the same empty tail again.
+    server.reach('closed');
+    server.reach('open');
+    expect(server.more(), 'the reconnect asks the newest page once, not the floor again').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: MORE_TURNS },
+      { kind: 'more', conversation: ORCHESTRATOR, before: null, turns: MORE_TURNS },
+    ]);
+    server.send(page([], '1'));
+    const held = get(chat.value);
+    expect(held.loaded, 'the newest answer is loaded').toBe(true);
+    expect(held.turns, 'with nothing to draw').toEqual([]);
+    expect(held.cursor, 'the ended floor stays ended').toBeNull();
+    expect(held.reaskAt, 'no beat is armed').toBeNull();
+    expect(server.more(), 'and no further ask goes out').toHaveLength(2);
     stop();
   });
 

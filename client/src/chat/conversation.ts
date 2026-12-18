@@ -2641,6 +2641,14 @@ export class Chat {
    * Spend the evicted return's one newest-page read so rows that arrived while
    * its conversation was released are not left to the stale seed.
    *
+   * **An empty tail seed is served by its below-floor read instead.** A
+   * rebuilt tail window carries no rows and a floor cursor, so the seed walks
+   * that cursor with `more before=<cursor>` against the transcript; that
+   * answer is the evicted return's catch-up read, and `takePage` clears this
+   * debt when it lands (rows, a moved floor cursor, or an ended floor). A
+   * window already ended empty therefore asks no newest page, which would
+   * only answer the same rebuilt empty tail again.
+   *
    * The read waits for any ask already in flight; an unshown seat or a closed
    * socket hands it to `showing()` or `missed`, so it still goes out once.
    */
@@ -2653,6 +2661,13 @@ export class Chat {
       return;
     }
     if (this.inFlight !== null) return;
+    // **A floor that ended has already read the transcript for this return**:
+    // its below-floor read answered nothing below the floor, and a newest
+    // page would only answer the same empty tail again.
+    if (this.held.turns.length === 0 && this.held.cursor === null) {
+      this.evictedReturn = false;
+      return;
+    }
     this.evictedReturn = false;
     if (!this.ask(null)) this.missed = true;
   }
@@ -4091,6 +4106,7 @@ export class Chat {
       reached: null,
       fill: false,
     };
+    const floorBefore = floorWaiting(this.held);
     this.fold((held) => {
       const first = !held.loaded;
       const healed = this.healedOf(held, fromPage);
@@ -4554,7 +4570,7 @@ export class Chat {
       // walk pays the cut with the whole newest page - ~1 MB re-encoded on
       // the server and parsed here, three times in 35 s on the measured seat.
       // The column's own fill and retry pay when the seat is shown.
-      if (asked && direction === 'newest' && !reachesHeld && this.shown) {
+      if (asked && direction === 'newest' && !reachesHeld && this.shown && pageRows.length > 0) {
         // **A target that spent its budget is not walked again.** Only the
         // newest carriable turn bounds the gap; if that one is spent, stepping
         // to an older one would fetch past the bound, so the walk stays off.
@@ -4760,6 +4776,11 @@ export class Chat {
         this.pageCursor = cursor;
       }
       if (!crossing && first && turns[0] !== undefined) this.seedFloor = turns[0].key;
+      // **A newest landing that brings no page rows is no new anchor on a
+      // loaded window.** Taking its cursor would overwrite the cursor a floor
+      // walk set (or a null ended floor) with the rebuilt tail's own cursor,
+      // and the next walk would ask that floor again.
+      const emptyNewest = held.loaded && direction === 'newest' && pageRows.length === 0;
       return this.answered({
         ...healed,
         loaded: true,
@@ -4808,16 +4829,14 @@ export class Chat {
         // the null would leave `older()` refusing forever with the history
         // above unreachable.
         cursor: crossing
-          ? crossingMismatch
+          ? crossingMismatch || emptied || emptyNewest
             ? held.cursor
-            : emptied
-              ? held.cursor
-              : direction === 'older' || !held.loaded || !reachesHeld
-                ? cursor
-                : (held.cursor ?? cursor)
+            : direction === 'older' || !held.loaded || !reachesHeld
+              ? cursor
+              : (held.cursor ?? cursor)
           : floorEnd
             ? null
-            : emptied
+            : emptied || emptyNewest
               ? held.cursor
               : direction === 'older' || !held.loaded || !reachesHeld || paysCut
                 ? cursor
@@ -4830,6 +4849,9 @@ export class Chat {
         settledAsks: held.settledAsks + (settles ? 1 : 0),
       });
     });
+    // The below-floor read is the evicted return's catch-up read: once it
+    // lands while the window was floor-waiting, the newest-page debt is spent.
+    if (!crossing && floorBefore) this.evictedReturn = false;
     this.pruneClientRows(this.held.turns);
     // The restore reads its own older ask's landing outcome rather than
     // comparing cursor values: a reconnect or catch-up page can land with the
