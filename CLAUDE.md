@@ -229,13 +229,20 @@ the same transport, and the Tauri shell owns no connection of its own. The
 shared core is TypeScript; the only client-specific capabilities cross a
 no-defaults `Platform` seam (`client/src/platform/index.ts`:
 `client/src/platform/web.ts` for a browser, `client/src/platform/tauri.ts`
-for the Tauri shell). **Every member is required and both clients implement
-each explicitly; there is no base implementation and no default method**, and
-a source sweep (`client/src/platform-boundary.test.ts`) forbids
-`@tauri-apps`, `__TAURI_INTERNALS__`, `isTauri` and `canHost(` in non-test
-`.ts` and `.svelte` sources under `client/src/` outside
-`client/src/platform/` (test files are skipped). The thin Tauri host
-implements each member over its OS-native commands and events.
+for the Tauri shell). **The seam's 32 members - including `shellBrowserChords()`
+and a `setBrowserKeyboard()` returning a Promise - are all required and both
+clients implement each explicitly; there is no base implementation and no
+default method**, and a source sweep (`client/src/platform-boundary.test.ts`)
+forbids `@tauri-apps`, `__TAURI_INTERNALS__`, `isTauri` and `canHost(` in
+non-test `.ts` and `.svelte` sources under `client/src/` outside
+`client/src/platform/` (test files are skipped). The thin Tauri shell carries
+the OS capabilities - the native picker and save dialog, notifications, share
+intake, microphone capture, clipboard, biometrics, updates and the perf sink -
+and, on macOS, the local key monitor for the browser takeover's chords; most
+`Platform` members are implemented over its OS-native commands and events,
+while `looking`, `hasNativeUpdater`, `needsPdfJs` and `dictationDeviceKey`
+are plain TypeScript answers. It holds none of the socket, the records or the
+browser viewer and canvas.
 
 **Single-instance per config dir.** One `forge` owns a config dir
 (`$CLAUDE_CONFIG_DIR`, else `~/.claude`) and manages many sessions in
@@ -440,7 +447,8 @@ and a deeper one, bias toward the deeper crate.
   that needs the OS goes behind the no-defaults `Platform` seam
   (`client/src/platform/`) and the thin Tauri host's native picker and save
   dialog, notifications, share intake, microphone capture, clipboard,
-  biometrics, updates and perf sink. The socket is the page's own
+  biometrics, updates and perf sink, and on macOS the local key monitor for
+  the browser takeover's chords. The socket is the page's own
   (`client/src/socket.ts`) on every client and is not routed through the
   host or the browser host. In Rust, a probe or scan a view asks for runs
   its `tokio::process::Command` in `forge-env` (the subprocess that IS the

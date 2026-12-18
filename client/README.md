@@ -40,16 +40,18 @@ rail footer. **The Tauri shell** (`src-tauri/`) is the thin Tauri 2 OS host
 around the page: the page holds the socket on every client and shares one
 TypeScript core, with the capabilities that differ by client behind the
 no-defaults `Platform` seam (`src/platform/index.ts`, `src/platform/web.ts`
-in a browser, `src/platform/tauri.ts` in the Tauri shell): every member is
-required and both clients implement each explicitly, with no base
-implementation and no default method; a source sweep
-(`src/platform-boundary.test.ts`) forbids `@tauri-apps`,
+in a browser, `src/platform/tauri.ts` in the Tauri shell): the seam's 32
+members - including `shellBrowserChords()` and a `setBrowserKeyboard()`
+returning a Promise - are all required and both clients implement each
+explicitly, with no base implementation and no default method; a source
+sweep (`src/platform-boundary.test.ts`) forbids `@tauri-apps`,
 `__TAURI_INTERNALS__`, `isTauri` and `canHost(` in non-test `.ts` and
 `.svelte` sources under `src/` outside `src/platform/` (test files are
 skipped). The Tauri shell carries the native picker and save dialog,
 notifications, share intake, microphone capture, clipboard, biometrics,
-updates and the perf sink, and none of the socket, the records or the
-browser. The crate is its own cargo workspace
+updates and the perf sink, and on macOS the local key monitor for the browser
+takeover's chords; it holds none of the socket, the records or the browser
+viewer and canvas. The crate is its own cargo workspace
 root, so the repo's cargo gates and CI's other cargo jobs do not reach it:
 CI's `client-tauri` job runs its clippy and tests, and the `cargo fmt
 --check` job runs the rustfmt check against its manifest. Both run when the

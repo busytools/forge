@@ -56,17 +56,18 @@ client, draws off it and reaches the core only through it. Its shared core
 is TypeScript - connection, stores, folds, browser canvas, terminal view,
 composer - with a no-defaults `Platform` seam for the capabilities that
 differ by client (`client/src/platform/index.ts`: `platform/web.ts` in a
-browser, `platform/tauri.ts` in the Tauri host). **Every member is required
-and both clients implement each explicitly; there is no base implementation
-and no default method**, and a source sweep
+browser, `platform/tauri.ts` in the Tauri host). **The seam's 32 members -
+including `shellBrowserChords()` and a `setBrowserKeyboard()` returning a
+Promise - are all required and both clients implement each explicitly; there
+is no base implementation and no default method**, and a source sweep
 (`client/src/platform-boundary.test.ts`) forbids `@tauri-apps`,
 `__TAURI_INTERNALS__`, `isTauri` and `canHost(` in non-test `.ts` and
 `.svelte` sources under `client/src/` outside `client/src/platform/` (test
-files are skipped). The thin Tauri shell under
-`client/src-tauri/` is the OS host: it carries the native picker and save
-dialog, notifications, share intake, microphone capture, clipboard,
-biometrics and updates, and none of the socket, the records or the page's
-browser takeover.
+files are skipped). The thin Tauri shell under `client/src-tauri/` is the OS
+host: it carries the native picker and save dialog, notifications, share
+intake, microphone capture, clipboard, biometrics, updates and the perf sink,
+and on macOS the local key monitor for the browser takeover's chords; it
+holds none of the socket, the records or the browser viewer and canvas.
 
 ## Where new code goes
 
@@ -242,7 +243,8 @@ Five patterns get caught in review repeatedly:
   needing the OS goes behind the no-defaults `Platform` seam
   (`client/src/platform/`) and the thin Tauri host's native picker and save
   dialog, notifications, share intake, microphone capture, clipboard,
-  biometrics, updates and perf sink. The socket is the page's own
+  biometrics, updates and perf sink, and on macOS the local key monitor for
+  the browser takeover's chords. The socket is the page's own
   (`client/src/socket.ts`) on every client and is not routed through the
   host or the browser host. In Rust, a probe or scan a view asks for spawns
   its subprocess in `forge-env` and is exposed as a workspace method; the
