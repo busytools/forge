@@ -316,7 +316,7 @@ describe('axe over the rendered pages', () => {
     expect(await idsOf(lockedSingle), 'a locked vault call with its masked fields').toEqual([]);
     expect(lockedSingle, 'the locked single card draws no item line').not.toContain('item:');
     expect(lockedSingle, 'nor any decrypted item name').not.toContain('bank');
-    expect(lockedSingle, 'only the id the core named').toContain('cipher-id');
+    expect(lockedSingle, 'only the id the core named').toContain('id: cipher-id');
     expect(
       await idsOf(draw(record({ pending_asks: [vaultBatchAsk()] }))),
       'a held vault batch',
@@ -330,7 +330,7 @@ describe('axe over the rendered pages', () => {
     ).not.toContain('bank');
     expect(lockedBatch, 'nor the other decrypted names').not.toContain('old forum');
     expect(lockedBatch).not.toContain('Finance');
-    expect(lockedBatch, 'and names the ids the core sent').toContain('cipher-bank');
+    expect(lockedBatch, 'and names the ids the core sent').toContain('id: cipher-bank');
     expect(
       await idsOf(draw(record({ pending_asks: [vaultBatchAsk({ actions: [] })] }))),
       'a vault batch whose actions did not narrow',

@@ -8660,7 +8660,7 @@ describe('the dock', () => {
 
     expect(drawn(), 'the locked card draws no item line').not.toContain('item:');
     expect(drawn(), 'nor any decrypted item name').not.toContain('bank');
-    expect(drawn(), 'only the id the core named').toContain('cipher-id');
+    expect(drawn(), 'only the id the core named').toContain('id: cipher-id');
 
     const twoFactor = [...document.querySelectorAll<HTMLInputElement>('.dock .unlock input')][1];
     if (twoFactor === undefined) throw new Error('the locked card drew no 2FA field');
@@ -8995,7 +8995,7 @@ describe('the dock', () => {
 
     expect(drawn(), 'the locked card draws no item line').not.toContain('item:');
     expect(drawn(), 'nor any decrypted item name').not.toContain('bank');
-    expect(drawn(), 'only the id the core named').toContain('cipher-id');
+    expect(drawn(), 'only the id the core named').toContain('id: cipher-id');
 
     const password = document.querySelector('.dock input[type="password"]');
     if (!(password instanceof HTMLInputElement)) {
@@ -9177,7 +9177,7 @@ describe('the dock', () => {
 
     expect(drawn(), 'the locked card draws no item line').not.toContain('item:');
     expect(drawn(), 'nor any decrypted item name').not.toContain('bank');
-    expect(drawn(), 'only the id the core named').toContain('cipher-id');
+    expect(drawn(), 'only the id the core named').toContain('id: cipher-id');
 
     const password = document.querySelector('.dock input[type="password"]');
     if (!(password instanceof HTMLInputElement)) {
