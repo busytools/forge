@@ -2840,7 +2840,7 @@ where
         let capture = aborted
             .and_then(|generation| watching.end_encode(&subject, generation))
             .unwrap_or_default();
-        deliver_capture(socket, state, watching, held, seal_pending, settles, reads, capture, true)
+        deliver_capture(socket, state, watching, held, seal_pending, settles, reads, capture, true, None)
             .await?;
         start_push(watching, state, reads, settles, &subject);
         return Ok(());
@@ -4645,6 +4645,12 @@ where
 /// frames it captured (a seal the read outran) must reach the page before
 /// the session's push, as a re-subscribe during a seal has them cross before
 /// the push.
+///
+/// **A replayed seal that answers the push just written is not a new
+/// trigger.** `answered_seal` names the seat and occupant that push's record
+/// carried: a seal replaying that same pair crossed while the record encoded
+/// and is covered by it, so replaying the frame adds no second push. A seal
+/// naming another occupant still pushes.
 async fn deliver_capture<S>(
     socket: &mut ClientSocket<S>,
     state: &Arc<TransportState>,
@@ -4655,6 +4661,7 @@ async fn deliver_capture<S>(
     reads: &mut Reads,
     capture: Capture,
     keep_frames: bool,
+    answered_seal: Option<(&SessionSlot, &forge_primitives::SessionId)>,
 ) -> anyhow::Result<()>
 where
     S: futures_util::Sink<Message, Error = axum::Error> + Unpin + Send,
@@ -4684,7 +4691,11 @@ where
                 .filter(|_| frame.seq.is_some())
                 .map(|(slot, occupant)| (slot.clone(), occupant.clone()));
             pump_update(socket, state, watching, held, seal_pending, settles, frame).await?;
-            if let Some((slot, occupant)) = seal {
+            if let Some((slot, occupant)) = seal
+                && !answered_seal.is_some_and(|(answered_slot, answered_occupant)| {
+                    answered_slot == &slot && answered_occupant == &occupant
+                })
+            {
                 Box::pin(handle_seal(
                     socket,
                     state,
@@ -4780,6 +4791,7 @@ where
                 reads,
                 capture,
                 true,
+                None,
             )
             .await?;
             start_push(watching, state, reads, settles, &done.subject);
@@ -4833,6 +4845,7 @@ where
                         reads,
                         capture,
                         true,
+                        None,
                     )
                     .await?;
                     Ok(())
@@ -4870,6 +4883,7 @@ where
                         reads,
                         capture,
                         keep,
+                        None,
                     )
                     .await?;
                     let Some(slot) = done.seat.clone() else { return Ok(()) };
@@ -5036,6 +5050,7 @@ where
                     reads,
                     capture,
                     true,
+                    None,
                 )
                 .await?;
                 start_push(watching, state, reads, settles, &subject);
@@ -5062,6 +5077,7 @@ where
                 reads,
                 capture,
                 true,
+                encoded.as_ref().map(|occupant| (&done.seat, occupant)),
             )
             .await?;
             Ok(())
@@ -5080,6 +5096,7 @@ where
                 reads,
                 capture,
                 true,
+                None,
             )
             .await?;
             Ok(())
@@ -5099,6 +5116,7 @@ where
                 reads,
                 capture,
                 true,
+                None,
             )
             .await?;
             Ok(())
@@ -16121,6 +16139,42 @@ mod tests {
                     == 2
             },
             "both seals crossed",
+        )
+        .await;
+        // A fence on this connection: once the loop has answered a ping and
+        // forwarded a later frame for this seat, any second push a replayed
+        // seal started has been written or has captured the fence behind it.
+        to_server
+            .send(Message::Text(
+                serde_json::to_string(&ClientMessage::Ping).expect("the ping encodes").into(),
+            ))
+            .expect("the fence ping goes");
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .any(|frame| matches!(frame, ServerMessage::Pong))
+            },
+            "the fence ping was answered",
+        )
+        .await;
+        fleet.emit(a_chat_update(&seat, a_said_row("fence-after-replay", "fence")));
+        until(
+            || {
+                written
+                    .lock()
+                    .expect("the frame log")
+                    .iter()
+                    .any(|frame| matches!(
+                        frame,
+                        ServerMessage::Update { update, .. }
+                            if matches!(&**update, SessionUpdate::ChatAppended { msg, .. }
+                                if serde_json::to_value(msg).is_ok_and(|value| value["uuid"] == "fence-after-replay"))
+                    ))
+            },
+            "the fence frame crossed after the replay",
         )
         .await;
         {
