@@ -169,8 +169,10 @@
      the composer is its last in-flow flex child, below `.conv-body`, so the
      conversation viewport shrinks as the composer grows and restores as it
      shrinks, and the scroller box ends at the composer top so no chat content
-     draws under it. An over-tall composer takes the room below the header and
-     scrolls internally, keeping its bottom and controls on screen. The
+     draws under it. An over-tall composer shrinks into the room left below the
+     conversation box's 128px floor (min(128px, 25dvh)) and its body slot
+     scrolls internally, keeping its bottom on screen while the pile and last
+     rows stay alive. The
      composer is its own stacking context (z-index 7) so its floating
      popovers paint above the conversation and the queue pile, and its right
      padding clears the 8px scrollbar gutter. The queue pile sits in flow
@@ -545,9 +547,12 @@
      size, and 1.35 is nearer that without sitting on it - a browser still has to
      fit a descender under a line of monospace. */
   /* The conversation's own box below the header is a flex column holding the
-     scroller (flex 1) and the in-flow queue pile at its foot; the states the
-     column pins to an edge anchor here rather than to the page's column. */
-  .conv-body { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0;
+     scroller (flex 1) and the in-flow queue pile at its foot; its floor
+     min(128px, 25dvh) keeps the pile's cap and the last rows alive under an
+     over-tall composer. The states the column pins to an edge anchor here
+     rather than to the page's column. */
+  .conv-body { position: relative; display: flex; flex-direction: column; flex: 1;
+    min-height: min(128px, 25dvh);
     /* The conversation's own container: the width guard on a stacked table
        asks the column, and this element holds the chat and nothing else. */
     container-type: inline-size; }

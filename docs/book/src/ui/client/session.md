@@ -583,8 +583,10 @@ no chat content draws under the composer. The composer's right padding
 leaves the scrollbar's 8px gutter clear, so its surface never covers or
 intercepts the column's scrollbar. When the composer alone is taller than
 the room below the header - a very tall card or a short viewport - it
-shrinks to that room and scrolls internally, keeping its bottom and its
-controls on screen while the conversation collapses to zero. Layout owns
+shrinks into the room left below the conversation box's 128px floor
+(`min(128px, 25dvh)`) and its body slot scrolls internally, keeping its
+bottom on screen while the queue pile and the conversation's last rows stay
+alive. Layout owns
 the height: there is no measured resting-height reserve and no live box
 extent, so a seat opened straight onto a dock ask or a blocker is right
 from the first frame. The composer is its own stacking context above the

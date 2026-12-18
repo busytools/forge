@@ -945,16 +945,18 @@ describe('the app grid', () => {
       convBody,
       'the conversation box is the containing block for the pile and the follow circle',
     ).toContain('position: relative');
-    for (const declaration of [
-      'display: flex',
-      'flex-direction: column',
-      'flex: 1',
-      'min-height: 0',
-    ]) {
+    expect(
+      convBody,
+      'the conversation box keeps a floor under an over-tall composer so the pile and rows stay alive',
+    ).toContain('min-height: min(128px, 25dvh)');
+    for (const declaration of ['display: flex', 'flex-direction: column', 'flex: 1']) {
       expect(convBody, `the conversation box shrinks as a flex column: ${declaration}`).toContain(
         declaration,
       );
     }
+    expect(convBody, 'the conversation box lost its zero floor').not.toMatch(
+      /min-height:\s*0(?![.\d])/,
+    );
   });
 
   /**

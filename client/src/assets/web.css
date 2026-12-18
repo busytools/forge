@@ -1857,11 +1857,16 @@ main.chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; 
 .sess .facts > .fact + .fact::before { content: '\00b7'; color: var(--line); margin-right: 13px; }
 /* The conversation's own box, below the seat's header: a flex column holding
    the scrolling list (flex 1) and the in-flow queue pile at its foot, so the
-   list shrinks as the pile grows and restores as it shrinks. The states the
-   column pins to an edge - the older-page line at the top, the way back at
-   the foot, anchored to this box's bottom - have this as their containing
-   block rather than the page's column. */
-.conv-body { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0;
+   list shrinks as the pile grows and restores as it shrinks. The floor
+   (min(128px, 25dvh)) keeps the box - and with it the queue pile's 50% cap
+   and the conversation's last rows - alive when an over-tall composer would
+   otherwise take the whole room below the header; the composer shrinks into
+   the rest and its body slot scrolls. The states the column pins to an edge -
+   the older-page line at the top, the way back at the foot, anchored to this
+   box's bottom - have this as their containing block rather than the page's
+   column. */
+.conv-body { position: relative; display: flex; flex-direction: column; flex: 1;
+  min-height: min(128px, 25dvh);
   /* **The conversation's own container, and only the conversation's.** The
      width guard on a stacked table asks the column's width, which the rail
      folds under - so it cannot be the window. It also cannot be `main.chat`:
