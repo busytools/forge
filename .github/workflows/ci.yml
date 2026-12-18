@@ -262,6 +262,17 @@ jobs:
         with:
           shared-key: cargo-${{ runner.os }}
           key: clippy
+      # A CMakeCache.txt restored from an older runner image holds cached
+      # find_library/find_path results pointing at Homebrew paths the image
+      # no longer has, and CMake does not re-search a cached value. Dropping
+      # it lets any build script cargo re-runs configure fresh, while
+      # keeping the rest of the build tree lets CMake reuse unchanged objects.
+      - name: Drop stale CMake caches from the restored target dirs
+        run: |
+          for dir in target client/src-tauri/target; do
+            [ -d "$dir" ] || continue
+            find "$dir" -name CMakeCache.txt -type f -print -delete
+          done
       - run: cargo clippy --workspace --all-features --all-targets -- -D warnings
 
   test:
@@ -525,6 +536,17 @@ jobs:
           workspaces: |
             . -> target
             client/src-tauri -> target
+      # A CMakeCache.txt restored from an older runner image holds cached
+      # find_library/find_path results pointing at Homebrew paths the image
+      # no longer has, and CMake does not re-search a cached value. Dropping
+      # it lets any build script cargo re-runs configure fresh, while
+      # keeping the rest of the build tree lets CMake reuse unchanged objects.
+      - name: Drop stale CMake caches from the restored target dirs
+        run: |
+          for dir in target client/src-tauri/target; do
+            [ -d "$dir" ] || continue
+            find "$dir" -name CMakeCache.txt -type f -print -delete
+          done
       - uses: taiki-e/install-action@nextest
       - uses: taiki-e/install-action@just
       # The server's browser host and the server arm that installs it: a
