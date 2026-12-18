@@ -6041,6 +6041,25 @@ export class Chat {
       const turns = [...held.turns.slice(0, at), ...held.turns.slice(at + 1)];
       return { ...held, turns, bytes: this.heldBytes(turns) };
     });
+    this.wakeFloorWalk();
+  }
+
+  /**
+   * Start the below-floor read when a fold outside `takePage` leaves a shown
+   * floor-waiting window with no ask in flight.
+   *
+   * A prompt cancel or `not_sent` can drop the last held rows of a loaded
+   * window through `dropEmptied`, leaving a zero-turn window above the cursor
+   * a prior landing planted. That is the floor-waiting state `takePage` walks
+   * on a landing, so this takes the same `older()` path; the empty-page beat
+   * paced a window with rows and does not hold the floor read back.
+   */
+  private wakeFloorWalk(): void {
+    if (!this.shown || this.inFlight !== null || !floorWaiting(this.held)) return;
+    if (this.held.askedFor === this.held.cursor) return;
+    this.emptyAt = 0;
+    this.emptyBeats = 0;
+    this.older();
   }
 
   /**

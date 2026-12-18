@@ -11147,6 +11147,47 @@ describe('the chat holds a queued prompt until the CLI takes it', () => {
     expect(words(chat), 'the cancelled row never draws').not.toContain('cancel me');
   });
 
+  it('walks the floor cursor when a cancelled prompt leaves a loaded window with no turns', () => {
+    const server = fakeConnection();
+    const chat = new Chat(server.connection, ORCHESTRATOR);
+    const stop = chat.start();
+    server.send(page([turn('p1', 'first queued'), turn('p2', 'second queued')], 'c0'));
+    server.update({
+      prompt_queued: {
+        key: ORCHESTRATOR,
+        uuid: 'u-first queued',
+        source: 'you',
+        text: 'first queued',
+      },
+    });
+    server.update({
+      prompt_queued: {
+        key: ORCHESTRATOR,
+        uuid: 'u-second queued',
+        source: 'you',
+        text: 'second queued',
+      },
+    });
+    expect(server.more(), 'precondition: no ask is out before the rows drop').toEqual([]);
+    server.update({
+      prompt_cancel_resolved: { key: ORCHESTRATOR, uuid: 'u-first queued', cancelled: true },
+    });
+    expect(server.more(), 'one held row still stands, so no floor walk yet').toEqual([]);
+    server.update({
+      prompt_cancel_resolved: { key: ORCHESTRATOR, uuid: 'u-second queued', cancelled: true },
+    });
+    const held = get(chat.value);
+    expect(held.loaded, 'the window stays loaded').toBe(true);
+    expect(held.turns, 'the cancelled rows left no turns').toEqual([]);
+    expect(held.cursor, 'the cursor stays held').toBe('c0');
+    expect(server.more(), 'the floor-waiting window walks its cursor').toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: 'c0', turns: MORE_TURNS },
+    ]);
+    server.send(page([turn('t1', 'the history below the floor')], null));
+    expect(words(chat), 'the below-floor page draws').toContain('the history below the floor');
+    stop();
+  });
+
   it('holds a forged row a page joins frames to, which is the ordinary shape', () => {
     // The server's fold opens a turn AT the forged user row and the frames
     // that follow join that span - so the row never stands alone, and a
