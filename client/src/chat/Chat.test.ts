@@ -597,6 +597,57 @@ describe('the chat column as it draws', () => {
     );
   });
 
+  /**
+   * **A seat whose subscribe answer is an empty tail window still draws its
+   * conversation, and a switch back keeps drawing it.** The server rebuilds
+   * an evicted seat's held copy from the frames its ring kept; when those
+   * carry no chat rows the answer is `turns: [], cursor: "1"` - a window above
+   * a floor, with the history below it in the transcript. The column walks
+   * that floor cursor, draws the transcript's newest page, and holds it across
+   * a switch away and back with no further ask.
+   */
+  it('walks the floor cursor of an empty subscribe answer and keeps the rows on a switch back', () => {
+    const server = stub();
+    const column = mount(SeatSwitch, {
+      target: document.body,
+      props: { connection: server.connection, first: ORCHESTRATOR, second: W1 },
+    }) as unknown as { flip: () => void };
+    app = column;
+    flushSync();
+
+    // The subscribe's snapshot for a seat the server rebuilt from an empty tail.
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 0,
+      data: { header: {}, conversation: { turns: [], cursor: '1', compaction_count: 0 } },
+    });
+    expect(
+      server.asks.filter((ask) => ask.kind === 'more'),
+      'the empty tail page walks its floor cursor',
+    ).toEqual([
+      { kind: 'more', conversation: ORCHESTRATOR, before: '1', turns: expect.any(Number) },
+    ]);
+    expect(drawn(), 'the column does not claim the seat has no history').not.toContain(
+      'Nothing said yet',
+    );
+
+    // The below-floor read answers from the transcript.
+    server.answer([{ key: 't1', messages: [saidWord('the whole conversation')] }], null);
+    expect(drawn(), 'the transcript page draws').toContain('the whole conversation');
+    const asks = server.asks.length;
+
+    // Away and back: the held conversation draws with no new ask.
+    column.flip();
+    flushSync();
+    column.flip();
+    flushSync();
+    expect(drawn(), 'the switch back keeps drawing the conversation').toContain(
+      'the whole conversation',
+    );
+    expect(server.asks.length, 'the held return asks nothing').toBe(asks);
+  });
+
   it('says a seat has no history rather than drawing a blank column', () => {
     const server = stub();
     draw({}, server);
@@ -685,6 +736,38 @@ describe('the chat column as it draws', () => {
     server.answer([{ key: 't1', messages: [{ type: 'assistant', uuid: 'a1' }] }]);
     flushSync();
     expect(reports.at(-1), 'the column did not report the page landing').toBe(true);
+  });
+
+  it('keeps reporting the read wait for an empty floor until the below-floor page lands', async () => {
+    // **An empty page with a cursor is not a landed conversation.** The
+    // server answered a tail window whose history is below its floor; the
+    // column walks that cursor, so the band's wait stays up and the empty
+    // copy makes no claim about a seat that has a history.
+    const server = stub();
+    const reports: boolean[] = [];
+    drawnMark.mockClear();
+    draw({ onloaded: (loaded: boolean) => reports.push(loaded) }, server);
+    server.send({
+      kind: 'snapshot',
+      subject: { session: ORCHESTRATOR },
+      ask: 0,
+      data: { header: {}, conversation: { turns: [], cursor: '1', compaction_count: 0 } },
+    });
+    flushSync();
+    expect(reports.at(-1), 'the empty floor is still a read wait').toBe(false);
+    expect(drawn(), 'the empty copy is not drawn for a window above a floor').not.toContain(
+      'Nothing said yet',
+    );
+    expect(drawnMark, 'a wait is not the empty answer').not.toHaveBeenCalled();
+
+    server.answer([{ key: 't1', messages: [saidWord('the history below the floor')] }], null);
+    await painted();
+    expect(reports.at(-1), 'the transcript page is the landing').toBe(true);
+    expect(drawn()).toContain('the history below the floor');
+    expect(drawnMark, 'the transcript page drew the conversation').toHaveBeenCalledWith(
+      'conversation',
+      expect.any(Function),
+    );
   });
 
   it('hands back the words the server turned the conversation down with', () => {

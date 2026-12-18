@@ -165,9 +165,10 @@
 
   // **The column reports its own `loaded` flag.** The band draws the read
   // wait from it, and this column is the only thing that knows when the first
-  // page landed.
+  // page landed. An empty window above a floor is still a read wait: its
+  // history is below the floor and the floor walk has not landed it yet.
   $effect(() => {
-    onloaded(held.loaded);
+    onloaded(held.loaded && !floorWaiting(held));
   });
   /**
    * The element that scrolls, which is the list's own viewport.
@@ -2426,10 +2427,27 @@
    * later drawing is the one that measures click-to-first-row, and only it
    * lets a quiet follow.
    */
+  /**
+   * Whether the held conversation is a window above a floor whose below-floor
+   * walk is still owed: loaded, no rows drawn yet, and a cursor naming the
+   * history below it.
+   *
+   * **An empty page with a cursor is not a landed conversation.** It is what
+   * the server answers when its held copy was rebuilt as an empty tail; the
+   * chat walks the cursor and this column waits on the read rather than
+   * claiming the seat has no history.
+   */
+  function floorWaiting(state: Conversation): boolean {
+    return (
+      state.loaded && state.turns.length === 0 && state.cursor !== null && state.refused === null
+    );
+  }
+
   function terminalState(): Parameters<typeof noteDrawn>[0] | null {
     if (held.turns.length === 0 && (waking || spawning)) return 'waking';
     if (held.turns.length === 0 && held.refused !== null) return 'refused';
     if (!held.loaded) return null;
+    if (floorWaiting(held)) return null;
     return held.turns.length === 0 ? 'empty' : 'conversation';
   }
 
@@ -3856,6 +3874,11 @@
        wait** - every narrative state speaks there - so the column draws no
        line of its own. A send still on its way draws in the pile above the
        box, which is the one home it has until the core answers. -->
+  <div class="conv"></div>
+{:else if floorWaiting(held)}
+  <!-- A window above a floor, not an empty seat: the below-floor walk is on
+       its way and the band draws the read wait. The empty copy below is only
+       for a page that ended with no history at all. -->
   <div class="conv"></div>
 {:else if held.turns.length === 0}
   <div class="conv">
