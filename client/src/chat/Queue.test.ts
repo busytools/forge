@@ -227,7 +227,11 @@ function pile(): HTMLElement {
  * so an own getter on `HTMLElement.prototype` shadows them until deleted;
  * restoring a captured descriptor does not work because there is none there.
  */
-function stubPileGeometry(scroll: () => number, client: () => number): () => void {
+function stubPileGeometry(
+  scroll: () => number,
+  client: () => number,
+  ends: () => number = () => 0,
+): () => void {
   Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
     configurable: true,
     get(this: HTMLElement) {
@@ -240,9 +244,51 @@ function stubPileGeometry(scroll: () => number, client: () => number): () => voi
       return this.classList?.contains('qbody') ? client() : 0;
     },
   });
+  Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.classList?.contains('qends') ? ends() : 0;
+    },
+  });
   return () => {
     Reflect.deleteProperty(HTMLElement.prototype, 'scrollHeight');
     Reflect.deleteProperty(HTMLElement.prototype, 'clientHeight');
+    Reflect.deleteProperty(HTMLElement.prototype, 'offsetHeight');
+  };
+}
+
+/** A manual ResizeObserver stub for tests that drive a body resize. */
+function stubResizeObserver(): { fire: (node: Element) => void; restore: () => void } {
+  const Original = Reflect.get(globalThis, 'ResizeObserver');
+  const observers: Array<{ callback: ResizeObserverCallback; nodes: Element[] }> = [];
+  class Watching {
+    record: { callback: ResizeObserverCallback; nodes: Element[] };
+    constructor(callback: ResizeObserverCallback) {
+      this.record = { callback, nodes: [] };
+      observers.push(this.record);
+    }
+    observe(node: Element): void {
+      this.record.nodes.push(node);
+    }
+    unobserve(): void {
+      return undefined;
+    }
+    disconnect(): void {
+      return undefined;
+    }
+  }
+  Reflect.set(globalThis, 'ResizeObserver', Watching);
+  return {
+    fire: (node: Element): void => {
+      for (const record of observers) {
+        if (record.nodes.includes(node)) {
+          record.callback([], undefined as unknown as ResizeObserver);
+        }
+      }
+    },
+    restore: (): void => {
+      Reflect.set(globalThis, 'ResizeObserver', Original);
+    },
   };
 }
 
@@ -513,31 +559,38 @@ describe('the queue pile', () => {
   it('parks the pile body at its foot when a new ending line arrives, unless the reader scrolled up', () => {
     const { connection } = recording();
     const seat = subjectKey({ session: SLOT });
-    draw(rows('one', 'two'), connection);
-    const scroller = host.querySelector<HTMLElement>('.qbody');
-    if (scroller === null) throw new Error('the pile body did not draw');
     let height = 480;
-    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, get: () => height });
-    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 120 });
-    // The initial park put the body at the foot of the 480px stack.
-    scroller.scrollTop = 360;
+    const restore = stubPileGeometry(
+      () => height,
+      () => 120,
+      () => 28,
+    );
+    try {
+      draw(rows('one', 'two'), connection);
+      const scroller = host.querySelector<HTMLElement>('.qbody');
+      if (scroller === null) throw new Error('the pile body did not draw');
+      expect(scroller.scrollTop, 'the initial park is at the foot of the 480px stack').toBe(360);
 
-    // A refused send appends an ending line below the cards: the body
-    // re-parks at the foot so the new line and its retry are in view.
-    height = 530;
-    echoes.post(seat, 'r1', 'refused one', false, echoes.mint());
-    echoes.refuse(seat, 'r1', 'the socket closed');
-    flushSync();
-    expect(scroller.scrollTop, 'a new ending line parks the body at its foot').toBe(410);
+      // A refused send appends a 28px ending line below the cards: the body
+      // re-parks at the foot so the new line and its retry are in view, not at
+      // the face foot above it.
+      height = 530;
+      echoes.post(seat, 'r1', 'refused one', false, echoes.mint());
+      echoes.refuse(seat, 'r1', 'the socket closed');
+      flushSync();
+      expect(scroller.scrollTop, 'a new ending line parks the body at its foot').toBe(410);
 
-    // A reader who scrolled the pile up keeps their place on the next ending.
-    scroller.scrollTop = 100;
-    scroller.dispatchEvent(new Event('scroll'));
-    height = 580;
-    echoes.post(seat, 'r2', 'refused two', false, echoes.mint());
-    echoes.refuse(seat, 'r2', 'the socket closed');
-    flushSync();
-    expect(scroller.scrollTop, 'a scrolled-up reader keeps their place').toBe(100);
+      // A reader who scrolled the pile up keeps their place on the next ending.
+      scroller.scrollTop = 100;
+      scroller.dispatchEvent(new Event('scroll'));
+      height = 580;
+      echoes.post(seat, 'r2', 'refused two', false, echoes.mint());
+      echoes.refuse(seat, 'r2', 'the socket closed');
+      flushSync();
+      expect(scroller.scrollTop, 'a scrolled-up reader keeps their place').toBe(100);
+    } finally {
+      restore();
+    }
   });
 
   it('parks the card list at its foot as the walk moves so the face card stays visible', () => {
@@ -1175,6 +1228,27 @@ describe('the walk and the box in one composer', () => {
     );
   });
 
+  it('does not steal focus from another control after the pile was blurred to the body', () => {
+    const { connection } = recording();
+    const seat = subjectKey({ session: SLOT });
+    const harness = composed(rows('one', 'two'), connection);
+    const other = document.createElement('button');
+    document.body.append(other);
+    try {
+      const list = harness.pile();
+      list.focus();
+      flushSync();
+      expect(document.activeElement, 'the listbox holds focus').toBe(list);
+      list.blur();
+      other.focus();
+      echoes.post(seat, 'p1', 'arriving', false, echoes.mint());
+      flushSync();
+      expect(document.activeElement, 'an outside control keeps focus').toBe(other);
+    } finally {
+      other.remove();
+    }
+  });
+
   it('parks a freshly mounted deep pile at its foot and keeps a scrolled-up reader on a non-face arrival', () => {
     const restore = stubPileGeometry(
       () => 480,
@@ -1231,14 +1305,20 @@ describe('the walk and the box in one composer', () => {
     const restore = stubPileGeometry(
       () => height,
       () => 120,
+      () => 56,
     );
     try {
       draw([], connection);
+      expect(host.querySelectorAll('.qcard'), 'two pending cards drew').toHaveLength(2);
       echoes.refuse(seat, 'r1', 'the socket closed');
       flushSync();
+      expect(host.querySelectorAll('.qcard'), 'one card remains').toHaveLength(1);
+      expect(host.querySelectorAll('.qends .ended'), 'the first ending draws').toHaveLength(1);
       height = 560;
       echoes.refuse(seat, 'r2', 'the socket closed');
       flushSync();
+      expect(host.querySelectorAll('.qcard'), 'no cards remain').toHaveLength(0);
+      expect(host.querySelectorAll('.qends .ended'), 'both endings draw').toHaveLength(2);
       const scroller = host.querySelector<HTMLElement>('.qbody');
       if (scroller === null) throw new Error('the ending-only body did not draw');
       expect(scroller.scrollTop, 'the ending-only pile parks at its foot').toBe(440);
@@ -1253,11 +1333,13 @@ describe('the walk and the box in one composer', () => {
     const restore = stubPileGeometry(
       () => height,
       () => 120,
+      () => 28,
     );
     try {
       const harness = composed(rows('one', 'two'), connection);
       const scroller = host.querySelector<HTMLElement>('.qbody');
       if (scroller === null) throw new Error('the pile body did not draw');
+      expect(scroller.scrollTop, 'the mount park is at the foot').toBe(360);
       height = 505;
       harness.page.ended = {
         text: 'the lost one',
@@ -1267,6 +1349,87 @@ describe('the walk and the box in one composer', () => {
       };
       flushSync();
       expect(scroller.scrollTop, 'the queue-ended line parks the body at its foot').toBe(385);
+    } finally {
+      restore();
+    }
+  });
+
+  it('parks a freshly mounted mixed pile at its foot when ending lines draw', () => {
+    const { connection } = recording();
+    const seat = subjectKey({ session: SLOT });
+    echoes.post(seat, 'r1', 'refused one', false, echoes.mint());
+    echoes.refuse(seat, 'r1', 'the socket closed');
+    const restore = stubPileGeometry(
+      () => 480,
+      () => 120,
+      () => 56,
+    );
+    try {
+      draw(rows('one', 'two'), connection);
+      const scroller = host.querySelector<HTMLElement>('.qbody');
+      if (scroller === null) throw new Error('the pile body did not draw');
+      expect(scroller.scrollTop, 'the mixed mount parks at the body foot').toBe(360);
+    } finally {
+      restore();
+    }
+  });
+
+  it('re-parks the face above ending lines on a body resize while the reader has not scrolled away', () => {
+    const ro = stubResizeObserver();
+    const { connection } = recording();
+    const seat = subjectKey({ session: SLOT });
+    echoes.post(seat, 'r1', 'refused one', false, echoes.mint());
+    echoes.refuse(seat, 'r1', 'the socket closed');
+    let client = 120;
+    const restore = stubPileGeometry(
+      () => 480,
+      () => client,
+      () => 56,
+    );
+    try {
+      draw(rows('oldest', 'middle', 'newest'), connection);
+      const list = pile();
+      const scroller = host.querySelector<HTMLElement>('.qbody');
+      if (scroller === null) throw new Error('the pile body did not draw');
+      key(list, 'ArrowUp');
+      key(list, 'ArrowUp');
+      expect(scroller.scrollTop, 'the walk parks the face above the 56px ending').toBe(304);
+      client = 80;
+      ro.fire(scroller);
+      expect(scroller.scrollTop, 'a body shrink re-parks the face above the ending').toBe(344);
+    } finally {
+      restore();
+      ro.restore();
+    }
+  });
+
+  it('parks the body at its foot when an ending arrives while the reader is face-parked', () => {
+    const { connection } = recording();
+    const seat = subjectKey({ session: SLOT });
+    echoes.post(seat, 'r1', 'refused one', false, echoes.mint());
+    echoes.refuse(seat, 'r1', 'the socket closed');
+    let height = 480;
+    const restore = stubPileGeometry(
+      () => height,
+      () => 120,
+      () => 56,
+    );
+    try {
+      const harness = composed(rows('oldest', 'middle', 'newest'), connection);
+      const scroller = host.querySelector<HTMLElement>('.qbody');
+      if (scroller === null) throw new Error('the pile body did not draw');
+      key(harness.pile(), 'ArrowUp');
+      key(harness.pile(), 'ArrowUp');
+      expect(scroller.scrollTop, 'the walk parks the face above the ending').toBe(304);
+      height = 505;
+      harness.page.ended = {
+        text: 'ended',
+        state: 'not_sent',
+        reason: 'the session ended before this prompt ran',
+        source: 'you',
+      };
+      flushSync();
+      expect(scroller.scrollTop, 'the new ending parks the body at its foot').toBe(385);
     } finally {
       restore();
     }

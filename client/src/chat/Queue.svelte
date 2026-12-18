@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { fade } from 'svelte/transition';
 
   import { subjectKey } from '../protocol';
@@ -215,35 +216,46 @@
    * its foot instead of at a card stack. */
   const hasCards = $derived(drawn.length > 0);
 
-  /** Whether the pile body is parked at its foot: set by the park helpers and
-   * read back from scroll events, so both parking effects know whether the
-   * reader scrolled away. */
-  let atFoot = true;
+  /** Whether the reader scrolled away from both park positions (the foot and
+   * the face foot): scroll events recompute it and the park helpers reset it,
+   * so resize re-parks and ending-arrival parks never yank a reader who
+   * scrolled up. */
+  let scrolledAway = false;
+  /** The position the body was last parked at: the foot (newest card or
+   * ending line) or the face foot (card stack bottom above ending lines). A
+   * body resize re-parks the same way while the reader has not scrolled
+   * away. */
+  let parkMode: 'foot' | 'face' = 'foot';
+
+  /** The ending region's height, read untracked: mounting `.qends` when the
+   * first ending arrives must not re-run the face park. */
+  const endingHeight = (): number => untrack(() => endsEl?.offsetHeight ?? 0);
 
   /** Park the pile body at its foot: the newest card, or the newest ending
    * line below the cards. */
   const parkFoot = (el: HTMLElement): void => {
     el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
-    atFoot = true;
+    parkMode = 'foot';
+    scrolledAway = false;
   };
 
   /** Park the pile body so the card stack's foot sits at the bottom of the
    * viewport: the face card's bottom, above any ending lines below the
    * stack. With no ending region this is the foot itself. */
   const parkFace = (el: HTMLElement): void => {
-    const ends = endsEl?.offsetHeight ?? 0;
-    el.scrollTop = Math.max(0, el.scrollHeight - ends - el.clientHeight);
-    atFoot = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+    el.scrollTop = Math.max(0, el.scrollHeight - endingHeight() - el.clientHeight);
+    parkMode = 'face';
+    scrolledAway = false;
   };
 
   /**
    * The pile body is parked so the face card (the newest, or the row the walk
    * is on) stays visible at the bottom of the stack while the `queued N`
    * header stays put, or the ending-only pile parks at its foot. A body
-   * height change while the reader sits at the foot (an IME or window resize
-   * shrinking the cap) re-parks it too; a reader who scrolled the body up
-   * keeps their place, including on a stack-length change that leaves the
-   * face row alone (an arrival while walking an older row).
+   * height change while the reader sits at a park position (an IME or window
+   * resize shrinking the cap) re-parks the same way; a reader who scrolled
+   * the body up keeps their place, including on a stack-length change that
+   * leaves the face row alone (an arrival while walking an older row).
    */
   $effect(() => {
     const el = pile;
@@ -258,7 +270,9 @@
     void faceRow;
     void hasCards;
     const onScroll = (): void => {
-      atFoot = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+      const foot = Math.max(0, el.scrollHeight - el.clientHeight);
+      const face = Math.max(0, el.scrollHeight - endingHeight() - el.clientHeight);
+      scrolledAway = Math.abs(el.scrollTop - foot) > 2 && Math.abs(el.scrollTop - face) > 2;
     };
     if (hasCards) parkFace(el);
     else parkFoot(el);
@@ -267,7 +281,9 @@
       return () => el.removeEventListener('scroll', onScroll);
     }
     const observer = new ResizeObserver(() => {
-      if (atFoot) parkFoot(el);
+      if (scrolledAway) return;
+      if (parkMode === 'face') parkFace(el);
+      else parkFoot(el);
     });
     observer.observe(el);
     return () => {
@@ -282,7 +298,7 @@
 
   /**
    * A new ending line (a refused send or the queue-ended line) appends below
-   * the card stack, so a reader sitting at the foot is re-parked at the
+   * the card stack, so a reader who has not scrolled away is re-parked at the
    * body's foot to bring the ending's foot into view; a line taller than the
    * body still leaves its top and retry control above the viewport, reachable
    * through the `.qends` focus stop. A reader who scrolled the pile up keeps
@@ -297,7 +313,7 @@
     const previous = endingsSeen;
     endingsSeen = count;
     if (count === 0) return;
-    if (first || (count > previous && atFoot)) parkFoot(el);
+    if (first || (count > previous && !scrolledAway)) parkFoot(el);
   });
 
   /**
@@ -425,30 +441,41 @@
   /** The composer bar, kept so the box is still reachable after the pile itself unmounts. */
   let holder: HTMLElement | null = null;
   let focused = $state(false);
+  /** The node inside the pile that holds focus, so the handback fires only
+   * when that node is removed and never steals focus from a control the
+   * reader moved to. */
+  let focusedNode: Element | null = null;
 
   /** Focus landing anywhere in the pile (the listbox, the ending region or a
-   * retry control) records the composer bar it would hand back to. */
-  function onPileFocusIn(): void {
+   * retry control) records the composer bar it would hand back to and the
+   * focused node. */
+  function notePileFocus(node: Element | null): void {
     holder = pile?.closest('.session-page')?.querySelector<HTMLElement>('.composer') ?? null;
+    focusedNode = node;
     focused = true;
   }
 
-  /** Focus leaving the pile for another control clears the handback; a null
-   * target means focus was dropped (usually a node removed under it), which
-   * the handback effect below answers. */
+  function onPileFocusIn(event: FocusEvent): void {
+    notePileFocus(event.target instanceof Element ? event.target : null);
+  }
+
+  /** Focus leaving the pile for another control clears the handback; a node
+   * already detached from the document lost focus because it was removed,
+   * which the handback effect below answers. */
   function onPileFocusOut(event: FocusEvent): void {
     const next = event.relatedTarget;
     if (next instanceof Node && pileRoot?.contains(next)) return;
-    if (next === null) return;
+    if (event.target instanceof Node && !event.target.isConnected) return;
     focused = false;
+    focusedNode = null;
   }
 
   /**
    * Entering the pile - the empty box's up, or a click - lands on the newest,
    * which is where the walk's next up goes older from.
    */
-  function onfocus(): void {
-    onPileFocusIn();
+  function onfocus(event: FocusEvent): void {
+    notePileFocus(event.target instanceof Element ? event.target : null);
     if (active === null && drawn.length > 0) {
       cursor = drawn[drawn.length - 1]?.uuid ?? null;
     }
@@ -462,9 +489,16 @@
   $effect(() => {
     void drawn.length;
     void endingCount;
+    void pileRoot;
     if (!focused) return;
-    if (pileRoot === null || !pileRoot.contains(document.activeElement)) {
+    if (
+      focusedNode === null ||
+      !focusedNode.isConnected ||
+      pileRoot === null ||
+      !pileRoot.contains(focusedNode)
+    ) {
       focused = false;
+      focusedNode = null;
       draft()?.focus();
     }
   });

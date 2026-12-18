@@ -7145,6 +7145,10 @@ describe('the remembered row heights and the resized viewport', () => {
       flushSync();
       const circle = document.querySelector<HTMLButtonElement>('button.follow');
       expect(circle, 'the circle returns once the box has room').not.toBeNull();
+      expect(
+        conv.tabIndex,
+        'the conversation viewport is a programmatic focus target, not a Tab stop',
+      ).toBe(-1);
 
       // The viewport carries its own programmatic focus target (tabindex -1,
       // set where the scroller attaches), so the handback works in every
@@ -7191,6 +7195,15 @@ describe('the remembered row heights and the resized viewport', () => {
         'a negative measured room hides the circle',
       ).toBeNull();
 
+      // An exactly zero room is still a measured one and hides too.
+      Object.defineProperty(conv, 'offsetTop', { configurable: true, get: () => 180 });
+      resized();
+      flushSync();
+      expect(
+        document.querySelector('button.follow'),
+        'a zero measured room hides the circle',
+      ).toBeNull();
+
       // A box reporting no layout (height 0, jsdom) still leaves it drawn.
       Object.defineProperty(box, 'clientHeight', { configurable: true, get: () => 0 });
       Object.defineProperty(conv, 'offsetTop', { configurable: true, get: () => 0 });
@@ -7204,6 +7217,25 @@ describe('the remembered row heights and the resized viewport', () => {
       document.body.appendChild(conv);
       box.remove();
     }
+  });
+
+  it('hands focus to the conversation when the focused follow circle is activated', async () => {
+    const server = stub();
+    await draw(server);
+    readerAt(0);
+    await settle();
+    const conv = document.querySelector<HTMLElement>('.conv');
+    const circle = document.querySelector<HTMLButtonElement>('button.follow');
+    if (conv === null || circle === null) throw new Error('the parked reader drew no circle');
+    circle.focus();
+    flushSync();
+    expect(document.activeElement, 'the circle holds focus').toBe(circle);
+    circle.click();
+    flushSync();
+    expect(document.querySelector('button.follow'), 'the jump unmounts the circle').toBeNull();
+    expect(document.activeElement, 'the activated circle hands focus to the conversation').toBe(
+      conv,
+    );
   });
 
   it('clamps the follow circle against the room below status lines, not the whole box', async () => {
