@@ -987,7 +987,7 @@ on the folded bar.</p>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
           <div class="d-head"><span class="tag warn">&#9888; needs you</span>
-            <span class="q mono">vault &middot; vault_update</span>
+            <span class="q mono">vault &middot; vault__update</span>
             <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
           <div class="d-q">change password on 'cipher-id'</div>
           <div class="desc mono">id: cipher-id</div>
@@ -1108,7 +1108,7 @@ on the folded bar.</p>
       the failure card naming the lock (as can the first approve on a quiet session whose idle
       lock is not yet announced), and an approval carrying unlock material offered on the card
       itself opens the session in place and runs the operation, while an approval with no unlock
-      material on a card drawn locked answers with the <span class="mono">Locked</span> error
+      material on a card parked locked answers with the <span class="mono">Locked</span> error
       (the vault session is locked; the next call asks for the master password) and runs nothing.
       A second relock fails the call with the same <span class="mono">Locked</span> error. A
       failed write draws no such card; its card is spent and the tool row says what, if anything,
@@ -1243,7 +1243,7 @@ on the folded bar.</p>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
           <div class="d-head"><span class="tag warn">&#9888; needs you</span>
-            <span class="q mono">vault &middot; vault_update</span>
+            <span class="q mono">vault &middot; vault__update</span>
             <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
           <div class="d-q">change password on 'cipher-id'</div>
           <div class="desc mono">id: cipher-id</div>
@@ -1287,7 +1287,7 @@ on the folded bar.</p>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
           <div class="d-head"><span class="tag warn">&#9888; needs you</span>
-            <span class="q mono">vault &middot; vault_update</span>
+            <span class="q mono">vault &middot; vault__update</span>
             <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
           <div class="d-q">change password on 'cipher-id'</div>
           <div class="desc mono">id: cipher-id</div>
@@ -1309,8 +1309,8 @@ on the folded bar.</p>
       <p class="note" style="margin:8px 0 0">A platform gesture refused locally (cancelled or
       unavailable) sends nothing and never settles the call: the card stands, says the platform's
       own reason inside the unlock block, under the control and its link and before the helper
-      line, and the password it offers is the same link as before. On a card parked on an
-      unlocked session a refusal or failed send draws its alert above the verbs. This is
+      line, and the password it offers is the same link as before. On a card that draws no
+      unlock block a refusal or failed send draws its alert above the verbs. This is
       not the server's refusal of released material: that card's answer crossed, so the spent card
       settles approved and a retry card re-parks with <code>the device unlock was refused; enter
       the master password to retry</code>. Only a release that succeeds sends the approval.</p>
@@ -1327,7 +1327,7 @@ on the folded bar.</p>
         </div>
         <div class="slot"><div class="ask-body"><div class="dock">
           <div class="d-head"><span class="tag warn">&#9888; needs you</span>
-            <span class="q mono">vault &middot; vault_update</span>
+            <span class="q mono">vault &middot; vault__update</span>
             <span class="chevb"><svg class="ic"><use href="#i-down"/></svg></span></div>
           <div class="d-q">change password on 'cipher-id'</div>
           <div class="desc mono">id: cipher-id</div>
@@ -1454,19 +1454,22 @@ on the folded bar.</p>
       reads included: a <span class="mono">get</span> row names its fields and the destination
       its plaintext lands in, and an attachment row names the file, its size and what it
       replaces. A send-back note is one note for the whole batch. Any lock or cleared reveal root
-      that makes the refresh re-prepare a batch <span class="mono">get</span>'s reveal directory
+      that makes the vault ask gate re-prepare a batch <span class="mono">get</span>'s stale
+      reveal directory
       (including a lock during or after the post-unlock refill), not only a lock during the
       card's wait, parks a second <code>vault_batch_ask_pending</code> card under a fresh id
       whose headline is
       <code>the reveal destination moved; approving runs the batch at the new destination</code>,
       answered by <code>respond_vault_ask { key, id, answer }</code>
-      addressed to that new id; its rows carry the refreshed destinations (and refreshed names
-      and summaries when parked on an unlocked session, key-free when parked locked). Nothing
+      addressed to that new id; its rows carry the refreshed destinations, names and
+      summaries, and the card parks on an unlocked session. Nothing
       has run before this card: the <span class="mono">get</span> runs only after the
       confirmation is approved. A decline or send-back at it runs nothing (the whole batch
       audited not run); a retry card re-parks from the as-parked rows with the confirmed
       destinations and never refilled names or summaries; a lock during its wait that clears the
-      root fails the batch as <span class="mono">Locked</span> before any action runs. When no
+      root fails the batch as <span class="mono">Locked</span> before any action runs and never
+      parks another confirmation card, and the same failure follows when the card's own unlock
+      opens the session but the destination moved again. When no
       destination moved there is no second card.</p>
     </div>
     <div class="col vb-col">
@@ -1519,24 +1522,26 @@ on the folded bar.</p>
       session and runs every action in this order. That one-step rule holds after either unlock
       door - the password form or the device gesture - with no second batch card, except a
       destination confirmation when a reveal destination moved. The trigger is any lock or
-      cleared reveal root that makes the refresh re-prepare a batch <span
-      class="mono">get</span>'s reveal directory (including a lock during or after the
+      cleared reveal root that makes the vault ask gate re-prepare a batch <span
+      class="mono">get</span>'s stale reveal directory (including a lock during or after the
       post-unlock refill), not only a lock during the batch card's wait. When that happens, the
-      gate parks a second <code>vault_batch_ask_pending</code> card under a fresh id whose
+      vault ask gate parks a second <code>vault_batch_ask_pending</code> card under a fresh id whose
       headline is
       <code>the reveal destination moved; approving runs the batch at the new destination</code>;
       the blocked call waits for <code>respond_vault_ask { key, id, answer }</code> addressed
       to that new id (not the original batch id). Its rows carry the
-      refreshed destinations, and their names and summaries are refreshed too when the batch
-      was parked on an unlocked session; when the batch was parked locked the rows stay
-      key-free. Nothing has run before this card: the <span class="mono">get</span> runs only
+      refreshed destinations, names and summaries; the card parks on an unlocked session.
+      Nothing has run before this card: the <span class="mono">get</span> runs only
       after the confirmation is approved, and when no destination changed there is no second
       card. A decline or send-back at the confirmation card runs nothing (the whole batch is
       audited not run). A retry card from it re-parks from the as-parked rows with the confirmed
       destinations, never the names or summaries the unlock refilled. A lock during the
       confirmation card's wait that clears the root fails the batch with the <span
       class="mono">Locked</span> error (the vault session is locked; the next call asks for the
-      master password) before any action runs.
+      master password) before any action runs and never parks another confirmation card; the
+      same <span class="mono">Locked</span> failure follows when the card's own unlock opens
+      the session but the refreshed destination moved again, with the audit recording that the
+      destination moved again and nothing ran.
 
       The locked rows carry only what needs no keys: a row naming an existing item or folder
       draws the id in place of the decrypted name, each summary naming its item id; a create or
@@ -1717,8 +1722,9 @@ on the folded bar.</p>
       <p class="note" style="margin:8px 0 0">A press does not stand the batch card down: it stays
       with the answer on its way, every verb drawn unavailable, until the seat's pending read
       drops the ask. A send that could not cross draws its reason as an alert line - inside the
-      unlock block, under the control and its link and before the helper line, on a locked card;
-      above the verbs on an unlocked card; and as the standalone line on an empty batch - and
+      unlock block, under the control and its link and before the helper line, on a card that
+      draws the unlock block;
+      above the verbs on a card that draws none; and as the standalone line on an empty batch - and
       the verbs answer again; a refusal the core answers re-parks a retry card under a fresh id
       with the refusal sentence as its headline. A crossing that hears nothing for the bound
       says the answer may still go through and offers only the timed-out verb again.</p>
@@ -1784,9 +1790,9 @@ on the folded bar.</p>
       refilled; a card parked on an open session keeps its rows' item names and summaries,
       while its headline summary becomes the refusal sentence, and only a card parked while
       locked is key-free; its retry unlock runs the batch with no further approval card. On a
-      locked card a refusal the card itself raises - a press that could not send, a timed-out
+      card that draws the unlock block a refusal the card itself raises - a press that could not send, a timed-out
       answer, a refused gesture - draws inside the unlock block, under the control and its link
-      and before the helper line; on an unlocked card it draws as an alert above the verbs, and
+      and before the helper line; on a card that draws none it draws as an alert above the verbs, and
       an empty batch keeps the standalone line; every verb answers again once the card is
       waiting. A locally refused platform gesture sends nothing and leaves the card standing
       with its reason inside the unlock block, under the control and its link and before the

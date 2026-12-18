@@ -178,9 +178,11 @@ attachment name and size appear only when the session was already open as the ca
 **The card's two doors are distinct.** The card's password form asks for the Vaultwarden
 master password (with its optional 2FA code). The platform's biometric gate is the client's
 own authenticator that releases the wrapping key - the desktop's macOS Touch ID, Android's
-platform biometric gate, or the web client's passkey/platform gate - and the device password
-is that platform authenticator's own user-presence fallback (for example the Mac login
-password or the device passcode), never the Vaultwarden master password. The gate's
+platform biometric gate, or the web client's passkey/platform gate - and where the platform
+offers one, that authenticator's own user-presence fallback is the device password (the Mac
+login password on macOS), never the Vaultwarden master password. Android's strong-biometric
+gate and the web passkey gate have no device-password fallback and offer the password form
+when their gesture is unavailable. The gate's
 enrolment, the release of the wrapping key and its wire are described on the
 [socket page](../../socket.md).
 
@@ -218,7 +220,7 @@ device password` on that fallback). **A locally refused platform gesture never s
 call**: the platform authenticator's cancellation or unavailability sends nothing, the card
 stands, says the platform's own reason inside the unlock block, under the control and its
 link and before the helper line, and the password it offers is still
-one click away. On a card parked on an unlocked session a refusal or failed send draws its
+one click away. On a card that draws no unlock block a refusal or failed send draws its
 alert above the card's verbs. A released-material refusal by the server is a different stage: the answer
 crossed, so the spent card settles approved and a retry card re-parks with `the device
 unlock was refused; enter the master password to retry`. **A lock frame turns a waiting card
@@ -266,7 +268,9 @@ a card parked while locked stays key-free. Its unlock runs the already-approved 
 with no further approval card. A second relock after that retry fails the call with the
 `Locked` error (`the vault session is locked; the next call asks for the master password`)
 rather than looping; the refusal class `Locked` is distinct from that terminal `Locked`
-error. A `[vault]` reload during or after the unlock fails the call with `the
+error. A single `vault__get` whose reveal root a lock cleared while the card waited is not
+re-prepared: the write fails with `the vault locked while the card waited; nothing was
+written` (only batch reveal slots are re-prepared and confirmed). A `[vault]` reload during or after the unlock fails the call with `the
 vault configuration changed while the call was parked; nothing ran` (the `SESSION_CHANGED`
 error) and runs nothing; a card id is spent as its answer lands, so a late or duplicate
 answer is refused. A
@@ -309,22 +313,24 @@ unavailable until the password is entered, because approving unlocks the shared 
 runs every action in this order. That one-step rule holds after either unlock door - the
 password form or the device gesture - with no second batch card, except a destination
 confirmation when a reveal destination moved. The trigger is any lock or cleared reveal root
-that makes the refresh re-prepare a batch `get`'s reveal directory (including a lock during
-or after the post-unlock refill), not only a lock during the batch card's wait. When that
-happens, the gate parks a second `vault_batch_ask_pending` card under a fresh `id` whose
+that makes the vault ask gate re-prepare a batch `get`'s stale reveal directory (including a
+lock during or after the post-unlock refill), not only a lock during the batch card's wait.
+When that
+happens, the vault ask gate parks a second `vault_batch_ask_pending` card under a fresh `id` whose
 headline `summary` is
 `the reveal destination moved; approving runs the batch at the new destination`; the blocked
 call waits for `respond_vault_ask { key, id, answer }` addressed to
-that new `id` (not the original batch id). Its rows carry the refreshed destinations, and
-their names and summaries are refreshed too when the batch was parked on an unlocked session;
-when the batch was parked locked the rows stay key-free. Nothing has run before this card:
+that new `id` (not the original batch id). Its rows carry the refreshed destinations, names
+and summaries; the card parks on an unlocked session. Nothing has run before this card:
 the `get` runs only after the confirmation is approved, and when no destination changed
 there is no second card. A decline or send-back at the confirmation card runs nothing (the
 whole batch is audited `not run`). A retry card from it re-parks from the as-parked rows with
 the confirmed destinations, never the names or summaries the unlock refilled. A lock during
 the confirmation card's wait that clears the root fails the batch with the `Locked` error
 (`the vault session is locked; the next call asks for the master password`) before any
-action runs. After unlock the rows' decrypted
+action runs and never parks another confirmation card; the same `Locked` failure follows
+when the card's own unlock opens the session but the refreshed destination moved again,
+with the audit recording that the destination moved again and nothing ran. After unlock the rows' decrypted
 item names appear in the result rows' `summary` (which carries the refilled summary) and in
 the audit JSONL lines' `item_name` fields (a fill row's summary also carries the item's URI
 origins as `(the item's URI is X)` for one distinct origin or `(the item's URIs are X, Y)` for
@@ -335,7 +341,7 @@ tab origin does not match the item's distinct URI origins after unlock, or whose
 URI, fails only that item while the rest still run. A locally refused platform gesture
 (cancelled or unavailable) sends nothing and leaves the batch card standing with the reason
 inside the unlock block, under the control and its link and before the helper line, and the
-password one link away; on a card parked on an unlocked session a refusal or failed send
+password one link away; on a card that draws no unlock block a refusal or failed send
 draws its alert above the verbs (an empty batch keeps the standalone line); only a
 released-material refusal the server answers settles the spent card. As on a
 single call, a refused unlock that a retype fixes settles the spent card as

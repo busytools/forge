@@ -918,17 +918,16 @@ A locked batch card's approval unlocks the shared session and runs the
 actions in order, with no second card. **A destination confirmation is the
 one additional approval card on a path where the first approval otherwise
 runs the batch**: the trigger is any lock or cleared reveal root that makes
-the refresh re-prepare a batch `get`'s reveal directory (including a lock
-during or after the post-unlock refill), not only a lock during the batch
-card's wait. When that happens, the gate parks a second
-`vault_batch_ask_pending` card under a fresh `id` whose headline `summary`
+the vault ask gate re-prepare a batch `get`'s stale reveal directory
+(including a lock during or after the post-unlock refill), not only a lock
+during the batch card's wait. When that happens, the vault ask gate parks a
+second `vault_batch_ask_pending` card under a fresh `id` whose headline `summary`
 is
 `the reveal destination moved; approving runs the batch at the new destination`;
 the blocked call waits for `respond_vault_ask { key, id, answer }` addressed
 to that new `id` (not the original batch id). Its rows
-carry the refreshed destinations, and their names and summaries are
-refreshed too when the batch was parked on an unlocked session; when the
-batch was parked locked the rows stay key-free. Nothing has run before this
+carry the refreshed destinations, names and summaries; the card parks on an
+unlocked session. Nothing has run before this
 card: the `get` runs only after that card is approved, and when no
 destination changed there is no second card. A decline or send-back at the
 confirmation card runs nothing (the whole batch is audited `not run`). A
@@ -936,7 +935,10 @@ retry card from it re-parks from the as-parked rows with the confirmed
 destinations, never the names or summaries the unlock refilled. A lock
 during the confirmation card's wait that clears the root fails the batch
 with the `Locked` error (`the vault session is locked; the next call asks
-for the master password`) before any action runs. The locked card's rows
+for the master password`) before any action runs and never parks another
+confirmation card; the same `Locked` failure follows when the card's own
+unlock opens the session but the refreshed destination moved again, with the
+audit recording that the destination moved again and nothing ran. The locked card's rows
 carry only what needs no keys (an existing item or folder draws the id in
 place of the decrypted name; create and folder-create draw the
 caller-supplied name, folder-update the folder id and new name, a search
@@ -980,8 +982,9 @@ subdirectory under the session's reveal root, so two gets in one batch keep
 both sets of files; the next reveal (single or batch) or a vault lock clears
 the previous plaintext, and a clean process exit removes the temp directory
 (a killed process leaves it under the temp root until the OS clears it). Any
-lock or cleared reveal root that makes the refresh re-prepare a batch `get`'s
-reveal directory (including a lock during or after the post-unlock refill)
+lock or cleared reveal root that makes the vault ask gate re-prepare a batch
+`get`'s stale reveal directory (including a lock during or after the
+post-unlock refill)
 parks the destination confirmation card above; when no destination changed
 there is no second card.
 
