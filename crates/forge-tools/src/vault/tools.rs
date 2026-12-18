@@ -209,8 +209,9 @@ impl VaultTools {
          masks every secret value and carries none; it lists each action's tool, \
          summary, item and id (an open-session card draws the item name and id; a \
          card parked while the vault is locked draws the id only, its summary naming \
-         the id, and gains the decrypted name only after unlock in the result and \
-         audit lines), field, destination, masked diff and attachment. A `get` \
+         the id, and gains the decrypted name only after unlock in the result rows' \
+         summary and the audit lines' item_name), field, destination, masked diff \
+         and attachment. A `get` \
          with `fields` in a batch writes into its own private subdirectory under the \
          vault temp directory, so two gets in one batch keep both sets of files; the \
          next reveal (single or batch) replaces the previous plaintext. When the \
@@ -218,7 +219,13 @@ impl VaultTools {
          are deferred while the vault is locked and checked when the action runs; a \
          deferred check that fails fails only that item while the rest still run. \
          Approving a locked card unlocks the shared session and runs the actions in \
-         one step, with no second card; the locked card's rows carry only what needs \
+         one step, with no second card - except a destination confirmation when the \
+         reveal directory moved: when a lock during the batch card's wait cleared a \
+         batch get's reveal directory and the refresh re-prepares a new destination, \
+         a fresh confirmation card parks before running, naming the new destination \
+         with the rows refreshed (their names, summaries and new destination), and \
+         the get runs only after that card is approved; when destinations did not \
+         change there is no second card. The locked card's rows carry only what needs \
          no keys (each fill action still reads the tab's origin), and after the \
          unlock the result rows' summary carries the refilled summary while the \
          audit lines record the decrypted item name in item_name, never a summary. \
@@ -1784,6 +1791,32 @@ mod tests {
         assert!(description.contains("inside each action's `args`"), "{description}");
         assert!(
             description.contains("Approving a locked card unlocks the shared session and runs"),
+            "{description}"
+        );
+        assert!(
+            description.contains("a fresh confirmation card parks before running"),
+            "{description}"
+        );
+        assert!(
+            description.contains("the get runs only after that card is approved"),
+            "{description}"
+        );
+        assert!(
+            description.contains("when destinations did not change there is no second card"),
+            "{description}"
+        );
+        assert!(description.contains("settles the spent card as approved"), "{description}");
+        assert!(description.contains("SESSION_CHANGED"), "{description}");
+        assert!(
+            description.contains("the result rows' summary carries the refilled summary"),
+            "{description}"
+        );
+        assert!(
+            description.contains("audit lines record the decrypted item name in item_name"),
+            "{description}"
+        );
+        assert!(
+            description.contains("card parked while the vault is locked draws the id only"),
             "{description}"
         );
         assert!(!description.contains("unlocks only"), "{description}");
